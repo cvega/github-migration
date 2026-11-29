@@ -20,9 +20,9 @@
  * request it takes precedence over the GitHub App token.
  */
 
-import { env } from "node:process";
 import type { graphql } from "@octokit/graphql";
 import type { AppAuth, AuthInput } from "$lib/migrate/types";
+import { config, decodeBase64Pem } from "./config";
 import {
   createProfileClient,
   createSingleClient,
@@ -59,27 +59,14 @@ interface AppCredentials {
 
 // ── Config detection ────────────────────────────────────────────────────────
 
-function decodePrivateKey(raw: string): string {
-  // Support base64-encoded PEM (common in env vars to avoid newline issues).
-  const decoded = Buffer.from(raw, "base64").toString("utf-8");
-  return decoded.startsWith("-----BEGIN ") ? decoded : raw;
+function appCredentials(side: "source" | "target"): AppCredentials | null {
+  const { appId, privateKey, installationId } = config.auth[side].app();
+  if (!appId || !privateKey || !installationId) return null;
+  return { appId, privateKey: decodeBase64Pem(privateKey), installationId };
 }
 
-function getSourceAppConfig(): AppCredentials | null {
-  const appId = env.GH_SOURCE_APP_ID;
-  const privateKeyRaw = env.GH_SOURCE_APP_PRIVATE_KEY;
-  const installationId = env.GH_SOURCE_APP_INSTALLATION_ID;
-  if (!appId || !privateKeyRaw || !installationId) return null;
-  return { appId, privateKey: decodePrivateKey(privateKeyRaw), installationId };
-}
-
-function getTargetAppConfig(): AppCredentials | null {
-  const appId = env.GH_TARGET_APP_ID;
-  const privateKeyRaw = env.GH_TARGET_APP_PRIVATE_KEY;
-  const installationId = env.GH_TARGET_APP_INSTALLATION_ID;
-  if (!appId || !privateKeyRaw || !installationId) return null;
-  return { appId, privateKey: decodePrivateKey(privateKeyRaw), installationId };
-}
+const getSourceAppConfig = () => appCredentials("source");
+const getTargetAppConfig = () => appCredentials("target");
 
 function sideConfig(app: AppCredentials | null, envPat?: string): SideAuthConfig {
   if (app) {
@@ -97,8 +84,8 @@ function sideConfig(app: AppCredentials | null, envPat?: string): SideAuthConfig
 /** Returns auth configuration for both sides (no secrets exposed). */
 export function getAuthConfig(): AuthConfig {
   return {
-    source: sideConfig(getSourceAppConfig(), env.GH_SOURCE_PAT),
-    target: sideConfig(getTargetAppConfig(), env.GH_TARGET_PAT),
+    source: sideConfig(getSourceAppConfig(), config.auth.source.pat()),
+    target: sideConfig(getTargetAppConfig(), config.auth.target.pat()),
   };
 }
 
@@ -114,12 +101,12 @@ export function isTargetAppConfigured(): boolean {
 
 /** Whether any env-level auth (App or PAT) is available for the source. */
 export function isSourceAuthAvailable(): boolean {
-  return getSourceAppConfig() !== null || !!env.GH_SOURCE_PAT;
+  return getSourceAppConfig() !== null || !!config.auth.source.pat();
 }
 
 /** Whether any env-level auth (App or PAT) is available for the target. */
 export function isTargetAuthAvailable(): boolean {
-  return getTargetAppConfig() !== null || !!env.GH_TARGET_PAT;
+  return getTargetAppConfig() !== null || !!config.auth.target.pat();
 }
 
 /**
@@ -130,8 +117,7 @@ export function isTargetAuthAvailable(): boolean {
  * have env credentials — a side with none always requires user-supplied auth.
  */
 export function isCredentialOverrideAllowed(): boolean {
-  const v = env.GH_ALLOW_CREDENTIAL_OVERRIDE?.trim().toLowerCase();
-  return v !== "false" && v !== "0" && v !== "no" && v !== "off";
+  return config.auth.credentialOverrideAllowed();
 }
 
 /** Pre-configured defaults that pre-fill (and optionally lock) the new-migration form. */
@@ -149,27 +135,20 @@ export interface GitHubSourceConfig {
   authAvailable: boolean;
 }
 
-/** Split a comma/space/newline separated env list into a de-duplicated array. */
-function parseOrgList(raw: string | undefined): string[] {
-  return [...new Set(raw?.match(/[^\s,]+/g) ?? [])];
-}
-
-function configuredSourceApiUrl(): string {
-  return env.GH_SOURCE_API_URL?.trim() || "https://api.github.com";
-}
+const configuredSourceApiUrl = () => config.sources.github.apiUrlOrDefault();
 
 /** Read the env-provided form defaults (source URL + pre-configured orgs). */
 export function getFormDefaults(): FormDefaults {
   let sourceApiUrl = "";
   try {
-    sourceApiUrl = normalizeGitHubApiUrl(env.GH_SOURCE_API_URL ?? "");
+    sourceApiUrl = normalizeGitHubApiUrl(config.sources.github.apiUrl() ?? "");
   } catch {
     // Invalid or absent configuration is not offered as a form default.
   }
   return {
     sourceApiUrl,
-    sourceOrgs: parseOrgList(env.GH_SOURCE_ORG),
-    targetOrgs: parseOrgList(env.GH_TARGET_ORG),
+    sourceOrgs: config.sources.github.organizations(),
+    targetOrgs: config.targets.ghec.organizations(),
   };
 }
 
@@ -203,7 +182,7 @@ function resolveAuth(
   if (requestApp) {
     return {
       appId: requestApp.appId,
-      privateKey: decodePrivateKey(requestApp.privateKey),
+      privateKey: decodeBase64Pem(requestApp.privateKey),
       installationId: Number(requestApp.installationId),
     };
   }
@@ -224,7 +203,13 @@ function resolveAuth(
  * Priority: request PAT → request App → env App → env PAT → error.
  */
 export function resolveSourceAuth(requestToken?: string, requestApp?: AppAuth): AuthInput {
-  return resolveAuth(requestToken, requestApp, getSourceAppConfig, env.GH_SOURCE_PAT, "source");
+  return resolveAuth(
+    requestToken,
+    requestApp,
+    getSourceAppConfig,
+    config.auth.source.pat(),
+    "source",
+  );
 }
 
 /**
@@ -266,7 +251,13 @@ export function getSourceClients(signal?: AbortSignal): {
  * Priority: request PAT → request App → env App → env PAT → error.
  */
 export function resolveTargetAuth(requestToken?: string, requestApp?: AppAuth): AuthInput {
-  return resolveAuth(requestToken, requestApp, getTargetAppConfig, env.GH_TARGET_PAT, "target");
+  return resolveAuth(
+    requestToken,
+    requestApp,
+    getTargetAppConfig,
+    config.auth.target.pat(),
+    "target",
+  );
 }
 
 /**
@@ -349,7 +340,7 @@ export async function fetchLiveRateLimits(): Promise<{
   try {
     const fetches: Promise<void>[] = [];
     if (sourceAuth) {
-      const sourceBaseUrl = env.GH_SOURCE_API_URL || "https://api.github.com";
+      const sourceBaseUrl = config.sources.github.apiUrl() || config.sources.github.defaultApiUrl;
       fetches.push(
         rateLimitDependencies
           .getRateLimit(rateLimitDependencies.createSingleClient(sourceAuth, sourceBaseUrl))

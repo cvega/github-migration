@@ -1,12 +1,12 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { env } from "node:process";
+import { config } from "$lib/server/core/config";
 import { getMigrationMetrics } from "$lib/server/migrate/database/metrics";
 import type { RequestHandler } from "./$types";
 
 const noStore = { "Cache-Control": "no-store" };
 
 export const GET: RequestHandler = ({ request }) => {
-  const token = env.GH_MIGRATE_METRICS_TOKEN;
+  const token = config.instance.metricsToken();
   if (!token) return new Response("Not found\n", { status: 404, headers: noStore });
   if (/\s/u.test(token)) {
     console.error("[metrics] GH_MIGRATE_METRICS_TOKEN must not contain whitespace");

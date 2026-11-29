@@ -1,4 +1,5 @@
 import { getFormDefaults } from "$lib/server/core/auth";
+import { config } from "$lib/server/core/config";
 import { getInputSourceProvider } from "$lib/server/core/credential-scope";
 import { normalizeGitHubApiUrl } from "$lib/server/core/github";
 import {
@@ -29,7 +30,7 @@ export function createMigrationSourceRuntime(): MigrationSourceRuntime {
       if (provider === "bitbucket-server") {
         return normalizeBitbucketServerApiUrl(
           requested || getBitbucketServerSourceConfig().apiUrl,
-          { allowInsecureHttp: process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP === "true" },
+          { allowInsecureHttp: config.sources.bitbucket.allowInsecureHttp() },
         );
       }
       const serverUrl =

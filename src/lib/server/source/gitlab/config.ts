@@ -1,5 +1,4 @@
-import { env } from "node:process";
-import { readPositiveIntegerSetting } from "$lib/server/core/config-issue";
+import { config } from "$lib/server/core/config";
 import { GitLabClient, normalizeGitLabApiUrl } from "./client";
 
 export interface GitLabSourceConfig {
@@ -18,20 +17,20 @@ export class GitLabSourceConfigurationError extends Error {
 export function getGitLabSourceConfig(): GitLabSourceConfig {
   let apiUrl: string;
   try {
-    apiUrl = normalizeGitLabApiUrl(env.GITLAB_SOURCE_API_URL ?? "");
+    apiUrl = normalizeGitLabApiUrl(config.sources.gitlab.apiUrl() ?? "");
   } catch {
     return { apiUrl: "", authAvailable: false };
   }
   return {
     apiUrl,
-    authAvailable: Boolean(env.GITLAB_SOURCE_PAT?.trim()),
+    authAvailable: Boolean(config.sources.gitlab.token()),
   };
 }
 
 /** Build a GitLab client exclusively from GitLab-specific server credentials. */
 export function getGitLabSourceClient(): GitLabClient {
-  const baseUrl = env.GITLAB_SOURCE_API_URL?.trim();
-  const token = env.GITLAB_SOURCE_PAT?.trim();
+  const baseUrl = config.sources.gitlab.apiUrl()?.trim();
+  const token = config.sources.gitlab.token();
   if (!baseUrl || !token) {
     throw new GitLabSourceConfigurationError();
   }
@@ -43,13 +42,10 @@ export function getGitLabSourceClient(): GitLabClient {
  * profile run's metric collection may issue. Sized for roughly ten requests per
  * project at the 10,000-project inventory limit.
  */
-export const DEFAULT_GITLAB_PROFILE_REQUEST_BUDGET = 100_000;
+export const DEFAULT_GITLAB_PROFILE_REQUEST_BUDGET =
+  config.sources.gitlab.defaultProfileRequestBudget;
 
 /** Read the per-profile metric request budget; throws a value-free config issue when invalid. */
 export function getGitLabProfileRequestBudget(): number {
-  return readPositiveIntegerSetting(
-    "GITLAB_SOURCE_PROFILE_REQUEST_BUDGET",
-    env.GITLAB_SOURCE_PROFILE_REQUEST_BUDGET,
-    DEFAULT_GITLAB_PROFILE_REQUEST_BUDGET,
-  );
+  return config.sources.gitlab.profileRequestBudget();
 }

@@ -1,5 +1,6 @@
 import { rm } from "node:fs/promises";
 import type { Migration, Phase } from "$lib/migrate/types";
+import { config } from "$lib/server/core/config";
 import type { GhesTargetConnectionConfig } from "$lib/server/core/ghes-target";
 import { createSingleClient } from "$lib/server/core/github";
 import { isKnownFailure } from "$lib/server/core/known-failure";
@@ -33,15 +34,7 @@ import {
 import { GhesMigratorBusyError, type GhesSshClient } from "./ssh";
 
 const EXPORT_POLL_INTERVAL_MS = 5_000;
-const DEFAULT_EXPORT_TIMEOUT_MS = 6 * 60 * 60 * 1_000;
-
-// Read here until the typed configuration module owns this setting (B1).
-function exportTimeoutMs(): number {
-  const configured = Number(process.env.GHES_EXPORT_TIMEOUT_MS);
-  return Number.isInteger(configured) && configured > 0 && configured <= 2_147_483_647
-    ? configured
-    : DEFAULT_EXPORT_TIMEOUT_MS;
-}
+const exportTimeoutMs = config.timeouts.ghesExportMs;
 
 const RECOVERY_INSPECTION_TIMEOUT_MS = 45_000;
 const EXPORTER_STOP_TIMEOUT_MS = 45_000;

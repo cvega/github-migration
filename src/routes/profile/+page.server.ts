@@ -1,10 +1,10 @@
-import { env } from "node:process";
 import { error } from "@sveltejs/kit";
 import {
   countOwnProfileRuns,
   listOwnProfileRuns,
 } from "$lib/server/application/self-service/profiles";
 import { getFormDefaults, isSourceAuthAvailable } from "$lib/server/core/auth";
+import { config } from "$lib/server/core/config";
 import {
   countProfileRuns,
   listProfileRunsWithInventoryCounts,
@@ -42,10 +42,7 @@ export const load: PageServerLoad = ({ url, locals }) => {
         gitlab: getGitLabSourceConfig().authAvailable,
         "bitbucket-server": getBitbucketServerSourceConfig().authAvailable,
       },
-      bitbucketProjectKeys: (env.BITBUCKET_SERVER_PROJECT_KEYS ?? "")
-        .split(/[\s,]+/)
-        .map((value) => value.trim())
-        .filter(Boolean),
+      bitbucketProjectKeys: config.sources.bitbucket.projectKeys(),
     },
   };
 };

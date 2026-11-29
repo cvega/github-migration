@@ -1,6 +1,6 @@
-import { env } from "node:process";
 import { DEFAULT_TARGET_PROFILE_ID, type MigrationTargetProfile } from "$lib/migration-target";
 import { isTargetAppConfigured, resolveTargetAuth } from "./auth";
+import { config } from "./config";
 import {
   createSingleClient,
   type GitHubClient,
@@ -11,11 +11,6 @@ import {
 
 const TARGET_PROFILE_ID = /^[a-z0-9](?:[a-z0-9-]{0,62})$/;
 
-function parseList(value: string | undefined): string[] {
-  if (!value) return [];
-  return [...new Set(value.split(/[\s,]/).filter(Boolean))];
-}
-
 function ghecProfile(): MigrationTargetProfile {
   return {
     id: DEFAULT_TARGET_PROFILE_ID,
@@ -23,24 +18,25 @@ function ghecProfile(): MigrationTargetProfile {
     displayName: "GitHub Enterprise Cloud",
     apiUrl: "https://api.github.com",
     webUrl: "https://github.com",
-    organizations: parseList(env.GH_TARGET_ORG),
+    organizations: config.targets.ghec.organizations(),
   };
 }
 
 function ghesProfile(): MigrationTargetProfile | null {
-  const id = env.GHES_TARGET_ID?.trim() || "ghes";
+  const settings = config.targets.ghes;
+  const id = settings.id();
   if (!TARGET_PROFILE_ID.test(id) || id === DEFAULT_TARGET_PROFILE_ID) return null;
 
   try {
-    const apiUrl = normalizeGitHubApiUrl(env.GHES_TARGET_API_URL ?? "");
+    const apiUrl = normalizeGitHubApiUrl(settings.apiUrl() ?? "");
     if (isGhecSource(apiUrl)) return null;
     return {
       id,
       platform: "ghes",
-      displayName: env.GHES_TARGET_NAME?.trim() || new URL(sourceBaseUrl(apiUrl)).hostname,
+      displayName: settings.name() || new URL(sourceBaseUrl(apiUrl)).hostname,
       apiUrl,
       webUrl: sourceBaseUrl(apiUrl),
-      organizations: parseList(env.GHES_TARGET_ORG),
+      organizations: settings.organizations(),
     };
   } catch {
     return null;
@@ -65,11 +61,12 @@ export function requireMigrationTargetProfile(id?: string): MigrationTargetProfi
 }
 
 export function migrationTargetCredentialError(target: MigrationTargetProfile): string | null {
+  const cloudToken = config.auth.target.pat()?.trim();
   if (
     target.platform === "ghec" &&
     !isTargetAppConfigured() &&
-    env.GH_TARGET_PAT?.trim() &&
-    env.GH_TARGET_PAT.trim() === env.GHES_TARGET_ADMIN_PAT?.trim()
+    cloudToken &&
+    cloudToken === config.targets.ghes.configuredAdminToken()
   ) {
     return "GH_TARGET_PAT matches the GHES administrator token. Configure a separate GitHub.com credential for the cloud target.";
   }
@@ -80,7 +77,7 @@ export function getMigrationTargetClient(target: MigrationTargetProfile): GitHub
   const credentialError = migrationTargetCredentialError(target);
   if (credentialError) throw new Error(credentialError);
   if (target.platform === "ghec") return createSingleClient(resolveTargetAuth(), target.apiUrl);
-  const token = env.GHES_TARGET_ADMIN_PAT?.trim();
+  const token = config.targets.ghes.configuredAdminToken();
   if (!token) throw new Error("GHES_TARGET_ADMIN_PAT is required for GHES target operations");
   return createSingleClient({ token }, target.apiUrl);
 }

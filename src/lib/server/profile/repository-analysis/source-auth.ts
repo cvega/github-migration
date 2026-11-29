@@ -1,14 +1,10 @@
 import { createAppAuth } from "@octokit/auth-app";
 import { Octokit } from "@octokit/rest";
 import { getGitHubSourceConfig } from "$lib/server/core/auth";
+import { config, decodeBase64Pem } from "$lib/server/core/config";
 import { validateProfileCredentialScope } from "$lib/server/core/credential-scope";
 import { getSourceProjectIdentity } from "$lib/source-provider";
 import { RepositoryAnalysisError } from "./analyze-repository";
-
-function decodePrivateKey(raw: string): string {
-  const decoded = Buffer.from(raw, "base64").toString("utf-8");
-  return decoded.startsWith("-----BEGIN ") ? decoded : raw;
-}
 
 export async function getRepositoryAnalysisSourceToken(
   sourceApiUrl: string,
@@ -22,15 +18,16 @@ export async function getRepositoryAnalysisSourceToken(
   if (validateProfileCredentialScope("github", namespace)) {
     throw new RepositoryAnalysisError("Repository is outside the current GitHub profile scope");
   }
-  const appId = process.env.GH_SOURCE_APP_ID?.trim();
-  const privateKey = process.env.GH_SOURCE_APP_PRIVATE_KEY?.trim();
-  const installationId = process.env.GH_SOURCE_APP_INSTALLATION_ID?.trim();
+  const app = config.auth.source.app();
+  const appId = app.appId?.trim();
+  const privateKey = app.privateKey?.trim();
+  const installationId = app.installationId?.trim();
   if (appId && privateKey && installationId) {
     const client = new Octokit({
       authStrategy: createAppAuth,
       auth: {
         appId,
-        privateKey: decodePrivateKey(privateKey),
+        privateKey: decodeBase64Pem(privateKey),
         installationId,
       },
       baseUrl: sourceApiUrl,
@@ -47,7 +44,7 @@ export async function getRepositoryAnalysisSourceToken(
     throw new RepositoryAnalysisError("GitHub did not return an installation token");
   }
 
-  const pat = process.env.GH_SOURCE_PAT?.trim();
+  const pat = config.auth.source.pat()?.trim();
   if (pat) return pat;
   throw new RepositoryAnalysisError("Repository analysis requires recoverable source credentials");
 }

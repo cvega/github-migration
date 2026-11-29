@@ -1,10 +1,10 @@
-import { env } from "node:process";
 import type { HandleServerError } from "@sveltejs/kit/hooks";
 import { building, dev } from "$app/env";
 import { createMigrationSourceRuntime } from "$lib/server/application/adapters/source-runtime";
 import { startDashboardInstance } from "$lib/server/application/dashboard-instance";
 import { configureOperatorJobPolicy } from "$lib/server/application/self-service/jobs";
 import { resolveSession, SESSION_COOKIE } from "$lib/server/core/auth/sessions";
+import { config } from "$lib/server/core/config";
 import { createRequestHandler } from "$lib/server/core/request-handler";
 import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
 import { configureMigrationSourceRuntime } from "$lib/server/migrate/ports/source-runtime";
@@ -13,7 +13,7 @@ configureMigrationSourceRuntime(createMigrationSourceRuntime());
 configureOperatorJobPolicy();
 // `import.meta.hot` exists only under a development server, never in production.
 const { authEnabled } = await startDashboardInstance({
-  dataDirectory: env.DATA_DIR || "./data",
+  dataDirectory: config.instance.dataDirectory(),
   building,
   dev,
   hot: import.meta.hot,

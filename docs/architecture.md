@@ -383,7 +383,7 @@ The server layers are:
 | Path | Responsibility |
 |---|---|
 | `src/lib/server/application/` | Cross-domain use cases, request policy, startup reporting, and concrete adapters for domain-owned ports |
-| `src/lib/server/core/` | Database primitives, GitHub auth and clients, sessions, SSE, and shared infrastructure |
+| `src/lib/server/core/` | Database primitives, typed configuration, GitHub auth and clients, sessions, SSE, and shared infrastructure |
 | `src/lib/server/source/` | GitLab and Bitbucket clients, discovery, profiling, export, and provider configuration |
 | `src/lib/server/profile/` | Provider-neutral profile lifecycle, analysis, events, and persistence |
 | `src/lib/server/migrate/` | Queue, executors, migration runs, events, persistence, and source-runtime port contracts |

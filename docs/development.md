@@ -92,7 +92,8 @@ bun run verify
 
 `bun run verify` is the release go/no-go manifest. It covers tests and enforced
 coverage, generated icons and GitLab metric lists, TypeScript/Svelte diagnostics, formatting, lint,
-documentation, duplicate/dead code, architecture boundaries, cycles, build,
+documentation, duplicate/dead code, architecture boundaries, configuration
+reads, cycles, build,
 mutation configuration integrity, Playwright E2E workflows, bundle checks,
 dependency audit, and packaging checks. Playwright uses its seeded `.e2e-data`
 store and starts an isolated development server without loading local dotenv
@@ -153,8 +154,17 @@ follows TypeScript 7 semantics while that dependency is currently TypeScript 6.
 - Root-level production server modules are rejected unless they are the schema
 	composition root.
 - Public DTOs belong to their client-safe domain module.
+- Only `src/lib/server/core/config/` reads environment variables. Every setting
+  is cataloged once in `config/catalog.ts` with its section, default and secret
+  flag, and modules read it through a typed section such as
+  `config.targets.ghes.sshPort()`. Readers run when the feature that needs the
+  setting runs, and an invalid value raises a configuration issue naming the
+  variable and rule, never the value. Tests may still set `process.env`.
 
 Run `bun run verify boundaries` after moving server modules or changing imports.
+Run `bun run verify config-reads docs` after adding or renaming a setting; the
+documentation check compares `docs/configuration.md` and `.env.example` with
+the catalog, including each default `.env.example` shows.
 
 ### Migration list pagination
 
