@@ -75,6 +75,41 @@ describe("migration admission by source provider", () => {
     process.env.GITLAB_SOURCE_API_URL = "https://gitlab.com";
     expect(validateAuthAvailable({ sourceProvider: "gitlab" })).toBeNull();
   });
+  test("keeps GitLab.com server credentials on the configured namespace and origin", () => {
+    configureGitLab();
+    process.env.GITLAB_SOURCE_API_URL = "https://gitlab.com";
+    process.env.GITLAB_SOURCE_NAMESPACE = "acme";
+    const admit = (sourceRepo: string, sourceApiUrl?: string) =>
+      validateAuthAvailable({ sourceProvider: "gitlab", sourceRepo, sourceApiUrl });
+    expect(admit("acme/team/widget")).toBeNull();
+    expect(admit("acme/team/widget", "https://gitlab.com/api/v4")).toBeNull();
+    expect(admit("gitlab-org/gitlab")).toBe(
+      "GitLab namespace 'gitlab-org' is not configured for server credentials",
+    );
+    expect(admit("acme/widget", "https://gitlab.example.com")).toBe(
+      "Source API URL must match the server-configured GitLab source",
+    );
+    for (const url of ["http://gitlab.com", "https://gitlab.com:8443", "https://gitlab.com/x"]) {
+      expect(admit("acme/widget", url)).toBe("Source API URL is invalid");
+    }
+  });
+  test("keeps GitLab.com-to-GHES paused even when the hosted source is fully configured", () => {
+    configureGitLab();
+    process.env.GITLAB_SOURCE_API_URL = "https://gitlab.com";
+    process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
+    expect(
+      validateAuthAvailable({
+        sourceProvider: "gitlab",
+        targetProfileId: "ghes",
+        sourceRepo: "acme/widget",
+      }),
+    ).toBe("GitLab-to-GHES migration execution is paused");
+  });
+  test("blocks a hosted GitLab source whose configured URL cannot be GitLab.com", () => {
+    configureGitLab();
+    process.env.GITLAB_SOURCE_API_URL = "http://gitlab.com";
+    expect(validateAuthAvailable({ sourceProvider: "gitlab" })).toBe("Source API URL is invalid");
+  });
   test("keeps GitLab-to-GHES paused before any other rule", () => {
     process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
     expect(

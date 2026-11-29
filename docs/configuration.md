@@ -132,6 +132,18 @@ the repository succeeds or fails.
 GitLab credentials are server-owned and cannot be overridden by a browser
 request.
 
+**GitLab.com.** Set `GITLAB_SOURCE_API_URL` to `https://gitlab.com` (or
+`https://gitlab.com/api/v4`). A GitLab.com URL must use HTTPS on the default
+port with no path prefix; any other form is rejected, even for an
+administrator who has enabled insecure HTTP for a self-managed source. The
+token is a personal access token sent only to that origin. Redirects are not
+followed. Set `GITLAB_SOURCE_NAMESPACE` to the enterprise group so the server
+credentials cannot start migrations for other groups the token can read. An
+enterprise-wide profile on GitLab.com must name that group, because the
+dashboard does not enumerate every group visible to the token there. GitLab
+documents `read_api` and `api` token scopes but not the scope its project export
+endpoints need, so the minimum scope is unconfirmed.
+
 The profile request budget is one allowance for the whole run. It is measured
 from the start of the run and spent by every request the run makes, including
 required project listing pages, optional statistics requests during inventory,

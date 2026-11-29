@@ -2,7 +2,7 @@ import { getSourceClients, isSourceAppConfigured } from "$lib/server/core/auth";
 import { validateProfileCredentialScope } from "$lib/server/core/credential-scope";
 import { organizationPage } from "$lib/server/core/github-organizations";
 import { getBitbucketServerSourceClient } from "$lib/server/source/bitbucket/config";
-import { getGitLabSourceClient } from "$lib/server/source/gitlab/config";
+import { getGitLabSourceClient, getGitLabSourceConfig } from "$lib/server/source/gitlab/config";
 import { getSourceProviderAdapter, type SourceProvider } from "$lib/source-provider";
 
 const limit = 50;
@@ -118,11 +118,15 @@ async function walkGitHubEnterprise({ enterprise, signal, add }: EnterpriseWalk)
   } while (after);
 }
 
-/** A named top-level group stands for the whole enterprise; otherwise every visible group. */
+/** A cloud-hosted GitLab has no instance to enumerate, so its profiles name an enterprise group. */
+function gitlabSourceIsCloud(): boolean {
+  return getSourceProviderAdapter("gitlab").isCloudSourceUrl(getGitLabSourceConfig().apiUrl);
+}
+
+/** A named group stands for the whole enterprise; otherwise every visible group. */
 async function walkGitLabEnterprise(walk: EnterpriseWalk) {
   if (!walk.enterprise) {
-    if (new URL(getGitLabSourceClient().apiUrl).hostname === "gitlab.com")
-      throw new Error("GitLab.com requires an enterprise group");
+    if (gitlabSourceIsCloud()) throw new Error("GitLab.com requires an enterprise group");
     return walkVisibleNamespaces(walk);
   }
   const group = await getGitLabSourceClient().get<{ full_path: string }>(
@@ -162,13 +166,14 @@ const NAMESPACE_DISCOVERY: Record<SourceProvider, NamespaceDiscovery> = {
     readPage: gitlabGroupPage,
     walkEnterprise: walkGitLabEnterprise,
     profilesIncludeDescendants: true,
-    enterpriseError: (enterprise) =>
-      enterprise === undefined ||
-      enterprise === "" ||
-      (typeof enterprise === "string" &&
-        getSourceProviderAdapter("gitlab").isValidNamespace(enterprise))
+    enterpriseError: (enterprise) => {
+      const absent = enterprise === undefined || enterprise === "";
+      if (absent) return gitlabSourceIsCloud() ? "Enter the GitLab.com enterprise group." : null;
+      return typeof enterprise === "string" &&
+        getSourceProviderAdapter("gitlab").isValidNamespace(enterprise)
         ? null
-        : "Enter a valid GitLab group path.",
+        : "Enter a valid GitLab group path.";
+    },
   },
   "bitbucket-server": {
     scopeVariable: "BITBUCKET_SERVER_PROJECT_KEYS",

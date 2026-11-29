@@ -33,6 +33,25 @@ const URL_LABELS: Record<SourceProvider, string> = {
   "bitbucket-server": "Bitbucket Server URL",
 };
 
+/**
+ * A hosted edition is served from one HTTPS origin with the API at a fixed path, so
+ * credentials are never sent over cleartext or to a look-alike port or path prefix.
+ */
+function normalizeFixedOrigin(url: URL, origin: string, suffix: string, label: string): string {
+  const path = url.pathname.replace(/\/+$/, "");
+  const canonical = new URL(origin);
+  const host = url.hostname.replace(/\.$/, "");
+  if (
+    url.protocol !== "https:" ||
+    url.port !== "" ||
+    host !== canonical.hostname ||
+    (path !== "" && path !== suffix)
+  ) {
+    throw new TypeError(`${label} for this edition must be ${origin}`);
+  }
+  return `${origin}${suffix}`;
+}
+
 function edition(
   id: EditionId,
   hosting: SourceEdition["hosting"],
@@ -41,6 +60,7 @@ function edition(
   suffix: string,
   authMethods: SourceEdition["authMethods"],
   support: SourceEdition["support"] = { status: "supported" },
+  fixedOrigin?: string,
 ): SourceEdition {
   const label = URL_LABELS[provider];
   const matchesApiUrl = (url: URL) => matchesHost(url.hostname.replace(/\.$/, ""));
@@ -62,6 +82,7 @@ function edition(
       });
       if (!matchesApiUrl(url)) throw new TypeError("Source API URL does not match this edition");
       if (support.status !== "supported") throw new TypeError(support.reason);
+      if (fixedOrigin !== undefined) return normalizeFixedOrigin(url, fixedOrigin, suffix, label);
       const base = url.toString().replace(/\/+$/, "");
       return base.endsWith(suffix) ? base : base + suffix;
     },
@@ -82,7 +103,16 @@ export const SOURCE_EDITIONS: Record<SourceProvider, readonly SourceEdition[]> =
     ),
   ],
   gitlab: [
-    edition("gitlab-com", "cloud", gitlabCom, "gitlab", "/api/v4", ["pat"]),
+    edition(
+      "gitlab-com",
+      "cloud",
+      gitlabCom,
+      "gitlab",
+      "/api/v4",
+      ["pat"],
+      undefined,
+      "https://gitlab.com",
+    ),
     edition("gitlab-self-managed", "self-hosted", (host) => !gitlabCom(host), "gitlab", "/api/v4", [
       "pat",
     ]),

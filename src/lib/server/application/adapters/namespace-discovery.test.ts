@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { BitbucketServerApiError } from "$lib/server/source/bitbucket/client";
 import { GitLabApiError } from "$lib/server/source/gitlab/client";
 import type { SourceProvider } from "$lib/source-provider";
@@ -7,6 +7,7 @@ import {
   describeEmptyDiscovery,
   describeScopeNotice,
   enterpriseNamespaces,
+  enterpriseSelectionError,
 } from "./namespace-discovery";
 
 test("enterprise discovery follows later pages and deduplicates eligible namespaces", async () => {
@@ -286,6 +287,66 @@ test("GitLab.com discovery requires an enterprise group before reading pages", (
       expect(reads).toBe(0);
     },
   ));
+
+const gitlabEnv = (url: string) => ({
+  PROFILE_CONNECTION_SCOPE: undefined,
+  GITLAB_SOURCE_NAMESPACE: undefined,
+  GITLAB_SOURCE_API_URL: url,
+  GITLAB_SOURCE_PAT: "synthetic-token",
+});
+
+test("a GitLab.com profile request must name its enterprise group before any request", () =>
+  withEnv(gitlabEnv("https://gitlab.com"), async () => {
+    for (const missing of [undefined, ""]) {
+      expect(enterpriseSelectionError("gitlab", missing)).toBe(
+        "Enter the GitLab.com enterprise group.",
+      );
+    }
+    expect(enterpriseSelectionError("gitlab", "acme")).toBeNull();
+    expect(enterpriseSelectionError("gitlab", "acme/team")).toBeNull();
+    expect(enterpriseSelectionError("gitlab", "acme/ team")).toBe(
+      "Enter a valid GitLab group path.",
+    );
+  }));
+
+test("a self-managed GitLab profile request may omit the enterprise group", () =>
+  withEnv(gitlabEnv("https://git.example/api/v4"), async () => {
+    expect(enterpriseSelectionError("gitlab", "")).toBeNull();
+    expect(enterpriseSelectionError("gitlab", undefined)).toBeNull();
+  }));
+
+test("GitLab.com enterprise discovery queues the group's canonical path inside the credential scope", () =>
+  withEnv({ ...gitlabEnv("https://gitlab.com"), GITLAB_SOURCE_NAMESPACE: "acme" }, async () => {
+    // Synthetic response shaped to GitLab's group API; no provider response was recorded.
+    const requests: string[] = [];
+    const network = spyOn(globalThis, "fetch").mockImplementation((async (
+      input: RequestInfo | URL,
+    ) => {
+      const url = new URL(String(input));
+      requests.push(`${url.origin}${url.pathname}`);
+      return Response.json({
+        id: 7,
+        name: "Acme",
+        full_path: url.pathname.endsWith("/ACME") ? "acme" : "other",
+      });
+    }) as unknown as typeof fetch);
+    try {
+      const inScope = await enterpriseNamespaces("gitlab", new AbortController().signal, "ACME");
+      expect(inScope).toMatchObject({ keys: ["acme"], found: 1, outOfScope: 0 });
+      const outside = await enterpriseNamespaces(
+        "gitlab",
+        new AbortController().signal,
+        "elsewhere",
+      );
+      expect(outside).toMatchObject({ keys: [], found: 1, outOfScope: 1 });
+      expect(requests).toEqual([
+        "https://gitlab.com/api/v4/groups/ACME",
+        "https://gitlab.com/api/v4/groups/elsewhere",
+      ]);
+    } finally {
+      network.mockRestore();
+    }
+  }));
 
 test("Bitbucket discovery keeps every project key and names its scope setting", () =>
   withEnv({ PROFILE_CONNECTION_SCOPE: "github", GH_SOURCE_ORG: undefined }, async () => {
