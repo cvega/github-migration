@@ -54,6 +54,7 @@ bun run verify
 | [Configuration](docs/configuration.md) | Deployment owners |
 | [Deployment](docs/deployment.md) | Container and proxy operators |
 | [Architecture](docs/architecture.md) | Developers and reviewers |
+| [Code Map](docs/code-map.md) | Contributors and agents finding where code lives |
 | [API Reference](docs/api.md) | Integrators |
 | [Provider Contracts](docs/provider-contracts.md) | Provider maintainers |
 | [GitHub Resource Migration Design](docs/github-resource-migration.md) | Migration designers and implementers |

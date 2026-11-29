@@ -2,7 +2,7 @@
 
 ## Development Setup
 
-Install Bun 1.4.4, then run:
+Install Bun 1.4.5, then run:
 
 ```bash
 bun install --frozen-lockfile
