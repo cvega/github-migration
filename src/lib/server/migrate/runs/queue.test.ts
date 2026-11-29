@@ -7,8 +7,10 @@ import { getEvents, insertEvent } from "../database/events";
 import { getGhesImportJobByMigrationId, insertGhesImportJob } from "../database/import-jobs";
 import {
   getMigration,
+  getNextQueuedMigration,
   insertMigration,
   isBatchAdmissionBlocked,
+  isGhesSlotHeld,
   updateMigrationState,
 } from "../database/migrations";
 import { migrateStore, recoverInterruptedMigrations } from "../database/schema";
@@ -661,4 +663,41 @@ describe("batch admission serialization", () => {
     }
     expect(isBatchAdmissionBlocked({ ...queued, targetPlatform: "ghec" })).toBe(false);
   });
+});
+
+test("selects queued work in order across an occupied appliance and a held batch", () => {
+  insertMigration(enterprise("01", "held", "failed"));
+  insertMigration(enterprise("02", "held", "queued"));
+  insertMigration(enterprise("03", "active", "pending"));
+  insertMigration(enterprise("04", "unrelated", "queued"));
+  for (const [id, sourceProvider] of [
+    ["07", "bitbucket-server"],
+    ["06", "gitlab"],
+    ["05", "github"],
+  ] as const) {
+    insertMigration({
+      ...migration(id, "queued"),
+      sourceProvider,
+      batchId: "held",
+      startedAt: migration("05", "queued").startedAt,
+    });
+  }
+
+  function drainEligible(): string[] {
+    const selected: string[] = [];
+    let row = getNextQueuedMigration(isGhesSlotHeld());
+    while (row) {
+      selected.push(row.id);
+      updateMigrationState(row.id, "succeeded");
+      row = getNextQueuedMigration(isGhesSlotHeld());
+    }
+    return selected;
+  }
+
+  expect(drainEligible()).toEqual(["05", "06", "07"]);
+  updateMigrationState("03", "succeeded");
+  expect(drainEligible()).toEqual(["04"]);
+  expect(getMigration("02")?.state).toBe("queued");
+  updateMigrationState("01", "succeeded");
+  expect(drainEligible()).toEqual(["02"]);
 });
