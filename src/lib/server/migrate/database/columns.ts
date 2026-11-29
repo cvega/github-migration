@@ -49,6 +49,27 @@ export const UNRESOLVED_REMOTE_WORK_SQL = `(state = 'cancelling' OR github_migra
   OR (source_provider = 'github' AND pipeline_step = 'archive_upload')
   OR EXISTS (SELECT 1 FROM ghes_import_jobs WHERE migration_id = migrations.id))`;
 
+/**
+ * Durable evidence that contradicts the admitted route: saved options naming another
+ * destination, a queued row that still holds remote IDs (a restart clears them), or a
+ * checkpoint kind the target platform never writes. Such a row is never started or
+ * resumed; it keeps its IDs and waits for review.
+ */
+export const CONTRADICTORY_ROUTE_EVIDENCE_SQL = `(
+  CASE WHEN json_valid(request_options)
+    THEN COALESCE(NULLIF(json_extract(request_options, '$.targetProfileId'), ''), target_profile_id)
+      != target_profile_id
+    ELSE 0 END
+  OR (state = 'queued' AND (github_migration_id IS NOT NULL OR source_export_id IS NOT NULL
+    OR pipeline_step IS NOT NULL))
+  OR (target_platform != 'ghes' AND EXISTS (
+    SELECT 1 FROM ghes_import_jobs WHERE migration_id = migrations.id))
+  OR (target_platform = 'ghes' AND (github_migration_id IS NOT NULL OR source_export_id IS NOT NULL))
+)`;
+
+export const CONTRADICTORY_ROUTE_EVIDENCE_REASON =
+  "Saved route and checkpoint evidence is inconsistent; inspect the source and target before restarting";
+
 export const MANUAL_GHES_IMPORT_SQL = `(target_platform = 'ghes' AND EXISTS (
   SELECT 1 FROM ghes_import_jobs job WHERE job.migration_id = migrations.id
   AND (job.phase = 'importing'

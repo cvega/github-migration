@@ -9,7 +9,7 @@ import { config } from "$lib/server/core/config";
 import { closeStore, initStore } from "$lib/server/core/db";
 import type { BitbucketGhesTargetExecutionConfig } from "$lib/server/core/ghes-target";
 import { approveIdentityMapping } from "../database/identity-mappings";
-import { getGhesImportJobByMigrationId } from "../database/import-jobs";
+import { getGhesImportJobByMigrationId, insertGhesImportJob } from "../database/import-jobs";
 import { insertMigration } from "../database/migrations";
 import { migrateStore } from "../database/schema";
 import { BitbucketExporterWorker } from "../exporters/bitbucket";
@@ -336,3 +336,47 @@ test.each(["import", "audit"] as const)(
     }
   },
 );
+
+test("keeps a live Bitbucket exporter checkpoint for review when the source or target changed", async () => {
+  for (const [id, getConfig, authAvailable] of [
+    [
+      "target-removed",
+      () => {
+        throw new TypeError("GHES target profile 'ghes' is not configured");
+      },
+      true,
+    ],
+    ["source-unavailable", () => ({ profile: { apiUrl: migration().targetApiUrl } }), false],
+  ] as const) {
+    const record = { ...migration(), id };
+    insertMigration(record);
+    insertGhesImportJob({
+      id: `${id}-job`,
+      migrationId: id,
+      phase: "exporting",
+      exporterJobId: `gh-migrate-bbs-${id}`,
+      archivePath: null,
+      archiveSha256: null,
+      ghesImportId: null,
+      sourceWasArchived: true,
+      failureReason: null,
+      createdAt: record.startedAt,
+      updatedAt: record.startedAt,
+    });
+    restore = __setBitbucketToGhesDependenciesForTests({
+      getConfig: getConfig as never,
+      getSourceConfig: () => ({ apiUrl: record.sourceApiUrl, authAvailable }),
+      createWorker: () => {
+        throw new Error("worker should not be created");
+      },
+    });
+    expect((await resumeBitbucketToGhesMigration(record, () => {})).state).toBe(
+      "reconciliation_required",
+    );
+    expect(getGhesImportJobByMigrationId(id)).toMatchObject({
+      phase: "exporting",
+      exporterJobId: `gh-migrate-bbs-${id}`,
+    });
+    restore();
+  }
+});

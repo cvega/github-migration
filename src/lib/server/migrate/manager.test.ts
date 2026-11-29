@@ -9,6 +9,7 @@ import { getRegisteredMigrationExecutor } from "./executors/registry";
 import {
   cancel,
   confirmRestart,
+  getRestartableBatchCount,
   MAX_CONCURRENT_MIGRATIONS,
   recoverOrphans,
   reopenMigrationAdmission,
@@ -286,6 +287,31 @@ describe("migration manager", () => {
         else process.env[key] = env[key];
       }
     }
+  });
+  test.each([
+    ["saved options name another destination", { targetProfileId: "retired-enterprise" }, false],
+    ["a cloud row holds an appliance checkpoint", {}, true],
+  ] as const)("refuses to restart or batch-restart a row whose %s", (_case, options, ghesJob) => {
+    const record: Migration = {
+      ...migration("contradictory", "failed"),
+      sourceProvider: "gitlab",
+      batchId: "contradictory-batch",
+      requestOptions: JSON.stringify({ targetRepoVisibility: "private", ...options }),
+    };
+    insertMigration(record);
+    if (ghesJob)
+      getDb()
+        .prepare(`INSERT INTO ghes_import_jobs (id, migration_id, phase, ghes_import_id, created_at, updated_at)
+          VALUES ('job', 'contradictory', 'failed', 'saved-guid', '', '')`)
+        .run();
+    expect(() => restart(record.id, {})).toThrow("inconsistent");
+    expect(restartBatch("contradictory-batch", {})).toMatchObject({
+      restarted: 0,
+      errors: [{ id: record.id, error: expect.stringContaining("inconsistent") }],
+    });
+    expect(getRestartableBatchCount("contradictory-batch")).toBe(0);
+    expect(getMigration(record.id)).toMatchObject({ state: "failed" });
+    expect(getEvents(record.id)).toEqual([]);
   });
   test("queues work beyond capacity and cancels it without launching", () => {
     for (let index = 0; index < MAX_CONCURRENT_MIGRATIONS; index += 1) {

@@ -901,10 +901,11 @@ describe("GHES import uncertain writes and reconciliation", () => {
     expect(result).toMatchObject({
       state: "reconciliation_required",
       failureReason:
-        "GHES import reached exporting. Configured GHES target URL changed after submission",
+        "GHES import reached exporting. Configured GHES target URL changed after submission; the saved checkpoint is kept for review",
     });
     expect(h.calls).toEqual([]);
-    expect(job(h)).toMatchObject({ phase: "reconciliation_required", exporterJobId: "old-export" });
+    // The exporter may still be running, so its phase is not rewritten.
+    expect(job(h)).toMatchObject({ phase: "exporting", exporterJobId: "old-export" });
   });
 
   test("a source adapter diagnostic fails before any job exists", async () => {

@@ -10,7 +10,7 @@ import { CANCELLABLE_MIGRATION_STATES, migrationStatesSql } from "$lib/migration
 import { isTargetPlatform, supportsMigrationTarget } from "$lib/migration-target";
 import { getDb } from "$lib/server/core/db";
 import { getSourceProviderAdapter, isSourceProvider } from "$lib/source-provider";
-import { MANUAL_GHES_IMPORT_SQL } from "./columns";
+import { CONTRADICTORY_ROUTE_EVIDENCE_SQL, MANUAL_GHES_IMPORT_SQL } from "./columns";
 import {
   EXECUTABLE_PROVIDER_SQL,
   likePattern,
@@ -118,7 +118,7 @@ export function getRestartableBatchCount(batchId: string): number {
   const routes = getDb()
     .query(`SELECT source_provider, target_platform,
       count(*) AS count FROM migrations WHERE batch_id = ? AND ${RESTART_CANDIDATE}
-      GROUP BY source_provider, target_platform`)
+      AND NOT ${CONTRADICTORY_ROUTE_EVIDENCE_SQL} GROUP BY source_provider, target_platform`)
     .all(batchId) as Array<{
     source_provider: string;
     target_platform: string;

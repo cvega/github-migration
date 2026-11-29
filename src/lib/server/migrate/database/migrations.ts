@@ -30,6 +30,7 @@ import {
 } from "$lib/source-provider";
 import { logEntrySchema } from "../failure-log";
 import {
+  CONTRADICTORY_ROUTE_EVIDENCE_SQL,
   EVENTS_THIS_ATTEMPT_SQL,
   MANUAL_GHES_IMPORT_SQL,
   PRE_IMPORT_EXPORT_SQL,
@@ -669,6 +670,15 @@ export function ghesQueueBlockers(
     .query<{ id: string }, []>(UNRECONCILED_GHES_IMPORT)
     .all()
     .map((row) => row.id);
+}
+
+/** Whether a migration's saved options or checkpoints contradict its admitted route. */
+export function hasContradictoryRouteEvidence(id: string): boolean {
+  return (
+    getDb()
+      .query(`SELECT 1 FROM migrations WHERE id = ? AND ${CONTRADICTORY_ROUTE_EVIDENCE_SQL}`)
+      .get(id) !== null
+  );
 }
 
 export function hasUnreconciledGhesImport(id?: string): boolean {

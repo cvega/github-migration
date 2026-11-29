@@ -68,6 +68,8 @@ function emitImportStep(
 export class GhesImportDiagnostic extends Error {}
 class ExportFailedError extends GhesImportDiagnostic {}
 class ReconciliationRequiredError extends GhesImportDiagnostic {}
+/** The admitted route no longer matches configuration; saved checkpoints stay exactly as they are. */
+class RouteConfigurationChangedError extends ReconciliationRequiredError {}
 
 export type GhesImportClient = Pick<
   GhesSshClient,
@@ -184,12 +186,28 @@ async function removeFailedExporter(
 
 // ── Opening the checkpoint ─────────────────────────────────────────────────
 
+/**
+ * Validates the admitted target and source before any cleanup or exporter call.
+ * With a saved checkpoint, a missing or changed route needs review: the exporter
+ * may still be running or holding the source lock, so nothing is failed or discarded.
+ */
 function startImport(run: ImportRun): StartedImport {
-  const config = run.source.getConfig(run.migration.targetProfileId);
-  if (config.profile.apiUrl !== run.migration.targetApiUrl) {
-    throw new ReconciliationRequiredError("Configured GHES target URL changed after submission");
+  let config: GhesTargetConnectionConfig;
+  try {
+    config = run.source.getConfig(run.migration.targetProfileId);
+    if (config.profile.apiUrl !== run.migration.targetApiUrl) {
+      throw new ReconciliationRequiredError("Configured GHES target URL changed after submission");
+    }
+    run.source.assertSource(run.migration);
+  } catch (error) {
+    const saved = getGhesImportJobByMigrationId(run.migration.id);
+    if (!saved || (TERMINAL_PHASES.includes(saved.phase) && !saved.ghesImportId)) throw error;
+    throw new RouteConfigurationChangedError(
+      error instanceof GhesImportDiagnostic
+        ? `${error.message}; the saved checkpoint is kept for review`
+        : "The configured GHES target or source is unavailable; the saved checkpoint is kept for review",
+    );
   }
-  run.source.assertSource(run.migration);
   const worker = run.source.createWorker(config);
   return Object.assign(run, { config, worker });
 }
@@ -694,7 +712,10 @@ function classifyImportFailure(
   return {
     state: ambiguous ? "reconciliation_required" : aborted ? "cancelled" : "failed",
     reason: failureReason(error, current, aborted),
-    keepsPhase: Boolean(current?.ghesImportId) || uncertain,
+    keepsPhase:
+      Boolean(current?.ghesImportId) ||
+      uncertain ||
+      error instanceof RouteConfigurationChangedError,
   };
 }
 

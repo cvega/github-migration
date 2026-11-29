@@ -30,6 +30,7 @@ import {
   listBatchItemsPaginated,
   searchBatchItemsPaginated,
 } from "./database/batches";
+import { CONTRADICTORY_ROUTE_EVIDENCE_REASON } from "./database/columns";
 import { getEvents, getRecentActivity, insertEvent } from "./database/events";
 import {
   getGhesImportJobByMigrationId,
@@ -40,6 +41,7 @@ import {
   claimQueuedMigrationCancellation,
   getBatchMigrationByItem,
   getMigration,
+  hasContradictoryRouteEvidence,
   insertMigration,
   listMigrationsPaginated,
   markMigrationReviewed,
@@ -377,6 +379,8 @@ export function restart(
   }
   if (existing.targetPlatform === "ghes" && requiresManualImportReview(migrationId))
     throw new MigrationRestartConflict(MANUAL_IMPORT_REVIEW);
+  if (hasContradictoryRouteEvidence(migrationId))
+    throw new MigrationRestartConflict(CONTRADICTORY_ROUTE_EVIDENCE_REASON);
   // Restart keeps the admitted destination; a missing or changed profile is never substituted.
   const target = getMigrationTargetProfile(existing.targetProfileId);
   if (target?.platform !== existing.targetPlatform || target.apiUrl !== existing.targetApiUrl)
@@ -427,11 +431,12 @@ export function restart(
 export function confirmRestart(migrationId: string, confirmation: string): Migration {
   const existing = getMigration(migrationId);
   if (!existing) throw new Error("Migration not found");
-  const executable = supportsMigrationTarget(
-    existing.sourceProvider,
-    existing.targetPlatform,
-    existing.sourceApiUrl,
-  );
+  const executable =
+    supportsMigrationTarget(
+      existing.sourceProvider,
+      existing.targetPlatform,
+      existing.sourceApiUrl,
+    ) && !hasContradictoryRouteEvidence(migrationId);
   const expected = `${existing.targetOrg}/${existing.targetRepo}`;
   if (confirmation !== expected)
     throw new MigrationRestartConflict(`Confirmation must exactly match "${expected}"`);

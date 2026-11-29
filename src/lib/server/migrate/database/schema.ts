@@ -17,7 +17,12 @@ import {
 import { config } from "$lib/server/core/config";
 import type { DomainStore, DurableTableContract } from "$lib/server/core/db";
 import { isSourceProvider, matchSourceEdition, SOURCE_PROVIDERS } from "$lib/source-provider";
-import { RECOVERABLE_CHECKPOINT_SQL, UNRESOLVED_REMOTE_WORK_SQL } from "./columns";
+import {
+  CONTRADICTORY_ROUTE_EVIDENCE_REASON,
+  CONTRADICTORY_ROUTE_EVIDENCE_SQL,
+  RECOVERABLE_CHECKPOINT_SQL,
+  UNRESOLVED_REMOTE_WORK_SQL,
+} from "./columns";
 
 export const MIGRATE_DURABLE_TABLES = [
   {
@@ -172,6 +177,11 @@ export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.
     const reason = support ? support.reason : "Persisted source API URL is invalid";
     stop.run(reason, now, connection.source_provider, connection.source_api_url);
   }
+  // Before any queue or resume path can start fresh work from a contradictory row.
+  db.prepare(
+    `UPDATE migrations SET state = 'reconciliation_required', failure_reason = ?, completed_at = ?
+     WHERE ${active} AND ${CONTRADICTORY_ROUTE_EVIDENCE_SQL}`,
+  ).run(CONTRADICTORY_ROUTE_EVIDENCE_REASON, now);
   const providerBindings: Record<string, string> = { $now: now };
   const providerPlaceholders = SOURCE_PROVIDERS.map((provider, index) => {
     const name = `$provider_${index}`;
