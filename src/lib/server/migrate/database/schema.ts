@@ -180,7 +180,7 @@ function failInconsistentSavedDestinations(db: Database, now: string): void {
     )
     .all();
   const fail = db.prepare(
-    `UPDATE migrations SET state = 'failed', failure_reason = ?, completed_at = ?
+    `UPDATE migrations SET state = CASE WHEN ${UNRESOLVED_REMOTE_WORK_SQL} THEN 'reconciliation_required' ELSE 'failed' END, failure_reason = ?, completed_at = ?
      WHERE id = ? AND state = ?`,
   );
   for (const run of runs) {

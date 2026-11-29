@@ -119,16 +119,16 @@ export function drainMigrationQueue(launchPipeline: PipelineLauncher): void {
       continue;
     }
     const request = activeMigrationRuns.takeQueued(claimed.id);
-    let destinationError: string | null = null;
+    let guarded: ReturnType<typeof guardDispatch> | undefined;
     try {
-      destinationError = guardDispatch(claimed.migration, "queue").refusal;
+      guarded = guardDispatch(claimed.migration, "queue");
     } catch {
       // An unavailable route is reported by the launcher below.
     }
-    if (destinationError) {
+    if (guarded && guarded.refusal !== null) {
       // Only the outcome is recorded; saved options and checkpoints stay for review.
-      updateMigrationState(claimed.id, "failed", {
-        failureReason: destinationError,
+      updateMigrationState(claimed.id, guarded.state, {
+        failureReason: guarded.refusal,
         completedAt: new Date().toISOString(),
       });
       continue;

@@ -222,7 +222,7 @@ describe("migration recovery", () => {
         githubMigrationId: "remote-id",
         requestOptions: JSON.stringify({ sourceRepo: "source/q", targetProfileId: "ghes" }),
       },
-      "failed",
+      "reconciliation_required",
       "Saved destination is inconsistent: targetProfileId option names no configured destination",
     ],
     [
@@ -304,7 +304,7 @@ describe("migration recovery", () => {
     expect(launched).toEqual([]);
     for (const id of ["missing-target", "moved-target"])
       expect(getMigration(id)).toMatchObject({
-        state: "failed",
+        state: "reconciliation_required",
         githubMigrationId: "remote-id",
         failureReason:
           id === "missing-target"

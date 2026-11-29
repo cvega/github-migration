@@ -1,5 +1,5 @@
 import type { Migration } from "$lib/migrate/types";
-import { hasSavedRemoteWork } from "../database/migrations";
+import { hasSavedRemoteWork, hasUnexpectedDispatchCheckpoint } from "../database/migrations";
 import { getExecutorForMigration, type RegisteredMigrationExecutor } from "../executors/registry";
 import { resolveSavedDestination } from "../saved-destination";
 
@@ -8,7 +8,12 @@ type DispatchEntry = "queue" | "recovery" | "restart";
 
 type GuardedDispatch =
   | { migration: Migration; executor: RegisteredMigrationExecutor; refusal: null }
-  | { migration: null; executor: null; refusal: string };
+  | {
+      migration: null;
+      executor: null;
+      refusal: string;
+      state: "failed" | "reconciliation_required";
+    };
 
 /**
  * The only entry that selects an executor for a queued, recovered or restarted run
@@ -21,11 +26,24 @@ type GuardedDispatch =
  */
 export function guardDispatch(stored: Migration, entry: DispatchEntry): GuardedDispatch {
   const resolution = resolveSavedDestination(stored);
+  if (entry !== "restart" && hasUnexpectedDispatchCheckpoint(stored.id, entry))
+    return {
+      migration: null,
+      executor: null,
+      state: "reconciliation_required",
+      refusal: resolution.cause ?? "Migration has an unresolved remote checkpoint",
+    };
   if (resolution.cause === null) {
     const migration = { ...stored, ...resolution.destination };
     return { migration, executor: getExecutorForMigration(migration), refusal: null };
   }
-  if (entry === "restart" && stored.requestOptions === null && !hasSavedRemoteWork(stored.id))
+  const savedWork = hasSavedRemoteWork(stored.id);
+  if (entry === "restart" && stored.requestOptions === null && !savedWork)
     return { migration: stored, executor: getExecutorForMigration(stored), refusal: null };
-  return { migration: null, executor: null, refusal: resolution.cause };
+  return {
+    migration: null,
+    executor: null,
+    refusal: resolution.cause,
+    state: savedWork ? "reconciliation_required" : "failed",
+  };
 }

@@ -170,7 +170,7 @@ function launchRecoveredPipeline(stored: Migration): boolean {
   const guarded = guardDispatch(stored, "recovery");
   if (guarded.refusal !== null) {
     // Only the outcome is recorded; saved options, IDs and checkpoints stay for review.
-    updateMigrationState(stored.id, "failed", {
+    updateMigrationState(stored.id, guarded.state, {
       failureReason: guarded.refusal,
       completedAt: new Date().toISOString(),
     });

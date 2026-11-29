@@ -1,16 +1,27 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Glob } from "bun";
 import type { Migration } from "$lib/migrate/types";
+import { TARGET_PLATFORMS } from "$lib/migration-target";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import { SOURCE_EDITIONS } from "$lib/source/editions";
+import { getMigrationExecutor, matchSourceEdition, SOURCE_PROVIDERS } from "$lib/source-provider";
 import { insertMigration } from "../database/migrations";
 import { migrateStore } from "../database/schema";
 import { getRegisteredMigrationExecutor } from "../executors/registry";
-import { recoverOrphans, restart } from "../manager";
+import { GHES_IMPORT_JOB_PHASES } from "../ghes/job";
+import { confirmRestart, recoverOrphans, restart } from "../manager";
+
+import { guardDispatch } from "./dispatch-guard";
 
 // Offline: executors are replaced by recorders, and the network is disabled.
 
-const ENV = { GH_SOURCE_PAT: "synthetic-source-auth", GH_TARGET_PAT: "synthetic-target-auth" };
+const ENV = {
+  GHES_TARGET_ID: "ghes",
+  GHES_TARGET_API_URL: "https://target.example.invalid/api/v3",
+  GH_SOURCE_PAT: "synthetic-source-auth",
+  GH_TARGET_PAT: "synthetic-target-auth",
+};
 const saved = new Map<string, string | undefined>();
 beforeEach(() => {
   for (const [key, value] of Object.entries(ENV)) {
@@ -62,8 +73,8 @@ const row = (id: string) =>
   getDb().query("SELECT * FROM migrations WHERE id = ?").get(id) as Record<string, unknown>;
 
 /** Counts every executor start and resume; a new import can only begin through one. */
-function recordImports() {
-  const executor = getRegisteredMigrationExecutor({ sourceProvider: "github" });
+function recordImports(record: Migration = run("unused", "failed", null)) {
+  const executor = getRegisteredMigrationExecutor(record);
   const network = spyOn(globalThis, "fetch").mockRejectedValue(new Error("network disabled"));
   const runs = spyOn(executor, "run").mockImplementation(async () => {
     throw new Error("a fresh import must not start");
@@ -91,14 +102,14 @@ describe("a saved import ID without saved options", () => {
     recoverOrphans();
     await Bun.sleep(0);
     expect(row("recovered")).toMatchObject({
-      state: "failed",
+      state: "reconciliation_required",
       github_migration_id: "RM_saved",
       failure_reason: "Saved destination is inconsistent: requestOptions is missing",
     });
     const refused = row("recovered");
 
     expect(() => restart("recovered", { targetRepoVisibility: "private" })).toThrow(
-      "requestOptions is missing",
+      "reconciliation_required",
     );
     await Bun.sleep(0);
     expect(row("recovered")).toEqual(refused);
@@ -140,4 +151,116 @@ test("only the dispatch guard and the registry construct an executor", async () 
       offenders.push(path);
   }
   expect(offenders).toEqual([]);
+});
+
+const githubCloud = "https://api.github.com";
+const githubServer = "https://source.example.invalid/api/v3";
+const gitlabHosted = "https://gitlab.com/api/v4";
+const gitlabServer = "https://gitlab.example.invalid/api/v4";
+const bitbucket = "https://bitbucket.example.invalid/rest/api/1.0";
+const sharedGhec = ["ghec_starting", "monitoring"];
+const nativeGhec = ["source_export", "source_export_ready", "archive_upload", ...sharedGhec];
+
+const routes = [
+  ["github", githubCloud, "ghec", [...sharedGhec, "post_migration"]],
+  ["github", "https://api.tenant.ghe.com", "ghec", [...sharedGhec, "post_migration"]],
+  [
+    "github",
+    githubServer,
+    "ghec",
+    ["source_export", "archive_upload", ...sharedGhec, "post_migration"],
+  ],
+  ["gitlab", gitlabHosted, "ghec", nativeGhec],
+  ["gitlab", gitlabServer, "ghec", nativeGhec],
+  ["bitbucket-server", bitbucket, "ghec", nativeGhec],
+  ["gitlab", gitlabHosted, "ghes", ["source_export", ...GHES_IMPORT_JOB_PHASES]],
+  ["gitlab", gitlabServer, "ghes", ["source_export", ...GHES_IMPORT_JOB_PHASES]],
+  ["bitbucket-server", bitbucket, "ghes", ["source_export", ...GHES_IMPORT_JOB_PHASES]],
+] as const;
+
+test("every supported source edition and target has interruption cases", () => {
+  const expected = SOURCE_PROVIDERS.flatMap((provider) =>
+    SOURCE_EDITIONS[provider]
+      .filter((edition) => edition.support.status === "supported")
+      .flatMap((edition) =>
+        TARGET_PLATFORMS.filter((target) => getMigrationExecutor(provider, target)).map((target) =>
+          [edition.id, target].join("/"),
+        ),
+      ),
+  );
+  expect(
+    routes
+      .map(([provider, url, target]) => [matchSourceEdition(provider, url)?.id, target].join("/"))
+      .sort(),
+  ).toEqual(expected.sort());
+});
+
+for (const [sourceProvider, sourceApiUrl, targetPlatform, steps] of routes) {
+  describe(`${sourceApiUrl} to ${targetPlatform} interrupted without a remote ID`, () => {
+    describe.each(["missing", "saved"])("%s options", (options) => {
+      test.each([...steps])("preserves %s for review", async (step) => {
+        const record = {
+          ...run("lost", "running", null),
+          sourceProvider,
+          sourceApiUrl,
+          targetPlatform,
+          targetProfileId: targetPlatform,
+          requestOptions:
+            options === "missing"
+              ? null
+              : JSON.stringify({
+                  targetProfileId: targetPlatform,
+                  targetOrg: "landing",
+                  targetRepo: "widget",
+                }),
+          targetApiUrl:
+            targetPlatform === "ghes" ? "https://target.example.invalid/api/v3" : githubCloud,
+        };
+        insertMigration(record);
+        const job = targetPlatform === "ghes" && step !== "source_export";
+        getDb().run("UPDATE migrations SET pipeline_step=?", [job ? null : step]);
+        if (job)
+          getDb().run(
+            "INSERT INTO ghes_import_jobs(id,migration_id,phase,created_at,updated_at) VALUES ('job','lost',?,'','')",
+            [step],
+          );
+        const jobs = () => getDb().query("SELECT * FROM ghes_import_jobs").all();
+        const before = row(record.id);
+        const checkpoint = jobs();
+        using imports = recordImports(record);
+        for (const entry of ["queue", "recovery"] as const)
+          expect(guardDispatch(record, entry)).toMatchObject({
+            executor: null,
+            state: "reconciliation_required",
+          });
+        recoverOrphans();
+        expect(row(record.id)).toEqual({
+          ...before,
+          state: "reconciliation_required",
+          failure_reason: expect.any(String),
+          completed_at: expect.any(String),
+        });
+        expect(() => restart(record.id, { targetRepoVisibility: "private" })).toThrow(
+          "reconciliation_required",
+        );
+        await Bun.sleep(0);
+        expect(jobs()).toEqual(checkpoint);
+        expect(row(record.id).pipeline_step).toEqual(before.pipeline_step);
+        expect(imports.starts).toBe(0);
+      });
+    });
+  });
+}
+
+test("only an exact administrator confirmation permits rebuilding the interrupted cloud submission", async () => {
+  insertMigration(run("lost", "running", null));
+  getDb().run("UPDATE migrations SET pipeline_step='ghec_starting'");
+  using imports = recordImports();
+  recoverOrphans();
+  expect(() => confirmRestart("lost", "landing/other")).toThrow("exactly match");
+  expect(confirmRestart("lost", "landing/widget").state).toBe("failed");
+  expect(row("lost").pipeline_step).toBe("ghec_starting");
+  expect(restart("lost", { targetRepoVisibility: "private" }).state).toBe("pending");
+  await Bun.sleep(0);
+  expect(imports.starts).toBe(1);
 });

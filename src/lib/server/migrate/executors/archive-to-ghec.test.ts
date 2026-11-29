@@ -34,7 +34,10 @@ describe("archive-to-GHEC executor", () => {
     const unknown: boolean[] = [];
     restore = __setArchiveToGhecDependenciesForTests({
       getOrgId: async () => "ORG",
-      createMigrationSource: async () => "SOURCE",
+      createMigrationSource: async () => {
+        operations.push("create");
+        return "SOURCE";
+      },
       updateCheckpoint: (_id, step, extras) => {
         operations.push(`${step}:${extras?.githubMigrationId ?? ""}`);
       },
@@ -57,7 +60,12 @@ describe("archive-to-GHEC executor", () => {
       markRemoteStartMayHaveSucceeded: (value) => unknown.push(value),
     });
 
-    expect(operations).toEqual(["ghec_starting:", "start:SOURCE", "monitoring:MIGRATION"]);
+    expect(operations).toEqual([
+      "ghec_starting:",
+      "create",
+      "start:SOURCE",
+      "monitoring:MIGRATION",
+    ]);
     expect(unknown).toEqual([true, false]);
     expect(result).toMatchObject({
       state: "succeeded",
