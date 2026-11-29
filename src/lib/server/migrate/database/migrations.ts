@@ -23,8 +23,8 @@ import { getDb } from "$lib/server/core/db";
 import { assertMigrationSourceApiUrl } from "$lib/server/core/source-url";
 import { assertPersistableSourceApiUrl } from "$lib/source/url";
 import {
-  findSourceProviderAdapter,
   getMigrationExecutor,
+  getSourceProviderAdapter,
   isSourceProvider,
   SOURCE_PROVIDERS,
 } from "$lib/source-provider";
@@ -719,15 +719,21 @@ export function markMigrationReviewed(id: string): boolean {
   );
 }
 
+const serializedGhesProviders = SOURCE_PROVIDERS.filter((provider) => {
+  const route = getSourceProviderAdapter(provider).ghes;
+  return route.status === "supported" && route.serializesBatches;
+});
+const SERIALIZED_GHES_PROVIDER_SQL = serializedGhesProviders
+  .map((provider) => `'${provider}'`)
+  .join(", ");
+
 export function isBatchAdmissionBlocked(
   migration: Pick<Migration, "id" | "batchId" | "sourceProvider" | "targetPlatform" | "state">,
 ): boolean {
-  const ghesRoute = findSourceProviderAdapter(migration.sourceProvider)?.ghes;
   if (
     migration.batchId === null ||
     migration.targetPlatform !== "ghes" ||
-    ghesRoute?.status !== "supported" ||
-    !ghesRoute.serializesBatches
+    !serializedGhesProviders.includes(migration.sourceProvider)
   )
     return false;
   return !!getDb()
@@ -752,7 +758,7 @@ export function getNextQueuedMigration(
        SELECT rowid AS record_id, ${MIGRATION_COLS} FROM migrations
 			 WHERE state = 'queued' AND source_provider IN (${EXECUTABLE_PROVIDER_SQL})
 			 ${skipGhes ? "AND target_platform != 'ghes'" : ""}
-			 AND NOT (batch_id IS NOT NULL AND source_provider = 'bitbucket-server'
+			 AND NOT (batch_id IS NOT NULL AND source_provider IN (${SERIALIZED_GHES_PROVIDER_SQL})
 			   AND target_platform = 'ghes'
 			   AND (batch_id IN (SELECT batch_id FROM migrations WHERE batch_id IS NOT NULL AND ${BLOCKS_BATCH})
 			     OR (batch_id IN (SELECT batch_id FROM retries) AND id NOT IN (SELECT id FROM retries))))
