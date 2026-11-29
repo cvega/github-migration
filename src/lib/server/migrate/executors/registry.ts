@@ -13,7 +13,7 @@ interface MigrationExecutionOptions extends CreateMigrationRequest {
   emit: MigrationEventEmitter;
 }
 
-interface RegisteredMigrationExecutor {
+export interface RegisteredMigrationExecutor {
   run(options: MigrationExecutionOptions): Promise<Migration>;
   resume(
     migration: Migration,

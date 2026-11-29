@@ -15,8 +15,8 @@ import {
   updateMigrationState,
 } from "../database/migrations";
 import { getActiveMigrationCount } from "../database/stats";
-import { resolveSavedDestination } from "../saved-destination";
 import { activeMigrationRuns } from "./active";
+import { guardDispatch } from "./dispatch-guard";
 import { broadcastMigrationEvent, closeMigrationEventStream, insertLifecycleStep } from "./events";
 
 export const MAX_CONCURRENT_MIGRATIONS = 10;
@@ -119,7 +119,12 @@ export function drainMigrationQueue(launchPipeline: PipelineLauncher): void {
       continue;
     }
     const request = activeMigrationRuns.takeQueued(claimed.id);
-    const { cause: destinationError } = resolveSavedDestination(claimed.migration);
+    let destinationError: string | null = null;
+    try {
+      destinationError = guardDispatch(claimed.migration, "queue").refusal;
+    } catch {
+      // An unavailable route is reported by the launcher below.
+    }
     if (destinationError) {
       // Only the outcome is recorded; saved options and checkpoints stay for review.
       updateMigrationState(claimed.id, "failed", {

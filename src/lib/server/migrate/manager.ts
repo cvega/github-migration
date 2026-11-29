@@ -51,10 +51,10 @@ import {
   updateMigrationState,
 } from "./database/migrations";
 import { getMigrationStats, getStateCounts } from "./database/stats";
-import { getExecutorForMigration, getRegisteredMigrationExecutor } from "./executors/registry";
 import { MANUAL_IMPORT_REVIEW } from "./ghes/job";
 import { resolveEffectiveSourceApiUrl } from "./ports/source-runtime";
 import { activeMigrationRuns } from "./runs/active";
+import { guardDispatch } from "./runs/dispatch-guard";
 import {
   broadcastMigrationEvent,
   closeMigrationEventStream,
@@ -72,7 +72,7 @@ import {
 } from "./runs/queue";
 import { recoverMigrationRuns } from "./runs/recovery";
 import { auditSourceTlsOverride } from "./runs/source-tls-audit";
-import { resolveSavedDestination, withResolvedDestination } from "./saved-destination";
+import { SavedDestinationError } from "./saved-destination";
 import {
   determineAuthModeFromRequest,
   migrationTlsPolicyError,
@@ -138,8 +138,9 @@ function launchPipeline(id: string, request: CreateMigrationRequest): boolean {
   const stored = getMigration(id);
   if (!stored) throw new Error("Migration not found");
   // Clients are built from the resolved destination, never from the stored columns.
-  const migration = withResolvedDestination(stored);
-  const executor = getExecutorForMigration(migration);
+  const guarded = guardDispatch(stored, "queue");
+  if (guarded.refusal !== null) throw new SavedDestinationError(guarded.refusal);
+  const { migration, executor } = guarded;
   const registration = activeMigrationRuns.claim(id, migration.state === "cancelling");
   if (!registration) return false;
   const promise = Promise.resolve()
@@ -166,17 +167,16 @@ function launchPipeline(id: string, request: CreateMigrationRequest): boolean {
 }
 
 function launchRecoveredPipeline(stored: Migration): boolean {
-  const { destination, cause } = resolveSavedDestination(stored);
-  if (cause !== null) {
+  const guarded = guardDispatch(stored, "recovery");
+  if (guarded.refusal !== null) {
     // Only the outcome is recorded; saved options, IDs and checkpoints stay for review.
     updateMigrationState(stored.id, "failed", {
-      failureReason: cause,
+      failureReason: guarded.refusal,
       completedAt: new Date().toISOString(),
     });
     return false;
   }
-  const migration: Migration = { ...stored, ...destination };
-  const executor = getExecutorForMigration(migration);
+  const { migration, executor } = guarded;
   const registration = activeMigrationRuns.claim(migration.id);
   if (!registration) return false;
   const promise = Promise.resolve()
@@ -230,7 +230,6 @@ function requireStartRoute(
       `${getSourceProviderAdapter(sourceProvider).displayName} cannot target ${target.platform.toUpperCase()}`,
     );
   }
-  getRegisteredMigrationExecutor({ sourceProvider, targetPlatform: target.platform });
   return target;
 }
 
@@ -333,11 +332,14 @@ export function start(
 export function cancel(migrationId: string): boolean {
   const migration = getMigration(migrationId);
   if (!migration) return false;
-  try {
-    getExecutorForMigration(migration);
-  } catch {
+  if (
+    !supportsMigrationTarget(
+      migration.sourceProvider,
+      migration.targetPlatform,
+      migration.sourceApiUrl,
+    )
+  )
     return false;
-  }
   const queued = migration.state === "queued";
   if (!queued && !isExecutingMigrationState(migration.state)) return false;
   const event = getDb().transaction(() => {
@@ -382,7 +384,14 @@ export function restart(
   requireAdmission();
   const existing = getMigration(migrationId);
   if (!existing) throw new Error("Migration not found");
-  getExecutorForMigration(existing);
+  if (
+    !supportsMigrationTarget(
+      existing.sourceProvider,
+      existing.targetPlatform,
+      existing.sourceApiUrl,
+    )
+  )
+    throw new TypeError(`${existing.sourceProvider} cannot migrate to ${existing.targetPlatform}`);
   if (activeMigrationRuns.isActive(migrationId)) {
     throw new MigrationRestartConflict(
       "Cannot restart migration while its previous run is still stopping",
@@ -401,9 +410,9 @@ export function restart(
     throw new MigrationRestartConflict(
       `The saved ${existing.targetPlatform.toUpperCase()} target is missing or changed. Restore the original destination before restarting.`,
     );
-  // A run failed for its saved destination keeps its remote IDs; never reset them by restart.
-  const destinationError = existing.requestOptions && resolveSavedDestination(existing).cause;
-  if (destinationError) throw new MigrationRestartConflict(destinationError);
+  // Before any request is rebuilt or the attempt reset: saved remote work resumes or is refused.
+  const guarded = guardDispatch(existing, "restart");
+  if (guarded.refusal !== null) throw new MigrationRestartConflict(guarded.refusal);
   const request =
     existing.ownerUserId !== undefined
       ? ownedRequest(existing)

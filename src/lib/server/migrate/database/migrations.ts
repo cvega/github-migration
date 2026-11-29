@@ -672,6 +672,17 @@ export function ghesQueueBlockers(
     .map((row) => row.id);
 }
 
+/** Whether a migration holds a saved remote ID or checkpoint that a fresh start would discard. */
+export function hasSavedRemoteWork(id: string): boolean {
+  return (
+    getDb()
+      .query(`SELECT 1 FROM migrations WHERE id = ? AND (github_migration_id IS NOT NULL
+        OR source_export_id IS NOT NULL
+        OR EXISTS (SELECT 1 FROM ghes_import_jobs WHERE migration_id = migrations.id))`)
+      .get(id) !== null
+  );
+}
+
 /** Whether a migration's saved options or checkpoints contradict its admitted route. */
 export function hasContradictoryRouteEvidence(id: string): boolean {
   return (

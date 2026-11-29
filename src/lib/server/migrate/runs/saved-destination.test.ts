@@ -11,13 +11,10 @@ import {
   configureMigrationSourceRuntime,
   type MigrationSourceRuntime,
 } from "../ports/source-runtime";
-import {
-  DESTINATION_FIELDS,
-  SavedDestinationError,
-  withResolvedDestination,
-} from "../saved-destination";
+import { DESTINATION_FIELDS } from "../saved-destination";
 import { createMigrationSchema } from "../schemas";
 import { activeMigrationRuns } from "./active";
+import { guardDispatch } from "./dispatch-guard";
 import { drainMigrationQueue } from "./queue";
 
 // Offline: every provider boundary below is instrumented and must stay unused.
@@ -344,10 +341,14 @@ describe("queue dispatch", () => {
   });
 });
 
-test("dispatch uses the resolved destination and refuses one that is inconsistent", () => {
+test("the dispatch guard continues with the resolved destination or refuses", () => {
   const record = run("resolved", "queued");
-  expect(withResolvedDestination(record)).toEqual(record);
-  expect(() =>
-    withResolvedDestination({ ...record, targetApiUrl: OTHER_VALUE.targetApiUrl }),
-  ).toThrow(SavedDestinationError);
+  for (const entry of ["queue", "recovery", "restart"] as const) {
+    expect(guardDispatch(record, entry)).toMatchObject({ migration: record, refusal: null });
+    expect(guardDispatch({ ...record, targetApiUrl: OTHER_VALUE.targetApiUrl }, entry)).toEqual({
+      migration: null,
+      executor: null,
+      refusal: cause("target_api_url column", "differs from the admitted destination"),
+    });
+  }
 });

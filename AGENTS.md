@@ -245,6 +245,7 @@ blocking review findings.
   and only non-blocking notes remain.
 - If a re-review finds a new P0–P2 introduced by the fix commits, stop and ask
   the human instead of another round.
+- A P0-P1 that already exists on main gets filed as its own issue and doesn’t block an unrelated PR that doesn’t make it worse.
 
 ## Parallel Orca workers
 

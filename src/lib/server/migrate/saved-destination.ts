@@ -73,10 +73,3 @@ export function resolveSavedDestination(run: StoredRun): Resolution {
 }
 
 export class SavedDestinationError extends Error {}
-
-/** The run with its destination replaced by the resolved one; throws when inconsistent. */
-export function withResolvedDestination<T extends StoredRun>(run: T): T {
-  const resolution = resolveSavedDestination(run);
-  if (resolution.cause !== null) throw new SavedDestinationError(resolution.cause);
-  return { ...run, ...resolution.destination };
-}
