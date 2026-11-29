@@ -178,6 +178,53 @@ describe("migration recovery", () => {
       }
     },
   );
+  test("quarantines unsupported edition checkpoints before scope or dispatch", () => {
+    for (const id of ["unstarted", "export", "import"]) {
+      insertMigration({
+        ...migration(id, id === "import" ? "running" : "queued"),
+        sourceProvider: "bitbucket-server",
+        sourceApiUrl: "https://dc.example/rest/api/1.0",
+      });
+    }
+    getDb().run("UPDATE migrations SET source_api_url='https://api.bitbucket.org/2.0'");
+    getDb().run("UPDATE migrations SET source_export_id='saved' WHERE id='export'");
+    recoverMigrationRuns({
+      validateScope: () => {
+        throw new Error("unexpected credential lookup");
+      },
+      launchRecoveredPipeline: () => {
+        throw new Error("unexpected launch");
+      },
+      drainQueue: () => {},
+    });
+    expect(getMigration("unstarted")?.state).toBe("failed");
+    expect(getMigration("import")).toMatchObject({
+      state: "reconciliation_required",
+      githubMigrationId: "remote-id",
+    });
+    expect(
+      getDb().query("SELECT state, source_export_id FROM migrations WHERE id='export'").get(),
+    ).toEqual({ state: "reconciliation_required", source_export_id: "saved" });
+  });
+  test("preserves the checkpoint of a queued job on a paused route", () => {
+    insertMigration({
+      ...migration("checkpoint", "queued"),
+      sourceProvider: "gitlab",
+      targetProfileId: "enterprise",
+      githubMigrationId: "remote-id",
+    });
+    recoverMigrationRuns({
+      launchRecoveredPipeline: () => {
+        throw new Error("unexpected launch");
+      },
+      drainQueue: () => {},
+    });
+    expect(getMigration("checkpoint")).toMatchObject({
+      state: "reconciliation_required",
+      githubMigrationId: "remote-id",
+    });
+  });
+
   test("fails unstarted paused work but preserves uncertain GHES jobs for review", () => {
     for (const state of ["queued", "running", "cancelling"] as const) {
       insertMigration({

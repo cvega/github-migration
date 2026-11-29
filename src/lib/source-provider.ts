@@ -8,6 +8,10 @@
  * by the provider-specific server modules, not this registry.
  */
 
+import { matchSourceEdition, SOURCE_EDITIONS, type SourceEdition } from "$lib/source/editions";
+
+export { matchSourceEdition } from "$lib/source/editions";
+
 import { SOURCE_PROVIDERS, type SourceProvider } from "$lib/source/types";
 import type { TargetPlatform } from "$lib/target-platform";
 
@@ -100,6 +104,7 @@ type FormSourceIcon = SourcePlatformIcon | "server";
 
 export interface SourceProviderAdapter {
   provider: SourceProvider;
+  editions: readonly SourceEdition[];
   displayName: string;
   namespaceLabel: string;
   profileKind: "github-readiness" | "source-inventory";
@@ -167,19 +172,7 @@ function githubSourcePlatform(apiUrl: string | null | undefined): {
 }
 
 export function getGitHubSourcePlatform(apiUrl: string | null | undefined): TargetPlatform {
-  const hostname = (() => {
-    try {
-      return new URL(apiUrl ?? "").hostname.toLowerCase();
-    } catch {
-      return "";
-    }
-  })();
-  const cloud =
-    hostname === "api.github.com" ||
-    hostname === "github.com" ||
-    hostname === "ghe.com" ||
-    hostname.endsWith(".ghe.com");
-  return cloud ? "ghec" : "ghes";
+  return matchSourceEdition("github", apiUrl ?? "")?.hosting === "cloud" ? "ghec" : "ghes";
 }
 
 export function sourceBaseUrl(apiUrl: string): string {
@@ -209,20 +202,6 @@ export function sourceProjectUrl(
   return getSourceProviderAdapter(provider).projectUrl(apiUrl, namespace, repository);
 }
 
-/** The new-migration form treats a blank GitHub URL as GitHub.com. */
-function isGitHubCloudFormUrl(rawUrl: string): boolean {
-  const raw = rawUrl.trim();
-  if (!raw) return true;
-  try {
-    const hostname = new URL(raw).hostname.toLowerCase();
-    return (
-      hostname === "api.github.com" || hostname === "github.com" || hostname.endsWith(".ghe.com")
-    );
-  } catch {
-    return false;
-  }
-}
-
 function bitbucketProjectPath(path: string): [string, string] | null {
   const segments = pathSegments(path);
   if (segments?.length !== 2 || !BITBUCKET_PROJECT_KEY_RE.test(segments[0]!)) {
@@ -234,6 +213,7 @@ function bitbucketProjectPath(path: string): [string, string] | null {
 const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = {
   github: {
     provider: "github",
+    editions: SOURCE_EDITIONS.github,
     displayName: "GitHub",
     namespaceLabel: "organization login",
     profileKind: "github-readiness",
@@ -282,7 +262,8 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
     publicApiUrl: "https://api.github.com",
     scopeIncludesDescendants: false,
     githubPlatform: getGitHubSourcePlatform,
-    isCloudSourceUrl: isGitHubCloudFormUrl,
+    isCloudSourceUrl: (raw) =>
+      matchSourceEdition("github", raw.trim() || "https://api.github.com")?.hosting === "cloud",
     projectUrl: (apiUrl, namespace, repository) =>
       `${sourceBaseUrl(apiUrl)}/${encodeProjectPath(namespace)}/${encodeURIComponent(repository)}`,
     sourcePlatform: githubSourcePlatform,
@@ -296,6 +277,7 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
   },
   gitlab: {
     provider: "gitlab",
+    editions: SOURCE_EDITIONS.gitlab,
     displayName: "GitLab",
     namespaceLabel: "namespace path",
     profileKind: "source-inventory",
@@ -344,7 +326,7 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
     publicApiUrl: null,
     scopeIncludesDescendants: true,
     githubPlatform: () => null,
-    isCloudSourceUrl: () => false,
+    isCloudSourceUrl: (raw) => matchSourceEdition("gitlab", raw)?.hosting === "cloud",
     projectUrl: (apiUrl, namespace, repository) =>
       `${apiWebBaseUrl(apiUrl, "/api/v4")}/${encodeProjectPath(namespace)}/${encodeURIComponent(repository)}`,
     sourcePlatform: () => ({
@@ -359,6 +341,7 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
   },
   "bitbucket-server": {
     provider: "bitbucket-server",
+    editions: SOURCE_EDITIONS["bitbucket-server"],
     displayName: "Bitbucket Server",
     namespaceLabel: "project key",
     profileKind: "source-inventory",
@@ -413,7 +396,7 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
     publicApiUrl: null,
     scopeIncludesDescendants: false,
     githubPlatform: () => null,
-    isCloudSourceUrl: () => false,
+    isCloudSourceUrl: (raw) => matchSourceEdition("bitbucket-server", raw)?.hosting === "cloud",
     projectUrl: (apiUrl, namespace, repository) =>
       `${apiWebBaseUrl(apiUrl, "/rest/api/1.0")}/projects/${encodeURIComponent(namespace)}/repos/${encodeURIComponent(repository)}`,
     sourcePlatform: () => ({
@@ -462,13 +445,20 @@ export function isNamespaceInScope(
 export function getMigrationExecutor(
   provider: SourceProvider,
   targetPlatform: TargetPlatform = "ghec",
+  sourceApiUrl?: string,
 ): MigrationExecutor | null {
+  const adapter = getSourceProviderAdapter(provider);
+  if (!adapter.capabilities.migrationExecution) return null;
+  if (
+    sourceApiUrl !== undefined &&
+    matchSourceEdition(provider, sourceApiUrl)?.support.status !== "supported"
+  )
+    return null;
   if (targetPlatform === "ghes") {
-    const route = getSourceProviderAdapter(provider).ghes;
+    const route = adapter.ghes;
     return route.status === "supported" ? route.executor : null;
   }
-  const adapter = getSourceProviderAdapter(provider);
-  return adapter.capabilities.migrationExecution ? adapter.migrationExecutor : null;
+  return adapter.migrationExecutor;
 }
 
 export function getSourceProjectIdentity(

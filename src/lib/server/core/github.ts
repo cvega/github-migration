@@ -10,12 +10,12 @@ import { retry } from "@octokit/plugin-retry";
 import { throttling } from "@octokit/plugin-throttling";
 import { Octokit } from "@octokit/rest";
 import type { AuthInput, Counts } from "$lib/migrate/types";
+import { normalizeEditionApiUrl } from "$lib/source/editions";
 import { getGitHubSourcePlatform } from "$lib/source-provider";
 import { config } from "./config";
 import { parseLinkRelations } from "./http/link-header";
 import { MAX_TIMER_DELAY_MS } from "./http/options";
 import { sleep } from "./polling";
-import { parseSourceApiUrl } from "./source-url";
 
 export { sourceBaseUrl } from "$lib/source-provider";
 
@@ -602,14 +602,7 @@ export async function getRateLimit(
  * path suffix.
  */
 export function normalizeGitHubApiUrl(value: string): string {
-  const parsed = parseSourceApiUrl(value, { label: "GitHub API URL", requireHttps: true });
-  const url = parsed.toString().replace(/\/+$/, "");
-  // GHES: https://ghes.example.com → https://ghes.example.com/api/v3.
-  // Cloud (github.com / *.ghe.com) already uses an `api.` host and takes no path.
-  if (!isGhecSource(url) && !url.endsWith("/api/v3")) {
-    return `${url}/api/v3`;
-  }
-  return url;
+  return normalizeEditionApiUrl("github", value);
 }
 
 export function isGhecSource(apiUrl: string): boolean {

@@ -63,6 +63,18 @@ function configureBitbucket(): void {
 }
 
 describe("migration admission by source provider", () => {
+  test("rejects Bitbucket Cloud even with a fully configured Data Center connection", () => {
+    configureBitbucket();
+    process.env.BITBUCKET_SERVER_URL = "https://api.bitbucket.org/2.0";
+    expect(validateAuthAvailable({ sourceProvider: "bitbucket-server" })).toBe(
+      "Source API URL is invalid",
+    );
+  });
+  test("admits a configured GitLab.com source through the shared GHEC route", () => {
+    configureGitLab();
+    process.env.GITLAB_SOURCE_API_URL = "https://gitlab.com";
+    expect(validateAuthAvailable({ sourceProvider: "gitlab" })).toBeNull();
+  });
   test("keeps GitLab-to-GHES paused before any other rule", () => {
     process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
     expect(

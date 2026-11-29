@@ -56,6 +56,7 @@ export function getTargetPlatformPresentation(targetPlatform: TargetPlatform) {
 export function supportsMigrationTarget(
   sourceProvider: SourceProvider,
   targetPlatform: TargetPlatform,
+  sourceApiUrl?: string,
 ): boolean {
-  return getMigrationExecutor(sourceProvider, targetPlatform) !== null;
+  return getMigrationExecutor(sourceProvider, targetPlatform, sourceApiUrl) !== null;
 }
