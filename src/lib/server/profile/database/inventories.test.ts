@@ -73,7 +73,7 @@ describe("profile source inventories", () => {
     const base = inventory().projects[0]!;
     const paths = [
       "platform/a/widget",
-      ...Array.from({ length: MAX_PROFILE_PLAN_REPOS - 1 }, (_, i) => `platform/repo-${i}`),
+      ...Array.from({ length: MAX_PROFILE_PLAN_REPOS * 3 }, (_, i) => `platform/group-${i}/widget`),
       "platform/z/widget",
     ];
     const projects = paths.map((path, i) => ({ ...base, path, sourceId: String(i) }));
@@ -87,10 +87,9 @@ describe("profile source inventories", () => {
     expect(detail?.planningRepos.some((repo) => repo.nameWithOwner === "platform/z/widget")).toBe(
       false,
     );
-    expect(detail?.targetNameExceptions).toEqual({
-      "platform/a/widget": "a-widget",
-      "platform/z/widget": "z-widget",
-    });
+    expect(Object.keys(detail?.targetNameExceptions ?? {})).toHaveLength(MAX_PROFILE_PLAN_REPOS);
+    expect(detail?.targetNameExceptions?.["platform/a/widget"]).toBe("a-widget");
+    expect(detail?.targetNameExceptions?.["platform/z/widget"]).toBeUndefined();
   });
   test("round-trips GitLab project statistics and preserves unknown storage in the rollup", () => {
     createRun();

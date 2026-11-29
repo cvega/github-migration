@@ -31,7 +31,8 @@ export function defaultProfileTargetNames(
   const defaults = new Map<string, string>();
   const counts = new Map<string, number>();
   const validCounts = new Map<string, number>();
-  for (const path of new Set(catalog)) {
+  for (const path of catalog) {
+    if (defaults.has(path)) continue;
     const leaf = adapter.projectName(path);
     const name = sanitizeTargetName(leaf);
     defaults.set(path, name);

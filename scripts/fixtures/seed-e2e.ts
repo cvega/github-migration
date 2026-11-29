@@ -7,6 +7,7 @@ import {
   parsePersistedCatalogMatches,
   parsePersistedRepoSignals,
 } from "../../src/lib/server/profile/database/results";
+import { saveTargetNameExceptions } from "../../src/lib/server/profile/database/target-names";
 import type { RepoSignals } from "../../src/lib/server/profile/types";
 import { DOMAIN_STORES } from "../../src/lib/server/schemas";
 import { gitLabMetricFixtures } from "../../src/lib/source/gitlab-metrics/fixtures";
@@ -557,6 +558,8 @@ for (const [position, project] of gitLabProjects.entries()) {
     JSON.stringify(project),
   );
 }
+
+saveTargetNameExceptions(db, "seed-e2e-gitlab-profile", "gitlab", "platform/products/services");
 
 db.prepare(
   `INSERT INTO profile_runs

@@ -184,14 +184,14 @@ export function describeScopeNotice(provider: SourceProvider, result: Enterprise
 
 export type DiscoveryFailureReason =
   | "host_not_resolvable"
+  | "tls_negotiation"
   | "tls_untrusted"
   | "connection_refused"
   | "timeout"
   | "http"
   | "unknown";
 
-const tlsCode =
-  /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|UNABLE_TO_GET_ISSUER|ERR_TLS|ERR_SSL|HOSTNAME_MISMATCH/;
+const tlsCode = /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|UNABLE_TO_GET_ISSUER|HOSTNAME_MISMATCH/;
 
 function networkReason(error: unknown): DiscoveryFailureReason | undefined {
   let current = error;
@@ -202,6 +202,7 @@ function networkReason(error: unknown): DiscoveryFailureReason | undefined {
     if (code === "ENOTFOUND" || code === "EAI_AGAIN" || code === "DNSException")
       return "host_not_resolvable";
     if (tlsCode.test(code)) return "tls_untrusted";
+    if (/^ERR_(TLS|SSL)_/.test(code)) return "tls_negotiation";
     if (code === "ECONNREFUSED" || code === "ConnectionRefused") return "connection_refused";
     if (name === "TimeoutError" || code === "ETIMEDOUT" || code === "UND_ERR_CONNECT_TIMEOUT")
       return "timeout";
@@ -225,6 +226,7 @@ export function describeDiscoveryFailure(provider: SourceProvider, error: unknow
   const source = getSourceProviderAdapter(provider).displayName;
   const detail = {
     host_not_resolvable: `The ${source} host name could not be resolved from the dashboard. Check the source API URL and DNS.`,
+    tls_negotiation: `The dashboard could not negotiate a TLS connection with the ${source} host. Check the TLS protocol settings.`,
     tls_untrusted: `The ${source} TLS certificate is not trusted by the dashboard. Check the certificate chain or trusted CA bundle.`,
     connection_refused: `The ${source} host refused the connection. Check the source API URL and port.`,
     timeout: `The ${source} source did not respond in time.`,
@@ -232,7 +234,7 @@ export function describeDiscoveryFailure(provider: SourceProvider, error: unknow
       status === 401
         ? "Source credentials were rejected."
         : status === 403
-          ? "Access to this enterprise was denied."
+          ? "The source denied access to list namespaces."
           : `The ${source} source returned HTTP ${status}.`,
     unknown:
       "Enterprise discovery did not finish. Check the source, credentials and enterprise scope.",

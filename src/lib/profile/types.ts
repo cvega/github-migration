@@ -259,6 +259,7 @@ export interface ProfileInventorySummary {
 }
 
 export interface ProfilePlanRepo {
+  defaultTargetName?: string;
   incompleteReadinessScan?: boolean;
   isEmpty?: boolean;
   nameWithOwner: string;

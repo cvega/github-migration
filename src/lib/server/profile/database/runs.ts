@@ -11,6 +11,7 @@ import { type ProfileInventorySummary, parseProfileInventorySummary } from "../a
 import type { ProfileDetailRollup } from "../analysis/rollup";
 import type { OrgResources, ProfileRun, ProfileRunState } from "../types";
 import { parsePersistedOrgResources, parsePersistedProfileRollup } from "./results";
+import { saveTargetNameExceptions } from "./target-names";
 
 interface ProfileRunRow {
   id: string;
@@ -166,20 +167,25 @@ export function setProfileRunApiCalls(runId: string, count: number): void {
 }
 
 export function completeProfileRun(runId: string, nowMs?: number): void {
-  getDb()
-    .prepare(
-      `UPDATE profile_runs SET
+  getDb().transaction(() => {
+    const run = getProfileRun(runId);
+    if (run?.state !== "running") return;
+    saveTargetNameExceptions(getDb(), runId, run.sourceProvider, run.org);
+    getDb()
+      .prepare(
+        `UPDATE profile_runs SET
 				 profiled_repos = (SELECT COUNT(*) FROM profile_repos WHERE run_id = $id),
 				 blockers = (SELECT COALESCE(SUM(blockers), 0) FROM profile_repos WHERE run_id = $id),
 				 warnings = (SELECT COALESCE(SUM(warnings), 0) FROM profile_repos WHERE run_id = $id),
 				 state = 'completed',
 				 completed_at = $completed_at
 			 WHERE id = $id AND state = 'running'`,
-    )
-    .run({
-      $completed_at: new Date(nowMs ?? Date.now()).toISOString(),
-      $id: runId,
-    });
+      )
+      .run({
+        $completed_at: new Date(nowMs ?? Date.now()).toISOString(),
+        $id: runId,
+      });
+  })();
 }
 
 export function saveProfileRunRollup(runId: string, rollup: ProfileDetailRollup): void {

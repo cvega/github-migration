@@ -20,6 +20,7 @@ import {
 } from "../analysis/overview";
 import { repositoryNamespace } from "./namespace";
 import { failProfileRun, getProfileRun, setProfileRunApiCalls } from "./runs";
+import { saveTargetNameExceptions } from "./target-names";
 
 interface ProfileInventoryRow {
   project_count: string;
@@ -345,6 +346,7 @@ export function settleProfileInventoryRun(
         $completed_at: new Date(nowMs ?? Date.now()).toISOString(),
       });
     if (result.changes === 0) throw new Error("Inventory can only settle a running run");
+    saveTargetNameExceptions(getDb(), runId, inventory.provider, inventory.namespace);
   })();
 }
 

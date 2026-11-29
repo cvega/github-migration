@@ -211,6 +211,9 @@ test("discovery failures are classified from wrapped GitHub, GitLab and Bitbucke
       describeDiscoveryFailure(provider, wrap(networkError("UNABLE_TO_GET_ISSUER_CERT_LOCALLY")))
         .reason,
     ).toBe("tls_untrusted");
+    expect(
+      describeDiscoveryFailure(provider, wrap(networkError("ERR_SSL_WRONG_VERSION_NUMBER"))).reason,
+    ).toBe("tls_negotiation");
     expect(describeDiscoveryFailure(provider, wrap(networkError("ECONNREFUSED"))).reason).toBe(
       "connection_refused",
     );
@@ -237,7 +240,7 @@ test("discovery failures are classified from wrapped GitHub, GitLab and Bitbucke
   ).toBe("Source credentials were rejected. No profiles queued.");
   expect(
     describeDiscoveryFailure("github", Object.assign(new Error("x"), { status: 403 })).message,
-  ).toBe("Access to this enterprise was denied. No profiles queued.");
+  ).toBe("The source denied access to list namespaces. No profiles queued.");
   expect(describeDiscoveryFailure("gitlab", new Error("boom"))).toMatchObject({
     reason: "unknown",
     log: "unknown",
