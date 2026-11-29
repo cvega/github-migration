@@ -41,6 +41,23 @@ describe("GET /api/profile/[id]", () => {
       repositories: [],
     });
   });
+  test("returns a Bitbucket review activity page", async () => {
+    createProfileRun({
+      id: "bb-activity",
+      sourceProvider: "bitbucket-server",
+      sourceApiUrl: "https://bb.example.com/rest/api/1.0",
+      org: "BB",
+    });
+    const response = await GET({
+      params: { id: "bb-activity" },
+      url: new URL("https://example.test/api/profile/bb-activity?view=activity&page=1"),
+    } as GetArgs);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-disposition")).toBeNull();
+    expect(await response.json()).toMatchObject({ rows: [], pagination: { page: 1, total: 0 } });
+  });
+
   test("returns a compact GitLab summary with uncertainty and no full inventory", async () => {
     createProfileRun({
       id: "gitlab-detail",
