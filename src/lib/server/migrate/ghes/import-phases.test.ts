@@ -1004,21 +1004,30 @@ describe("GHES import failure causes", () => {
     expect(result.failureReason).toBe("GHES import reached archive_ready. Operation failed");
   });
 
-  test("requires reconciliation when the checkpoint disappears after import", async () => {
-    const h = harness("vanished");
-    h.ssh.import = async () => {
-      deleteGhesImportJob(job(h)?.id ?? "");
-      return EMPTY;
-    };
+  test.each(["prepare", "import", "auditFailures"] as const)(
+    "settles a checkpoint that disappears after %s as an unclassified failure",
+    async (step) => {
+      const h = harness(`vanished-${step}`);
+      withSourceUnlock(h);
+      const original = h.ssh[step];
+      Object.assign(h.ssh, {
+        [step]: async (...args: unknown[]) => {
+          const value = await (original as (...a: unknown[]) => Promise<unknown>)(...args);
+          deleteGhesImportJob(job(h)?.id ?? "");
+          return value;
+        },
+      });
 
-    const result = await h.run();
+      const result = await h.run();
 
-    expect(result).toMatchObject({
-      state: "reconciliation_required",
-      failureReason: "GHES import reached initialization. GHES import checkpoint disappeared",
-    });
-    expect(h.calls).not.toContain("ssh.auditFailures@none");
-  });
+      expect(result).toMatchObject({
+        state: "failed",
+        failureReason: "GHES import reached initialization. Operation failed (TypeError)",
+      });
+      expect(job(h)).toBeNull();
+      expect(h.calls.at(-1)).toBe("source.unlock");
+    },
+  );
 });
 
 describe("GHES import entry guards", () => {

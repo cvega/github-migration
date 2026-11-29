@@ -159,10 +159,13 @@ function settled(
   };
 }
 
-/** The checkpoint a phase just wrote. A missing row means something else removed it. */
+/**
+ * The checkpoint a phase just wrote. A missing row settles as an unclassified
+ * failure, the same outcome the import had before this re-read was typed.
+ */
 function reloadJob(migrationId: string): GhesImportJob {
   const job = getGhesImportJobByMigrationId(migrationId);
-  if (!job) throw new ReconciliationRequiredError("GHES import checkpoint disappeared");
+  if (!job) throw new TypeError("GHES import checkpoint is missing");
   return job;
 }
 
