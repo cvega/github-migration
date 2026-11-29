@@ -2,6 +2,7 @@ import type { CreateMigrationRequest, Migration } from "$lib/migrate/types";
 import { getMigrationExecutor, type MigrationExecutor } from "$lib/source-provider";
 import type { MigrationEventEmitter } from "../github/monitor";
 import { cloudToGhec } from "./bitbucket-cloud-to-ghec";
+import { cloudToGhes } from "./bitbucket-cloud-to-ghes";
 import { resumeBitbucketToGhecMigration, runBitbucketToGhecMigration } from "./bitbucket-to-ghec";
 import { resumeBitbucketToGhesMigration, runBitbucketToGhesMigration } from "./bitbucket-to-ghes";
 import { resumeGitHubToGhecMigration, runGitHubToGhecMigration } from "./github-to-ghec";
@@ -24,6 +25,7 @@ export interface RegisteredMigrationExecutor {
 }
 
 const executors = {
+  "bitbucket-cloud-ghes": cloudToGhes,
   "bitbucket-cloud-archive": cloudToGhec,
   "github-api": {
     run: runGitHubToGhecMigration,

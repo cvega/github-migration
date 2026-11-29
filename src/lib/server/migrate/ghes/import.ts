@@ -97,7 +97,7 @@ export interface ExporterGhesSourceAdapter {
   verifyTargetUser?(config: GhesTargetConnectionConfig, login: string): Promise<void>;
   localMappingRecords?(archivePath: string, signal?: AbortSignal): Promise<string>;
   fetchTargetCounts?: typeof fetchMigrationTargetCounts;
-  sourceWasLocked(migration: Migration, signal?: AbortSignal): Promise<boolean>;
+  sourceWasLocked?(migration: Migration, signal?: AbortSignal): Promise<boolean>;
   unlockSource?(migration: Migration): Promise<void>;
   wait(milliseconds: number, signal?: AbortSignal): Promise<void>;
 }
@@ -245,12 +245,12 @@ async function exportSource(
 ): Promise<GhesImportJob> {
   updateCheckpoint(run.migration.id, "source_export", { authMode: "env-pat" });
   const sourceWasLocked =
-    priorSourceWasLocked ?? (await run.source.sourceWasLocked(run.migration, run.signal));
-  run.sourceUnlockRequired = Boolean(run.source.unlockSource && !sourceWasLocked);
+    priorSourceWasLocked ?? (await run.source.sourceWasLocked?.(run.migration, run.signal)) ?? null;
+  run.sourceUnlockRequired = Boolean(run.source.unlockSource && sourceWasLocked === false);
   announce(
     run,
     "exporting",
-    `Starting ${run.source.displayName} export${sourceWasLocked ? "" : " with source lock"}`,
+    `Starting ${run.source.displayName} export${sourceWasLocked === false ? " with source lock" : ""}`,
     "EXPORTING",
   );
   return submitExporterArchive(run.migration, run.worker, run.signal, sourceWasLocked);

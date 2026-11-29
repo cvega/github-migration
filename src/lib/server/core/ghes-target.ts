@@ -125,6 +125,18 @@ export function getGhesTargetConfigIssues(
   profileId?: string,
   sourceProvider: "gitlab" | "bitbucket-server" = "gitlab",
 ): ConfigIssue[] {
+  return [
+    ...getGhesArchiveConfigIssues(profileId),
+    ...collectConfigIssues([
+      config.exporter.runtime,
+      config.exporter.archiveVolume,
+      ...exporterSandboxChecks,
+      ...Object.values(EXPORTER_SOURCE_SETTINGS[sourceProvider]),
+    ]),
+  ];
+}
+
+export function getGhesArchiveConfigIssues(profileId: string | undefined): ConfigIssue[] {
   return collectConfigIssues([
     () => ghesProfile(profileId),
     ghes.adminUsername,
@@ -133,10 +145,6 @@ export function getGhesTargetConfigIssues(
     ghes.sshPrivateKey,
     ghes.sshHostFingerprint,
     ghes.remoteDirectory,
-    config.exporter.runtime,
     config.archive.directory,
-    config.exporter.archiveVolume,
-    ...exporterSandboxChecks,
-    ...Object.values(EXPORTER_SOURCE_SETTINGS[sourceProvider]),
   ]);
 }

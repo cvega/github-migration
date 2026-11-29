@@ -78,16 +78,12 @@ describe("exact operator grants", () => {
     expect(() =>
       assignGrant("admin", "alice", { ...hosted, namespace: "TEAM", canMigrate: false }),
     ).toThrow();
-    expect(() =>
-      assignGrant("admin", "alice", {
-        ...hosted,
-        targetProfileId: "enterprise",
-        targetOrg: "on-prem",
-      }),
-    ).toThrow();
-    expect(grantsForSource("alice", "bitbucket-server", hosted.sourceApiUrl, "team")).toHaveLength(
-      1,
-    );
+    const appliance = { ...hosted, targetProfileId: "enterprise", targetOrg: "on-prem" };
+    const grants = () => grantsForSource("alice", "bitbucket-server", hosted.sourceApiUrl, "team");
+    expect(grants()).toMatchObject([hosted]);
+    assignGrant("admin", "alice", appliance);
+    expect(grants()).toHaveLength(2);
+    expect(grants()).toEqual(expect.arrayContaining([expect.objectContaining(appliance)]));
     process.env.BITBUCKET_CLOUD_WORKSPACE = "moved";
     expect(listGrants("alice")).toEqual([]);
   });

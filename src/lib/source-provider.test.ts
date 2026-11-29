@@ -31,7 +31,9 @@ describe("source provider adapters", () => {
     for (const raw of ["https://api.bitbucket.org/2.0", "https://BITBUCKET.ORG./"]) {
       const edition = matchSourceEdition("bitbucket-server", raw);
       expect(edition?.id).toBe("bitbucket-cloud");
-      expect(getMigrationExecutor("bitbucket-server", "ghes", raw)).toBeNull();
+      expect(getMigrationExecutor("bitbucket-server", "ghes", raw)).toBe(
+        raw === "https://api.bitbucket.org/2.0" ? "bitbucket-cloud-ghes" : null,
+      );
       expect(getMigrationExecutor("bitbucket-server", "ghec", raw)).toBe(
         raw === "https://api.bitbucket.org/2.0" ? "bitbucket-cloud-archive" : null,
       );

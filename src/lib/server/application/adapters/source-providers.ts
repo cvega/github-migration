@@ -12,7 +12,10 @@ import {
 } from "$lib/server/core/auth";
 import { config } from "$lib/server/core/config";
 import { type ConfigIssue, collectConfigIssues } from "$lib/server/core/config-issue";
-import { getGhesTargetConfigIssues } from "$lib/server/core/ghes-target";
+import {
+  getGhesArchiveConfigIssues,
+  getGhesTargetConfigIssues,
+} from "$lib/server/core/ghes-target";
 import { normalizeGitHubApiUrl } from "$lib/server/core/github";
 import { getBitbucketSftpIssues } from "$lib/server/source/bitbucket/archive";
 import { normalizeBitbucketServerApiUrl } from "$lib/server/source/bitbucket/client";
@@ -133,7 +136,9 @@ const bitbucketServer: ServerSourceProviderAdapter = {
     };
   },
   ghesConfigIssues: (targetProfileId) =>
-    getGhesTargetConfigIssues(targetProfileId, "bitbucket-server"),
+    config.sources.bitbucket.edition() === "cloud"
+      ? getGhesArchiveConfigIssues(targetProfileId)
+      : getGhesTargetConfigIssues(targetProfileId, "bitbucket-server"),
 };
 
 const SERVER_SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, ServerSourceProviderAdapter> = {
