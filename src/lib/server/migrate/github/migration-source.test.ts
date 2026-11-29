@@ -41,6 +41,11 @@ describe("GitHub migration GraphQL operations", () => {
     ).rejects.toThrow("migration ID");
     expect(await abortRepositoryMigration(gql, "migration")).toBe(false);
   });
+  test("requires an acknowledged ID before using a registered source", async () => {
+    const gql = gqlMock(() => ({ createMigrationSource: { migrationSource: {} } }));
+    await expect(createGitHubMigrationSource(gql, "ORG")).rejects.toThrow("migration source ID");
+  });
+
   test("does not retry a target start on a lost upstream response", async () => {
     let submissions = 0;
     const gql = createTargetClients(

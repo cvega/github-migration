@@ -8,11 +8,11 @@ const pipeline = {
   archiving: "local", // Cloud-source placeholder. GHES exports checkpoint source_export first.
   source_export: "native-export",
   source_export_ready: "native-export",
-  archive_upload: "native-export",
-  ghec_starting: "review",
+  archive_upload: "ghec-write",
+  ghec_starting: "ghec-write",
   monitoring: "review",
   post_migration: "review",
-} satisfies Record<PipelineStep, "local" | "native-export" | "review">;
+} satisfies Record<PipelineStep, "local" | "ghec-write" | "native-export" | "review">;
 
 // Every exporter job is evidence. Its phase determines which remote identity,
 // if any, is sufficient to continue without starting a new export or import.
@@ -40,7 +40,8 @@ function keysWithValue<T>(steps: Record<string, T>, value: T): string {
 }
 
 export const NATIVE_EXPORT_STEP_SQL = `pipeline_step IN (${keysWithValue(pipeline, "native-export")})`;
-export const REMOTE_WRITE_STEP_SQL = `(pipeline_step IN (${keysWithValue(pipeline, "review")}) OR ${NATIVE_EXPORT_STEP_SQL})`;
+export const GHEC_WRITE_STEP_SQL = `pipeline_step IN (${keysWithValue(pipeline, "ghec-write")})`;
+export const REMOTE_WRITE_STEP_SQL = `(pipeline_step IN (${keysWithValue(pipeline, "review")}) OR ${NATIVE_EXPORT_STEP_SQL} OR ${GHEC_WRITE_STEP_SQL})`;
 export const RESUMABLE_GHES_JOB_SQL = `(
   (job.phase IN (${keysWithValue(appliance, "exporter")}) AND COALESCE(job.exporter_job_id, '') != '')
   OR (job.phase IN (${keysWithValue(appliance, "guid")}) AND COALESCE(job.ghes_import_id, '') != '')

@@ -9,7 +9,9 @@ import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { getMigration } from "../database/migrations";
 import { insertSavedMigration } from "../database/saved-destination.fixture";
 import { migrateStore, recoverInterruptedMigrations } from "../database/schema";
-import { recoverOrphans, restart } from "../manager";
+import { confirmRestart, recoverOrphans, restart } from "../manager";
+import { activeMigrationRuns } from "../runs/active";
+import { createMigrationRunFinisher } from "../runs/finish";
 import { __setArchiveToGhecDependenciesForTests } from "./archive-to-ghec";
 import { __setCloudToGhecDependenciesForTests, cloudToGhec } from "./bitbucket-cloud-to-ghec";
 import { createRunningMigration } from "./native-to-ghec";
@@ -28,9 +30,14 @@ let dir = "";
 let writes = 0;
 let uncertain = false;
 let archived = 0;
+let lostAck: "archive_upload" | "ghec_starting" | null;
+let uploads = 0;
+let registrations = 0;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "cloud-execution-"));
   writes = 0;
+  lostAck = null;
+  uploads = registrations = 0;
   archived = 0;
   uncertain = false;
   initStore(":memory:", [migrateStore, authStore]);
@@ -64,6 +71,8 @@ beforeEach(async () => {
               sourceUrl: "https://bitbucket.org",
               type: "GITHUB_ARCHIVE",
             });
+            registrations++;
+            if (lostAck === "ghec_starting") throw new Error("lost response");
             return { createMigrationSource: { migrationSource: { id: "source" } } };
           },
           getTargetToken: async () => "fixture",
@@ -77,7 +86,11 @@ beforeEach(async () => {
         await Bun.write(file, "synthetic");
         return file;
       },
-      uploadArchive: async () => "gei://fixture",
+      uploadArchive: async () => {
+        uploads++;
+        if (lostAck === "archive_upload") throw new Error("lost response");
+        return "gei://fixture";
+      },
       monitorGhecMigration: async (_c, m, id) => {
         expect(id).toBe("import");
         return { ...m, state: "succeeded" };
@@ -157,3 +170,30 @@ test("recovery and restart preserve an interrupted Bitbucket Cloud submission wi
   expect(resumes).not.toHaveBeenCalled();
   expect(network).not.toHaveBeenCalled();
 });
+
+test.each(["archive_upload", "ghec_starting"] as const)(
+  "a lost %s acknowledgement requires review before another write",
+  async (step) => {
+    lostAck = step;
+    const result = await cloudToGhec.run(request);
+    const claim = activeMigrationRuns.claim("cloud")!;
+    createMigrationRunFinisher(() => {}).settleResult("cloud", claim.token, result);
+    recoverOrphans();
+    expect(() => restart("cloud", { targetRepoVisibility: "private" })).toThrow(
+      "reconciliation_required",
+    );
+    expect({ state: result.state, uploads, registrations, writes }).toEqual({
+      state: "reconciliation_required",
+      uploads: 1,
+      registrations: step === "ghec_starting" ? 1 : 0,
+      writes: 0,
+    });
+    expect(
+      getDb().query("SELECT pipeline_step, github_migration_id FROM migrations").get(),
+    ).toEqual({
+      pipeline_step: step,
+      github_migration_id: null,
+    });
+    expect(confirmRestart("cloud", "cloud/widget").state).toBe("failed");
+  },
+);

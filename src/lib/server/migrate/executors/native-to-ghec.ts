@@ -229,13 +229,15 @@ export async function uploadAndExecuteNativeArchive(input: {
   markRemoteStartMayHaveSucceeded?: (unknown: boolean) => void;
 }): Promise<Migration> {
   try {
-    input.dependencies.updateCheckpoint(input.migration.id, "archive_upload");
     emitNativeStep(input.emit, input.migration.id, input.uploadMessage);
     const organizationId = await input.dependencies.getOrgDatabaseId(
       input.clients.targetGraphql,
       input.migration.targetOrg,
     );
     const targetToken = await input.clients.getTargetToken();
+    input.signal?.throwIfAborted();
+    input.dependencies.updateCheckpoint(input.migration.id, "archive_upload");
+    input.markRemoteStartMayHaveSucceeded?.(true);
     const gitArchiveUrl = await input.dependencies.uploadArchive(
       Bun.file(input.archivePath),
       input.archiveName,

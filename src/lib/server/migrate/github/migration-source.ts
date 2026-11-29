@@ -80,7 +80,10 @@ async function createTypedMigrationSource(
       type: source.type,
     },
   );
-  return result.createMigrationSource.migrationSource.id;
+  const id = result.createMigrationSource?.migrationSource?.id;
+  if (typeof id !== "string" || !id.trim() || id !== id.trim())
+    throw new Error("GHEC did not acknowledge the migration source ID");
+  return id;
 }
 
 export interface StartMigrationOptions {

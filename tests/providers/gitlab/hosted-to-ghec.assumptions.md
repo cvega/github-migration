@@ -64,14 +64,14 @@ It also uses one GraphQL throttle group per call.
    `finished`. The client also treats `failed` as a terminal failure, but the
    consulted page does not list a `failed` status.
 3. **Retention after restart.** The export stays downloadable while a
-   recovered run resumes from `source_export`, `source_export_ready` or
-   `archive_upload`. Recovery polls the export and downloads it again rather
-   than creating a new one. The consulted page states no retention period.
+   recovered run resumes from `source_export` or `source_export_ready`. Recovery polls
+   the existing export and downloads it again. An interrupted `archive_upload`
+   requires review. The consulted page states no retention period.
 4. **Single-request upload.** For archives of 100 MiB or less, the toolkit
    sends a single `POST /organizations/{id}/gei/archive?name=…` request and
    reads `uri` from the response. The consulted page documents only the
    multipart flow. The synthetic response follows the documented `gei://archive/{guid}`
-   URI shape. The multipart path and upload retry timing are covered by
+   URI shape. The multipart path and ambiguous upload responses are covered by
    [`upload.test.ts`](../../../src/lib/server/migrate/github/upload.test.ts),
    not here.
 5. **No GitLab credential at import.** The toolkit registers a `GITLAB`

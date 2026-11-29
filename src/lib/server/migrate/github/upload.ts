@@ -1,11 +1,5 @@
-import { safeErrorReason } from "$lib/server/core/safe-error";
-
 const MULTIPART_CUTOFF = 100 * 1024 * 1024;
-const UPLOAD_MAX_RETRIES = 3;
-const UPLOAD_RETRY_DELAY_MS = 5_000;
 const UPLOAD_REQUEST_TIMEOUT_MS = 30 * 60 * 1_000;
-
-class NonRetryableUploadError extends Error {}
 
 function toBlob(data: Blob | Uint8Array): Blob {
   return data instanceof Blob ? data : new Blob([data as BlobPart]);
@@ -16,45 +10,6 @@ function requestSignal(signal?: AbortSignal): AbortSignal {
   return signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
 }
 
-async function withRetry<T>(
-  operation: () => Promise<T>,
-  label: string,
-  maxRetries = UPLOAD_MAX_RETRIES,
-  delayMs = UPLOAD_RETRY_DELAY_MS,
-  signal?: AbortSignal,
-): Promise<T> {
-  let lastReason = "Upload failed";
-  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    if (signal?.aborted) throw new Error("Aborted");
-    try {
-      return await operation();
-    } catch (error) {
-      lastReason = safeErrorReason(error, "Upload failed");
-      if (signal?.aborted) throw new Error("Aborted");
-      if (error instanceof NonRetryableUploadError) throw error;
-      if (attempt < maxRetries) {
-        const wait = delayMs * (attempt + 1);
-        console.warn(
-          `[upload] ${label} failed (attempt ${attempt + 1}/${maxRetries + 1}), retrying in ${wait}ms:`,
-          lastReason,
-        );
-        await new Promise<void>((resolve, reject) => {
-          const timer = setTimeout(() => {
-            signal?.removeEventListener("abort", onAbort);
-            resolve();
-          }, wait);
-          function onAbort() {
-            clearTimeout(timer);
-            reject(new Error("Aborted"));
-          }
-          signal?.addEventListener("abort", onAbort, { once: true });
-        });
-      }
-    }
-  }
-  throw new Error(lastReason);
-}
-
 export async function uploadArchive(
   archive: Blob | Uint8Array,
   name: string,
@@ -63,19 +18,12 @@ export async function uploadArchive(
   uploadsUrl = "https://uploads.github.com",
   signal?: AbortSignal,
 ): Promise<string> {
-  return withRetry(
-    async () => {
-      const size = archive instanceof Blob ? archive.size : archive.byteLength;
-      if (size > MULTIPART_CUTOFF) {
-        return uploadMultipart(archive, size, name, orgDatabaseId, targetToken, uploadsUrl, signal);
-      }
-      return uploadSingle(archive, size, name, orgDatabaseId, targetToken, uploadsUrl, signal);
-    },
-    "archive upload",
-    UPLOAD_MAX_RETRIES,
-    UPLOAD_RETRY_DELAY_MS,
-    signal,
-  );
+  if (signal?.aborted) throw new Error("Aborted");
+  // Replaying the POST can create another archive if its acknowledgement was lost.
+  const size = archive instanceof Blob ? archive.size : archive.byteLength;
+  if (size > MULTIPART_CUTOFF)
+    return uploadMultipart(archive, size, name, orgDatabaseId, targetToken, uploadsUrl, signal);
+  return uploadSingle(archive, size, name, orgDatabaseId, targetToken, uploadsUrl, signal);
 }
 
 async function uploadSingle(
@@ -97,8 +45,7 @@ async function uploadSingle(
   });
   if (!response.ok)
     throw Object.assign(new Error("Upload request failed"), { status: response.status });
-  const data = (await response.json()) as { uri: string };
-  return data.uri;
+  return archiveUri(response);
 }
 
 async function uploadMultipart(
@@ -145,18 +92,24 @@ async function uploadMultipart(
   if (!completeResponse.ok) {
     throw Object.assign(new Error("Upload request failed"), { status: completeResponse.status });
   }
-  const data = (await completeResponse.json()) as { uri: string };
+  return archiveUri(completeResponse);
+}
+
+async function archiveUri(response: Response): Promise<string> {
+  const data = await response.json();
+  if (typeof data?.uri !== "string" || !data.uri.trim() || data.uri !== data.uri.trim())
+    throw new Error("GHEC did not acknowledge the archive URI");
   return data.uri;
 }
 
 function resolveUrl(base: string, location: string): string {
   if (!location) {
-    throw new NonRetryableUploadError("Multipart upload response omitted its continuation URL");
+    throw new Error("Multipart upload response omitted its continuation URL");
   }
   const baseUrl = new URL(base);
   const resolved = new URL(location, `${baseUrl.origin}/`);
   if (resolved.origin !== baseUrl.origin) {
-    throw new NonRetryableUploadError("Multipart upload continuation URL changed origin");
+    throw new Error("Multipart upload continuation URL changed origin");
   }
   return resolved.toString();
 }

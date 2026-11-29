@@ -26,7 +26,7 @@ type GuardedDispatch =
  */
 export function guardDispatch(stored: Migration, entry: DispatchEntry): GuardedDispatch {
   const resolution = resolveSavedDestination(stored);
-  if (entry !== "restart" && hasUnexpectedDispatchCheckpoint(stored.id, entry))
+  if (hasUnexpectedDispatchCheckpoint(stored.id, entry))
     return {
       migration: null,
       executor: null,

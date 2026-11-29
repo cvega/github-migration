@@ -38,7 +38,7 @@ import {
   MIGRATION_COLS as STORED_COLS,
   UNRESOLVED_REMOTE_WORK_SQL,
 } from "./columns";
-import { REMOTE_WRITE_STEP_SQL } from "./remote-write-steps";
+import { GHEC_WRITE_STEP_SQL, REMOTE_WRITE_STEP_SQL } from "./remote-write-steps";
 
 export const MIGRATION_COLS = `${STORED_COLS}, owner_user_id`;
 
@@ -675,7 +675,15 @@ export function ghesQueueBlockers(
 
 /** Fresh attempts cannot consume prior remote work. An explicit GHES restart
  * retains the appliance job for the executor's phase-specific continuation. */
-export function hasUnexpectedDispatchCheckpoint(id: string, entry: "queue" | "recovery"): boolean {
+export function hasUnexpectedDispatchCheckpoint(
+  id: string,
+  entry: "queue" | "recovery" | "restart",
+): boolean {
+  if (entry === "restart")
+    return !!getDb()
+      .query(`SELECT 1 FROM migrations WHERE id = ? AND target_platform = 'ghec'
+        AND ${GHEC_WRITE_STEP_SQL} AND NOT ${HAS_INACTIVE_CONFIRMATION}`)
+      .get(id);
   if (entry === "recovery")
     return !!getDb()
       .query(

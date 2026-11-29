@@ -276,3 +276,31 @@ test("only an exact administrator confirmation permits rebuilding the interrupte
   await Bun.sleep(0);
   expect(imports.starts).toBe(1);
 });
+
+test.each(["archive_upload", "ghec_starting"])(
+  "restart preserves an unconfirmed %s even when the saved plan is valid",
+  async (step) => {
+    const migration = run("lost", "failed", null);
+    migration.requestOptions = JSON.stringify({
+      targetProfileId: "ghec",
+      targetOrg: "landing",
+      targetRepo: "widget",
+    });
+    insertMigration(migration);
+    getDb().run("UPDATE migrations SET pipeline_step=? WHERE id='lost'", [step]);
+    using imports = recordImports();
+    expect(() => restart("lost", { targetRepoVisibility: "private" })).toThrow(
+      "unresolved remote checkpoint",
+    );
+    expect(row("lost")).toMatchObject({
+      state: "reconciliation_required",
+      pipeline_step: step,
+      request_options: migration.requestOptions,
+    });
+    expect(imports.starts).toBe(0);
+    confirmRestart("lost", "landing/widget");
+    restart("lost", { targetRepoVisibility: "private" });
+    await Bun.sleep(0);
+    expect(imports.starts).toBe(1);
+  },
+);
