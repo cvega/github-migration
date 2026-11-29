@@ -11,6 +11,7 @@ import { throttling } from "@octokit/plugin-throttling";
 import { Octokit } from "@octokit/rest";
 import type { AuthInput, Counts } from "$lib/migrate/types";
 import { getGitHubSourcePlatform } from "$lib/source-provider";
+import { config } from "./config";
 import { parseLinkRelations } from "./http/link-header";
 import { MAX_TIMER_DELAY_MS } from "./http/options";
 import { sleep } from "./polling";
@@ -152,9 +153,9 @@ function buildSide(
 
 export function sourceTlsPolicyError(sourceApiUrl: string): string | null {
   const source = normalizeGitHubApiUrl(sourceApiUrl);
-  for (const entry of (process.env.GH_ALLOW_INSECURE_SOURCE_TLS ?? "").split(",")) {
+  for (const entry of config.sources.github.insecureTlsApiUrls()) {
     try {
-      if (normalizeGitHubApiUrl(entry.trim()) === source) return null;
+      if (normalizeGitHubApiUrl(entry) === source) return null;
     } catch {
       // Malformed policy entries grant no exception.
     }

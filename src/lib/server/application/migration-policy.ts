@@ -2,6 +2,7 @@ import { json } from "@sveltejs/kit";
 import { GITLAB_GHES_PAUSE_REASON } from "$lib/migration-target";
 import { getFormDefaults, isCredentialOverrideAllowed } from "$lib/server/core/auth";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
+import { config } from "$lib/server/core/config";
 import {
   type CredentialScopeInput,
   getInputSourceProvider,
@@ -20,7 +21,7 @@ function allowedRequestSourceApiUrls(): Set<string> {
   const candidates = [
     "https://api.github.com",
     configured,
-    ...(process.env.GH_ALLOWED_SOURCE_API_URLS ?? "").split(","),
+    ...config.sources.github.allowedApiUrls(),
   ];
   const allowed = new Set<string>();
   for (const candidate of candidates) {

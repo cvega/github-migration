@@ -1,5 +1,6 @@
 import { assertPersistableSourceApiUrl, parseSourceApiUrl } from "$lib/source/url";
 import type { SourceProvider } from "$lib/source-provider";
+import { config } from "./config";
 
 export { parseSourceApiUrl } from "$lib/source/url";
 
@@ -41,9 +42,9 @@ export function assertMigrationSourceApiUrl(value: string, provider?: SourceProv
   if (
     url.protocol === "http:" &&
     provider === "bitbucket-server" &&
-    process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP === "true"
+    config.sources.bitbucket.allowInsecureHttp()
   ) {
-    const configuredUrl = normalizeBitbucketServerApiUrl(process.env.BITBUCKET_SERVER_URL ?? "", {
+    const configuredUrl = normalizeBitbucketServerApiUrl(config.sources.bitbucket.url() ?? "", {
       allowInsecureHttp: true,
     });
     if (value !== configuredUrl) {

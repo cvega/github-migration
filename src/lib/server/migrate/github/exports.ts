@@ -1,8 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { env } from "node:process";
 import type { CreateMigrationRequest, Migration } from "$lib/migrate/types";
+import { config } from "$lib/server/core/config";
 import type { GitHubClients } from "$lib/server/core/github";
 import { type GitHubClient, isVersionAtLeast, sourceTlsPolicyError } from "$lib/server/core/github";
 import { sleep } from "$lib/server/core/polling";
@@ -261,7 +260,7 @@ export async function resolveMigrationArchives(
   );
 
   emitStep("Downloading archives from source");
-  const archiveBase = env.ARCHIVE_DIR || tmpdir();
+  const archiveBase = config.archive.downloadRoot();
   mkdirSync(archiveBase, { recursive: true });
   const temporaryDirectory = mkdtempSync(join(archiveBase, "gh-migrate-"));
   try {

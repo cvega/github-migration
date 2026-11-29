@@ -7,6 +7,7 @@
  * Add a name here when code starts reporting problems with that variable.
  */
 export const SETTING_NAMES = [
+  "ANALYSIS_HEALTH_PORT",
   "ARCHIVE_DIR",
   "BBS_EXPORTER_IMAGE",
   "BITBUCKET_SERVER_MAX_ARCHIVE_BYTES",

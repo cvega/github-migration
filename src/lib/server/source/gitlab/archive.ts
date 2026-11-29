@@ -1,12 +1,7 @@
 import { lstat, mkdir, rename, rm } from "node:fs/promises";
-import { isAbsolute, resolve } from "node:path";
-import { env } from "node:process";
-import {
-  type ConfigIssue,
-  ConfigIssueError,
-  collectConfigIssues,
-  readPositiveIntegerSetting,
-} from "$lib/server/core/config-issue";
+import { resolve } from "node:path";
+import { config } from "$lib/server/core/config";
+import { type ConfigIssue, collectConfigIssues } from "$lib/server/core/config-issue";
 import type { GitLabClient } from "./client";
 
 type GitLabArchiveClient = Pick<GitLabClient, "downloadProjectExport">;
@@ -22,28 +17,9 @@ interface GitLabArchiveDependencies {
   newId(): string;
 }
 
-const DEFAULT_MAX_ARCHIVE_BYTES = 40 * 1024 * 1024 * 1024;
-const DEFAULT_DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1_000;
-
-function archiveDirectory(): string {
-  const directory = env.ARCHIVE_DIR?.trim();
-  if (!directory) throw new ConfigIssueError("ARCHIVE_DIR", "required");
-  if (!isAbsolute(directory)) throw new ConfigIssueError("ARCHIVE_DIR", "absolute-path");
-  return resolve(directory);
-}
-
-const maxArchiveBytes = () =>
-  readPositiveIntegerSetting(
-    "GITLAB_SOURCE_MAX_ARCHIVE_BYTES",
-    env.GITLAB_SOURCE_MAX_ARCHIVE_BYTES,
-    DEFAULT_MAX_ARCHIVE_BYTES,
-  );
-const downloadTimeoutMs = () =>
-  readPositiveIntegerSetting(
-    "GITLAB_SOURCE_ARCHIVE_DOWNLOAD_TIMEOUT_MS",
-    env.GITLAB_SOURCE_ARCHIVE_DOWNLOAD_TIMEOUT_MS,
-    DEFAULT_DOWNLOAD_TIMEOUT_MS,
-  );
+const archiveDirectory = config.archive.directory;
+const maxArchiveBytes = config.sources.gitlab.maxArchiveBytes;
+const downloadTimeoutMs = config.timeouts.gitlabArchiveDownloadMs;
 
 function defaultDependencies(): GitLabArchiveDependencies {
   return {

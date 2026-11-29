@@ -2,6 +2,7 @@ import { createReadStream } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { basename } from "node:path";
 import { Client, type ClientChannel, type ConnectConfig } from "ssh2";
+import { config } from "$lib/server/core/config";
 import type { GhesTargetConnectionConfig } from "$lib/server/core/ghes-target";
 import { verifySshHostKey } from "$lib/server/core/ssh-host-key";
 
@@ -152,6 +153,9 @@ async function write(channel: ClientChannel, chunk: Buffer | string): Promise<vo
   });
 }
 
+// Bound at module scope: the constructor parameter named `config` shadows the import.
+const configuredCommandDeadlineMs = config.timeouts.ghesSshCommandMs;
+
 export class GhesSshClient {
   readonly #config: GhesTargetConnectionConfig;
   readonly #client: Client;
@@ -162,7 +166,7 @@ export class GhesSshClient {
   constructor(
     config: GhesTargetConnectionConfig,
     client: Client = new Client(),
-    deadlineMs = Number(process.env.GHES_SSH_COMMAND_TIMEOUT_MS),
+    deadlineMs = configuredCommandDeadlineMs(),
   ) {
     this.#config = config;
     this.#client = client;

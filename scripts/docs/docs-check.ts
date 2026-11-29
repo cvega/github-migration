@@ -3,6 +3,11 @@
 
 import { existsSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
+import {
+  CONFIG_CATALOG,
+  DEPLOYMENT_ONLY_VARIABLES,
+  EXTERNALLY_OWNED_VARIABLES,
+} from "../../src/lib/server/core/config/catalog";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const errors: string[] = [];
@@ -196,66 +201,36 @@ const configDoc = await Bun.file(configPath).text();
 const documentedEnv = new Set(
   Array.from(configDoc.matchAll(/^\|\s*`([A-Z][A-Z0-9_]*)`\s*\|/gm), (match) => match[1] ?? ""),
 );
-const sourceEnv = new Set<string>();
-for (const pattern of ["src/**/*.ts", "src/**/*.svelte"]) {
-  for await (const sourceFile of new Bun.Glob(pattern).scan({ cwd: ROOT, onlyFiles: true })) {
-    if (sourceFile.includes(".test.") || sourceFile.endsWith("test-setup.ts")) continue;
-    const source = await Bun.file(resolve(ROOT, sourceFile)).text();
-    for (const match of source.matchAll(/(?:process\.env|\benv)\.([A-Z][A-Z0-9_]*)/g)) {
-      sourceEnv.add(match[1] ?? "");
-    }
-  }
-}
-const externallyOwnedEnv = new Set([
-  "ADDRESS_HEADER",
-  "GH_MIGRATE_PUBLISH_HOST",
-  "ORIGIN",
-  "PORT",
-  "XFF_DEPTH",
-]);
-for (const name of sourceEnv) {
+const catalogEnv = new Set<string>(Object.keys(CONFIG_CATALOG));
+const externallyOwnedEnv = new Set<string>(EXTERNALLY_OWNED_VARIABLES);
+for (const name of catalogEnv) {
   if (!documentedEnv.has(name))
     errors.push(`docs/configuration.md missing environment variable: ${name}`);
 }
 for (const name of documentedEnv) {
-  if (!sourceEnv.has(name) && !externallyOwnedEnv.has(name)) {
-    errors.push(`docs/configuration.md documents unused environment variable: ${name}`);
+  if (!catalogEnv.has(name) && !externallyOwnedEnv.has(name)) {
+    errors.push(`docs/configuration.md documents an uncataloged environment variable: ${name}`);
   }
 }
 
 const envExamplePath = resolve(ROOT, ".env.example");
 const envExample = await Bun.file(envExamplePath).text();
-const retentionDefaults = [
-  {
-    name: "MIGRATION_RETENTION_DAYS",
-    source: "src/lib/server/migrate/database/schema.ts",
-    fallback: /MIGRATION_RETENTION_DAYS,\s*([\d_]+)/,
-  },
-  {
-    name: "MIGRATION_RETENTION_ROWS",
-    source: "src/lib/server/migrate/database/schema.ts",
-    fallback: /MIGRATION_RETENTION_ROWS,\s*([\d_]+)/,
-  },
-  {
-    name: "PROFILE_RETENTION_DAYS",
-    source: "src/lib/server/profile/database/schema.ts",
-    fallback: /PROFILE_RETENTION_DAYS,\s*([\d_]+)/,
-  },
-  {
-    name: "PROFILE_RETENTION_RUNS",
-    source: "src/lib/server/profile/database/schema.ts",
-    fallback: /PROFILE_RETENTION_RUNS,\s*([\d_]+)/,
-  },
-] as const;
-for (const contract of retentionDefaults) {
-  const source = await Bun.file(resolve(ROOT, contract.source)).text();
-  const sourceDefault = source.match(contract.fallback)?.[1]?.replaceAll("_", "");
-  const exampleDefault = envExample.match(new RegExp(`^#\\s*${contract.name}=([0-9]+)$`, "m"))?.[1];
-  if (!sourceDefault) errors.push(`Could not derive runtime default for ${contract.name}`);
-  else if (exampleDefault !== sourceDefault) {
-    errors.push(
-      `${relative(ROOT, envExamplePath)} default for ${contract.name} must be ${sourceDefault}`,
-    );
+const deploymentOnlyEnv = new Set<string>(DEPLOYMENT_ONLY_VARIABLES);
+for (const match of envExample.matchAll(/^#?\s*([A-Z][A-Z0-9_]*)=(\S*)/gm)) {
+  const name = match[1] ?? "";
+  const shown = match[2] ?? "";
+  const where = location(envExamplePath, envExample, match.index);
+  if (!(name in CONFIG_CATALOG)) {
+    if (!externallyOwnedEnv.has(name) && !deploymentOnlyEnv.has(name)) {
+      errors.push(`${where} shows an uncataloged environment variable: ${name}`);
+    }
+    continue;
+  }
+  const entry = CONFIG_CATALOG[name as keyof typeof CONFIG_CATALOG];
+  const expected =
+    "example" in entry ? entry.example : "default" in entry ? entry.default : undefined;
+  if (shown && expected !== undefined && shown !== String(expected)) {
+    errors.push(`${where} shows ${name}=${shown}; the catalog default is ${String(expected)}`);
   }
 }
 

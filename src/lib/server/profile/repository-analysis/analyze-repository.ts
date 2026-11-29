@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, rm, statfs } from "node:fs/promises";
 import { join } from "node:path";
+import { childProcessEnvironment } from "$lib/server/core/config";
 import { sourceBaseUrl } from "$lib/source-provider";
 import type {
   ClaimedRepositoryAnalysisJob,
@@ -66,7 +67,7 @@ export async function runAnalyzerCommand(
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs);
   const child = Bun.spawn(command, {
     cwd: options.cwd,
-    env: options.environment ? { ...process.env, ...options.environment } : process.env,
+    env: childProcessEnvironment(options.environment),
     stdout: "pipe",
     stderr: "pipe",
     signal: controller.signal,

@@ -1,6 +1,7 @@
 import type { SourceProvider } from "$lib/source/types";
 import { getSourceProjectIdentity, isSourceProvider } from "$lib/source-provider";
 import { getFormDefaults } from "./auth";
+import { config } from "./config";
 import { getMigrationTargetProfile } from "./targets";
 
 export interface SourceUrlInput {
@@ -46,10 +47,6 @@ function sourceRepositories(input: CredentialScopeInput): unknown[] {
   return repositories;
 }
 
-function parseConfiguredScopes(raw: string | undefined): string[] {
-  return raw?.match(/[^\s,]+/g) ?? [];
-}
-
 export function validateCredentialScope(input: CredentialScopeInput): string | null {
   const provider = getInputSourceProvider(input);
   const defaults = getFormDefaults();
@@ -60,9 +57,9 @@ export function validateCredentialScope(input: CredentialScopeInput): string | n
     getMigrationTargetProfile(targetProfileId)?.organizations ?? defaults.targetOrgs;
   const configuredSourceNamespaces =
     provider === "bitbucket-server"
-      ? parseConfiguredScopes(process.env.BITBUCKET_SERVER_PROJECT_KEYS)
+      ? config.sources.bitbucket.projectKeys()
       : provider === "gitlab"
-        ? parseConfiguredScopes(process.env.GITLAB_SOURCE_NAMESPACE)
+        ? config.sources.gitlab.namespaces()
         : defaults.sourceOrgs;
   if (!input.sourceToken && !input.sourceApp) {
     const allowed = configuredSourceNamespaces.map((org) => org.toLowerCase());
@@ -103,15 +100,12 @@ export function validateProfileCredentialScope(
   sourceProvider: SourceProvider,
   namespace: string,
 ): string | null {
-  if (parseConfiguredScopes(process.env.PROFILE_CONNECTION_SCOPE).includes(sourceProvider))
-    return null;
+  if (config.sources.profile.connectionScope().includes(sourceProvider)) return null;
   const configured = (() => {
     if (sourceProvider === "github") return getFormDefaults().sourceOrgs;
-    const variable =
-      sourceProvider === "gitlab"
-        ? process.env.GITLAB_SOURCE_NAMESPACE
-        : process.env.BITBUCKET_SERVER_PROJECT_KEYS;
-    return parseConfiguredScopes(variable);
+    return sourceProvider === "gitlab"
+      ? config.sources.gitlab.namespaces()
+      : config.sources.bitbucket.projectKeys();
   })();
   if (configured.length === 0) return null;
   const normalized = namespace.toLowerCase();

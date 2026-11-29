@@ -9,6 +9,7 @@ import {
   isCredentialOverrideAllowed,
 } from "$lib/server/core/auth";
 import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
+import { config } from "$lib/server/core/config";
 import { getCachedGitHubStatus } from "$lib/server/core/github-status";
 import { getMigrationTargetProfiles } from "$lib/server/core/targets";
 import { getActiveMigrationCount, getMigrationCount } from "$lib/server/migrate/database/stats";
@@ -79,16 +80,10 @@ export const load: LayoutServerLoad = ({ locals }) => {
     gitlabSourceApiUrl: setup.gitlabSourceApiUrl,
     gitlabSourceAuthReady: setup.gitlabSourceAuthReady,
     gitlabMigrationReady: capabilityFor("gitlab", "ghec")?.status === "ready",
-    gitlabNamespaces: (process.env.GITLAB_SOURCE_NAMESPACE ?? "")
-      .split(/[\s,]+/)
-      .map((value) => value.trim())
-      .filter(Boolean),
+    gitlabNamespaces: config.sources.gitlab.namespaces(),
     bitbucketSourceApiUrl: setup.bitbucketSourceApiUrl,
     bitbucketSourceAuthReady: setup.bitbucketSourceAuthReady,
     bitbucketMigrationReady: capabilityFor("bitbucket-server", "ghec")?.status === "ready",
-    bitbucketProjectKeys: (process.env.BITBUCKET_SERVER_PROJECT_KEYS ?? "")
-      .split(/[\s,]+/)
-      .map((value) => value.trim())
-      .filter(Boolean),
+    bitbucketProjectKeys: config.sources.bitbucket.projectKeys(),
   };
 };

@@ -15,6 +15,7 @@ import {
   migrationStatesSql,
 } from "$lib/migration-state";
 import { GITLAB_GHES_PAUSE_REASON } from "$lib/migration-target";
+import { config } from "$lib/server/core/config";
 import type { DomainStore, DurableTableContract } from "$lib/server/core/db";
 import { SOURCE_PROVIDERS } from "$lib/source-provider";
 import {
@@ -199,12 +200,6 @@ export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.
   }
 }
 
-function positiveInteger(value: string | undefined, fallback: number): number {
-  if (value === undefined || value.trim() === "") return fallback;
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
-}
-
 /**
  * Delete terminal migrations older than the age limit or outside the newest
  * row limit. Defaults come from `MIGRATION_RETENTION_DAYS` (90) and
@@ -217,9 +212,8 @@ export function pruneTerminalMigrationHistory(
   options: { nowMs?: number; maxAgeDays?: number; maxRows?: number } = {},
 ): number {
   const nowMs = options.nowMs ?? Date.now();
-  const maxAgeDays =
-    options.maxAgeDays ?? positiveInteger(process.env.MIGRATION_RETENTION_DAYS, 90);
-  const maxRows = options.maxRows ?? positiveInteger(process.env.MIGRATION_RETENTION_ROWS, 100_000);
+  const maxAgeDays = options.maxAgeDays ?? config.retention.migrationDays();
+  const maxRows = options.maxRows ?? config.retention.migrationRows();
   if (maxAgeDays === 0 && maxRows === 0) return 0;
   const cutoff = new Date(nowMs - maxAgeDays * 24 * 60 * 60_000).toISOString();
   const rows = db

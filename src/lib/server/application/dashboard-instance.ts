@@ -1,9 +1,9 @@
-import { env } from "node:process";
 import { profileStarters } from "$lib/server/application/adapters/profile-starters";
 import { getCapabilityReport, logCapabilityReport } from "$lib/server/application/capabilities";
 import { settleDashboardShutdown } from "$lib/server/application/dashboard-shutdown";
 import { initializeAuthentication } from "$lib/server/core/auth/startup";
 import { pruneAuthRecords } from "$lib/server/core/auth/throttle";
+import { config } from "$lib/server/core/config";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { beginInstanceStartup, registerInstanceTeardown } from "$lib/server/core/instance-handoff";
 import { acquireInstanceLock, type InstanceLock } from "$lib/server/core/instance-lock";
@@ -66,9 +66,7 @@ export async function startDashboardInstance(
       if (!building) {
         const authStartup = await initializeAuthentication(
           {
-            username: env.GH_MIGRATE_USER,
-            password: env.GH_MIGRATE_PASS,
-            allowUnauthenticated: env.GH_MIGRATE_ALLOW_UNAUTHENTICATED,
+            ...config.instance.bootstrap(),
             development: dev,
           },
           getDb(),

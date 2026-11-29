@@ -6,6 +6,7 @@
  * startup. The query functions live in `./store`.
  */
 import type { Database } from "bun:sqlite";
+import { config } from "$lib/server/core/config";
 import type { DomainStore, DurableTableContract } from "$lib/server/core/db";
 import { SOURCE_PROVIDERS } from "$lib/source-provider";
 
@@ -253,12 +254,6 @@ export function recoverInterruptedProfiles(db: Database, nowMs: number = Date.no
   }
 }
 
-function positiveInteger(value: string | undefined, fallback: number): number {
-  if (value === undefined || value.trim() === "") return fallback;
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
-}
-
 /**
  * Delete completed/failed profile runs older than the age limit or outside the
  * newest-run limit. Defaults come from `PROFILE_RETENTION_DAYS` (90) and
@@ -271,8 +266,8 @@ export function pruneProfileHistory(
   options: { nowMs?: number; maxAgeDays?: number; maxRuns?: number } = {},
 ): number {
   const nowMs = options.nowMs ?? Date.now();
-  const maxAgeDays = options.maxAgeDays ?? positiveInteger(process.env.PROFILE_RETENTION_DAYS, 90);
-  const maxRuns = options.maxRuns ?? positiveInteger(process.env.PROFILE_RETENTION_RUNS, 500);
+  const maxAgeDays = options.maxAgeDays ?? config.retention.profileDays();
+  const maxRuns = options.maxRuns ?? config.retention.profileRuns();
   if (maxAgeDays === 0 && maxRuns === 0) return 0;
   const cutoff = new Date(nowMs - maxAgeDays * 24 * 60 * 60_000).toISOString();
   // Hold the writer lock from eligibility evaluation through child and parent deletion.

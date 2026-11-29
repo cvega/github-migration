@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 
+import { config } from "$lib/server/core/config";
 import { closeStore, initStore } from "$lib/server/core/db";
 import {
   processNextRepositoryAnalysisJob,
@@ -8,9 +9,10 @@ import {
 import { createAnalyzerHealth } from "$lib/server/profile/repository-analysis/health";
 import { DOMAIN_STORES } from "$lib/server/schemas";
 
-const dataDirectory = process.env.DATA_DIR || "/data";
-const workspaceRoot = process.env.ANALYSIS_DIR || "/analysis";
-const operationalCeiling = Number(process.env.ANALYSIS_WORKSPACE_LIMIT_BYTES ?? "");
+const settings = config.analyzer;
+const dataDirectory = settings.dataDirectory();
+const workspaceRoot = settings.workspaceRoot();
+const operationalCeilingBytes = settings.workspaceLimitBytes();
 const controller = new AbortController();
 
 process.on("SIGINT", () => controller.abort());
@@ -23,25 +25,18 @@ try {
   const options = {
     workspaceRoot,
     leaseOwner: `profile-analyzer-${process.pid}`,
-    operationalCeilingBytes:
-      Number.isSafeInteger(operationalCeiling) && operationalCeiling > 0
-        ? operationalCeiling
-        : undefined,
+    operationalCeilingBytes,
     signal: controller.signal,
   };
-  if (process.env.ANALYSIS_RUN_ONCE === "true") {
+  if (settings.runOnce()) {
     const processed = await processNextRepositoryAnalysisJob(options);
     console.log(
       processed ? "[profile-analyzer] One-job run completed" : "[profile-analyzer] No queued jobs",
     );
   } else {
-    const port = process.env.ANALYSIS_HEALTH_PORT;
+    const healthPort = settings.healthPort();
     const health = createAnalyzerHealth();
-    if (port) {
-      const healthPort = Number(port);
-      if (!Number.isInteger(healthPort) || healthPort < 1 || healthPort > 65_535) {
-        throw new Error("ANALYSIS_HEALTH_PORT must be an integer between 1 and 65535");
-      }
+    if (healthPort !== undefined) {
       healthServer = Bun.serve({
         hostname: "127.0.0.1",
         port: healthPort,

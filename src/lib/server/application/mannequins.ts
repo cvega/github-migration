@@ -1,7 +1,7 @@
-import { env } from "node:process";
 import type { MigrationTargetProfile } from "$lib/migration-target";
 import { isTargetAuthAvailable } from "$lib/server/core/auth";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
+import { config } from "$lib/server/core/config";
 import type { GitHubClient } from "$lib/server/core/github";
 import { safeErrorReason } from "$lib/server/core/safe-error";
 import {
@@ -118,7 +118,7 @@ const CREATE_INVITATION_MUTATION = `
 export function isMannequinTargetAuthAvailable(target: MigrationTargetProfile): boolean {
   return target.platform === "ghec"
     ? isTargetAuthAvailable()
-    : Boolean(env.GHES_TARGET_ADMIN_PAT?.trim());
+    : Boolean(config.targets.ghes.configuredAdminToken());
 }
 
 export async function listOrganizationMembers(

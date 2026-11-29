@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, rm, stat } from "node:fs/promises";
 import { resolve } from "node:path";
+import { childProcessEnvironment } from "$lib/server/core/config";
 import type { ExporterSandboxPolicy } from "$lib/server/core/exporter-sandbox";
 import type {
   ExporterArchiveRequest,
@@ -89,7 +90,7 @@ async function run(
   const child = Bun.spawn(args, {
     stdout: "pipe",
     stderr: "pipe",
-    env: environment ? { ...process.env, ...environment } : process.env,
+    env: childProcessEnvironment(environment),
   });
   const abort = () => child.kill();
   signal?.addEventListener("abort", abort, { once: true });

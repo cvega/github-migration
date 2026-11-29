@@ -1,13 +1,8 @@
 import { lstat, mkdir, rename, rm } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
-import { env } from "node:process";
+import { join, resolve } from "node:path";
 import SftpClient from "ssh2-sftp-client";
-import {
-  type ConfigIssue,
-  ConfigIssueError,
-  collectConfigIssues,
-} from "$lib/server/core/config-issue";
-import type { SettingName } from "$lib/server/core/setting-names";
+import { config } from "$lib/server/core/config";
+import { type ConfigIssue, collectConfigIssues } from "$lib/server/core/config-issue";
 import { verifySshHostKey } from "$lib/server/core/ssh-host-key";
 
 interface SftpArchiveConfig {
@@ -34,97 +29,37 @@ interface ArchiveDependencies {
   newId(): string;
 }
 
-const DEFAULT_SHARED_HOME = "/var/atlassian/application-data/bitbucket/shared";
-const DEFAULT_MAX_ARCHIVE_BYTES = 40 * 1024 * 1024 * 1024;
-
-function positiveInteger(name: SettingName, value: string | undefined, fallback: number): number {
-  if (!value?.trim()) return fallback;
-  const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed) || parsed < 1) {
-    throw new ConfigIssueError(name, "positive-integer");
-  }
-  return parsed;
-}
-
-function decodePrivateKey(value: string): string {
-  const trimmed = value.trim();
-  if (trimmed.startsWith("-----BEGIN")) return trimmed;
-  return Buffer.from(trimmed, "base64").toString("utf8");
-}
-
-function required(name: SettingName, raw: string | undefined): string {
-  const value = raw?.trim();
-  if (!value) throw new ConfigIssueError(name, "required");
-  return value;
-}
-
-function sourceUrl(): URL {
-  const value = required("BITBUCKET_SERVER_URL", env.BITBUCKET_SERVER_URL);
-  try {
-    return new URL(value);
-  } catch {
-    throw new ConfigIssueError("BITBUCKET_SERVER_URL", "valid-url");
-  }
-}
-
-function archiveDirectory(): string {
-  const directory = required("ARCHIVE_DIR", env.ARCHIVE_DIR);
-  if (!isAbsolute(directory)) throw new ConfigIssueError("ARCHIVE_DIR", "absolute-path");
-  return resolve(directory);
-}
-
-function sharedHome(): string {
-  const home = env.BITBUCKET_SERVER_SHARED_HOME?.trim() || DEFAULT_SHARED_HOME;
-  if (!isAbsolute(home))
-    throw new ConfigIssueError("BITBUCKET_SERVER_SHARED_HOME", "absolute-path");
-  return home.replace(/\/+$/, "");
-}
-
-const sshPort = () =>
-  positiveInteger("BITBUCKET_SERVER_SSH_PORT", env.BITBUCKET_SERVER_SSH_PORT, 22);
-const maxArchiveBytes = () =>
-  positiveInteger(
-    "BITBUCKET_SERVER_MAX_ARCHIVE_BYTES",
-    env.BITBUCKET_SERVER_MAX_ARCHIVE_BYTES,
-    DEFAULT_MAX_ARCHIVE_BYTES,
-  );
+const settings = config.sources.bitbucket;
 
 function loadSftpArchiveConfig(): SftpArchiveConfig {
-  const url = sourceUrl();
-  const username = required("BITBUCKET_SERVER_SSH_USERNAME", env.BITBUCKET_SERVER_SSH_USERNAME);
-  const privateKey = required(
-    "BITBUCKET_SERVER_SSH_PRIVATE_KEY",
-    env.BITBUCKET_SERVER_SSH_PRIVATE_KEY,
-  );
-  const hostFingerprint = required(
-    "BITBUCKET_SERVER_SSH_HOST_KEY_SHA256",
-    env.BITBUCKET_SERVER_SSH_HOST_KEY_SHA256,
-  );
-  const archive = archiveDirectory();
+  const url = settings.sftpUrl();
+  const username = settings.sshUsername();
+  const privateKey = settings.sshPrivateKey();
+  const hostFingerprint = settings.sshHostFingerprint();
+  const archive = config.archive.directory();
   return {
-    host: env.BITBUCKET_SERVER_SSH_HOST?.trim() || url.hostname,
-    port: sshPort(),
+    host: settings.sshHost() || url.hostname,
+    port: settings.sshPort(),
     username,
-    privateKey: decodePrivateKey(privateKey),
-    hostFingerprint: hostFingerprint.replace(/^SHA256:/i, ""),
-    sharedHome: sharedHome(),
+    privateKey,
+    hostFingerprint,
+    sharedHome: settings.sharedHome(),
     archiveDirectory: archive,
-    maxArchiveBytes: maxArchiveBytes(),
+    maxArchiveBytes: settings.maxArchiveBytes(),
   };
 }
 
 /** Settings and fixed rules that keep Bitbucket SFTP from working; never values. */
 export function getBitbucketSftpIssues(): ConfigIssue[] {
   return collectConfigIssues([
-    sourceUrl,
-    () => required("BITBUCKET_SERVER_SSH_USERNAME", env.BITBUCKET_SERVER_SSH_USERNAME),
-    () => required("BITBUCKET_SERVER_SSH_PRIVATE_KEY", env.BITBUCKET_SERVER_SSH_PRIVATE_KEY),
-    () =>
-      required("BITBUCKET_SERVER_SSH_HOST_KEY_SHA256", env.BITBUCKET_SERVER_SSH_HOST_KEY_SHA256),
-    archiveDirectory,
-    sharedHome,
-    sshPort,
-    maxArchiveBytes,
+    settings.sftpUrl,
+    settings.sshUsername,
+    settings.sshPrivateKey,
+    settings.sshHostFingerprint,
+    config.archive.directory,
+    settings.sharedHome,
+    settings.sshPort,
+    settings.maxArchiveBytes,
   ]);
 }
 

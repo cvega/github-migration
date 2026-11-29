@@ -1,4 +1,4 @@
-import { env } from "node:process";
+import { config } from "$lib/server/core/config";
 import { BitbucketServerClient, normalizeBitbucketServerApiUrl } from "./client";
 
 export interface BitbucketServerSourceConfig {
@@ -15,34 +15,32 @@ export class BitbucketServerSourceConfigurationError extends Error {
   }
 }
 
-function allowInsecureHttp(): boolean {
-  return env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP === "true";
-}
+const settings = config.sources.bitbucket;
 
 export function getBitbucketServerSourceConfig(): BitbucketServerSourceConfig {
   let apiUrl: string;
   try {
-    apiUrl = normalizeBitbucketServerApiUrl(env.BITBUCKET_SERVER_URL ?? "", {
-      allowInsecureHttp: allowInsecureHttp(),
+    apiUrl = normalizeBitbucketServerApiUrl(settings.url() ?? "", {
+      allowInsecureHttp: settings.allowInsecureHttp(),
     });
   } catch {
     return { apiUrl: "", authAvailable: false };
   }
   return {
     apiUrl,
-    authAvailable: Boolean(env.BITBUCKET_SERVER_USERNAME?.trim() && env.BITBUCKET_SERVER_PASSWORD),
+    authAvailable: Boolean(settings.username() && settings.password()),
   };
 }
 
 export function getBitbucketServerSourceClient(): BitbucketServerClient {
-  const baseUrl = env.BITBUCKET_SERVER_URL?.trim();
-  const username = env.BITBUCKET_SERVER_USERNAME?.trim();
-  const password = env.BITBUCKET_SERVER_PASSWORD;
+  const baseUrl = settings.url()?.trim();
+  const username = settings.username();
+  const password = settings.password();
   if (!baseUrl || !username || !password) throw new BitbucketServerSourceConfigurationError();
   return new BitbucketServerClient({
     baseUrl,
     username,
     password,
-    allowInsecureHttp: allowInsecureHttp(),
+    allowInsecureHttp: settings.allowInsecureHttp(),
   });
 }

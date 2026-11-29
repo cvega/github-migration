@@ -7,6 +7,11 @@ them in browser-visible configuration or migration metadata.
 Boolean values use `true` or `false`. Byte and timeout limits are positive
 integers unless noted otherwise.
 
+Each setting is checked when the feature that uses it runs, so an optional
+integration does not block startup. A rejected setting is reported by variable
+name and the rule it breaks, such as `GHES_TARGET_SSH_PORT must be an integer
+between 1 and 65535`; the configured value is never shown.
+
 ## Core
 
 | Variable | Purpose |
