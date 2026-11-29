@@ -90,7 +90,34 @@ export {
 };
 
 function drainQueue(): void {
+  if (activeMigrationRuns.retiring) return;
   drainMigrationQueue(launchPipeline);
+}
+
+class MigrationAdmissionClosed extends Error {
+  constructor() {
+    super("Migration admission is closed while the server is stopping; retry shortly");
+  }
+}
+
+function requireAdmission(): void {
+  if (activeMigrationRuns.retiring) throw new MigrationAdmissionClosed();
+}
+
+const RETIREMENT_SETTLE_MS = 5_000;
+
+/**
+ * Stop admitting migrations, abort live runs without cancelling remote imports,
+ * and wait for them to settle. Resolves false when a run is still active at the
+ * deadline, in which case the data directory must not be handed over.
+ */
+export function retireMigrations(timeoutMs: number = RETIREMENT_SETTLE_MS): Promise<boolean> {
+  return activeMigrationRuns.retire(timeoutMs);
+}
+
+/** Reopen admission after a successor instance initialized in this process. */
+export function reopenMigrationAdmission(): void {
+  activeMigrationRuns.reopen();
 }
 
 const finisher = createMigrationRunFinisher(drainQueue);
@@ -231,6 +258,7 @@ function newMigration(request: CreateMigrationRequest, batchId?: string): Migrat
 
 /** Commit the complete batch and its ownership before making any item runnable. */
 export function enqueueOwnedBatch(ownerUserId: string, requests: CreateMigrationRequest[]) {
+  requireAdmission();
   if (!ownerUserId || !requests.length) throw new Error("Empty operator batch");
   const batchId = Bun.randomUUIDv7();
   const queued = getDb().transaction(() =>
@@ -256,6 +284,7 @@ export function start(
   batchId?: string,
   actorUserId?: string | null,
 ): Migration {
+  requireAdmission();
   const migration = newMigration(request, batchId);
   migration.requestOptions = serializeRequestOptions(requestForMigration(migration, request));
   migration.authMode = determineAuthModeFromRequest(request);
@@ -339,6 +368,7 @@ export function restart(
   credentials: RestartMigrationRequest,
   actorUserId?: string | null,
 ): Migration {
+  requireAdmission();
   const existing = getMigration(migrationId);
   if (!existing) throw new Error("Migration not found");
   getExecutorForMigration(existing);

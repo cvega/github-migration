@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import type { Migration } from "$lib/migrate/types";
 import type { GitHubClients } from "$lib/server/core/github";
-import { resumeNativeToGhecMigration } from "./native-to-ghec";
+import { MigrationRetired } from "../runs/retirement";
+import { classifyNativeFailure, resumeNativeToGhecMigration } from "./native-to-ghec";
 
 test("validates the source checkpoint before constructing the resume event", async () => {
   const messages: string[] = [];
@@ -46,3 +47,33 @@ test("validates the source checkpoint before constructing the resume event", asy
   expect(result.state).toBe("succeeded");
   expect(messages).toEqual(["Resuming Bitbucket export 41"]);
 });
+
+test.each([
+  { reason: "retirement", cancels: false, state: "reconciliation_required" },
+  { reason: "operator", cancels: true, state: "cancelled" },
+])(
+  "classifies an abort for $reason by whether it may cancel the remote import",
+  async ({ reason, cancels, state }) => {
+    const controller = new AbortController();
+    controller.abort(reason === "retirement" ? new MigrationRetired() : new Error("Operator"));
+    let aborted = 0;
+    const result = await classifyNativeFailure({
+      signal: controller.signal,
+      migration: {
+        id: "native-abort",
+        githubMigrationId: "saved-id",
+        state: "running",
+        startedAt: "2026-08-18T00:00:00.000Z",
+      } as Migration,
+      clients: {} as GitHubClients,
+      sourceWriteMayHaveSucceeded: false,
+      remoteStartMayHaveSucceeded: false,
+      abortMigration: async () => {
+        aborted += 1;
+        return true;
+      },
+    });
+    expect(aborted).toBe(cancels ? 1 : 0);
+    expect(result.state).toBe(state);
+  },
+);

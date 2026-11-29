@@ -15,6 +15,7 @@ import { type abortRepositoryMigration, getOrgDatabaseId } from "../github/migra
 import type { MigrationEventEmitter } from "../github/monitor";
 import { uploadArchive } from "../github/upload";
 import { emitNativeStep } from "../runs/events";
+import { isMigrationRetirement } from "../runs/retirement";
 import { requestForMigration, safeParsePersistedRequestOptions } from "../validate";
 import { executeArchiveToGhec, type monitorGhecMigration } from "./archive-to-ghec";
 
@@ -270,7 +271,7 @@ export async function classifyNativeFailure(input: {
   remoteStartMayHaveSucceeded: boolean;
   abortMigration: (clients: GitHubTargetClients, migrationId: string) => Promise<boolean>;
 }): Promise<Migration> {
-  const cancelled = input.signal?.aborted ?? false;
+  const cancelled = (input.signal?.aborted ?? false) && !isMigrationRetirement(input.signal);
   if (cancelled && input.migration.githubMigrationId && input.clients) {
     try {
       input.migration.state = (await input.abortMigration(
