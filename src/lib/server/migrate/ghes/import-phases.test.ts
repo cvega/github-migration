@@ -8,8 +8,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Migration } from "$lib/migrate/types";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import { KnownFailure } from "$lib/server/core/known-failure";
 import { approveIdentityMapping } from "../database/identity-mappings";
-import { getGhesImportJobByMigrationId, insertGhesImportJob } from "../database/import-jobs";
+import {
+  deleteGhesImportJob,
+  getGhesImportJobByMigrationId,
+  insertGhesImportJob,
+} from "../database/import-jobs";
 import { insertMigration } from "../database/migrations";
 import { migrateStore } from "../database/schema";
 import { ExporterOwnershipError, type ExporterWorker } from "../exporters/worker";
@@ -970,6 +975,49 @@ describe("GHES import uncertain writes and reconciliation", () => {
       failureReason: `GitLab source unlock requires reconciliation for GHES import ${GUID} (succeeded)`,
     });
     expect(job(h)).toMatchObject({ phase: "succeeded", ghesImportId: GUID });
+  });
+});
+
+describe("GHES import failure causes", () => {
+  test("names a known cause instead of a generic failure", async () => {
+    const h = harness("known-cause");
+    h.ssh.connect = async () => {
+      throw KnownFailure.providerStatus("GitHub Enterprise Server", 503);
+    };
+
+    const result = await h.run();
+
+    const failureReason =
+      "GHES import reached archive_ready: GitHub Enterprise Server responded with HTTP 503";
+    expect(result).toMatchObject({ state: "failed", failureReason });
+    expect(job(h)).toMatchObject({ phase: "failed", failureReason });
+  });
+
+  test("keeps an unclassified failure generic", async () => {
+    const h = harness("unknown-cause");
+    h.ssh.connect = async () => {
+      throw Object.assign(new Error("Authorization: Bearer inert-placeholder"), { code: "X" });
+    };
+
+    const result = await h.run();
+
+    expect(result.failureReason).toBe("GHES import reached archive_ready. Operation failed");
+  });
+
+  test("requires reconciliation when the checkpoint disappears after import", async () => {
+    const h = harness("vanished");
+    h.ssh.import = async () => {
+      deleteGhesImportJob(job(h)?.id ?? "");
+      return EMPTY;
+    };
+
+    const result = await h.run();
+
+    expect(result).toMatchObject({
+      state: "reconciliation_required",
+      failureReason: "GHES import reached initialization. GHES import checkpoint disappeared",
+    });
+    expect(h.calls).not.toContain("ssh.auditFailures@none");
   });
 });
 
