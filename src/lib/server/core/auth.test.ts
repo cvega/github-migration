@@ -390,6 +390,72 @@ describe("fetchLiveRateLimits", () => {
     expect(getCachedLiveRateLimits()).toEqual({ source: null, target: targetRate });
   });
 
+  test("caches a failed side until the TTL instead of retrying it", async () => {
+    process.env.GH_TARGET_PAT = "target-pat";
+    let now = 50_000;
+    let requests = 0;
+    restoreRateLimitDependencies = __setRateLimitDependenciesForTests({
+      now: () => now,
+      createSingleClient: () => ({}) as GitHubClient,
+      getRateLimit: async () => {
+        requests += 1;
+        throw new Error("target offline");
+      },
+    });
+
+    expect(await fetchLiveRateLimits()).toEqual({ source: null, target: null });
+    now += 29_999;
+    expect(await fetchLiveRateLimits()).toEqual({ source: null, target: null });
+    expect(requests).toBe(1);
+    now += 1;
+    await fetchLiveRateLimits();
+    expect(requests).toBe(2);
+  });
+
+  test("leaves a side null when its client cannot be built", async () => {
+    process.env.GH_SOURCE_PAT = "source-pat";
+    let builds = 0;
+    let requests = 0;
+    restoreRateLimitDependencies = __setRateLimitDependenciesForTests({
+      createSingleClient: () => {
+        builds += 1;
+        throw new Error("bad source URL");
+      },
+      getRateLimit: async () => {
+        requests += 1;
+        return sourceRate;
+      },
+    });
+
+    expect(await fetchLiveRateLimits()).toEqual({ source: null, target: null });
+    expect(getCachedLiveRateLimits()).toEqual({ source: null, target: null });
+    expect(await fetchLiveRateLimits()).toEqual({ source: null, target: null });
+    expect({ builds, requests }).toEqual({ builds: 1, requests: 0 });
+  });
+
+  test("checks a GitHub App side with its installation credentials", async () => {
+    process.env.GH_TARGET_APP_ID = "12";
+    process.env.GH_TARGET_APP_PRIVATE_KEY =
+      "-----BEGIN RSA PRIVATE KEY-----\nkey\n-----END RSA PRIVATE KEY-----";
+    process.env.GH_TARGET_APP_INSTALLATION_ID = "34";
+    const auths: unknown[] = [];
+    restoreRateLimitDependencies = __setRateLimitDependenciesForTests({
+      createSingleClient: (auth, baseUrl) => {
+        auths.push({ auth, baseUrl });
+        return {} as GitHubClient;
+      },
+      getRateLimit: async () => targetRate,
+    });
+
+    expect(await fetchLiveRateLimits()).toEqual({ source: null, target: targetRate });
+    expect(auths).toEqual([
+      {
+        auth: expect.objectContaining({ appId: "12", installationId: 34 }),
+        baseUrl: "https://api.github.com",
+      },
+    ]);
+  });
+
   test("fetches only the configured side", async () => {
     process.env.GH_SOURCE_PAT = "source-pat";
     const clients: string[] = [];
