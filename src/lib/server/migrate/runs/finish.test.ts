@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { Migration, MigrationState } from "$lib/migrate/types";
 import { closeStore, initStore } from "$lib/server/core/db";
+import { KnownFailure } from "$lib/server/core/known-failure";
 import { getEvents } from "../database/events";
 import {
   getMigration,
@@ -178,3 +179,18 @@ test.each(["succeeded", "failed", "cancelled", "reconciliation_required"] as con
     );
   },
 );
+
+test("persists the registered cause of an executor failure", () => {
+  const id = "known-cause";
+  insertMigration(migration(id, "running"));
+  const { token } = claimedRun(id);
+  createMigrationRunFinisher(() => {}).settleError(
+    id,
+    token,
+    KnownFailure.providerStatus("GitHub", 403),
+  );
+  expect(getMigration(id)).toMatchObject({
+    state: "failed",
+    failureReason: "GitHub responded with HTTP 403",
+  });
+});

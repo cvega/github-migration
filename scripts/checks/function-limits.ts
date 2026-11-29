@@ -1,7 +1,15 @@
 import ts from "typescript";
 
 // These are the completed function extractions. Expand the scope as each deferred refactor lands.
-const scopedFiles = ["src/lib/server/migrate/ghes/import.ts", "src/lib/server/core/http/**/*.ts"];
+const scopedFiles = [
+  "src/lib/server/migrate/ghes/import.ts",
+  "src/lib/server/core/http/**/*.ts",
+  "src/lib/server/migrate/manager.ts",
+  "src/lib/server/migrate/identity-input.ts",
+  "src/lib/server/migrate/runs/events.ts",
+  "src/lib/server/migrate/runs/finish.ts",
+  "src/lib/server/migrate/runs/recovery.ts",
+];
 
 const decisions = new Set([
   ts.SyntaxKind.IfStatement,
