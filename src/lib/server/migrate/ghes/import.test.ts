@@ -17,6 +17,7 @@ import { confirmRestart } from "../manager";
 import { activeMigrationRuns } from "../runs/active";
 import { createMigrationRunFinisher } from "../runs/finish";
 import { drainMigrationQueue, shouldQueueMigration } from "../runs/queue";
+import { MigrationRetired } from "../runs/retirement";
 import {
   defaultGhesWait,
   type ExporterGhesSourceAdapter,
@@ -1056,4 +1057,69 @@ describe("GHES import execution", () => {
       expect(imports).toBe(1);
     },
   );
+
+  test("hands an active Bitbucket exporter to recovery when its run is retired", async () => {
+    const record = {
+      ...migration("bitbucket-active"),
+      sourceProvider: "bitbucket-server" as const,
+    };
+    insertMigration(record);
+    const now = new Date().toISOString();
+    insertGhesImportJob({
+      id: "job",
+      migrationId: record.id,
+      phase: "exporting",
+      exporterJobId: "saved-export",
+      archivePath: null,
+      archiveSha256: null,
+      ghesImportId: null,
+      sourceWasArchived: false,
+      failureReason: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const calls: string[] = [];
+    const source = adapter({
+      submit: async () => {
+        calls.push("submit");
+        return { jobId: "second-export" };
+      },
+      inspect: async (jobId) => {
+        calls.push(`inspect ${jobId}`);
+        return { jobId, state: "running" };
+      },
+      cancel: async (jobId) => {
+        calls.push(`stop ${jobId}`);
+      },
+      cleanup: async (jobId) => {
+        calls.push(`remove ${jobId}`);
+      },
+    });
+    source.provider = "bitbucket-server";
+    source.displayName = "Bitbucket Server";
+    source.unlockSource = async () => {
+      calls.push("unlock source");
+    };
+    // The exporter keeps running; only this process's wait is interrupted.
+    source.wait = (_milliseconds, signal) =>
+      new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason)));
+
+    for (const attempt of [1, 2]) {
+      const controller = new AbortController();
+      const resumed = resumeExporterGhesMigration(record, () => {}, controller.signal, source);
+      await Bun.sleep(0);
+      controller.abort(new MigrationRetired());
+      const result = await resumed;
+      expect(result.state, `attempt ${attempt}`).not.toBe("cancelled");
+      expect(getMigration(record.id)).toMatchObject({ state: "running", failureReason: null });
+      expect(getGhesImportJobByMigrationId(record.id)).toMatchObject({
+        phase: "exporting",
+        exporterJobId: "saved-export",
+        failureReason: null,
+      });
+    }
+
+    // Recovery reconnected to the same exporter twice and never touched it.
+    expect(calls).toEqual(["inspect saved-export", "inspect saved-export"]);
+  });
 });

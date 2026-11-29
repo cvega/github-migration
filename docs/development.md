@@ -28,14 +28,17 @@ Vite does not load or watch dotenv files (`envDir: false`), so editing `.env`
 does not restart the development server and new values are not applied to a
 running one. Stop `bun run dev` and start it again after changing `.env`.
 If Vite restarts the server in the same process for another reason, such as
-editing `vite.config.ts`, the previous server instance first stops admitting
-migrations, aborts its active runs without cancelling any remote import, and
-waits for them to settle. It then drains profile runs, classifies interrupted
-migrations, closes its database and releases the data-directory lock; the new
-instance resumes monitoring from saved checkpoints and never resubmits. Queued
-work waits for the new instance. If a run does not stop within five seconds, the
-old instance keeps the lock and the new one fails to start; restart
-`bun run dev`. Signals received during the drain wait for it. A different
+editing `vite.config.ts`, the previous instance (detected through
+`import.meta.hot`, so never in a production build) stops admitting migrations
+and detaches its local runs without cancelling, stopping or resubmitting
+anything remote and without changing any persisted state; for Bitbucket-to-GHES
+that leaves the saved exporter and source lock in place. It then drains profile
+runs, closes its database and releases the data-directory lock, and the new
+instance's normal startup recovery resumes the saved checkpoints. Queued work
+waits for the new instance. If a run does not detach within five seconds, the old
+instance keeps the lock and the new one fails to start; restart `bun run dev`.
+Production shutdown is unchanged: signals drain profile runs and classify
+interrupted migrations, and running migrations are never aborted. A different
 process is still refused while the lock is held.
 
 SvelteKit configuration lives in `vite.config.ts`. The existing `$lib` import

@@ -20,6 +20,7 @@ import {
   submitExporterArchive,
 } from "../exporters/worker";
 import type { MigrationEventEmitter } from "../github/monitor";
+import { isMigrationRetirement } from "../runs/retirement";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
 import type { GhesImportJobPhase } from "./job";
 import {
@@ -489,6 +490,18 @@ async function execute(
     await rm(localArchivePath, { force: true }).catch(() => {});
     result = settled(migration, "succeeded");
   } catch (executionError) {
+    if (isMigrationRetirement(options.signal)) {
+      // This process is only detaching (server retirement). The exporter, its
+      // source lock, and every checkpoint stay exactly as saved so recovery
+      // resumes the same exporter; nothing is stopped, unlocked or persisted.
+      sourceUnlockRequired = false;
+      result = settled(
+        migration,
+        "reconciliation_required",
+        "Server stopped while the migration was running; recovery resumes from the saved checkpoint",
+      );
+      return result;
+    }
     let error = executionError;
     const current = getGhesImportJobByMigrationId(migration.id);
     if (options.signal?.aborted && current?.phase === "exporting" && current.exporterJobId) {
