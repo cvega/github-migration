@@ -42,7 +42,7 @@ bun run mutation --force
 | [`docs/`](docs/) | Generated semantic documentation and source-derived documentation checks. |
 | [`fixtures/`](fixtures/) | Development and Playwright SQLite datasets. |
 | [`packaging/`](packaging/) | Icon generation, production build patching, bundle budgets, and container smoke tests. |
-| [`providers/`](providers/) | Manual GitLab and Bitbucket Server integration harnesses. |
+| [`providers/`](providers/) | Manual GitLab and Bitbucket Server integration harnesses, and the opt-in [cloud fixture recorder](providers/cloud-fixtures/README.md). |
 | [`release/`](release/) | Version and changelog preparation. |
 | [`tsconfig.json`](tsconfig.json) | TypeScript configuration for repository scripts. |
 
@@ -65,6 +65,7 @@ Review these commands before running them:
 | `bun run auth:reset --username <name>` | Resets an administrator password and revokes that user's sessions. |
 | `bun scripts/providers/gitlab.ts` | Creates, seeds, tests, and removes the local GitLab provider environment. |
 | `bun scripts/providers/bitbucket.ts` | Creates, seeds, tests, and removes the local Bitbucket provider environment. |
+| `bun scripts/providers/record-cloud-fixtures.ts` | With `--authorized` and credentials exported, reads GitLab.com or Bitbucket Cloud and writes one sanitized fixture file. |
 
 Provider harnesses require a working Compose implementation. They detect
 `docker compose`, `podman-compose`, or `docker-compose`, redact known secrets

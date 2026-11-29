@@ -1,0 +1,173 @@
+{
+  "schema": "cloud-provider-fixture/v1",
+  "provider": "gitlab-com",
+  "origin": "https://gitlab.com",
+  "synthetic": true,
+  "routeVerification": "none",
+  "exchanges": [
+    {
+      "endpoint": "group-projects",
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/groups/group-path-1/projects",
+        "query": {
+          "include_subgroups": "true",
+          "per_page": "1"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "link": "<https://gitlab.com/api/v4/groups/group-path-1/projects?include_subgroups=true&page=2&per_page=1>; rel=\"next\", <https://gitlab.com/api/v4/groups/group-path-1/projects?include_subgroups=true&page=1&per_page=1>; rel=\"first\"",
+          "x-next-page": "2",
+          "x-page": "1",
+          "x-per-page": "1",
+          "x-prev-page": ""
+        },
+        "body": [
+          {
+            "id": 1,
+            "path": "project-name-1",
+            "path_with_namespace": "project-path-1",
+            "visibility": "private",
+            "archived": false,
+            "empty_repo": false,
+            "default_branch": "main",
+            "forks_count": 0,
+            "star_count": 3,
+            "lfs_enabled": true,
+            "statistics": {
+              "commit_count": 1234,
+              "storage_size": 120000,
+              "repository_size": 98765
+            }
+          }
+        ]
+      }
+    },
+    {
+      "endpoint": "group-projects",
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/groups/group-path-1/projects",
+        "query": {
+          "include_subgroups": "true",
+          "page": "2",
+          "per_page": "1"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-next-page": "",
+          "x-page": "2",
+          "x-per-page": "1",
+          "x-prev-page": "1"
+        },
+        "body": [
+          {
+            "id": 2,
+            "path": "project-name-2",
+            "path_with_namespace": "project-path-2",
+            "visibility": "private",
+            "archived": false,
+            "empty_repo": false,
+            "default_branch": "branch-1",
+            "forks_count": 0,
+            "star_count": 3,
+            "lfs_enabled": true,
+            "statistics": {
+              "commit_count": 1234,
+              "storage_size": 120000,
+              "repository_size": 98765
+            }
+          }
+        ]
+      }
+    },
+    {
+      "endpoint": "project",
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/project-path-1",
+        "query": {}
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": 1,
+          "path": "project-name-1",
+          "path_with_namespace": "project-path-1",
+          "visibility": "private",
+          "archived": false,
+          "empty_repo": false,
+          "default_branch": "main",
+          "forks_count": 0,
+          "star_count": 3,
+          "lfs_enabled": true,
+          "statistics": {
+            "commit_count": 1234,
+            "storage_size": 120000,
+            "repository_size": 98765
+          }
+        }
+      }
+    },
+    {
+      "endpoint": "project-branches",
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/project-path-1/repository/branches",
+        "query": {
+          "per_page": "100"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-page": "1",
+          "x-per-page": "100",
+          "x-total": "2",
+          "x-total-pages": "1"
+        },
+        "body": [
+          {
+            "name": "main",
+            "default": true,
+            "protected": true,
+            "merged": false
+          },
+          {
+            "name": "branch-1",
+            "default": false,
+            "protected": false,
+            "merged": false
+          }
+        ]
+      }
+    },
+    {
+      "endpoint": "project-protected-branches",
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/project-path-1/protected_branches",
+        "query": {
+          "per_page": "100"
+        }
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": null
+      }
+    }
+  ]
+}
