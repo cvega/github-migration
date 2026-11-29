@@ -9,6 +9,8 @@ import {
 import {
   bitbucketGroupIdentity,
   bitbucketUserIdentity,
+  type IdentityInput,
+  type IdentitySourceKind,
   isIdentitySourceKind,
   parseIdentityCsv,
   validateIdentityInput,
@@ -70,43 +72,70 @@ export function removeSavedMapping(data: FormData, locals: App.Locals) {
   return { success: "Mapping removed. Existing GitHub invitations are unchanged." };
 }
 
+type MappingTarget = NonNullable<ReturnType<typeof getMigrationTargetProfile>>;
+const MAX_CSV_BYTES = 256 * 1024;
+
+/** Whether mappings of this identity type may be saved for this target organization. */
+function isMappingScope(
+  target: MappingTarget,
+  organization: string,
+  sourceKind: string,
+): sourceKind is IdentitySourceKind {
+  return (
+    target.organizations.includes(organization) &&
+    isIdentitySourceKind(sourceKind) &&
+    // ghe-migrator identities only apply to GHES imports.
+    !(sourceKind.startsWith("ghe-migrator:") && target.platform !== "ghes")
+  );
+}
+
+/** The form's source identity; Bitbucket parts are turned into the exact identity URL. */
+function formSourceIdentity(data: FormData, sourceKind: IdentitySourceKind): string {
+  const field = (name: string) => String(data.get(name) ?? "").trim();
+  if (sourceKind === "ghe-migrator:bitbucket-server:team" && data.has("projectKey")) {
+    return bitbucketGroupIdentity(
+      getBitbucketServerSourceConfig().apiUrl,
+      field("projectKey"),
+      field("groupName"),
+    );
+  }
+  if (sourceKind === "ghe-migrator:bitbucket-server" && data.has("sourceUsername")) {
+    return bitbucketUserIdentity(getBitbucketServerSourceConfig().apiUrl, field("sourceUsername"));
+  }
+  return String(data.get("sourceIdentity") ?? "");
+}
+
+/**
+ * Every mapping in a nonempty uploaded CSV, or else the single mapping in the form.
+ * Returns null for a CSV over the size limit and throws for invalid input.
+ */
+async function submittedMappings(
+  data: FormData,
+  sourceKind: IdentitySourceKind,
+): Promise<IdentityInput[] | null> {
+  const file = data.get("csv");
+  if (file instanceof File && file.size > 0) {
+    return file.size > MAX_CSV_BYTES ? null : parseIdentityCsv(sourceKind, await file.text());
+  }
+  return [
+    validateIdentityInput(sourceKind, {
+      sourceIdentity: formSourceIdentity(data, sourceKind),
+      targetLogin: String(data.get("targetLogin") ?? ""),
+    }),
+  ];
+}
+
 export async function saveMappingInput(data: FormData, locals: App.Locals) {
   const targetId = String(data.get("target") ?? "").trim();
   const target = targetId ? getMigrationTargetProfile(targetId) : null;
   const organization = String(data.get("organization") ?? "").trim();
   const sourceKind = String(data.get("sourceKind") ?? "");
-  if (
-    !target?.organizations.includes(organization) ||
-    !isIdentitySourceKind(sourceKind) ||
-    (sourceKind.startsWith("ghe-migrator:") && target.platform !== "ghes")
-  ) {
+  if (!target || !isMappingScope(target, organization, sourceKind)) {
     return fail(400, { error: "Choose a configured target, organization, and identity type." });
   }
   try {
-    const file = data.get("csv");
-    const isCsv = file instanceof File && file.size > 0;
-    if (isCsv && file.size > 256 * 1024)
-      return fail(400, { error: "CSV files must be 256 KiB or smaller." });
-    const mappings = isCsv
-      ? parseIdentityCsv(sourceKind, await file.text())
-      : [
-          validateIdentityInput(sourceKind, {
-            sourceIdentity:
-              sourceKind === "ghe-migrator:bitbucket-server:team" && data.has("projectKey")
-                ? bitbucketGroupIdentity(
-                    getBitbucketServerSourceConfig().apiUrl,
-                    String(data.get("projectKey") ?? "").trim(),
-                    String(data.get("groupName") ?? "").trim(),
-                  )
-                : sourceKind === "ghe-migrator:bitbucket-server" && data.has("sourceUsername")
-                  ? bitbucketUserIdentity(
-                      getBitbucketServerSourceConfig().apiUrl,
-                      String(data.get("sourceUsername") ?? "").trim(),
-                    )
-                  : String(data.get("sourceIdentity") ?? ""),
-            targetLogin: String(data.get("targetLogin") ?? ""),
-          }),
-        ];
+    const mappings = await submittedMappings(data, sourceKind);
+    if (!mappings) return fail(400, { error: "CSV files must be 256 KiB or smaller." });
     saveIdentityMappings(target.apiUrl, organization, sourceKind, mappings);
     recordOperatorAuditEvent(locals, {
       action: "migration.identity_mappings_saved",

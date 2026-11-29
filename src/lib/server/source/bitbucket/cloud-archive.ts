@@ -88,31 +88,31 @@ async function mirror(
   );
 }
 
-export async function buildCloudArchive(
-  workspace: string,
-  slug: string,
-  signal?: AbortSignal,
-  io: { fetch(input: URL, init: RequestInit): Promise<Response>; runGit: GitCommand } = {
-    fetch: globalThis.fetch,
-    runGit: execute,
-  },
-) {
-  const settings = config.sources.bitbucket;
-  const connection = settings.cloudCredentials();
-  const scoped = new BitbucketCloudDiscovery(connection);
-  const check = () => {
-    if (settings.edition() !== "cloud" || !BITBUCKET_CLOUD_REPO_SLUG.test(slug))
-      throw new Error("Invalid Bitbucket Cloud repository");
-    signal?.throwIfAborted();
-    return scoped.headers(workspace);
-  };
-  check();
-  const name = `${workspace}/${slug}`;
-  const owner = `https://bitbucket.org/${workspace}`;
-  const url = `${owner}/${slug}`;
-  const api = `https://api.bitbucket.org/2.0/repositories/${name}`;
+type CloudIo = { fetch(input: URL, init: RequestInit): Promise<Response>; runGit: GitCommand };
+
+/** Names and locations of the one repository an archive holds. */
+interface ArchivePaths {
+  workspace: string;
+  slug: string;
+  name: string;
+  owner: string;
+  url: string;
+  api: string;
+  root: string;
+  relative: string;
+  bare: string;
+}
+
+type ArchiveUser = { type: string; url: string; login: string; name: string; emails: string[] };
+
+/**
+ * A JSON reader for one repository's API. Scope and abort are rechecked before each
+ * request, a link off the expected path is refused, and all responses together are
+ * capped at 64 MiB.
+ */
+function scopedJsonReader(check: () => Headers, io: CloudIo, signal?: AbortSignal) {
   let bytesLeft = 64 * 1024 ** 2;
-  const get = async (link: string, path: string) => {
+  return async (link: string, path: string) => {
     const headers = check();
     const target = new URL(link);
     if (
@@ -143,6 +143,157 @@ export async function buildCloudArchive(
     bytesLeft -= Buffer.byteLength(text);
     return JSON.parse(text) as unknown;
   };
+}
+type JsonReader = ReturnType<typeof scopedJsonReader>;
+
+function manifestWriter(root: string) {
+  return (file: string, data: unknown) => writeFile(join(root, file), JSON.stringify(data));
+}
+
+/** Write the mirror's identity files and the schema, organization and repository manifests. */
+async function writeRepositoryManifests(paths: ArchivePaths, repo: z.infer<typeof repository>) {
+  const manifest = manifestWriter(paths.root);
+  await mkdir(join(paths.bare, "info"), { recursive: true });
+  await writeFile(join(paths.bare, "info", "nwo"), `${paths.name}\n`);
+  await writeFile(join(paths.bare, "info", "last-sync"), `${new Date().toISOString()}\n`);
+  await manifest("schema.json", { version: "1.0.1" });
+  await manifest("organizations_000001.json", [
+    {
+      type: "organization",
+      url: paths.owner,
+      login: paths.workspace,
+      name: paths.workspace,
+      members: [],
+    },
+  ]);
+  await manifest("repositories_000001.json", [
+    {
+      type: "repository",
+      url: paths.url,
+      owner: paths.owner,
+      name: paths.slug,
+      slug: paths.slug,
+      description: repo.description,
+      private: repo.is_private,
+      created_at: repo.created_on,
+      default_branch: repo.mainbranch.name,
+      git_url: `tarball://root/${paths.relative}`,
+      wiki_url: null,
+    },
+  ]);
+}
+
+/** Resolve a branch to the full commit SHA in the mirror; a missing commit refuses the archive. */
+async function resolveRef(paths: ArchivePaths, b: z.infer<typeof branch>, signal?: AbortSignal) {
+  const { stdout } = await execute(
+    "git",
+    ["--git-dir", paths.bare, "rev-parse", "--verify", `${b.commit.hash}^{commit}`],
+    { env: safeEnv, signal },
+  );
+  return { ref: b.branch.name, sha: stdout.trim(), user: paths.owner, repo: paths.url };
+}
+
+/** The archive record for one pull request, registering its author in `users`. */
+async function pullRequestRecord(
+  paths: ArchivePaths,
+  pr: z.infer<typeof pull>,
+  users: Map<string, ArchiveUser>,
+  signal?: AbortSignal,
+) {
+  const login = pr.author.uuid.slice(1, -1);
+  const user = `https://bitbucket.org/${login}`;
+  users.set(login, { type: "user", url: user, login, name: pr.author.display_name, emails: [] });
+  return {
+    type: "pull_request",
+    url: `${paths.url}/pull/${pr.id}`,
+    repository: paths.url,
+    user,
+    title: pr.title,
+    body: pr.description ?? "",
+    base: await resolveRef(paths, pr.destination, signal),
+    head: await resolveRef(paths, pr.source, signal),
+    created_at: pr.created_on,
+    closed_at: pr.state === "OPEN" ? null : pr.updated_on,
+    merged_at: pr.state === "MERGED" ? pr.updated_on : null,
+    work_in_progress: pr.draft ?? false,
+  };
+}
+
+/**
+ * Write one numbered manifest per pull-request page and return every author. Pages
+ * must stay on this repository's pull-request collection, never repeat and stop at
+ * 1000; a repeated or cross-repository pull request refuses the archive.
+ */
+async function writePullRequests(
+  get: JsonReader,
+  paths: ArchivePaths,
+  signal?: AbortSignal,
+): Promise<ArchiveUser[]> {
+  const manifest = manifestWriter(paths.root);
+  const users = new Map<string, ArchiveUser>();
+  const ids = new Set<number>();
+  const visited = new Set<string>();
+  const path = `${new URL(paths.api).pathname}/pullrequests`;
+  let next: string | undefined =
+    `${paths.api}/pullrequests?state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED`;
+  while (next) {
+    if (visited.has(next) || visited.size >= 1000)
+      throw new Error("Invalid Bitbucket Cloud pagination");
+    visited.add(next);
+    const result = page.parse(await get(next, path));
+    const records = [];
+    for (const pr of result.values) {
+      if (
+        ids.has(pr.id) ||
+        pr.destination.repository.full_name !== paths.name ||
+        pr.source.repository.full_name !== paths.name
+      )
+        throw new Error("Duplicate or cross-repository pull request");
+      ids.add(pr.id);
+      records.push(await pullRequestRecord(paths, pr, users, signal));
+    }
+    await manifest(`pull_requests_${String(visited.size).padStart(6, "0")}.json`, records);
+    next = result.next;
+  }
+  return [...users.values()];
+}
+
+/** Pack the archive root and move it into the archive directory, readable only by its owner. */
+async function packArchive(temp: string, root: string, dir: string, signal?: AbortSignal) {
+  const archive = join(temp, "export.tar.gz");
+  await execute("tar", ["-czf", archive, "-C", root, "."], { env: safeEnv, signal });
+  const output = join(dir, `${Bun.randomUUIDv7()}.tar.gz`);
+  await chmod(archive, 0o600);
+  await rename(archive, output);
+  return output;
+}
+
+export async function buildCloudArchive(
+  workspace: string,
+  slug: string,
+  signal?: AbortSignal,
+  io: CloudIo = {
+    fetch: globalThis.fetch,
+    runGit: execute,
+  },
+) {
+  const settings = config.sources.bitbucket;
+  const connection = settings.cloudCredentials();
+  const scoped = new BitbucketCloudDiscovery(connection);
+  // Checked before every request and the clone, so an edition change, abort or expired
+  // token stops the export instead of sending credentials outside the workspace.
+  const check = () => {
+    if (settings.edition() !== "cloud" || !BITBUCKET_CLOUD_REPO_SLUG.test(slug))
+      throw new Error("Invalid Bitbucket Cloud repository");
+    signal?.throwIfAborted();
+    return scoped.headers(workspace);
+  };
+  check();
+  const name = `${workspace}/${slug}`;
+  const owner = `https://bitbucket.org/${workspace}`;
+  const url = `${owner}/${slug}`;
+  const api = `https://api.bitbucket.org/2.0/repositories/${name}`;
+  const get = scopedJsonReader(check, io, signal);
   const dir = config.archive.directory();
   await mkdir(dir, { recursive: true });
   const temp = await mkdtemp(join(dir, "bitbucket-cloud-"));
@@ -152,99 +303,16 @@ export async function buildCloudArchive(
     const root = join(temp, "archive");
     const relative = `repositories/${name}.git`;
     const bare = join(root, relative);
+    const paths = { workspace, slug, name, owner, url, api, root, relative, bare };
     await mkdir(join(root, "repositories", workspace), { recursive: true });
     check();
     await mirror(`${url}.git`, bare, connection.apiToken, io.runGit, signal);
-    const manifest = (file: string, data: unknown) =>
-      writeFile(join(root, file), JSON.stringify(data));
-    await mkdir(join(bare, "info"), { recursive: true });
-    await writeFile(join(bare, "info", "nwo"), `${name}\n`);
-    await writeFile(join(bare, "info", "last-sync"), `${new Date().toISOString()}\n`);
-    await manifest("schema.json", { version: "1.0.1" });
-    await manifest("organizations_000001.json", [
-      { type: "organization", url: owner, login: workspace, name: workspace, members: [] },
-    ]);
-    await manifest("repositories_000001.json", [
-      {
-        type: "repository",
-        url,
-        owner,
-        name: slug,
-        slug,
-        description: repo.description,
-        private: repo.is_private,
-        created_at: repo.created_on,
-        default_branch: repo.mainbranch.name,
-        git_url: `tarball://root/${relative}`,
-        wiki_url: null,
-      },
-    ]);
-    const users = new Map<
-      string,
-      { type: string; url: string; login: string; name: string; emails: string[] }
-    >();
-    const ids = new Set<number>();
-    const visited = new Set<string>();
-    const path = `${new URL(api).pathname}/pullrequests`;
-    let next: string | undefined =
-      `${api}/pullrequests?state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED`;
-    while (next) {
-      if (visited.has(next) || visited.size >= 1000)
-        throw new Error("Invalid Bitbucket Cloud pagination");
-      visited.add(next);
-      const result = page.parse(await get(next, path));
-      const records = [];
-      for (const pr of result.values) {
-        if (
-          ids.has(pr.id) ||
-          pr.destination.repository.full_name !== name ||
-          pr.source.repository.full_name !== name
-        )
-          throw new Error("Duplicate or cross-repository pull request");
-        ids.add(pr.id);
-        const login = pr.author.uuid.slice(1, -1);
-        const user = `https://bitbucket.org/${login}`;
-        users.set(login, {
-          type: "user",
-          url: user,
-          login,
-          name: pr.author.display_name,
-          emails: [],
-        });
-        const ref = async (b: typeof pr.source) => {
-          const { stdout } = await execute(
-            "git",
-            ["--git-dir", bare, "rev-parse", "--verify", `${b.commit.hash}^{commit}`],
-            { env: safeEnv, signal },
-          );
-          return { ref: b.branch.name, sha: stdout.trim(), user: owner, repo: url };
-        };
-        records.push({
-          type: "pull_request",
-          url: `${url}/pull/${pr.id}`,
-          repository: url,
-          user,
-          title: pr.title,
-          body: pr.description ?? "",
-          base: await ref(pr.destination),
-          head: await ref(pr.source),
-          created_at: pr.created_on,
-          closed_at: pr.state === "OPEN" ? null : pr.updated_on,
-          merged_at: pr.state === "MERGED" ? pr.updated_on : null,
-          work_in_progress: pr.draft ?? false,
-        });
-      }
-      await manifest(`pull_requests_${String(visited.size).padStart(6, "0")}.json`, records);
-      next = result.next;
-    }
-    await manifest("users_000001.json", [...users.values()]);
-    const archive = join(temp, "export.tar.gz");
-    await execute("tar", ["-czf", archive, "-C", root, "."], { env: safeEnv, signal });
-    const output = join(dir, `${Bun.randomUUIDv7()}.tar.gz`);
-    await chmod(archive, 0o600);
-    await rename(archive, output);
-    return output;
+    await writeRepositoryManifests(paths, repo);
+    const users = await writePullRequests(get, paths, signal);
+    await manifestWriter(root)("users_000001.json", users);
+    return await packArchive(temp, root, dir, signal);
   } catch {
+    // Any failure after the temporary directory exists is reported without provider detail.
     throw new Error("Bitbucket Cloud archive could not be built");
   } finally {
     await rm(temp, { recursive: true, force: true });

@@ -2,32 +2,7 @@ import ts from "typescript";
 
 // Temporary exceptions, matched by exact file and function name. A listed function that no longer exceeds the limits fails the check so entries cannot go stale.
 export type Exception = { file: string; name: string };
-export const exceptions: readonly Exception[] = [
-  {
-    file: "src/lib/server/source/bitbucket/cloud-archive.ts",
-    name: "buildCloudArchive",
-  },
-  {
-    file: "src/lib/server/source/bitbucket/cloud-inventory.ts",
-    name: "inventory",
-  },
-  {
-    file: "src/lib/server/application/identity-mappings/saved.ts",
-    name: "saveMappingInput",
-  },
-  {
-    file: "src/lib/server/application/identity-mappings/approval.ts",
-    name: "inviteIdentity",
-  },
-  {
-    file: "src/lib/server/application/profiles/reports.ts",
-    name: "readProfileReport",
-  },
-  {
-    file: "src/lib/server/source/gitlab/metrics/ci-variables.collector.ts",
-    name: "readCount",
-  },
-];
+export const exceptions: readonly Exception[] = [];
 
 // Every production script in src is scanned. Tests, generated files and the styleguide are excluded.
 const sourceGlob = "src/**/*.{ts,svelte}";
