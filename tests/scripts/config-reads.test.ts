@@ -16,6 +16,19 @@ describe("configuration read check", () => {
     expect(environmentReads(`// fixture\n${source}`)).toEqual([{ line: 2, reason }]);
   });
 
+  test.each([
+    ['import {\n  argv,\n  env,\n} from "node:process";', 4, "imports env from process"],
+    ['import {\n  env as settings,\n} from "process";', 3, "imports env from process"],
+    ["const {\n  env,\n} = process;", 3, "destructures process.env"],
+    ["const {\n  env: settings,\n} = globalThis.process;", 3, "destructures process.env"],
+  ])("flags multiline read %#", (source, line, reason) => {
+    expect(environmentReads(`// fixture\n${source}`)).toEqual([{ line, reason }]);
+  });
+
+  test("ignores multiline imports without env", () => {
+    expect(environmentReads('import {\n  argv,\n  cwd,\n} from "node:process";')).toEqual([]);
+  });
+
   test("ignores settings read through the config module", () => {
     expect(
       environmentReads(
