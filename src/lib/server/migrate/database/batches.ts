@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { tryParsePersistedRequestOptions } from "$lib/migrate/request-options";
 import type {
   BatchListItem,
@@ -8,8 +9,17 @@ import type {
 } from "$lib/migrate/types";
 import { CANCELLABLE_MIGRATION_STATES, migrationStatesSql } from "$lib/migration-state";
 import { isTargetPlatform, supportsMigrationTarget } from "$lib/migration-target";
-import { getDb } from "$lib/server/core/db";
+import {
+  countRow,
+  getDb,
+  InvalidRowError,
+  queryAggregate,
+  queryAll,
+  queryEach,
+  storedNumber,
+} from "$lib/server/core/db";
 import { getSourceProviderAdapter, isSourceProvider } from "$lib/source-provider";
+import type { TargetPlatform } from "$lib/target-platform";
 import { CONTRADICTORY_ROUTE_EVIDENCE_SQL, MANUAL_GHES_IMPORT_SQL } from "./columns";
 import {
   EXECUTABLE_PROVIDER_SQL,
@@ -36,31 +46,72 @@ export const BATCH_AGG_COLS = `
 	MIN(target_platform) AS target_platform,
 	COUNT(DISTINCT source_provider || '|' || source_api_url || '|' || target_platform) AS route_count`;
 
-export function rowToBatchListItem(row: Record<string, unknown>): BatchListItem {
-  if (!isSourceProvider(row.source_provider)) {
-    throw new Error(`Invalid batch row ${String(row.batch_id)}: invalid source provider`);
+const batchProviderRow = z.object({ batch_id: z.unknown(), source_provider: z.unknown() });
+const batchPathRow = z.object({
+  source_api_url: z.string(),
+  target_platform: z.custom<TargetPlatform>(isTargetPlatform),
+});
+const batchCountsRow = z.object({
+  batch_id: z.string(),
+  route_count: storedNumber,
+  total: storedNumber,
+  queued: storedNumber,
+  pending: storedNumber,
+  running: storedNumber,
+  cancelling: storedNumber,
+  succeeded: storedNumber,
+  failed: storedNumber,
+  cancelled: storedNumber,
+  reconciliation_required: storedNumber,
+  started_at: z.string(),
+});
+
+function parseBatchPart<T>(row: unknown, schema: z.ZodType<T>, batchId: string, problem: string) {
+  const parsed = schema.safeParse(row);
+  if (parsed.success) return parsed.data;
+  throw new InvalidRowError(`Invalid batch row ${batchId}: ${problem}`, { cause: parsed.error });
+}
+
+/** The provider is checked first, then the route, so each names the problem it always has. */
+export function rowToBatchListItem(row: unknown): BatchListItem {
+  const identity = batchProviderRow.safeParse(row).data;
+  const batchId = String(identity?.batch_id);
+  if (!isSourceProvider(identity?.source_provider)) {
+    throw new InvalidRowError(`Invalid batch row ${batchId}: invalid source provider`);
   }
-  if (typeof row.source_api_url !== "string" || !isTargetPlatform(row.target_platform)) {
-    throw new Error(`Invalid batch row ${String(row.batch_id)}: invalid migration path`);
-  }
+  const path = parseBatchPart(row, batchPathRow, batchId, "invalid migration path");
+  const batch = parseBatchPart(row, batchCountsRow, batchId, "invalid member counts");
   return {
-    id: row.batch_id as string,
-    sourceProvider: row.source_provider,
-    sourceApiUrl: row.source_api_url,
-    targetPlatform: row.target_platform,
-    mixedRoute: (row.route_count as number) > 1,
-    totalCount: row.total as number,
-    queuedCount: row.queued as number,
-    pendingCount: row.pending as number,
-    runningCount: row.running as number,
-    cancellingCount: row.cancelling as number,
-    succeededCount: row.succeeded as number,
-    failedCount: row.failed as number,
-    cancelledCount: row.cancelled as number,
-    reconciliationRequiredCount: row.reconciliation_required as number,
-    startedAt: row.started_at as string,
+    id: batch.batch_id,
+    sourceProvider: identity.source_provider,
+    sourceApiUrl: path.source_api_url,
+    targetPlatform: path.target_platform,
+    mixedRoute: batch.route_count > 1,
+    totalCount: batch.total,
+    queuedCount: batch.queued,
+    pendingCount: batch.pending,
+    runningCount: batch.running,
+    cancellingCount: batch.cancelling,
+    succeededCount: batch.succeeded,
+    failedCount: batch.failed,
+    cancelledCount: batch.cancelled,
+    reconciliationRequiredCount: batch.reconciliation_required,
+    startedAt: batch.started_at,
   };
 }
+
+const sourceProviderValueRow = z
+  .object({ source_provider: z.string() })
+  .describe("batch source provider");
+const savedRequestOptionsRow = z
+  .object({ request_options: z.string() })
+  .describe("batch request options");
+const restartableRouteRow = z
+  .object({ source_provider: z.string(), target_platform: z.string(), count: storedNumber })
+  .describe("restartable batch route");
+const batchItemKeyRow = z
+  .object({ source_org: z.string(), source_repo: z.string(), target_repo: z.string() })
+  .describe("batch item key");
 
 const RESTART_CANDIDATE = `state IN ('failed', 'cancelled') AND NOT ${MANUAL_GHES_IMPORT_SQL}`;
 
@@ -82,32 +133,38 @@ export function getBatchMigrations(
        ${filter}
 			 ORDER BY source_repo ASC`,
     )
-    .all(batchId) as Record<string, unknown>[];
+    .all(batchId);
   return rowsToMigrations(rows, onUnreadable);
 }
 
 export function getBatchSourceProviderValues(batchId: string): string[] {
-  const rows = getDb()
-    .prepare("SELECT DISTINCT source_provider FROM migrations WHERE batch_id = ?")
-    .all(batchId) as Array<{ source_provider: string }>;
+  const rows = queryAll(
+    getDb().prepare("SELECT DISTINCT source_provider FROM migrations WHERE batch_id = ?"),
+    sourceProviderValueRow,
+    batchId,
+  );
   return rows.map((row) => row.source_provider);
 }
 
 export function getRestartableBatchSourceProviderValues(batchId: string): string[] {
-  const rows = getDb()
-    .prepare(
+  const rows = queryAll(
+    getDb().prepare(
       `SELECT DISTINCT source_provider FROM migrations WHERE batch_id = ? AND ${RESTART_CANDIDATE}`,
-    )
-    .all(batchId) as Array<{ source_provider: string }>;
+    ),
+    sourceProviderValueRow,
+    batchId,
+  );
   return rows.map((row) => row.source_provider);
 }
 
 export function batchHasSavedTlsOverride(batchId: string): boolean {
-  const rows = getDb()
-    .query<{ request_options: string }, [string]>(`SELECT request_options FROM migrations
+  const rows = queryEach(
+    getDb().query(`SELECT request_options FROM migrations
     WHERE batch_id = ? AND source_provider = 'github' AND target_platform = 'ghec'
-    AND state IN ('failed', 'cancelled') AND request_options IS NOT NULL`)
-    .iterate(batchId);
+    AND state IN ('failed', 'cancelled') AND request_options IS NOT NULL`),
+    savedRequestOptionsRow,
+    batchId,
+  );
   for (const row of rows) {
     if (tryParsePersistedRequestOptions(row.request_options)?.noSslVerify) return true;
   }
@@ -115,15 +172,13 @@ export function batchHasSavedTlsOverride(batchId: string): boolean {
 }
 
 export function getRestartableBatchCount(batchId: string): number {
-  const routes = getDb()
-    .query(`SELECT source_provider, target_platform,
+  const routes = queryAll(
+    getDb().query(`SELECT source_provider, target_platform,
       count(*) AS count FROM migrations WHERE batch_id = ? AND ${RESTART_CANDIDATE}
-      AND NOT ${CONTRADICTORY_ROUTE_EVIDENCE_SQL} GROUP BY source_provider, target_platform`)
-    .all(batchId) as Array<{
-    source_provider: string;
-    target_platform: string;
-    count: number;
-  }>;
+      AND NOT ${CONTRADICTORY_ROUTE_EVIDENCE_SQL} GROUP BY source_provider, target_platform`),
+    restartableRouteRow,
+    batchId,
+  );
   return routes.reduce((total, row) => {
     const sourceProvider = row.source_provider;
     const targetPlatform = row.target_platform;
@@ -142,19 +197,21 @@ export function getBatchMigrationsPaginated(
 ): PaginatedResult<Migration> {
   const { page, limit } = params;
   const offset = (page - 1) * limit;
-  const { count: total } = getDb()
-    .prepare(
+  const { count: total } = queryAggregate(
+    getDb().prepare(
       `SELECT COUNT(*) AS count FROM migrations
 			 WHERE batch_id = ? AND source_provider IN (${EXECUTABLE_PROVIDER_SQL})`,
-    )
-    .get(batchId) as { count: number };
+    ),
+    countRow,
+    batchId,
+  );
   const rows = getDb()
     .prepare(
       `SELECT ${MIGRATION_COLS} FROM migrations
 			 WHERE batch_id = ? AND source_provider IN (${EXECUTABLE_PROVIDER_SQL})
 			 ORDER BY source_repo ASC, id ASC LIMIT ? OFFSET ?`,
     )
-    .all(batchId, limit, offset) as Record<string, unknown>[];
+    .all(batchId, limit, offset);
   return {
     data: rowsToMigrations(rows),
     total,
@@ -166,12 +223,14 @@ export function getBatchMigrationsPaginated(
 
 export function getBatchItemKeys(batchId: string): Set<string> {
   const keys = new Set<string>();
-  const rows = getDb()
-    .query<{ source_org: string; source_repo: string; target_repo: string }, [string]>(
+  const rows = queryEach(
+    getDb().query(
       `SELECT source_org, source_repo, target_repo FROM migrations
      WHERE batch_id = ? AND source_provider IN (${EXECUTABLE_PROVIDER_SQL})`,
-    )
-    .iterate(batchId);
+    ),
+    batchItemKeyRow,
+    batchId,
+  );
   for (const row of rows)
     keys.add(`${row.source_org}/${row.source_repo}\0${row.target_repo}`.toLowerCase());
   return keys;
@@ -198,19 +257,20 @@ export function getBatchListItem(batchId: string): BatchListItem | null {
 			 WHERE batch_id = ? AND source_provider IN (${EXECUTABLE_PROVIDER_SQL})
 			 GROUP BY batch_id`,
     )
-    .get(batchId) as Record<string, unknown> | undefined;
+    .get(batchId);
   return row ? rowToBatchListItem(row) : null;
 }
 
 export function listBatchItemsPaginated(params: PaginationParams): PaginatedResult<BatchListItem> {
   const { page, limit } = params;
   const offset = (page - 1) * limit;
-  const { count: total } = getDb()
-    .prepare(
+  const { count: total } = queryAggregate(
+    getDb().prepare(
       `SELECT COUNT(DISTINCT batch_id) AS count FROM migrations
 			 WHERE batch_id IS NOT NULL AND source_provider IN (${EXECUTABLE_PROVIDER_SQL})`,
-    )
-    .get() as { count: number };
+    ),
+    countRow,
+  );
   const rows = getDb()
     .prepare(
       `SELECT ${BATCH_AGG_COLS}
@@ -220,7 +280,7 @@ export function listBatchItemsPaginated(params: PaginationParams): PaginatedResu
 			 ORDER BY MIN(started_at) DESC
 			 LIMIT ? OFFSET ?`,
     )
-    .all(limit, offset) as Record<string, unknown>[];
+    .all(limit, offset);
   return {
     data: rows.map(rowToBatchListItem),
     total,
@@ -241,9 +301,11 @@ export function searchBatchItemsPaginated(
 		WHERE batch_id IS NOT NULL
 			AND source_provider IN (${EXECUTABLE_PROVIDER_SQL})
 			AND ${SEARCH_MATCH_CLAUSE}`;
-  const { count: total } = getDb()
-    .prepare(`SELECT COUNT(*) AS count FROM (${matchingBatchIds})`)
-    .get({ $q: like }) as { count: number };
+  const { count: total } = queryAggregate(
+    getDb().prepare(`SELECT COUNT(*) AS count FROM (${matchingBatchIds})`),
+    countRow,
+    { $q: like },
+  );
   const rows = getDb()
     .prepare(
       `SELECT ${BATCH_AGG_COLS}
@@ -254,7 +316,7 @@ export function searchBatchItemsPaginated(
 			 ORDER BY MIN(started_at) DESC
 			 LIMIT $limit OFFSET $offset`,
     )
-    .all({ $q: like, $limit: limit, $offset: offset }) as Record<string, unknown>[];
+    .all({ $q: like, $limit: limit, $offset: offset });
   return {
     data: rows.map(rowToBatchListItem),
     total,

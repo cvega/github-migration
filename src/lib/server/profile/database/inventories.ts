@@ -1,5 +1,6 @@
+import { z } from "zod";
 import type { ProfileInventorySummary } from "$lib/profile/types";
-import { getDb } from "$lib/server/core/db";
+import { getDb, queryAll, queryOne, storedNumber } from "$lib/server/core/db";
 import { parseConfiguredSourceInventory as parseSourceNamespaceInventory } from "$lib/server/core/source-url";
 import { storedProviderDetails } from "$lib/source/inventory";
 import {
@@ -23,17 +24,35 @@ import { repositoryNamespace } from "./namespace";
 import { failProfileRun, getProfileRun, setProfileRunApiCalls } from "./runs";
 import { saveTargetNameExceptions } from "./target-names";
 
-interface ProfileInventoryRow {
-  project_count: string;
-}
-
-interface ProfileInventoryProjectRow {
-  payload: string;
-}
-
-interface ProfileInventorySummaryRow {
-  summary: string;
-}
+const inventoryCountRow = z
+  .object({ project_count: z.string() })
+  .describe("profile inventory project count");
+const storedPayloadRow = z.object({ payload: z.string() }).describe("profile project payload");
+const inventorySummaryRow = z.object({ summary: z.string() }).describe("profile inventory summary");
+const lfsCoverageRow = z
+  .object({ found: storedNumber, checked: storedNumber, example: z.string().nullable() })
+  .describe("Bitbucket LFS coverage");
+const reviewCoverageRow = z
+  .object({
+    total: storedNumber,
+    collected: storedNumber,
+    covered: storedNumber,
+    open: storedNumber.nullable(),
+    withOpen: storedNumber,
+  })
+  .describe("Bitbucket review coverage");
+// A path absent from the stored payload extracts as null; the report keeps it as null.
+const lfsReportRow = z
+  .object({
+    repository: z.string(),
+    defaultBranch: z.string().nullable(),
+    rootLfsRules: z.string().nullable(),
+  })
+  .describe("Bitbucket LFS report");
+// json_extract returns an object as JSON text, or null when the profile has no activity.
+const activityRow = z
+  .object({ path: z.string(), activity: z.string().nullable() })
+  .describe("Bitbucket project activity");
 
 type SourceProfileEnrichment = GitLabProfileEnrichment | BitbucketProfileEnrichment;
 
@@ -136,20 +155,24 @@ export function getProfileInventory(
   runId: string,
   namespace?: string,
 ): SourceNamespaceInventory | null {
-  const row = getDb()
-    .prepare("SELECT project_count FROM profile_source_inventories WHERE run_id = $run_id")
-    .get({ $run_id: runId }) as ProfileInventoryRow | null;
+  const row = queryOne(
+    getDb().prepare("SELECT project_count FROM profile_source_inventories WHERE run_id = $run_id"),
+    inventoryCountRow,
+    { $run_id: runId },
+  );
   if (!row) return null;
   try {
     const run = getProfileRun(runId);
     if (!run) throw new Error("Stored inventory has no owning profile run");
     const scope = repositoryNamespace("path", namespace);
-    const projects = getDb()
-      .prepare(
+    const projects = queryAll(
+      getDb().prepare(
         `SELECT payload FROM profile_source_inventory_projects
 				 WHERE run_id = $run_id${scope.sql} ORDER BY position`,
-      )
-      .all({ $run_id: runId, ...scope.params }) as ProfileInventoryProjectRow[];
+      ),
+      storedPayloadRow,
+      { $run_id: runId, ...scope.params },
+    );
     const projectCount = JSON.parse(row.project_count);
     return parseSourceNamespaceInventory({
       version: 1,
@@ -229,9 +252,11 @@ function serializeSummary(summary: ProfileInventorySummary): string {
 }
 
 export function getProfileInventorySummary(runId: string): ProfileInventorySummary | null {
-  const row = getDb()
-    .prepare("SELECT summary FROM profile_source_inventories WHERE run_id = $run_id")
-    .get({ $run_id: runId }) as ProfileInventorySummaryRow | null;
+  const row = queryOne(
+    getDb().prepare("SELECT summary FROM profile_source_inventories WHERE run_id = $run_id"),
+    inventorySummaryRow,
+    { $run_id: runId },
+  );
   if (!row) return null;
   return parseProfileInventorySummary(JSON.parse(row.summary));
 }
@@ -242,11 +267,13 @@ export function getScopedInventorySummary(runId: string, namespace: string) {
   if (!inventory) return null;
   const summary = summarizeProfileInventory(inventory);
   const scope = repositoryNamespace("path", namespace);
-  const rows = getDb()
-    .query<{ payload: string }, Record<string, string>>(
+  const rows = queryAll(
+    getDb().query(
       `SELECT payload FROM profile_source_project_profiles WHERE run_id = $id${scope.sql}`,
-    )
-    .all({ $id: runId, ...scope.params });
+    ),
+    storedPayloadRow,
+    { $id: runId, ...scope.params },
+  );
   const enrichment = {
     version: 2,
     provider: inventory.provider,
@@ -264,31 +291,32 @@ export function getScopedInventorySummary(runId: string, namespace: string) {
 
 export function getBitbucketLfsTracking(runId: string, namespace?: string) {
   const scope = repositoryNamespace("path", namespace);
-  const coverage = getDb()
-    .query<{ found: number; checked: number; example: string | null }, Record<string, string>>(
+  const coverage = queryOne(
+    getDb().query(
       `SELECT count(*) FILTER (WHERE status = 'found') AS found,
         count(*) FILTER (WHERE status IN ('found', 'none')) AS checked,
         min(path) FILTER (WHERE status = 'found') AS example
        FROM (SELECT path, json_extract(payload, '$.providerDetails.rootLfsRules') AS status
              FROM profile_source_inventory_projects WHERE run_id = $id${scope.sql})`,
-    )
-    .get({ $id: runId, ...scope.params });
+    ),
+    lfsCoverageRow,
+    { $id: runId, ...scope.params },
+  );
   if (!coverage) throw new Error("Could not read LFS tracking coverage");
   return coverage;
 }
 
 export function getBitbucketLfsReportRows(runId: string, namespace?: string) {
   const scope = repositoryNamespace("path", namespace);
-  return getDb()
-    .query<
-      { repository: string; defaultBranch: string | null; rootLfsRules: string },
-      Record<string, string>
-    >(
+  return queryAll(
+    getDb().query(
       `SELECT path AS repository, json_extract(payload, '$.defaultBranch') AS defaultBranch,
         json_extract(payload, '$.providerDetails.rootLfsRules') AS rootLfsRules
        FROM profile_source_inventory_projects WHERE run_id = $id${scope.sql} ORDER BY position`,
-    )
-    .all({ $id: runId, ...scope.params });
+    ),
+    lfsReportRow,
+    { $id: runId, ...scope.params },
+  );
 }
 
 export function getBitbucketActivityPage(runId: string, requested: number, namespace?: string) {
@@ -297,25 +325,26 @@ export function getBitbucketActivityPage(runId: string, requested: number, names
   const bindings = { $id: runId, ...scope.params };
   const from = `FROM profile_source_inventory_projects i LEFT JOIN profile_source_project_profiles p
       ON p.run_id=i.run_id AND p.source_id=i.source_id AND p.path=i.path WHERE i.run_id=$id${scope.sql}`;
-  const coverage = db
-    .query<
-      { total: number; collected: number; covered: number; open: number | null; withOpen: number },
-      Record<string, string>
-    >(`SELECT count(*) AS total,
+  const coverage = queryOne(
+    db.query(`SELECT count(*) AS total,
       count(p.source_id) AS collected,
       count(json_extract(p.payload,'$.activity.review.open')) AS covered,
       sum(json_extract(p.payload,'$.activity.review.open')) AS open,
-      count(*) FILTER (WHERE json_extract(p.payload,'$.activity.review.open')>0) AS withOpen ${from}`)
-    .get(bindings);
+      count(*) FILTER (WHERE json_extract(p.payload,'$.activity.review.open')>0) AS withOpen ${from}`),
+    reviewCoverageRow,
+    bindings,
+  );
   if (!coverage) throw new Error("Could not read review coverage");
   const limit = 10,
     totalPages = Math.max(1, Math.ceil(coverage.total / limit));
   const page = Math.max(1, Math.min(requested, totalPages));
-  const rows = db
-    .query<{ path: string; activity: string | null }, Record<string, string | number>>(
+  const rows = queryAll(
+    db.query(
       `SELECT i.path,json_extract(p.payload,'$.activity') AS activity ${from} ORDER BY i.position LIMIT $limit OFFSET $offset`,
-    )
-    .all({ ...bindings, $limit: limit, $offset: (page - 1) * limit });
+    ),
+    activityRow,
+    { ...bindings, $limit: limit, $offset: (page - 1) * limit },
+  );
   return {
     coverage,
     pagination: { page, totalPages, total: coverage.total, limit },

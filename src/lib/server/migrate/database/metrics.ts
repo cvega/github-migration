@@ -1,26 +1,27 @@
+import { z } from "zod";
 import { ALL_MIGRATION_STATES, migrationStatesSql } from "$lib/migration-state";
-import { getDb } from "$lib/server/core/db";
+import { getDb, queryAll, storedNumber } from "$lib/server/core/db";
 import { getMigrationExecutor, SOURCE_PROVIDERS } from "$lib/source-provider";
 import { TARGET_PLATFORMS } from "$lib/target-platform";
 import { EXECUTABLE_PROVIDER_SQL } from "./migrations";
 
-interface MetricRow {
-  source: string;
-  target: string;
-  mode: string;
-  state: string;
-  migrations: number;
-  durationCount: number;
-  durationSeconds: number;
-}
+const metricRow = z
+  .object({
+    source: z.string(),
+    target: z.string(),
+    mode: z.string(),
+    state: z.string(),
+    migrations: storedNumber,
+    durationCount: storedNumber,
+    durationSeconds: storedNumber,
+  })
+  .describe("migration metric");
 
-/**
- * Counts describe the currently retained migration rows, not lifetime events.
- * The fixed label sets avoid exposing repository identities or unbounded values.
- */
-export function getMigrationMetrics(): string {
-  const rows = getDb()
-    .prepare(
+type MetricRow = z.output<typeof metricRow>;
+
+function readMetricRows(): MetricRow[] {
+  return queryAll(
+    getDb().prepare(
       `SELECT source_provider AS source,
         CASE WHEN target_platform IN ('ghec', 'ghes') THEN target_platform ELSE 'other' END AS target,
         CASE WHEN batch_id IS NULL THEN 'single' ELSE 'batch' END AS mode,
@@ -32,8 +33,17 @@ export function getMigrationMetrics(): string {
           THEN elapsed_seconds ELSE 0 END), 0) AS durationSeconds
        FROM migrations WHERE source_provider IN (${EXECUTABLE_PROVIDER_SQL})
        GROUP BY 1, 2, 3, 4`,
-    )
-    .all() as MetricRow[];
+    ),
+    metricRow,
+  );
+}
+
+/**
+ * Counts describe the currently retained migration rows, not lifetime events.
+ * The fixed label sets avoid exposing repository identities or unbounded values.
+ */
+export function getMigrationMetrics(): string {
+  const rows = readMetricRows();
 
   const key = (source: string, target: string, mode: string, state: string) =>
     JSON.stringify([source, target, mode, state]);

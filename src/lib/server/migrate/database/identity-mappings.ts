@@ -1,4 +1,5 @@
-import { getDb } from "$lib/server/core/db";
+import { z } from "zod";
+import { getDb, queryAll, queryOne } from "$lib/server/core/db";
 import type { IdentityInput, IdentitySourceKind } from "../identity-input";
 
 export interface IdentityMapping {
@@ -10,16 +11,31 @@ export interface IdentityMapping {
   status: "unmapped" | "approved" | "invitation_pending" | "invitation_sent";
 }
 
-interface IdentityMappingRow {
-  target_api_url: string;
-  target_org: string;
-  source_kind: string;
-  source_identity: string;
-  target_login: string | null;
-  status: IdentityMapping["status"];
-}
+const IDENTITY_MAPPING_STATUSES = [
+  "unmapped",
+  "approved",
+  "invitation_pending",
+  "invitation_sent",
+] as const satisfies IdentityMapping["status"][];
 
-function mapRow(row: IdentityMappingRow): IdentityMapping {
+const mappingStatus = z.enum(IDENTITY_MAPPING_STATUSES);
+
+const identityMappingRow = z
+  .object({
+    target_api_url: z.string(),
+    target_org: z.string(),
+    source_kind: z.string(),
+    source_identity: z.string(),
+    target_login: z.string().nullable(),
+    status: mappingStatus,
+  })
+  .describe("identity mapping");
+
+const savedDecisionRow = z
+  .object({ target_login: z.string().nullable(), status: mappingStatus })
+  .describe("identity mapping decision");
+
+function mapRow(row: z.output<typeof identityMappingRow>): IdentityMapping {
   return {
     targetApiUrl: row.target_api_url,
     targetOrg: row.target_org,
@@ -31,13 +47,16 @@ function mapRow(row: IdentityMappingRow): IdentityMapping {
 }
 
 export function listIdentityMappings(targetApiUrl: string, targetOrg: string): IdentityMapping[] {
-  const rows = getDb()
-    .prepare(
+  const rows = queryAll(
+    getDb().prepare(
       `SELECT target_api_url, target_org, source_kind, source_identity, target_login, status
        FROM migration_identity_mappings WHERE target_api_url = ? AND target_org = ?
        ORDER BY source_kind, source_identity`,
-    )
-    .all(targetApiUrl, targetOrg) as IdentityMappingRow[];
+    ),
+    identityMappingRow,
+    targetApiUrl,
+    targetOrg,
+  );
   return rows.map(mapRow);
 }
 
@@ -103,10 +122,14 @@ export function saveIdentityMappings(
   );
   db.transaction(() => {
     for (const mapping of mappings) {
-      const current = find.get(targetApiUrl, targetOrg, sourceKind, mapping.sourceIdentity) as {
-        target_login: string | null;
-        status: IdentityMapping["status"];
-      } | null;
+      const current = queryOne(
+        find,
+        savedDecisionRow,
+        targetApiUrl,
+        targetOrg,
+        sourceKind,
+        mapping.sourceIdentity,
+      );
       if (
         current?.target_login &&
         current.target_login.toLowerCase() !== mapping.targetLogin.toLowerCase()

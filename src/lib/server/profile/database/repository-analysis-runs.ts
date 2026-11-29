@@ -1,3 +1,5 @@
+import type { Database } from "bun:sqlite";
+import { z } from "zod";
 import type {
   RepositoryAnalysisDetail,
   RepositoryAnalysisJob,
@@ -10,56 +12,88 @@ import {
   normalizeGitSizerMetrics,
   requiresRepositoryAnalysis,
 } from "$lib/profile/repository-analysis";
-import { getDb } from "$lib/server/core/db";
+import { getDb, queryAll, queryOne, storedNumber } from "$lib/server/core/db";
 import { findSourceProviderAdapter } from "$lib/source-provider";
 import type { RepoSignals } from "../types";
-import { PLANNING_COLUMNS, type PlanningRow, planningRepo } from "./repos";
+import { PLANNING_COLUMNS, planningRepo, planningRow } from "./repos";
 import { parsePersistedRepoSignals } from "./results";
 
 const GIB = 1024 ** 3;
 const POLICY_VERSION = 1;
 
-interface AnalysisRunRow {
-  id: string;
-  profile_run_id: string;
-  state: string;
-  policy_version: number;
-  selected_repo_count: number;
-  completed_repo_count: number;
-  failed_repo_count: number;
-  unknown_size_repo_count: number;
-  estimated_clone_bytes: number;
-  estimated_peak_workspace_bytes: number;
-  started_at: string;
-  completed_at: string | null;
-  failure_reason: string | null;
-}
+// States mirror the CHECK constraints on the analysis run and job tables.
+const ANALYSIS_RUN_STATES = [
+  "queued",
+  "running",
+  "finalizing",
+  "completed",
+  "failed",
+  "cancelled",
+] as const satisfies readonly RepositoryAnalysisState[];
+const ANALYSIS_JOB_STATES = [
+  "queued",
+  "running",
+  "succeeded",
+  "failed",
+  "cancelled",
+] as const satisfies readonly RepositoryAnalysisJobState[];
 
-interface AnalysisJobRow {
-  id: string;
-  analysis_run_id: string;
-  profile_repo_id: number;
-  name_with_owner: string;
-  state: string;
-  priority: number;
-  priority_reasons: string;
-  estimated_workspace_bytes: number | null;
-  attempt: number;
-  failure_reason: string | null;
-  captured_at: string | null;
-  mirror_size_bytes: number | null;
-  lfs_pointer_count: number | null;
-  lfs_declared_bytes: number | null;
-  metrics: string | null;
-}
+const analysisRunRow = z
+  .object({
+    id: z.string(),
+    profile_run_id: z.string(),
+    state: z.enum(ANALYSIS_RUN_STATES),
+    policy_version: storedNumber,
+    selected_repo_count: storedNumber,
+    completed_repo_count: storedNumber,
+    failed_repo_count: storedNumber,
+    unknown_size_repo_count: storedNumber,
+    estimated_clone_bytes: storedNumber,
+    estimated_peak_workspace_bytes: storedNumber,
+    started_at: z.string(),
+    completed_at: z.string().nullable(),
+    failure_reason: z.string().nullable(),
+  })
+  .describe("repository analysis run");
 
-interface ProfileRepoRow {
-  id: number;
-  nameWithOwner: string;
-  signals: string;
-  blockers: number;
-  warnings: number;
-}
+type AnalysisRunRow = z.output<typeof analysisRunRow>;
+
+// Result columns come from a LEFT JOIN, so they are null for a job without a result.
+const analysisJobRow = z
+  .object({
+    id: z.string(),
+    analysis_run_id: z.string(),
+    profile_repo_id: storedNumber,
+    name_with_owner: z.string(),
+    state: z.enum(ANALYSIS_JOB_STATES),
+    priority: storedNumber,
+    priority_reasons: z.string(),
+    estimated_workspace_bytes: storedNumber.nullable(),
+    attempt: storedNumber,
+    failure_reason: z.string().nullable(),
+    captured_at: z.string().nullable(),
+    mirror_size_bytes: storedNumber.nullable(),
+    lfs_pointer_count: storedNumber.nullable(),
+    lfs_declared_bytes: storedNumber.nullable(),
+    metrics: z.string().nullable(),
+  })
+  .describe("repository analysis job");
+
+type AnalysisJobRow = z.output<typeof analysisJobRow>;
+
+const analysisCandidateRow = z
+  .object({
+    id: storedNumber,
+    nameWithOwner: z.string(),
+    signals: z.string(),
+    blockers: storedNumber,
+    warnings: storedNumber,
+  })
+  .describe("repository analysis candidate");
+
+const analysisProfileRow = z
+  .object({ state: z.string(), source_provider: z.string() })
+  .describe("repository analysis profile");
 
 export interface RepositoryAnalysisRunDeps {
   newId(): string;
@@ -75,7 +109,7 @@ function rowToRun(row: AnalysisRunRow): RepositoryAnalysisRun {
   return {
     id: row.id,
     profileRunId: row.profile_run_id,
-    state: row.state as RepositoryAnalysisState,
+    state: row.state,
     policyVersion: row.policy_version,
     selectedRepoCount: row.selected_repo_count,
     completedRepoCount: row.completed_repo_count,
@@ -96,7 +130,7 @@ function rowToJob(row: AnalysisJobRow): RepositoryAnalysisJob {
     analysisRunId: row.analysis_run_id,
     profileRepoId: row.profile_repo_id,
     nameWithOwner: row.name_with_owner,
-    state: row.state as RepositoryAnalysisJobState,
+    state: row.state,
     priority: row.priority,
     priorityReasons: JSON.parse(row.priority_reasons) as string[],
     estimatedWorkspaceBytes: row.estimated_workspace_bytes,
@@ -156,20 +190,25 @@ function getSelectedRepositoryAnalysisRun(
 ): RepositoryAnalysisRun | null {
   const database = getDb();
   const row = requestedId
-    ? (database
-        .prepare(
+    ? queryOne(
+        database.prepare(
           `SELECT ${RUN_COLUMNS} FROM profile_repository_analysis_runs
            WHERE profile_run_id = ? AND id = ?`,
-        )
-        .get(profileRunId, requestedId) as AnalysisRunRow | null)
-    : (database
-        .prepare(
+        ),
+        analysisRunRow,
+        profileRunId,
+        requestedId,
+      )
+    : queryOne(
+        database.prepare(
           `SELECT ${RUN_COLUMNS} FROM profile_repository_analysis_runs
            WHERE profile_run_id = ?
            ORDER BY CASE WHEN state IN ('queued', 'running', 'finalizing') THEN 0 ELSE 1 END,
                     started_at DESC LIMIT 1`,
-        )
-        .get(profileRunId) as AnalysisRunRow | null);
+        ),
+        analysisRunRow,
+        profileRunId,
+      );
   return row ? rowToRun(row) : null;
 }
 
@@ -179,8 +218,8 @@ export function getRepositoryAnalysisDetail(
 ): RepositoryAnalysisDetail | null {
   const run = getSelectedRepositoryAnalysisRun(profileRunId, requestedId);
   if (!run) return null;
-  const rows = getDb()
-    .prepare(
+  const rows = queryAll(
+    getDb().prepare(
       `SELECT jobs.id, jobs.analysis_run_id, jobs.profile_repo_id, jobs.name_with_owner,
               jobs.state, jobs.priority, jobs.priority_reasons, jobs.estimated_workspace_bytes,
               jobs.attempt, jobs.failure_reason, results.captured_at, results.mirror_size_bytes,
@@ -198,8 +237,10 @@ export function getRepositoryAnalysisDetail(
        ) lfs ON lfs.analysis_result_id = results.id
        WHERE jobs.analysis_run_id = ?
        ORDER BY jobs.priority DESC, jobs.estimated_workspace_bytes ASC, jobs.name_with_owner ASC`,
-    )
-    .all(run.id) as AnalysisJobRow[];
+    ),
+    analysisJobRow,
+    run.id,
+  );
   return { run, jobs: rows.map(rowToJob) };
 }
 
@@ -210,13 +251,16 @@ export function findRepositoriesAwaitingAnalysis(
   const uniqueNames = [...new Set(names)];
   if (uniqueNames.length === 0) return [];
   const placeholders = uniqueNames.map(() => "?").join(", ");
-  const rows = getDb()
-    .prepare(
+  const rows = queryAll(
+    getDb().prepare(
       `SELECT ${PLANNING_COLUMNS}
        FROM profile_repos
        WHERE run_id = ? AND name_with_owner IN (${placeholders})`,
-    )
-    .all(profileRunId, ...uniqueNames) as PlanningRow[];
+    ),
+    planningRow,
+    profileRunId,
+    ...uniqueNames,
+  );
   const jobStates = new Map(
     getRepositoryAnalysisDetail(profileRunId)?.jobs.map((job) => [job.nameWithOwner, job.state]) ??
       [],
@@ -230,6 +274,24 @@ export function findRepositoriesAwaitingAnalysis(
     .map((repo) => repo.nameWithOwner);
 }
 
+function readAnalysisProfile(database: Database, profileRunId: string) {
+  return queryOne(
+    database.prepare("SELECT state, source_provider FROM profile_runs WHERE id = ?"),
+    analysisProfileRow,
+    profileRunId,
+  );
+}
+
+function readAnalysisCandidates(database: Database, profileRunId: string) {
+  return queryAll(
+    database.prepare(
+      "SELECT id, name_with_owner AS nameWithOwner, signals, blockers, warnings FROM profile_repos WHERE run_id = ?",
+    ),
+    analysisCandidateRow,
+    profileRunId,
+  );
+}
+
 export function startRepositoryAnalysis(
   profileRunId: string,
   deps: RepositoryAnalysisRunDeps = DEFAULT_DEPS,
@@ -239,9 +301,7 @@ export function startRepositoryAnalysis(
   const startedAt = new Date(deps.nowMs()).toISOString();
 
   return database.transaction(() => {
-    const profile = database
-      .prepare("SELECT state, source_provider FROM profile_runs WHERE id = ?")
-      .get(profileRunId) as { state: string; source_provider: string } | null;
+    const profile = readAnalysisProfile(database, profileRunId);
     if (!profile) throw new Error("Profile run not found");
     if (!findSourceProviderAdapter(profile.source_provider)?.profileFeatures.repositoryAnalysis) {
       throw new Error("Repository analysis is available only for GitHub profiles");
@@ -257,11 +317,7 @@ export function startRepositoryAnalysis(
       return { ...detail, created: false };
     }
 
-    const rows = database
-      .prepare(
-        "SELECT id, name_with_owner AS nameWithOwner, signals, blockers, warnings FROM profile_repos WHERE run_id = ?",
-      )
-      .all(profileRunId) as ProfileRepoRow[];
+    const rows = readAnalysisCandidates(database, profileRunId);
     const selected = rows
       .map((row) => ({ ...row, parsedSignals: parsePersistedRepoSignals(row.signals) }))
       .filter(

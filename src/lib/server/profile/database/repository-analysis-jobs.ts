@@ -1,4 +1,6 @@
-import { getDb } from "$lib/server/core/db";
+import type { Database } from "bun:sqlite";
+import { z } from "zod";
+import { getDb, queryOne, storedNumber } from "$lib/server/core/db";
 
 export interface ClaimedRepositoryAnalysisJob {
   id: string;
@@ -22,16 +24,22 @@ export interface RepositoryAnalysisResultInput {
   lfsPointers: Array<{ oid: string; declaredSizeBytes: number; representativePath: string }>;
 }
 
-interface ClaimRow {
-  id: string;
-  analysis_run_id: string;
-  profile_run_id: string;
-  profile_repo_id: number;
-  name_with_owner: string;
-  source_api_url: string;
-  attempt: number;
-  estimated_workspace_bytes: number | null;
-}
+const claimRow = z
+  .object({
+    id: z.string(),
+    analysis_run_id: z.string(),
+    profile_run_id: z.string(),
+    profile_repo_id: storedNumber,
+    name_with_owner: z.string(),
+    source_api_url: z.string(),
+    attempt: storedNumber,
+    estimated_workspace_bytes: storedNumber.nullable(),
+  })
+  .describe("repository analysis claim");
+
+const retryStateRow = z
+  .object({ job_state: z.string(), run_state: z.string() })
+  .describe("repository analysis retry");
 
 const ACTIVE_LEASE = `id = $id AND state = 'running' AND lease_owner = $owner
   AND attempt = $attempt AND lease_expires_at > $now`;
@@ -80,8 +88,8 @@ export function claimRepositoryAnalysisJob(input: {
          WHERE state = 'running' AND lease_expires_at <= ?`,
       )
       .run(now);
-    const row = database
-      .prepare(
+    const row = queryOne(
+      database.prepare(
         `SELECT jobs.id, jobs.analysis_run_id, runs.profile_run_id, jobs.profile_repo_id,
                 jobs.name_with_owner, profiles.source_api_url, jobs.attempt,
                 jobs.estimated_workspace_bytes
@@ -91,8 +99,9 @@ export function claimRepositoryAnalysisJob(input: {
          WHERE jobs.state = 'queued' AND runs.state IN ('queued', 'running')
          ORDER BY jobs.priority DESC, jobs.estimated_workspace_bytes ASC, jobs.id ASC
          LIMIT 1`,
-      )
-      .get() as ClaimRow | null;
+      ),
+      claimRow,
+    );
     if (!row) return null;
     const result = database
       .prepare(
@@ -145,6 +154,24 @@ export function renewRepositoryAnalysisJobLease(input: {
   return result.changes === 1;
 }
 
+function readRetryState(
+  database: Database,
+  input: { profileRunId: string; analysisRunId: string; jobId: string },
+) {
+  return queryOne(
+    database.prepare(
+      `SELECT jobs.state AS job_state, runs.state AS run_state
+         FROM profile_repository_analysis_jobs jobs
+         JOIN profile_repository_analysis_runs runs ON runs.id = jobs.analysis_run_id
+         WHERE jobs.id = ? AND jobs.analysis_run_id = ? AND runs.profile_run_id = ?`,
+    ),
+    retryStateRow,
+    input.jobId,
+    input.analysisRunId,
+    input.profileRunId,
+  );
+}
+
 export function retryRepositoryAnalysisJob(input: {
   profileRunId: string;
   analysisRunId: string;
@@ -152,17 +179,7 @@ export function retryRepositoryAnalysisJob(input: {
 }): void {
   const database = getDb();
   database.transaction(() => {
-    const job = database
-      .prepare(
-        `SELECT jobs.state AS job_state, runs.state AS run_state
-         FROM profile_repository_analysis_jobs jobs
-         JOIN profile_repository_analysis_runs runs ON runs.id = jobs.analysis_run_id
-         WHERE jobs.id = ? AND jobs.analysis_run_id = ? AND runs.profile_run_id = ?`,
-      )
-      .get(input.jobId, input.analysisRunId, input.profileRunId) as {
-      job_state: string;
-      run_state: string;
-    } | null;
+    const job = readRetryState(database, input);
     if (!job) throw new Error("Repository analysis job not found");
     if (job.job_state !== "failed" && job.job_state !== "cancelled") {
       throw new Error("Only a failed or cancelled repository analysis job can be retried");

@@ -8,6 +8,7 @@
  * startup. The query functions themselves live in `./store`.
  */
 import type { Database } from "bun:sqlite";
+import { z } from "zod";
 import type { Migration } from "$lib/migrate/types";
 import {
   ACTIVE_MIGRATION_STATES,
@@ -16,9 +17,20 @@ import {
   migrationStatesSql,
 } from "$lib/migration-state";
 import { config } from "$lib/server/core/config";
-import type { DomainStore, DurableTableContract } from "$lib/server/core/db";
+import {
+  type DomainStore,
+  type DurableTableContract,
+  queryAll,
+  storedValue,
+} from "$lib/server/core/db";
+import { deleteRetainedRecords, retentionWindow } from "$lib/server/core/retention";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
-import { isSourceProvider, matchSourceEdition, SOURCE_PROVIDERS } from "$lib/source-provider";
+import {
+  isSourceProvider,
+  matchSourceEdition,
+  SOURCE_PROVIDERS,
+  type SourceProvider,
+} from "$lib/source-provider";
 import { resolveSavedDestination } from "../saved-destination";
 import {
   CONTRADICTORY_ROUTE_EVIDENCE_REASON,
@@ -143,6 +155,47 @@ const MIGRATE_DDL = `
   CREATE INDEX IF NOT EXISTS idx_migrations_owner ON migrations(owner_user_id, started_at DESC) WHERE owner_user_id IS NOT NULL;
 `;
 
+// Startup recovery must judge each row on its own and keep opening the store, so
+// these scans admit any SQLite value. A value that is not text is then read as one
+// no admitted destination or supported source can hold, which fails or quarantines
+// only that row, and the original value is bound back unchanged to match it.
+const savedDestinationRowSchema = z
+  .object({
+    id: storedValue,
+    state: storedValue,
+    target_profile_id: storedValue,
+    target_platform: storedValue,
+    target_api_url: storedValue,
+    target_org: storedValue,
+    target_repo: storedValue,
+    source_repo: storedValue,
+    request_options: storedValue,
+  })
+  .describe("migration saved destination");
+
+type SavedDestinationRow = z.output<typeof savedDestinationRowSchema>;
+
+const activeConnectionRowSchema = z
+  .object({
+    source_provider: storedValue,
+    source_api_url: storedValue,
+    target_platform: storedValue,
+  })
+  .describe("active migration connection");
+
+/** Distinct per column, so two unreadable columns never compare equal to each other. */
+function destinationText(row: SavedDestinationRow, column: keyof SavedDestinationRow): string {
+  const value = row[column];
+  return typeof value === "string" ? value : `\u0000unreadable ${column}`;
+}
+
+/** Saved options that are not text are as unreadable as malformed JSON. */
+function savedOptionsText(value: SavedDestinationRow["request_options"]): string | null {
+  return typeof value === "string" || value === null ? value : "";
+}
+
+const retainedIdSchema = z.object({ id: z.string() }).describe("retained migration");
+
 /**
  * On startup, fail migrations that never crossed a remote side-effect boundary
  * and quarantine ambiguous remote starts/cancellations for operator review.
@@ -158,55 +211,53 @@ const MIGRATE_DDL = `
  * outcome is recorded; saved options, remote IDs and checkpoints stay as they are.
  */
 function failInconsistentSavedDestinations(db: Database, now: string): void {
-  const runs = db
-    .query<
-      {
-        id: string;
-        state: string;
-        target_profile_id: string;
-        target_platform: string;
-        target_api_url: string;
-        target_org: string;
-        target_repo: string;
-        source_repo: string;
-        request_options: string | null;
-      },
-      []
-    >(
+  const runs = queryAll(
+    db.query(
       `SELECT id, state, target_profile_id, target_platform, target_api_url, target_org,
          target_repo, source_repo, request_options
        FROM migrations
        WHERE state IN ('queued', ${migrationStatesSql(EXECUTING_MIGRATION_STATES)})
          AND auth_mode IN ('env-app', 'env-pat') AND id NOT LIKE 'seed-%'`,
-    )
-    .all();
+    ),
+    savedDestinationRowSchema,
+  );
   const fail = db.prepare(
     `UPDATE migrations SET state = CASE WHEN ${UNRESOLVED_REMOTE_WORK_SQL} THEN 'reconciliation_required' ELSE 'failed' END, failure_reason = ?, completed_at = ?
      WHERE id = ? AND state = ?`,
   );
   for (const run of runs) {
     const { cause } = resolveSavedDestination({
-      targetProfileId: run.target_profile_id,
-      targetPlatform: run.target_platform as Migration["targetPlatform"],
-      targetApiUrl: run.target_api_url,
-      targetOrg: run.target_org,
-      targetRepo: run.target_repo,
-      sourceRepo: run.source_repo,
-      requestOptions: run.request_options,
+      targetProfileId: destinationText(run, "target_profile_id"),
+      targetPlatform: destinationText(run, "target_platform") as Migration["targetPlatform"],
+      targetApiUrl: destinationText(run, "target_api_url"),
+      targetOrg: destinationText(run, "target_org"),
+      targetRepo: destinationText(run, "target_repo"),
+      sourceRepo: destinationText(run, "source_repo"),
+      requestOptions: savedOptionsText(run.request_options),
     });
     if (cause) fail.run(cause, now, run.id, run.state);
   }
+}
+
+function activeConnections(db: Database, active: string) {
+  return queryAll(
+    db.query(
+      `SELECT DISTINCT source_provider, source_api_url, target_platform FROM migrations WHERE ${active}`,
+    ),
+    activeConnectionRowSchema,
+  );
+}
+
+/** A stored URL that is not text matches no edition, so it is reported as invalid. */
+function storedSourceEdition(provider: SourceProvider, url: unknown) {
+  return typeof url === "string" ? matchSourceEdition(provider, url) : null;
 }
 
 export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.now()): void {
   const now = new Date(nowMs).toISOString();
   // Inspect admitted URLs before credentials or normal recovery can consume checkpoints.
   const active = `state IN (${migrationStatesSql(ACTIVE_MIGRATION_STATES)}) AND id NOT LIKE 'seed-%'`;
-  const connections = db
-    .query<{ source_provider: string; source_api_url: string; target_platform: string }, []>(
-      `SELECT DISTINCT source_provider, source_api_url, target_platform FROM migrations WHERE ${active}`,
-    )
-    .all();
+  const connections = activeConnections(db, active);
   const stop = db.prepare(
     `UPDATE migrations
      SET state = CASE WHEN state = 'queued' AND github_migration_id IS NULL
@@ -218,7 +269,7 @@ export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.
   );
   for (const connection of connections) {
     if (!isSourceProvider(connection.source_provider)) continue;
-    const edition = matchSourceEdition(connection.source_provider, connection.source_api_url);
+    const edition = storedSourceEdition(connection.source_provider, connection.source_api_url);
     const unsupportedCloud =
       edition?.id === "bitbucket-cloud" && connection.source_api_url !== BITBUCKET_CLOUD_API_URL;
     if (edition?.support.status === "supported" && !unsupportedCloud) continue;
@@ -290,13 +341,13 @@ export function pruneTerminalMigrationHistory(
   db: Database,
   options: { nowMs?: number; maxAgeDays?: number; maxRows?: number } = {},
 ): number {
-  const nowMs = options.nowMs ?? Date.now();
-  const maxAgeDays = options.maxAgeDays ?? config.retention.migrationDays();
-  const maxRows = options.maxRows ?? config.retention.migrationRows();
-  if (maxAgeDays === 0 && maxRows === 0) return 0;
-  const cutoff = new Date(nowMs - maxAgeDays * 24 * 60 * 60_000).toISOString();
-  const rows = db
-    .prepare(
+  const window = retentionWindow(
+    { nowMs: options.nowMs, maxAgeDays: options.maxAgeDays, maxCount: options.maxRows },
+    { maxAgeDays: config.retention.migrationDays, maxCount: config.retention.migrationRows },
+  );
+  if (!window) return 0;
+  const rows = queryAll(
+    db.prepare(
       `SELECT id FROM migrations
       WHERE state IN (${migrationStatesSql(FINISHED_MIGRATION_STATES)})
          AND (
@@ -308,21 +359,22 @@ export function pruneTerminalMigrationHistory(
              LIMIT $max_rows
            ))
          )`,
-    )
-    .all({ $max_age_days: maxAgeDays, $cutoff: cutoff, $max_rows: maxRows }) as Array<{
-    id: string;
-  }>;
+    ),
+    retainedIdSchema,
+    { $max_age_days: window.maxAgeDays, $cutoff: window.cutoff, $max_rows: window.maxCount },
+  );
   if (rows.length === 0) return 0;
-  db.transaction(() => {
-    const deleteBatchItems = db.prepare("DELETE FROM migration_batch_items WHERE migration_id = ?");
-    const deleteEvents = db.prepare("DELETE FROM events WHERE migration_id = ?");
-    const deleteMigration = db.prepare("DELETE FROM migrations WHERE id = ?");
-    for (const { id } of rows) {
-      deleteBatchItems.run(id);
-      deleteEvents.run(id);
-      deleteMigration.run(id);
-    }
-  })();
+  db.transaction(() =>
+    deleteRetainedRecords(
+      db,
+      rows.map(({ id }) => id),
+      [
+        "DELETE FROM migration_batch_items WHERE migration_id = ?",
+        "DELETE FROM events WHERE migration_id = ?",
+        "DELETE FROM migrations WHERE id = ?",
+      ],
+    ),
+  )();
   return rows.length;
 }
 

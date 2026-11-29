@@ -93,6 +93,7 @@ Shared by the GHES executors:
 | [`core/targets.ts`](../src/lib/server/core/targets.ts) | Target profiles and target clients |
 | [`core/credential-scope.ts`](../src/lib/server/core/credential-scope.ts) | Which source a credential may reach |
 | [`core/auth/`](../src/lib/server/core/auth) | Users, sessions, passwords, authorization and the audit log |
+| [`core/db.ts`](../src/lib/server/core/db.ts), [`retention.ts`](../src/lib/server/core/retention.ts) | SQLite store lifecycle, validated row reads, and shared history retention |
 | [`application/self-service/`](../src/lib/server/application/self-service) | Grants and what each user may see and run |
 | [`core/known-failure.ts`](../src/lib/server/core/known-failure.ts), [`safe-error.ts`](../src/lib/server/core/safe-error.ts) | Named failure causes and safe user-facing messages |
 

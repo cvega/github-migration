@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type {
   Counts,
   MigrationDirectionStats,
@@ -6,18 +7,87 @@ import type {
   MigrationStatsFilters,
 } from "$lib/migrate/types";
 import {
+  ALL_MIGRATION_STATES,
   CAPACITY_MIGRATION_STATES,
   isFinishedMigrationState,
   migrationStatesSql,
   TERMINAL_MIGRATION_STATES,
 } from "$lib/migration-state";
+import { isTargetPlatform } from "$lib/migration-target";
 import { REPOSITORY_SIZE_BANDS, repositorySizeBand } from "$lib/repository-size";
-import { getDb } from "$lib/server/core/db";
+import {
+  countRow,
+  getDb,
+  lenientNumber,
+  lenientText,
+  queryAggregate,
+  queryAll,
+  storedNumber,
+} from "$lib/server/core/db";
 import { DEFAULT_MIGRATION_STATS_FILTERS } from "$lib/server/migrate/statistics-filters";
-import { findSourceProviderAdapter } from "$lib/source-provider";
+import {
+  findSourceProviderAdapter,
+  isSourceProvider,
+  type SourceProvider,
+} from "$lib/source-provider";
+import type { TargetPlatform } from "$lib/target-platform";
 import { EXECUTABLE_PROVIDER_SQL } from "./migrations";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+const migrationState = z.enum(ALL_MIGRATION_STATES);
+
+const stateCountRow = z
+  .object({ state: migrationState, count: storedNumber })
+  .describe("migration state count");
+
+const statisticsMigrationRow = z
+  .object({
+    id: z.string(),
+    started_at: z.string(),
+    state: migrationState,
+    source_provider: z.custom<SourceProvider>(isSourceProvider),
+    source_api_url: z.string(),
+    target_platform: z.custom<TargetPlatform>(isTargetPlatform),
+    // Nullable columns read as they do for a migration record.
+    elapsed_seconds: lenientNumber,
+    source_size_kb: lenientNumber,
+    source_org: z.string(),
+    source_repo: z.string(),
+    warnings_count: storedNumber,
+    batch_id: lenientText,
+    completed_at: lenientText,
+    failure_reason: lenientText,
+  })
+  .describe("migration statistics");
+
+const statisticsBatchRow = z
+  .object({
+    batch_id: z.string(),
+    total: storedNumber,
+    completed: storedNumber,
+    succeeded: storedNumber,
+    failed: storedNumber,
+    cancelled: storedNumber,
+    needs_review: storedNumber,
+    active: storedNumber,
+    started_at: z.string(),
+    completed_at: z.string().nullable(),
+  })
+  .describe("batch statistics");
+
+// SUM over no matching rows is NULL, which the totals below read as zero.
+const statisticsResourceRow = z
+  .object({
+    commits: storedNumber.nullable(),
+    branches: storedNumber.nullable(),
+    tags: storedNumber.nullable(),
+    issues: storedNumber.nullable(),
+    pull_requests: storedNumber.nullable(),
+    releases: storedNumber.nullable(),
+    migration_count: storedNumber.nullable(),
+  })
+  .describe("migrated resource totals");
 
 function compactFailureSummary(reason: string): string {
   const line = reason.split(/\r?\n/, 1)[0] ?? "";
@@ -74,24 +144,24 @@ function durationDistribution(values: number[], eligibleCount: number) {
 }
 
 export function getActiveMigrationCount(): number {
-  const row = getDb()
-    .prepare(
+  return queryAggregate(
+    getDb().prepare(
       `SELECT COUNT(*) AS count FROM migrations
 			 WHERE source_provider IN (${EXECUTABLE_PROVIDER_SQL})
 				 AND state IN (${migrationStatesSql(CAPACITY_MIGRATION_STATES)})`,
-    )
-    .get() as { count: number };
-  return row.count;
+    ),
+    countRow,
+  ).count;
 }
 
 export function getMigrationCount(): number {
-  const row = getDb()
-    .prepare(
+  return queryAggregate(
+    getDb().prepare(
       `SELECT COUNT(*) AS count FROM migrations
 			 WHERE source_provider IN (${EXECUTABLE_PROVIDER_SQL})`,
-    )
-    .get() as { count: number };
-  return row.count;
+    ),
+    countRow,
+  ).count;
 }
 
 /**
@@ -122,13 +192,14 @@ export function getStateCounts(): Record<MigrationState, number> {
     cancelled: 0,
     reconciliation_required: 0,
   };
-  const rows = getDb()
-    .prepare(
+  const rows = queryAll(
+    getDb().prepare(
       `SELECT state, COUNT(*) AS count FROM migrations
 			 WHERE source_provider IN (${EXECUTABLE_PROVIDER_SQL}) GROUP BY state`,
-    )
-    .all() as Array<{ state: string; count: number }>;
-  for (const row of rows) counts[row.state as MigrationState] = row.count;
+    ),
+    stateCountRow,
+  );
+  for (const row of rows) counts[row.state] = row.count;
   return counts;
 }
 
@@ -138,29 +209,16 @@ export function getMigrationStats(
 ): MigrationStats {
   const database = getDb();
   const { sql: statisticsWhere, parameters } = buildStatisticsWhere(filters, now);
-  const migrationRows = database
-    .prepare(
+  const migrationRows = queryAll(
+    database.prepare(
       `SELECT id, started_at, state, source_provider, source_api_url, target_platform,
 				elapsed_seconds, source_size_kb, source_org, source_repo,
 				warnings_count, batch_id, completed_at, failure_reason
 			 FROM migrations WHERE ${statisticsWhere}`,
-    )
-    .all(parameters) as Array<{
-    id: string;
-    started_at: string;
-    state: MigrationState;
-    source_provider: MigrationDirectionStats["sourceProvider"];
-    source_api_url: string;
-    target_platform: MigrationDirectionStats["targetPlatform"];
-    elapsed_seconds: number | null;
-    source_size_kb: number | null;
-    source_org: string;
-    source_repo: string;
-    warnings_count: number;
-    batch_id: string | null;
-    completed_at: string | null;
-    failure_reason: string | null;
-  }>;
+    ),
+    statisticsMigrationRow,
+    parameters,
+  );
 
   const byState: Record<MigrationState, number> = {
     queued: 0,
@@ -390,8 +448,8 @@ export function getMigrationStats(
       },
     };
   });
-  const batchRows = database
-    .prepare(
+  const batchRows = queryAll(
+    database.prepare(
       `SELECT batch_id, COUNT(*) AS total,
 				SUM(CASE WHEN state IN (${migrationStatesSql(TERMINAL_MIGRATION_STATES)}) THEN 1 ELSE 0 END) AS completed,
 				SUM(CASE WHEN state = 'succeeded' THEN 1 ELSE 0 END) AS succeeded,
@@ -403,19 +461,10 @@ export function getMigrationStats(
 				MAX(completed_at) AS completed_at
 			 FROM migrations WHERE ${statisticsWhere} AND batch_id IS NOT NULL
 			 GROUP BY batch_id`,
-    )
-    .all(parameters) as Array<{
-    batch_id: string;
-    total: number;
-    completed: number;
-    succeeded: number;
-    failed: number;
-    cancelled: number;
-    needs_review: number;
-    active: number;
-    started_at: string;
-    completed_at: string | null;
-  }>;
+    ),
+    statisticsBatchRow,
+    parameters,
+  );
   const batchStats = batchRows
     .map((row) => {
       const startedTimestamp = Date.parse(row.started_at);
@@ -510,8 +559,8 @@ export function getMigrationStats(
     previousCompleted > 0
       ? Math.round(((recentCompleted - previousCompleted) / previousCompleted) * 1000) / 10
       : null;
-  const resourceRow = database
-    .prepare(
+  const resourceRow = queryAggregate(
+    database.prepare(
       `SELECT
 				SUM(COALESCE(json_extract(target_counts, '$.commits'), 0)) AS commits,
 				SUM(COALESCE(json_extract(target_counts, '$.branches'), 0)) AS branches,
@@ -529,16 +578,10 @@ export function getMigrationStats(
            AND json_type(target_counts, '$.pullRequests') = 'integer' AND json_extract(target_counts, '$.pullRequests') >= 0
            AND json_type(target_counts, '$.releases') = 'integer' AND json_extract(target_counts, '$.releases') >= 0
          ELSE 0 END`,
-    )
-    .get(parameters) as {
-    commits: number | null;
-    branches: number | null;
-    tags: number | null;
-    issues: number | null;
-    pull_requests: number | null;
-    releases: number | null;
-    migration_count: number | null;
-  };
+    ),
+    statisticsResourceRow,
+    parameters,
+  );
   const resources: Counts & { migrationCount: number } = {
     commits: resourceRow.commits ?? 0,
     branches: resourceRow.branches ?? 0,

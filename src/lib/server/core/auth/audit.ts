@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
-import { getDb } from "$lib/server/core/db";
+import { z } from "zod";
+import { getDb, queryAll, storedNumber } from "$lib/server/core/db";
 
 export interface AuditEventInput {
   actorUserId?: string | null;
@@ -23,16 +24,18 @@ export interface AuditEvent {
   createdAt: string;
 }
 
-interface AuditEventRow {
-  id: number;
-  actor_username: string | null;
-  action: string;
-  resource_type: string | null;
-  resource_id: string | null;
-  target_username: string | null;
-  ip_address: string | null;
-  created_at: string;
-}
+const auditEventRow = z
+  .object({
+    id: storedNumber,
+    actor_username: z.string().nullable(),
+    action: z.string(),
+    resource_type: z.string().nullable(),
+    resource_id: z.string().nullable(),
+    target_username: z.string().nullable(),
+    ip_address: z.string().nullable(),
+    created_at: z.string(),
+  })
+  .describe("audit event");
 
 export function recordAuditEvent(input: AuditEventInput, database: Database = getDb()): void {
   database
@@ -65,8 +68,8 @@ export function recordOperatorAuditEvent(
 
 export function listAuditEvents(limit = 100, database: Database = getDb()): AuditEvent[] {
   const boundedLimit = Math.max(1, Math.min(200, Math.trunc(limit)));
-  const rows = database
-    .prepare(
+  const rows = queryAll(
+    database.prepare(
       `SELECT e.id, actor.username AS actor_username, e.action,
               e.resource_type, e.resource_id, target.username AS target_username,
               e.ip_address, e.created_at
@@ -75,8 +78,10 @@ export function listAuditEvents(limit = 100, database: Database = getDb()): Audi
        LEFT JOIN app_users target ON target.id = e.target_user_id
        ORDER BY e.created_at DESC, e.id DESC
        LIMIT ?`,
-    )
-    .all(boundedLimit) as AuditEventRow[];
+    ),
+    auditEventRow,
+    boundedLimit,
+  );
   return rows.map((row) => ({
     id: row.id,
     actorUsername: row.actor_username,

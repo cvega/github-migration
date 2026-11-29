@@ -6,8 +6,10 @@
  * startup. The query functions live in `./store`.
  */
 import type { Database } from "bun:sqlite";
+import { z } from "zod";
 import { config } from "$lib/server/core/config";
-import type { DomainStore, DurableTableContract } from "$lib/server/core/db";
+import { type DomainStore, type DurableTableContract, queryAll } from "$lib/server/core/db";
+import { deleteRetainedRecords, retentionWindow } from "$lib/server/core/retention";
 import { SOURCE_PROVIDERS } from "$lib/source-provider";
 
 export const PROFILE_DURABLE_TABLES = [
@@ -254,6 +256,8 @@ export function recoverInterruptedProfiles(db: Database, nowMs: number = Date.no
   }
 }
 
+const retainedRunSchema = z.object({ id: z.string() }).describe("retained profile run");
+
 /**
  * Delete completed/failed profile runs older than the age limit or outside the
  * newest-run limit. Defaults come from `PROFILE_RETENTION_DAYS` (90) and
@@ -265,16 +269,16 @@ export function pruneProfileHistory(
   db: Database,
   options: { nowMs?: number; maxAgeDays?: number; maxRuns?: number } = {},
 ): number {
-  const nowMs = options.nowMs ?? Date.now();
-  const maxAgeDays = options.maxAgeDays ?? config.retention.profileDays();
-  const maxRuns = options.maxRuns ?? config.retention.profileRuns();
-  if (maxAgeDays === 0 && maxRuns === 0) return 0;
-  const cutoff = new Date(nowMs - maxAgeDays * 24 * 60 * 60_000).toISOString();
+  const window = retentionWindow(
+    { nowMs: options.nowMs, maxAgeDays: options.maxAgeDays, maxCount: options.maxRuns },
+    { maxAgeDays: config.retention.profileDays, maxCount: config.retention.profileRuns },
+  );
+  if (!window) return 0;
   // Hold the writer lock from eligibility evaluation through child and parent deletion.
   return db
     .transaction(() => {
-      const rows = db
-        .prepare(
+      const rows = queryAll(
+        db.prepare(
           `WITH eligible AS (
            SELECT id, COALESCE(completed_at, started_at) AS retained_at
            FROM profile_runs
@@ -289,18 +293,19 @@ export function pruneProfileHistory(
             OR ($max_runs > 0 AND id NOT IN (
               SELECT id FROM eligible ORDER BY retained_at DESC, id DESC LIMIT $max_runs
             ))`,
-        )
-        .all({ $max_age_days: maxAgeDays, $cutoff: cutoff, $max_runs: maxRuns }) as Array<{
-        id: string;
-      }>;
-      const deleteInventory = db.prepare("DELETE FROM profile_source_inventories WHERE run_id = ?");
-      const deleteRepos = db.prepare("DELETE FROM profile_repos WHERE run_id = ?");
-      const deleteRun = db.prepare("DELETE FROM profile_runs WHERE id = ?");
-      for (const { id } of rows) {
-        deleteInventory.run(id);
-        deleteRepos.run(id);
-        deleteRun.run(id);
-      }
+        ),
+        retainedRunSchema,
+        { $max_age_days: window.maxAgeDays, $cutoff: window.cutoff, $max_runs: window.maxCount },
+      );
+      deleteRetainedRecords(
+        db,
+        rows.map(({ id }) => id),
+        [
+          "DELETE FROM profile_source_inventories WHERE run_id = ?",
+          "DELETE FROM profile_repos WHERE run_id = ?",
+          "DELETE FROM profile_runs WHERE id = ?",
+        ],
+      );
       return rows.length;
     })
     .immediate();
