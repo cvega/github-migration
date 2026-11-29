@@ -119,7 +119,7 @@ describe("saving identity mappings", () => {
         sourceKind: "ghe-migrator:bitbucket-server:team",
         projectKey: " PRJ ",
         groupName: " Release Team ",
-        targetLogin: "release",
+        targetLogin: "release-team",
       }),
       locals,
     );
@@ -128,7 +128,7 @@ describe("saving identity mappings", () => {
     expect(listIdentityMappings(GHES_API, "server-org")).toMatchObject([
       {
         sourceIdentity: "https://bitbucket.example.com/admin/groups/view?name=Release%20Team#PRJ",
-        targetLogin: "release",
+        targetLogin: "release-team",
       },
     ]);
   });
