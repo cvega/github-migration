@@ -114,6 +114,73 @@ describe("repository analysis runs", () => {
     ]);
   });
 
+  test("rejects missing, non-GitHub, and analysis-free profiles", () => {
+    expect(() => startRepositoryAnalysis("missing")).toThrow("Profile run not found");
+
+    createProfileRun({
+      id: "gitlab",
+      sourceProvider: "gitlab",
+      sourceApiUrl: "https://gitlab.example.com/api/v4",
+      org: "platform",
+    });
+    expect(() => startRepositoryAnalysis("gitlab")).toThrow(
+      "Repository analysis is available only for GitHub profiles",
+    );
+
+    createProfileRun({ id: "profile", sourceApiUrl: "https://api.github.com", org: "acme" });
+    const empty = signals("acme/empty", { isEmpty: true, diskUsageKb: 0 });
+    recordRepoProfile("profile", empty, analyzeRepo(empty));
+    completeProfileRun("profile");
+    expect(() => startRepositoryAnalysis("profile")).toThrow(
+      "Profile has no repositories eligible for Git analysis",
+    );
+    expect(getRepositoryAnalysisDetail("profile")).toBeNull();
+  });
+
+  test("persists each job's identity, workspace estimate, and priority from its signals", () => {
+    completedProfile();
+    let nextId = 0;
+    const created = startRepositoryAnalysis("profile", {
+      newId: () => `id-${nextId++}`,
+      nowMs: () => 1_786_944_000_000,
+    });
+
+    expect(created.created).toBe(true);
+    expect(created.run).toMatchObject({
+      id: "id-0",
+      profileRunId: "profile",
+      state: "queued",
+      policyVersion: 1,
+      startedAt: new Date(1_786_944_000_000).toISOString(),
+    });
+    expect(
+      created.jobs.map(({ id, nameWithOwner, state, priority, estimatedWorkspaceBytes }) => ({
+        id,
+        nameWithOwner,
+        state,
+        priority,
+        estimatedWorkspaceBytes,
+      })),
+    ).toEqual([
+      {
+        id: "id-2",
+        nameWithOwner: "acme/unknown",
+        state: "queued",
+        priority: 700,
+        estimatedWorkspaceBytes: null,
+      },
+      {
+        id: "id-1",
+        nameWithOwner: "acme/known",
+        state: "queued",
+        priority: 100,
+        estimatedWorkspaceBytes: 5 * 1024 ** 3,
+      },
+    ]);
+    expect(created.jobs[1]?.priorityReasons).toEqual(["API size at least 1 GiB"]);
+    expect(startRepositoryAnalysis("profile").created).toBe(false);
+  });
+
   test("cancels the run and queued jobs", () => {
     completedProfile();
     const detail = startRepositoryAnalysis("profile");

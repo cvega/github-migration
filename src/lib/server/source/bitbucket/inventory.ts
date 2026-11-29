@@ -171,26 +171,33 @@ function defaultBranch(value: unknown): string | null {
   return requiredString(displayId, "defaultBranch.displayId");
 }
 
-function toProjectInventory(
-  repository: BitbucketRepositorySummary,
-  projectKey: string,
-): SourceProjectInventory {
-  const sourceId = repository.id;
+/** The listing fields whose types the inventory relies on, validated before any is used. */
+function checkedRepositoryFields(repository: BitbucketRepositorySummary): {
+  sourceId: number;
+  isPublic: boolean;
+  archived: boolean | undefined;
+  state: string | undefined;
+} {
+  const { id: sourceId, public: isPublic, archived, state } = repository;
   if (typeof sourceId !== "number" || !Number.isSafeInteger(sourceId) || sourceId < 1) {
     throw new TypeError("Bitbucket repository id must be a positive integer");
   }
-  if (typeof repository.public !== "boolean") {
+  if (typeof isPublic !== "boolean") {
     throw new TypeError("Bitbucket repository public must be a boolean");
   }
-  if (repository.archived !== undefined && typeof repository.archived !== "boolean") {
+  if (archived !== undefined && typeof archived !== "boolean") {
     throw new TypeError("Bitbucket repository archived must be a boolean");
   }
-  if (repository.state !== undefined && typeof repository.state !== "string") {
+  if (state !== undefined && typeof state !== "string") {
     throw new TypeError("Bitbucket repository state must be a string");
   }
-  const slug = requiredString(repository.slug, "slug");
-  const repositorySize = optionalSize(repository.size);
-  const unavailable: NumericObservation = { kind: "unavailable", reason: "not-reported" };
+  return { sourceId, isPublic, archived, state };
+}
+
+/** Omits each detail Bitbucket did not report instead of storing it as undefined. */
+function bitbucketProviderDetails(
+  repository: BitbucketRepositorySummary,
+): SourceProjectInventory["providerDetails"] {
   const webUrl = optionalWebUrl(repository.links);
   const description = optionalDescription(repository.description);
   const scmId = optionalString(repository.scmId, "scmId");
@@ -199,11 +206,31 @@ function toProjectInventory(
   const state = optionalString(repository.state, "state");
   return {
     provider: "bitbucket-server",
+    ...(webUrl !== undefined ? { webUrl } : {}),
+    ...(description !== undefined ? { description } : {}),
+    ...(scmId !== undefined ? { scmId } : {}),
+    ...(forkable !== undefined ? { forkable } : {}),
+    ...(forkedFromPath !== undefined ? { forkedFromPath } : {}),
+    ...(state !== undefined ? { state } : {}),
+  };
+}
+
+function toProjectInventory(
+  repository: BitbucketRepositorySummary,
+  projectKey: string,
+): SourceProjectInventory {
+  const { sourceId, isPublic, archived, state } = checkedRepositoryFields(repository);
+  const slug = requiredString(repository.slug, "slug");
+  const repositorySize = optionalSize(repository.size);
+  const unavailable: NumericObservation = { kind: "unavailable", reason: "not-reported" };
+  const providerDetails = bitbucketProviderDetails(repository);
+  return {
+    provider: "bitbucket-server",
     sourceId: String(sourceId),
     path: `${projectKey}/${slug}`,
     name: requiredString(repository.name, "name"),
-    visibility: repository.public ? "public" : "private",
-    archived: repository.archived === true || repository.state?.toUpperCase() === "ARCHIVED",
+    visibility: isPublic ? "public" : "private",
+    archived: archived === true || state?.toUpperCase() === "ARCHIVED",
     defaultBranch: defaultBranch(repository.defaultBranch),
     lastActivityAt: optionalTimestamp(repository.updatedDate, "updatedDate"),
     repositorySizeBytes: repositorySize,
@@ -216,15 +243,7 @@ function toProjectInventory(
     pipelineArtifactsSizeBytes: { kind: "unavailable", reason: "unsupported" },
     snippetsSizeBytes: { kind: "unavailable", reason: "unsupported" },
     containerRegistrySizeBytes: { kind: "unavailable", reason: "unsupported" },
-    providerDetails: {
-      provider: "bitbucket-server",
-      ...(webUrl !== undefined ? { webUrl } : {}),
-      ...(description !== undefined ? { description } : {}),
-      ...(scmId !== undefined ? { scmId } : {}),
-      ...(forkable !== undefined ? { forkable } : {}),
-      ...(forkedFromPath !== undefined ? { forkedFromPath } : {}),
-      ...(state !== undefined ? { state } : {}),
-    },
+    providerDetails,
   };
 }
 
@@ -268,92 +287,154 @@ async function rootLfsRules(
   }
 }
 
+function bitbucketRepositoryPages(
+  client: BitbucketServerClient,
+  projectKey: string,
+  signal: AbortSignal | undefined,
+) {
+  return client.paginatePages<BitbucketRepositorySummary>(
+    `/projects/${encodeBitbucketSegment(projectKey, "project key")}/repos`,
+    { limit: 100 },
+    {
+      signal,
+      maxItems: getSourceProviderAdapter("bitbucket-server").inventoryProjectLimit ?? undefined,
+      maxItemsLabel: "repository",
+    },
+  );
+}
+
+/** Bitbucket slugs are case-insensitive, so paths are compared in lower case. */
+function inventoryRepositoryGuard() {
+  const sourceIds = new Set<string>();
+  const paths = new Set<string>();
+  return (project: SourceProjectInventory): void => {
+    const canonicalPath = project.path.toLowerCase();
+    if (sourceIds.has(project.sourceId) || paths.has(canonicalPath)) {
+      throw new TypeError(`Bitbucket inventory contains duplicate repository ${project.path}`);
+    }
+    sourceIds.add(project.sourceId);
+    paths.add(canonicalPath);
+  };
+}
+
+/**
+ * Size details are optional evidence: a refused or malformed answer marks the sizes
+ * unavailable for this repository and lets the inventory continue.
+ */
+async function applyRepositorySizes(
+  client: BitbucketServerClient,
+  projectKey: string,
+  slug: string,
+  project: SourceProjectInventory,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  try {
+    const sizes = await client.getRepositorySizes(projectKey, slug, signal);
+    if (!sizes || typeof sizes !== "object")
+      throw new TypeError("Expected repository size details");
+    if ("repository" in sizes && sizes.repository != null)
+      project.repositorySizeBytes = optionalSize(sizes.repository);
+    if ("attachments" in sizes) project.uploadsSizeBytes = optionalSize(sizes.attachments);
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (!(error instanceof BitbucketServerApiError || error instanceof TypeError)) throw error;
+    const reason =
+      error instanceof BitbucketServerApiError && [401, 403].includes(error.status)
+        ? "forbidden"
+        : "not-reported";
+    project.uploadsSizeBytes = { kind: "unavailable", reason };
+    if (project.repositorySizeBytes.kind === "unavailable")
+      project.repositorySizeBytes = { kind: "unavailable", reason };
+    console.warn(
+      safeErrorReason(error, `[profile] Bitbucket size details unavailable for ${project.path}`),
+    );
+  }
+}
+
+/** A hidden default branch stays null; it does not fail the inventory. */
+async function fetchDefaultBranch(
+  client: BitbucketServerClient,
+  projectKey: string,
+  slug: string,
+  project: SourceProjectInventory,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  try {
+    project.defaultBranch = defaultBranch(
+      await client.get(
+        `/projects/${encodeBitbucketSegment(projectKey, "project key")}/repos/${encodeBitbucketSegment(slug, "repository slug")}/default-branch`,
+        {},
+        { signal },
+      ),
+    );
+  } catch (error) {
+    if (!(error instanceof BitbucketServerApiError && [401, 403, 404].includes(error.status)))
+      throw error;
+  }
+}
+
+async function enrichRepository(
+  client: BitbucketServerClient,
+  projectKey: string,
+  repository: BitbucketRepositorySummary | undefined,
+  project: SourceProjectInventory,
+  options: DiscoverBitbucketInventoryOptions,
+): Promise<void> {
+  if (options.includeStorage) {
+    const slug = requiredString(repository?.slug, "slug");
+    await applyRepositorySizes(client, projectKey, slug, project, options.signal);
+  }
+  // A listing that omits the default branch field is completed from the default-branch endpoint.
+  if (repository?.defaultBranch === undefined) {
+    const slug = requiredString(repository?.slug, "slug");
+    await fetchDefaultBranch(client, projectKey, slug, project, options.signal);
+  }
+}
+
+async function applyRootLfsRules(
+  client: BitbucketServerClient,
+  projectKey: string,
+  repositoryPage: BitbucketRepositorySummary[],
+  projects: SourceProjectInventory[],
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  for (const [index, project] of projects.entries()) {
+    if (project.providerDetails?.provider === "bitbucket-server") {
+      project.providerDetails.rootLfsRules = await rootLfsRules(
+        client,
+        projectKey,
+        requiredString(repositoryPage[index]?.slug, "slug"),
+        project.defaultBranch,
+        signal,
+      );
+    }
+  }
+}
+
 export async function* streamBitbucketInventoryPages(
   client: BitbucketServerClient,
   projectKey: string,
   options: DiscoverBitbucketInventoryOptions = {},
 ): AsyncGenerator<SourceProjectInventory[]> {
   const canonicalKey = canonicalProjectKey(projectKey);
-  const sourceIds = new Set<string>();
-  const paths = new Set<string>();
+  const admitRepository = inventoryRepositoryGuard();
   let page = 0;
   let discovered = 0;
 
-  for await (const repositoryPage of client.paginatePages<BitbucketRepositorySummary>(
-    `/projects/${encodeBitbucketSegment(canonicalKey, "project key")}/repos`,
-    { limit: 100 },
-    {
-      signal: options.signal,
-      maxItems: getSourceProviderAdapter("bitbucket-server").inventoryProjectLimit ?? undefined,
-      maxItemsLabel: "repository",
-    },
+  for await (const repositoryPage of bitbucketRepositoryPages(
+    client,
+    canonicalKey,
+    options.signal,
   )) {
     const projects = repositoryPage.map((repository) =>
       toProjectInventory(repository, canonicalKey),
     );
     for (const [index, project] of projects.entries()) {
-      const canonicalPath = project.path.toLowerCase();
-      if (sourceIds.has(project.sourceId) || paths.has(canonicalPath)) {
-        throw new TypeError(`Bitbucket inventory contains duplicate repository ${project.path}`);
-      }
-      sourceIds.add(project.sourceId);
-      paths.add(canonicalPath);
-      if (options.includeStorage) {
-        const slug = requiredString(repositoryPage[index]?.slug, "slug");
-        try {
-          const sizes = await client.getRepositorySizes(canonicalKey, slug, options.signal);
-          if (!sizes || typeof sizes !== "object")
-            throw new TypeError("Expected repository size details");
-          if ("repository" in sizes && sizes.repository != null)
-            project.repositorySizeBytes = optionalSize(sizes.repository);
-          if ("attachments" in sizes) project.uploadsSizeBytes = optionalSize(sizes.attachments);
-        } catch (error) {
-          options.signal?.throwIfAborted();
-          if (!(error instanceof BitbucketServerApiError || error instanceof TypeError))
-            throw error;
-          const reason =
-            error instanceof BitbucketServerApiError && [401, 403].includes(error.status)
-              ? "forbidden"
-              : "not-reported";
-          project.uploadsSizeBytes = { kind: "unavailable", reason };
-          if (project.repositorySizeBytes.kind === "unavailable")
-            project.repositorySizeBytes = { kind: "unavailable", reason };
-          console.warn(
-            safeErrorReason(
-              error,
-              `[profile] Bitbucket size details unavailable for ${project.path}`,
-            ),
-          );
-        }
-      }
-      if (repositoryPage[index]?.defaultBranch === undefined) {
-        const repositorySlug = requiredString(repositoryPage[index]?.slug, "slug");
-        try {
-          project.defaultBranch = defaultBranch(
-            await client.get(
-              `/projects/${encodeBitbucketSegment(canonicalKey, "project key")}/repos/${encodeBitbucketSegment(repositorySlug, "repository slug")}/default-branch`,
-              {},
-              { signal: options.signal },
-            ),
-          );
-        } catch (error) {
-          if (!(error instanceof BitbucketServerApiError && [401, 403, 404].includes(error.status)))
-            throw error;
-        }
-      }
+      admitRepository(project);
+      await enrichRepository(client, canonicalKey, repositoryPage[index], project, options);
     }
     if (options.checkLfs) {
-      for (const [index, project] of projects.entries()) {
-        if (project.providerDetails?.provider === "bitbucket-server") {
-          project.providerDetails.rootLfsRules = await rootLfsRules(
-            client,
-            canonicalKey,
-            requiredString(repositoryPage[index]?.slug, "slug"),
-            project.defaultBranch,
-            options.signal,
-          );
-        }
-      }
+      await applyRootLfsRules(client, canonicalKey, repositoryPage, projects, options.signal);
     }
     page += 1;
     discovered += projects.length;

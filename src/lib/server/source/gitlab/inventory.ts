@@ -312,30 +312,46 @@ function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw new GitLabApiError(0, "GitLab inventory discovery aborted");
 }
 
-export async function* streamGitLabInventoryPages(
+/**
+ * Optional statistics requests stop at this ceiling; inventory pagination is required
+ * evidence and can continue after optional requests stop.
+ */
+function inventoryApiCallCeiling(
   client: GitLabClient,
-  namespace: string,
-  options: DiscoverGitLabInventoryOptions = {},
-): AsyncGenerator<SourceProjectInventory[]> {
-  const normalizedNamespace = canonicalNamespace(namespace);
+  options: DiscoverGitLabInventoryOptions,
+): number {
   const requestBudget = options.requestBudget ?? MAX_SOURCE_INVENTORY_PROJECTS;
   if (!Number.isSafeInteger(requestBudget) || requestBudget < 0) {
     throw new RangeError("GitLab inventory request budget must be a non-negative integer");
   }
-  // Inventory pagination is required evidence and can continue after optional requests stop.
   const sharedCeiling = options.apiCallCeiling;
   if (sharedCeiling !== undefined && (!Number.isSafeInteger(sharedCeiling) || sharedCeiling < 0)) {
     throw new RangeError("GitLab API call ceiling must be a non-negative integer");
   }
-  const apiCallCeiling = Math.min(client.getApiCalls() + requestBudget, sharedCeiling ?? Infinity);
-  const path = `/groups/${encodeGitLabPath(normalizedNamespace)}/projects`;
+  return Math.min(client.getApiCalls() + requestBudget, sharedCeiling ?? Infinity);
+}
+
+/** Tracks identities across pages so a shifting listing cannot repeat a project unnoticed. */
+function inventoryProjectGuard(namespace: string) {
   const sourceIds = new Set<string>();
   const projectPaths = new Set<string>();
-  let discovered = 0;
-  let page = 0;
+  return (project: SourceProjectInventory): void => {
+    assertProjectScope(project, namespace);
+    if (sourceIds.has(project.sourceId) || projectPaths.has(project.path)) {
+      throw new TypeError(`GitLab inventory contains duplicate project ${project.path}`);
+    }
+    sourceIds.add(project.sourceId);
+    projectPaths.add(project.path);
+  };
+}
 
-  for await (const projectPage of client.paginatePages<GitLabProjectSummary>(
-    path,
+function gitLabProjectPages(
+  client: GitLabClient,
+  namespace: string,
+  options: DiscoverGitLabInventoryOptions,
+) {
+  return client.paginatePages<GitLabProjectSummary>(
+    `/groups/${encodeGitLabPath(namespace)}/projects`,
     {
       include_subgroups: true,
       order_by: "path",
@@ -351,17 +367,24 @@ export async function* streamGitLabInventoryPages(
       maxItemsLabel: "project",
       onPaginationComplete: options.onPaginationComplete,
     },
-  )) {
+  );
+}
+
+export async function* streamGitLabInventoryPages(
+  client: GitLabClient,
+  namespace: string,
+  options: DiscoverGitLabInventoryOptions = {},
+): AsyncGenerator<SourceProjectInventory[]> {
+  const normalizedNamespace = canonicalNamespace(namespace);
+  const apiCallCeiling = inventoryApiCallCeiling(client, options);
+  const admitProject = inventoryProjectGuard(normalizedNamespace);
+  let discovered = 0;
+  let page = 0;
+
+  for await (const projectPage of gitLabProjectPages(client, normalizedNamespace, options)) {
     if (projectPage.length > 100) throw new TypeError("GitLab project page exceeds 100 items");
     const projects = projectPage.map(toProjectInventory);
-    for (const project of projects) {
-      assertProjectScope(project, normalizedNamespace);
-      if (sourceIds.has(project.sourceId) || projectPaths.has(project.path)) {
-        throw new TypeError(`GitLab inventory contains duplicate project ${project.path}`);
-      }
-      sourceIds.add(project.sourceId);
-      projectPaths.add(project.path);
-    }
+    for (const project of projects) admitProject(project);
     page += 1;
     discovered += projects.length;
     assertSourceInventoryProjectLimit("gitlab", discovered);

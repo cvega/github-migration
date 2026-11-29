@@ -69,39 +69,44 @@ export interface GitSizerFinding extends GitSizerMetric {
   severity: "warning" | "critical";
 }
 
+function finiteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/** Returns null for a metric missing a required field, so one odd entry does not hide the rest. */
+function normalizeGitSizerMetric(metric: string, raw: unknown): GitSizerMetric | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const candidate = raw as Record<string, unknown>;
+  const { description, value, unit, prefixes, levelOfConcern } = candidate;
+  if (
+    typeof description !== "string" ||
+    !finiteNumber(value) ||
+    typeof unit !== "string" ||
+    (prefixes !== "binary" && prefixes !== "metric") ||
+    !finiteNumber(levelOfConcern)
+  ) {
+    return null;
+  }
+  return {
+    metric,
+    description,
+    value,
+    unit,
+    prefixes,
+    referenceValue: finiteNumber(candidate.referenceValue) ? candidate.referenceValue : null,
+    levelOfConcern,
+    objectName: typeof candidate.objectName === "string" ? candidate.objectName : null,
+    objectDescription:
+      typeof candidate.objectDescription === "string" ? candidate.objectDescription : null,
+  };
+}
+
 export function normalizeGitSizerMetrics(metrics: unknown): GitSizerMetric[] {
   if (!metrics || typeof metrics !== "object" || Array.isArray(metrics)) return [];
   const normalized: GitSizerMetric[] = [];
   for (const [metric, raw] of Object.entries(metrics)) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-    const candidate = raw as Record<string, unknown>;
-    const { description, value, unit, prefixes, levelOfConcern } = candidate;
-    if (
-      typeof description !== "string" ||
-      typeof value !== "number" ||
-      !Number.isFinite(value) ||
-      typeof unit !== "string" ||
-      (prefixes !== "binary" && prefixes !== "metric") ||
-      typeof levelOfConcern !== "number" ||
-      !Number.isFinite(levelOfConcern)
-    ) {
-      continue;
-    }
-    normalized.push({
-      metric,
-      description,
-      value,
-      unit,
-      prefixes,
-      referenceValue:
-        typeof candidate.referenceValue === "number" && Number.isFinite(candidate.referenceValue)
-          ? candidate.referenceValue
-          : null,
-      levelOfConcern,
-      objectName: typeof candidate.objectName === "string" ? candidate.objectName : null,
-      objectDescription:
-        typeof candidate.objectDescription === "string" ? candidate.objectDescription : null,
-    });
+    const parsed = normalizeGitSizerMetric(metric, raw);
+    if (parsed) normalized.push(parsed);
   }
   return normalized;
 }

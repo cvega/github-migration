@@ -57,6 +57,59 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Duplicate or invalid IDs mean the pages contradict each other, so the count cannot be trusted. */
+function identifiedHook(
+  hook: unknown,
+  seen: ReadonlySet<number>,
+): Record<string, unknown> & { id: number } {
+  if (
+    !isRecord(hook) ||
+    typeof hook.id !== "number" ||
+    !Number.isSafeInteger(hook.id) ||
+    hook.id <= 0 ||
+    seen.has(hook.id)
+  ) {
+    throw new GitLabPaginationError("GitLab webhook identity evidence is malformed");
+  }
+  return { ...hook, id: hook.id };
+}
+
+/** GitLab omits fields for event types it does not support, so a missing field is not evidence. */
+function recordEnabledEvents(
+  hook: Record<string, unknown>,
+  events: Set<GitLabWebhookEventCategory>,
+): void {
+  for (const category of GITLAB_WEBHOOK_EVENT_CATEGORIES) {
+    const field = `${category.replaceAll("-", "_")}_events`;
+    if (!(field in hook)) continue;
+    const enabled = hook[field];
+    if (typeof enabled !== "boolean") {
+      throw new GitLabPaginationError("GitLab webhook event evidence is malformed");
+    }
+    if (enabled) events.add(category);
+  }
+}
+
+/** Maps a failed read to partial evidence, keeping what was counted before the failure. */
+function failedHookEvidence(
+  error: unknown,
+  partial: HookEvidence,
+  options: WebhookOptions,
+): HookEvidence {
+  if (options.signal?.aborted) throw error;
+  if (error instanceof GitLabRequestBudgetError) return { ...partial, reason: "request-budget" };
+  if (error instanceof GitLabPaginationError) {
+    // Contradictory pages or identities invalidate the count, not just its completeness.
+    return { count: 0, events: new Set(), reason: "malformed" };
+  }
+  if (error instanceof GitLabApiError) {
+    if (error.status === 401 || error.status === 403) return { ...partial, reason: "forbidden" };
+    // A hidden or unlicensed endpoint is not evidence that no hooks exist.
+    if (error.status === 404) return { ...partial, reason: "not-reported" };
+  }
+  throw error;
+}
+
 async function collectHooks(
   client: GitLabClient,
   path: string,
@@ -74,45 +127,14 @@ async function collectHooks(
       },
     )) {
       for (const hook of page) {
-        if (
-          !isRecord(hook) ||
-          typeof hook.id !== "number" ||
-          !Number.isSafeInteger(hook.id) ||
-          hook.id <= 0 ||
-          ids.has(hook.id)
-        ) {
-          throw new GitLabPaginationError("GitLab webhook identity evidence is malformed");
-        }
-        ids.add(hook.id);
-        for (const category of GITLAB_WEBHOOK_EVENT_CATEGORIES) {
-          const field = `${category.replaceAll("-", "_")}_events`;
-          if (!(field in hook)) continue;
-          const enabled = hook[field];
-          if (typeof enabled !== "boolean") {
-            throw new GitLabPaginationError("GitLab webhook event evidence is malformed");
-          }
-          if (enabled) events.add(category);
-        }
+        const identified = identifiedHook(hook, ids);
+        ids.add(identified.id);
+        recordEnabledEvents(identified, events);
       }
     }
     return { count: ids.size, events };
   } catch (error) {
-    if (options.signal?.aborted) throw error;
-    if (error instanceof GitLabRequestBudgetError) {
-      return { count: ids.size, events, reason: "request-budget" };
-    }
-    if (error instanceof GitLabPaginationError) {
-      // Contradictory pages or identities invalidate the count, not just its completeness.
-      return { count: 0, events: new Set(), reason: "malformed" };
-    }
-    if (error instanceof GitLabApiError) {
-      if (error.status === 401 || error.status === 403) {
-        return { count: ids.size, events, reason: "forbidden" };
-      }
-      // A hidden or unlicensed endpoint is not evidence that no hooks exist.
-      if (error.status === 404) return { count: ids.size, events, reason: "not-reported" };
-    }
-    throw error;
+    return failedHookEvidence(error, { count: ids.size, events }, options);
   }
 }
 

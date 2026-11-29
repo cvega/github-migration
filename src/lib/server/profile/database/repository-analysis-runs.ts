@@ -292,6 +292,99 @@ function readAnalysisCandidates(database: Database, profileRunId: string) {
   );
 }
 
+type AnalysisCandidate = z.output<typeof analysisCandidateRow> & { parsedSignals: RepoSignals };
+
+/** Only completed GitHub profiles carry the signals the Git analysis policy needs. */
+function assertAnalysisEligibleProfile(database: Database, profileRunId: string): void {
+  const profile = readAnalysisProfile(database, profileRunId);
+  if (!profile) throw new Error("Profile run not found");
+  if (!findSourceProviderAdapter(profile.source_provider)?.profileFeatures.repositoryAnalysis) {
+    throw new Error("Repository analysis is available only for GitHub profiles");
+  }
+  if (profile.state !== "completed") {
+    throw new Error("Repository analysis requires a completed profile");
+  }
+}
+
+/** Starting again while a run is still active returns that run instead of queueing a duplicate. */
+function activeRepositoryAnalysis(profileRunId: string): RepositoryAnalysisDetail | null {
+  const active = getSelectedRepositoryAnalysisRun(profileRunId);
+  if (!active || !["queued", "running", "finalizing"].includes(active.state)) return null;
+  const detail = getRepositoryAnalysisDetail(profileRunId, active.id);
+  if (!detail) throw new Error("Active repository analysis could not be read");
+  return detail;
+}
+
+/** Empty repositories are analyzed only when their profile findings still require it. */
+function selectAnalysisCandidates(database: Database, profileRunId: string): AnalysisCandidate[] {
+  const selected = readAnalysisCandidates(database, profileRunId)
+    .map((row) => ({ ...row, parsedSignals: parsePersistedRepoSignals(row.signals) }))
+    .filter(
+      ({ parsedSignals, ...repo }) =>
+        !parsedSignals.isEmpty || requiresRepositoryAnalysis({ ...repo, isEmpty: true }),
+    );
+  if (selected.length === 0)
+    throw new Error("Profile has no repositories eligible for Git analysis");
+  return selected;
+}
+
+function insertAnalysisRun(
+  database: Database,
+  run: { id: string; profileRunId: string; startedAt: string },
+  selected: AnalysisCandidate[],
+): void {
+  const estimates = selected.map(({ parsedSignals }) => workspaceEstimate(parsedSignals));
+  const estimatedCloneBytes = selected.reduce(
+    (total, { parsedSignals }) => total + (parsedSignals.diskUsageKb ?? 0) * 1024,
+    0,
+  );
+  const estimatedPeakWorkspaceBytes = Math.max(0, ...estimates.map((value) => value ?? 0));
+  database
+    .prepare(
+      `INSERT INTO profile_repository_analysis_runs
+        (id, profile_run_id, state, policy_version, selected_repo_count,
+         unknown_size_repo_count, estimated_clone_bytes, estimated_peak_workspace_bytes,
+         started_at)
+       VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      run.id,
+      run.profileRunId,
+      POLICY_VERSION,
+      selected.length,
+      estimates.filter((value) => value === null).length,
+      estimatedCloneBytes,
+      estimatedPeakWorkspaceBytes,
+      run.startedAt,
+    );
+}
+
+function insertAnalysisJobs(
+  database: Database,
+  analysisRunId: string,
+  selected: AnalysisCandidate[],
+  deps: RepositoryAnalysisRunDeps,
+): void {
+  const insertJob = database.prepare(
+    `INSERT INTO profile_repository_analysis_jobs
+      (id, analysis_run_id, profile_repo_id, name_with_owner, priority,
+       priority_reasons, estimated_workspace_bytes)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  );
+  for (const row of selected) {
+    const priority = priorityFor(row.parsedSignals);
+    insertJob.run(
+      deps.newId(),
+      analysisRunId,
+      row.id,
+      row.nameWithOwner,
+      priority.score,
+      JSON.stringify(priority.reasons),
+      workspaceEstimate(row.parsedSignals),
+    );
+  }
+}
+
 export function startRepositoryAnalysis(
   profileRunId: string,
   deps: RepositoryAnalysisRunDeps = DEFAULT_DEPS,
@@ -300,76 +393,15 @@ export function startRepositoryAnalysis(
   const analysisRunId = deps.newId();
   const startedAt = new Date(deps.nowMs()).toISOString();
 
+  // The active-run check and the inserts share one transaction so a start never queues a second run.
   return database.transaction(() => {
-    const profile = readAnalysisProfile(database, profileRunId);
-    if (!profile) throw new Error("Profile run not found");
-    if (!findSourceProviderAdapter(profile.source_provider)?.profileFeatures.repositoryAnalysis) {
-      throw new Error("Repository analysis is available only for GitHub profiles");
-    }
-    if (profile.state !== "completed") {
-      throw new Error("Repository analysis requires a completed profile");
-    }
+    assertAnalysisEligibleProfile(database, profileRunId);
+    const active = activeRepositoryAnalysis(profileRunId);
+    if (active) return { ...active, created: false };
 
-    const active = getSelectedRepositoryAnalysisRun(profileRunId);
-    if (active && ["queued", "running", "finalizing"].includes(active.state)) {
-      const detail = getRepositoryAnalysisDetail(profileRunId, active.id);
-      if (!detail) throw new Error("Active repository analysis could not be read");
-      return { ...detail, created: false };
-    }
-
-    const rows = readAnalysisCandidates(database, profileRunId);
-    const selected = rows
-      .map((row) => ({ ...row, parsedSignals: parsePersistedRepoSignals(row.signals) }))
-      .filter(
-        ({ parsedSignals, ...repo }) =>
-          !parsedSignals.isEmpty || requiresRepositoryAnalysis({ ...repo, isEmpty: true }),
-      );
-    if (selected.length === 0)
-      throw new Error("Profile has no repositories eligible for Git analysis");
-
-    const estimates = selected.map(({ parsedSignals }) => workspaceEstimate(parsedSignals));
-    const estimatedCloneBytes = selected.reduce(
-      (total, { parsedSignals }) => total + (parsedSignals.diskUsageKb ?? 0) * 1024,
-      0,
-    );
-    const estimatedPeakWorkspaceBytes = Math.max(0, ...estimates.map((value) => value ?? 0));
-    database
-      .prepare(
-        `INSERT INTO profile_repository_analysis_runs
-          (id, profile_run_id, state, policy_version, selected_repo_count,
-           unknown_size_repo_count, estimated_clone_bytes, estimated_peak_workspace_bytes,
-           started_at)
-         VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        analysisRunId,
-        profileRunId,
-        POLICY_VERSION,
-        selected.length,
-        estimates.filter((value) => value === null).length,
-        estimatedCloneBytes,
-        estimatedPeakWorkspaceBytes,
-        startedAt,
-      );
-
-    const insertJob = database.prepare(
-      `INSERT INTO profile_repository_analysis_jobs
-        (id, analysis_run_id, profile_repo_id, name_with_owner, priority,
-         priority_reasons, estimated_workspace_bytes)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    );
-    for (const row of selected) {
-      const priority = priorityFor(row.parsedSignals);
-      insertJob.run(
-        deps.newId(),
-        analysisRunId,
-        row.id,
-        row.nameWithOwner,
-        priority.score,
-        JSON.stringify(priority.reasons),
-        workspaceEstimate(row.parsedSignals),
-      );
-    }
+    const selected = selectAnalysisCandidates(database, profileRunId);
+    insertAnalysisRun(database, { id: analysisRunId, profileRunId, startedAt }, selected);
+    insertAnalysisJobs(database, analysisRunId, selected, deps);
 
     const detail = getRepositoryAnalysisDetail(profileRunId, analysisRunId);
     if (!detail) throw new Error("Repository analysis could not be read after creation");

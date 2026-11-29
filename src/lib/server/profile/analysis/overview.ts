@@ -103,7 +103,7 @@ const profileInventorySummarySchema = z
   .strict();
 
 export function parseProfileInventorySummary(value: unknown): ProfileInventorySummary {
-  return profileInventorySummarySchema.parse(value) as ProfileInventorySummary;
+  return profileInventorySummarySchema.parse(value);
 }
 
 function toSummaryObservation({
@@ -175,12 +175,10 @@ function boundMembershipScopes(
   };
 }
 
-/** Add UI-facing aggregates while retaining detailed v2 observations separately. */
-export function summarizeGitLabEnrichment(
-  summary: ProfileInventorySummary,
+function sumGitLabProfileMetrics(
   enrichment: GitLabProfileEnrichment,
-): ProfileInventorySummary {
-  const metrics = Object.fromEntries(
+): NonNullable<ProfileInventorySummary["metrics"]> {
+  return Object.fromEntries(
     GITLAB_PROFILE_METRIC_KEYS.map((key) => {
       const observations = enrichment.projects.map(({ metrics: projectMetrics }) =>
         toSummaryObservation(projectMetrics[key]),
@@ -188,66 +186,92 @@ export function summarizeGitLabEnrichment(
       return [key, sumObservations(observations)];
     }),
   ) as NonNullable<ProfileInventorySummary["metrics"]>;
-  function approvalPresence(field: keyof GitLabApprovalPolicy): boolean | null {
-    let unknown = false;
-    for (const { metrics } of enrichment.projects) {
-      const evidence = metrics.approvalRules[field];
-      if (evidence === true) return true;
-      if (evidence === null) unknown = true;
-    }
-    return unknown ? null : false;
+}
+
+/** True when any project has the policy; null when none does but some projects are unknown. */
+function gitLabApprovalPresence(
+  enrichment: GitLabProfileEnrichment,
+  field: keyof GitLabApprovalPolicy,
+): boolean | null {
+  let unknown = false;
+  for (const { metrics } of enrichment.projects) {
+    const evidence = metrics.approvalRules[field];
+    if (evidence === true) return true;
+    if (evidence === null) unknown = true;
   }
-  function deployKeyCount(field: "readOnlyCount" | "pushCapableCount"): NumericObservation {
-    return sumObservations(
-      enrichment.projects.map(({ metrics: { deployKeys } }) => {
-        const total = toSummaryObservation(deployKeys);
-        if (total.kind === "unavailable") return total;
-        const value = deployKeys[field];
-        return value === null ? { kind: "unavailable", reason: "malformed" } : { ...total, value };
-      }),
+  return unknown ? null : false;
+}
+
+/** A project whose key total is known but whose split is missing counts as malformed, not zero. */
+function gitLabDeployKeyCount(
+  enrichment: GitLabProfileEnrichment,
+  field: "readOnlyCount" | "pushCapableCount",
+): NumericObservation {
+  return sumObservations(
+    enrichment.projects.map(({ metrics: { deployKeys } }) => {
+      const total = toSummaryObservation(deployKeys);
+      if (total.kind === "unavailable") return total;
+      const value = deployKeys[field];
+      return value === null ? { kind: "unavailable", reason: "malformed" } : { ...total, value };
+    }),
+  );
+}
+
+function countGitLabPullMirrorProjects(enrichment: GitLabProfileEnrichment): NumericObservation {
+  return sumObservations(
+    enrichment.projects.map(
+      ({
+        metrics: {
+          mirrors: { pullMirror },
+        },
+      }) =>
+        pullMirror.kind === "unavailable"
+          ? pullMirror
+          : { kind: "exact", value: Number(pullMirror.kind === "enabled") },
+    ),
+  );
+}
+
+function gitLabWebhookEvents(
+  enrichment: GitLabProfileEnrichment,
+): ProfileInventorySummary["webhookEvents"] {
+  const categoriesUsedBy = (hooks: "projectWebhooks" | "groupWebhooks") =>
+    GITLAB_WEBHOOK_EVENT_CATEGORIES.filter((category) =>
+      enrichment.projects.some(({ metrics }) => metrics[hooks].eventCategories.includes(category)),
     );
-  }
+  return {
+    projectWebhooks: categoriesUsedBy("projectWebhooks"),
+    groupWebhooks: categoriesUsedBy("groupWebhooks"),
+  };
+}
+
+/** Add UI-facing aggregates while retaining detailed v2 observations separately. */
+export function summarizeGitLabEnrichment(
+  summary: ProfileInventorySummary,
+  enrichment: GitLabProfileEnrichment,
+): ProfileInventorySummary {
   return {
     ...summary,
-    metrics,
+    metrics: sumGitLabProfileMetrics(enrichment),
     containerRegistryTags: sumObservations(
       enrichment.projects.map(({ metrics }) =>
         toSummaryObservation({ observation: metrics.containerRegistry.tags }),
       ),
     ),
     approvalPolicy: {
-      requiresApprovals: approvalPresence("requiresApprovals"),
-      hasRequiredProtectedBranchRules: approvalPresence("hasRequiredProtectedBranchRules"),
+      requiresApprovals: gitLabApprovalPresence(enrichment, "requiresApprovals"),
+      hasRequiredProtectedBranchRules: gitLabApprovalPresence(
+        enrichment,
+        "hasRequiredProtectedBranchRules",
+      ),
     },
     ...boundMembershipScopes(enrichment),
-    pullMirrorProjects: sumObservations(
-      enrichment.projects.map(
-        ({
-          metrics: {
-            mirrors: { pullMirror },
-          },
-        }) =>
-          pullMirror.kind === "unavailable"
-            ? pullMirror
-            : { kind: "exact", value: Number(pullMirror.kind === "enabled") },
-      ),
-    ),
+    pullMirrorProjects: countGitLabPullMirrorProjects(enrichment),
     deployKeyAccess: {
-      readOnly: deployKeyCount("readOnlyCount"),
-      pushCapable: deployKeyCount("pushCapableCount"),
+      readOnly: gitLabDeployKeyCount(enrichment, "readOnlyCount"),
+      pushCapable: gitLabDeployKeyCount(enrichment, "pushCapableCount"),
     },
-    webhookEvents: {
-      projectWebhooks: GITLAB_WEBHOOK_EVENT_CATEGORIES.filter((category) =>
-        enrichment.projects.some(({ metrics }) =>
-          metrics.projectWebhooks.eventCategories.includes(category),
-        ),
-      ),
-      groupWebhooks: GITLAB_WEBHOOK_EVENT_CATEGORIES.filter((category) =>
-        enrichment.projects.some(({ metrics }) =>
-          metrics.groupWebhooks.eventCategories.includes(category),
-        ),
-      ),
-    },
+    webhookEvents: gitLabWebhookEvents(enrichment),
   };
 }
 
