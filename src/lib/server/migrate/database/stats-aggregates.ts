@@ -1,0 +1,437 @@
+import type { MigrationDirectionStats, MigrationState } from "$lib/migrate/types";
+import { isFinishedMigrationState } from "$lib/migration-state";
+import { REPOSITORY_SIZE_BANDS, repositorySizeBand } from "$lib/repository-size";
+import { findSourceProviderAdapter } from "$lib/source-provider";
+import type { StatisticsRow } from "./stats-rows";
+
+export const DAY_MS = 24 * 60 * 60 * 1000;
+type Rows = readonly StatisticsRow[];
+function compactFailureSummary(reason: string): string {
+  const line = reason.split(/\r?\n/, 1)[0] ?? "";
+  return line.length === reason.length && line.length <= 140 ? line : `${line.slice(0, 139)}…`;
+}
+function durationDistribution(values: number[], eligibleCount: number) {
+  if (values.length === 0) {
+    return {
+      avgSeconds: null,
+      medianSeconds: null,
+      p95Seconds: null,
+      timedCount: 0,
+      eligibleCount,
+    };
+  }
+  values.sort((left, right) => left - right);
+  const middle = Math.floor(values.length / 2);
+  const medianSeconds =
+    values.length % 2 === 0
+      ? ((values[middle - 1] ?? 0) + (values[middle] ?? 0)) / 2
+      : values[middle];
+  return {
+    avgSeconds: values.reduce((total, value) => total + value, 0) / values.length,
+    medianSeconds: medianSeconds ?? null,
+    p95Seconds: values[Math.ceil(values.length * 0.95) - 1] ?? null,
+    timedCount: values.length,
+    eligibleCount,
+  };
+}
+/**
+ * Group failures by their recorded reason, except that an exporter which could
+ * not write its archive is named once instead of by its per-run workspace path.
+ */
+function failureReasonGroup(
+  sourceProvider: string,
+  targetPlatform: string,
+  failureReason: string,
+): string {
+  const ghesRoute = findSourceProviderAdapter(sourceProvider)?.ghes;
+  return ghesRoute?.status === "supported" &&
+    targetPlatform === "ghes" &&
+    /permission denied[^\n]*\/workspace\//i.test(failureReason)
+    ? ghesRoute.archiveWriteFailure
+    : failureReason.trim();
+}
+
+export function countByState(rows: Rows) {
+  const byState: Record<MigrationState, number> = {
+    queued: 0,
+    pending: 0,
+    running: 0,
+    cancelling: 0,
+    succeeded: 0,
+    failed: 0,
+    cancelled: 0,
+    reconciliation_required: 0,
+  };
+  for (const row of rows) {
+    byState[row.state] += 1;
+  }
+  const outcomes = byState.succeeded + byState.failed;
+  const resolved = outcomes + byState.cancelled;
+  const finished = resolved;
+  const active = byState.queued + byState.pending + byState.running + byState.cancelling;
+  const needsReview = byState.reconciliation_required;
+  const successRate = outcomes > 0 ? Math.round((byState.succeeded / outcomes) * 1000) / 10 : null;
+  const cancellationRate =
+    resolved > 0 ? Math.round((byState.cancelled / resolved) * 1000) / 10 : 0;
+  return {
+    total: rows.length,
+    byState,
+    finished,
+    outcomes,
+    resolved,
+    active,
+    needsReview,
+    successRate,
+    cancellationRate,
+  };
+}
+
+export function summarizeWarnings(rows: Rows) {
+  let totalWarnings = 0;
+  let migrationsWithWarnings = 0;
+  for (const row of rows) {
+    totalWarnings += row.warnings_count;
+    if (row.warnings_count > 0) migrationsWithWarnings += 1;
+  }
+  return { total: totalWarnings, withWarnings: migrationsWithWarnings };
+}
+
+export function topOrganizations(rows: Rows) {
+  const organizationCounts = new Map<
+    string,
+    { org: string; provider: string; host: string; count: number }
+  >();
+  for (const row of rows) {
+    const orgKey = JSON.stringify([row.source_provider, row.source_api_url, row.source_org]);
+    const org = organizationCounts.get(orgKey) ?? {
+      org: row.source_org,
+      provider: row.source_provider,
+      host: URL.canParse(row.source_api_url)
+        ? new URL(row.source_api_url).host
+        : row.source_api_url,
+      count: 0,
+    };
+    org.count += 1;
+    organizationCounts.set(orgKey, org);
+  }
+  return [...organizationCounts]
+    .map(([key, value]) => ({ key, ...value }))
+    .sort(
+      (left, right) =>
+        right.count - left.count ||
+        left.org.localeCompare(right.org) ||
+        left.key.localeCompare(right.key),
+    )
+    .slice(0, 6);
+}
+
+export function summarizeDirections(rows: Rows) {
+  const directionsByKey = new Map<
+    string,
+    Omit<MigrationDirectionStats, "rate" | "duration"> & { durations: number[] }
+  >();
+  for (const row of rows) {
+    const githubSourcePlatform =
+      findSourceProviderAdapter(row.source_provider)?.githubPlatform(row.source_api_url) ?? null;
+    const directionKey = `${row.source_provider}:${githubSourcePlatform}:${row.target_platform}`;
+    const direction = directionsByKey.get(directionKey) ?? {
+      sourceProvider: row.source_provider,
+      githubSourcePlatform,
+      targetPlatform: row.target_platform,
+      total: 0,
+      finished: 0,
+      outcomes: 0,
+      succeeded: 0,
+      failed: 0,
+      cancelled: 0,
+      durations: [],
+    };
+    direction.total += 1;
+    if (isFinishedMigrationState(row.state)) direction.finished += 1;
+    if (row.state === "succeeded" || row.state === "failed") direction.outcomes += 1;
+    if (row.state === "succeeded") {
+      direction.succeeded += 1;
+      if (row.elapsed_seconds !== null) direction.durations.push(row.elapsed_seconds);
+    }
+    if (row.state === "failed") direction.failed += 1;
+    if (row.state === "cancelled") direction.cancelled += 1;
+    directionsByKey.set(directionKey, direction);
+  }
+  return [...directionsByKey]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([, direction]) => {
+      const { durations, ...summary } = direction;
+      return {
+        ...summary,
+        rate:
+          direction.outcomes > 0
+            ? Math.round((direction.succeeded / direction.outcomes) * 1000) / 10
+            : 0,
+        duration: durationDistribution(durations, direction.succeeded),
+      };
+    });
+}
+
+export function summarizeDurations(rows: Rows, eligibleCount: number) {
+  const successfulDurations: number[] = [];
+  let fastest: { repo: string; seconds: number } | null = null;
+  let slowest: { repo: string; seconds: number } | null = null;
+  for (const row of rows) {
+    if (row.state !== "succeeded" || row.elapsed_seconds === null) continue;
+    successfulDurations.push(row.elapsed_seconds);
+    const record = {
+      repo: `${row.source_org}/${row.source_repo}`,
+      seconds: row.elapsed_seconds,
+    };
+    if (row.elapsed_seconds > 0 && (!fastest || row.elapsed_seconds < fastest.seconds)) {
+      fastest = record;
+    }
+    if (!slowest || row.elapsed_seconds > slowest.seconds) slowest = record;
+  }
+  const duration = durationDistribution(successfulDurations, eligibleCount);
+  const durationTotal = successfulDurations.reduce((sum, seconds) => sum + seconds, 0);
+  return {
+    records: { fastest, slowest },
+    duration: {
+      ...duration,
+      totalSeconds: durationTotal,
+      minSeconds: successfulDurations.at(0) ?? null,
+      maxSeconds: successfulDurations.at(-1) ?? null,
+    },
+  };
+}
+
+function measuredSize(row: StatisticsRow) {
+  return row.source_size_kb !== null &&
+    Number.isSafeInteger(row.source_size_kb) &&
+    row.source_size_kb >= 0
+    ? row.source_size_kb
+    : null;
+}
+
+export function summarizeSizes(rows: Rows, eligibleCount: number) {
+  let successfulSizeTotal = 0;
+  let successfulSizedCount = 0;
+  let sizeUnavailableCount = 0;
+  let largest: { repo: string; kb: number } | null = null;
+  for (const row of rows) {
+    const sizeKb = measuredSize(row);
+    if (sizeKb === null) {
+      sizeUnavailableCount++;
+      continue;
+    }
+    if (row.state !== "succeeded") continue;
+    successfulSizeTotal += sizeKb;
+    successfulSizedCount += 1;
+    if (!largest || sizeKb > largest.kb) {
+      largest = { repo: `${row.source_org}/${row.source_repo}`, kb: sizeKb };
+    }
+  }
+  return {
+    sizeUnavailableCount,
+    data: {
+      totalKb: successfulSizeTotal,
+      avgKb: successfulSizedCount > 0 ? successfulSizeTotal / successfulSizedCount : null,
+      largestKb: largest?.kb ?? null,
+      largestRepo: largest?.repo ?? null,
+      sizedCount: successfulSizedCount,
+      eligibleCount: eligibleCount,
+    },
+  };
+}
+
+export function bandSizes(rows: Rows) {
+  const sizeByBand = new Map(
+    REPOSITORY_SIZE_BANDS.map((definition) => [
+      definition.band,
+      { succeeded: 0, failed: 0, durations: [] as number[] },
+    ]),
+  );
+  for (const row of rows) {
+    const sizeKb = measuredSize(row);
+    if (sizeKb !== null) {
+      const sizeSummary = sizeByBand.get(repositorySizeBand(sizeKb))!;
+      if (row.state === "succeeded") {
+        sizeSummary.succeeded += 1;
+        if (row.elapsed_seconds !== null) sizeSummary.durations.push(row.elapsed_seconds);
+      }
+      if (row.state === "failed") sizeSummary.failed += 1;
+    }
+  }
+  return REPOSITORY_SIZE_BANDS.map((definition) => {
+    const summary = sizeByBand.get(definition.band)!;
+    const outcomesForBand = summary.succeeded + summary.failed;
+    const distribution = durationDistribution(summary.durations, summary.succeeded);
+    return {
+      band: definition.band,
+      outcomes: outcomesForBand,
+      succeeded: summary.succeeded,
+      failed: summary.failed,
+      rate: outcomesForBand > 0 ? Math.round((summary.succeeded / outcomesForBand) * 1000) / 10 : 0,
+      duration: {
+        medianSeconds: distribution.medianSeconds,
+        p95Seconds: distribution.p95Seconds,
+        timedCount: distribution.timedCount,
+        eligibleCount: distribution.eligibleCount,
+      },
+    };
+  });
+}
+
+export function summarizeFailures(rows: Rows, failedCount: number) {
+  const failuresByReason = new Map<
+    string,
+    {
+      count: number;
+      totalSeconds: number;
+      timedCount: number;
+      latestMigrationId: string;
+      latestRunAt: string;
+    }
+  >();
+  let failuresWithoutReason = 0;
+  for (const row of rows) {
+    if (row.state !== "failed") continue;
+    if (!row.failure_reason?.trim()) {
+      failuresWithoutReason++;
+      continue;
+    }
+    const reason = failureReasonGroup(row.source_provider, row.target_platform, row.failure_reason);
+    const at = row.completed_at ?? row.started_at;
+    const failure = failuresByReason.get(reason) ?? {
+      latestRunAt: at,
+      latestMigrationId: row.id,
+      count: 0,
+      totalSeconds: 0,
+      timedCount: 0,
+    };
+    failure.count += 1;
+    if (
+      at > failure.latestRunAt ||
+      (at === failure.latestRunAt && row.id > failure.latestMigrationId)
+    ) {
+      failure.latestRunAt = at;
+      failure.latestMigrationId = row.id;
+    }
+    if (row.elapsed_seconds !== null) {
+      failure.totalSeconds += row.elapsed_seconds;
+      failure.timedCount += 1;
+    }
+    failuresByReason.set(reason, failure);
+  }
+  const failureStats = [...failuresByReason]
+    .map(([reason, failure]) => ({ reason, ...failure }))
+    .sort((left, right) => right.count - left.count || left.reason.localeCompare(right.reason))
+    .slice(0, 100)
+    .map((failure) => ({
+      reason: compactFailureSummary(failure.reason),
+      latestRunAt: failure.latestRunAt,
+      latestMigrationId: failure.latestMigrationId,
+      count: failure.count,
+      share: Math.round((failure.count / failedCount) * 1000) / 10,
+      avgSeconds: failure.timedCount > 0 ? failure.totalSeconds / failure.timedCount : null,
+      totalSeconds: failure.timedCount > 0 ? failure.totalSeconds : null,
+      timedCount: failure.timedCount,
+    }));
+  return { failuresWithoutReason, failuresByReason: failureStats };
+}
+
+export function throughputByDay(rows: Rows) {
+  const throughputByDate = new Map<string, { succeeded: number; failed: number }>();
+  for (const row of rows) {
+    if (row.completed_at !== null && (row.state === "succeeded" || row.state === "failed")) {
+      const date = row.completed_at.slice(0, 10);
+      const day = throughputByDate.get(date) ?? { succeeded: 0, failed: 0 };
+      day[row.state] += 1;
+      throughputByDate.set(date, day);
+    }
+  }
+  const observedThroughput = [...throughputByDate]
+    .map(([date, counts]) => ({ date, ...counts }))
+    .sort((left, right) => left.date.localeCompare(right.date));
+  const latestObservedDate = observedThroughput.at(-1)?.date ?? null;
+  const earliestObservedDate = observedThroughput[0]?.date ?? null;
+  const latestObservedTimestamp = latestObservedDate
+    ? Date.parse(`${latestObservedDate}T00:00:00Z`)
+    : Number.NaN;
+  const earliestObservedTimestamp = earliestObservedDate
+    ? Date.parse(`${earliestObservedDate}T00:00:00Z`)
+    : Number.NaN;
+  const throughputDays = Number.isFinite(earliestObservedTimestamp)
+    ? Math.round((latestObservedTimestamp - earliestObservedTimestamp) / DAY_MS) + 1
+    : 0;
+  const throughputIntervalDays = throughputDays <= 210 ? 1 : Math.ceil(throughputDays / 1470) * 7;
+  const throughput = Array.from(
+    { length: Math.ceil(throughputDays / throughputIntervalDays) },
+    (_, index) => {
+      const start = earliestObservedTimestamp + index * throughputIntervalDays * DAY_MS;
+      const end = Math.min(start + (throughputIntervalDays - 1) * DAY_MS, latestObservedTimestamp);
+      return {
+        date: new Date(start).toISOString().slice(0, 10),
+        endDate: new Date(end).toISOString().slice(0, 10),
+        succeeded: 0,
+        failed: 0,
+      };
+    },
+  );
+  for (const day of observedThroughput) {
+    const timestamp = Date.parse(`${day.date}T00:00:00Z`);
+    const index = Math.floor(
+      (timestamp - earliestObservedTimestamp) / (throughputIntervalDays * DAY_MS),
+    );
+    const interval = throughput[index];
+    if (interval) {
+      interval.succeeded += day.succeeded;
+      interval.failed += day.failed;
+    }
+  }
+  return { throughput, throughputIntervalDays };
+}
+
+export function recentWindow(rows: Rows, now: Date) {
+  const today = now.toISOString().slice(0, 10);
+  const todayTimestamp = Date.parse(`${today}T00:00:00Z`);
+  let recentSucceeded = 0;
+  let recentFailed = 0;
+  let previousCompleted = 0;
+  for (const row of rows) {
+    if (!row.completed_at || (row.state !== "succeeded" && row.state !== "failed")) continue;
+    const completedTimestamp = Date.parse(row.completed_at);
+    if (!Number.isFinite(completedTimestamp) || completedTimestamp > now.getTime()) continue;
+    const daysAgo = Math.round(
+      (todayTimestamp - Date.parse(`${row.completed_at.slice(0, 10)}T00:00:00Z`)) / DAY_MS,
+    );
+    if (daysAgo >= 0 && daysAgo <= 6) {
+      if (row.state === "succeeded") recentSucceeded += 1;
+      else recentFailed += 1;
+    } else if (daysAgo >= 7 && daysAgo <= 13) {
+      previousCompleted += 1;
+    }
+  }
+  const recentCompleted = recentSucceeded + recentFailed;
+  const recentSuccessRate =
+    recentCompleted > 0 ? Math.round((recentSucceeded / recentCompleted) * 1000) / 10 : null;
+  const volumeChangePct =
+    previousCompleted > 0
+      ? Math.round(((recentCompleted - previousCompleted) / previousCompleted) * 1000) / 10
+      : null;
+  return {
+    endingOn: today,
+    completed: recentCompleted,
+    succeeded: recentSucceeded,
+    failed: recentFailed,
+    successRate: recentSuccessRate,
+    previousCompleted,
+    volumeChangePct,
+  };
+}
+
+export function countBatchMigrations(rows: Rows) {
+  const batchIds = new Set<string>();
+  let batchFailures = 0;
+  for (const row of rows) {
+    if (row.batch_id !== null) batchIds.add(row.batch_id);
+    if (row.batch_id !== null && row.state === "failed") batchFailures += 1;
+  }
+  return { batches: batchIds.size, batchFailures };
+}
