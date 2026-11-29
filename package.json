@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "private": true,
   "type": "module",
-  "packageManager": "bun@1.4.4",
+  "packageManager": "bun@1.4.5",
   "scripts": {
     "auth:reset": "bun scripts/auth/reset-admin-password.ts",
     "build": "bun scripts/packaging/build.ts",
