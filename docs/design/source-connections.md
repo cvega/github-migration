@@ -150,13 +150,37 @@ differences such as Premium-only endpoints already degrade to
 `not-reported` in profiling; editions do not replace that per-request
 classification.
 
-**Bitbucket.** `bitbucket-dc` is the current adapter. Bitbucket Cloud is a
-different API (workspaces and repositories rather than projects and
-repositories, cloud authentication above). It would be a new edition on the
-same adapter only if its identity model fits `namespace/repository` with a
-workspace as namespace; otherwise it needs its own design. This document makes
-no commitment and marks it `unsupported`. The GHES-bound exporter and SFTP
-archive paths remain Data Center only.
+**Bitbucket Cloud workspace identity decision.** Keep the existing
+`bitbucket-server` durable provider ID. A workspace slug occupies the
+namespace slot and the repository slug occupies the second path segment.
+Bind discovery to the canonical API URL `https://api.bitbucket.org/2.0`
+and one explicitly admitted workspace. Compare the complete workspace slug.
+A rename requires a new grant. Never reuse a Data Center project-key grant
+or its credentials for Cloud, even when the namespace strings match.
+Cloud slug validation belongs to the edition, since the current adapter's
+project-key validator and project web URLs are specific to Data Center.
+
+Use a dedicated server-side Atlassian email and scoped API token for
+read-only workspace discovery. Treat token expiry as an authentication
+failure requiring operator rotation. Send credentials only to the canonical
+HTTPS API origin. Follow the API's opaque next link within the admitted
+repository-list endpoint, reject redirects and repeated links, and bound
+pages and items. A failed page cannot establish an exact repository count.
+Validate each returned repository against the admitted workspace before
+exposing it. Keep Cloud discovery independent of migration admission and
+both Data Center archive executors. Both Cloud target routes remain unsupported.
+
+The server-side request builder implements local workspace, credential-expiry,
+origin, redirect, cycle and page-count guards. It accepts an operator-supplied
+expiry in Unix milliseconds and prepares requests without sending them.
+Discovery transport and response parsing await provider recordings.
+
+Offline verification requires sanitized provider recordings of the workspace
+repository list, continuation and terminal pages, and authentication failure.
+Preserve response status, pagination and workspace/repository relationships
+while removing authorization headers, tokens and identifying customer data.
+The checked-in Data Center fixtures exercise a different API and cannot
+establish this Cloud contract.
 
 ## Exact grants
 
@@ -228,7 +252,7 @@ route (see [Architecture](../architecture.md#concurrency-and-recovery)):
 | Path | Status |
 |---|---|
 | GitLab to GHES | Paused; exporter code retained; never dispatched |
-| Bitbucket Cloud (any target) | Unsupported; no code |
+| Bitbucket Cloud (any target) | Unsupported for both targets |
 | GHE.com as a source | Proposed edition; route support decided by the route matrix |
 | GitLab.com as a distinct edition | Proposed edition; GitLab to GHEC behavior unchanged |
 
@@ -276,5 +300,3 @@ the time a slice is built because these lists change:
 
 `minimumVersion` on an edition is therefore a tested floor recorded with the
 evidence used, not a claim that every maintained release was exercised.
-- Whether Bitbucket Cloud's workspace model can share the `namespace/repository`
-  identity contract.
