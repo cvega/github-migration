@@ -39,6 +39,37 @@ describe("source provider adapters", () => {
     }
     expect(matchSourceEdition("gitlab", "https://secret@gitlab.com")).toBeNull();
   });
+  test("accepts GitLab.com only at its HTTPS origin, with or without the API path", () => {
+    const edition = matchSourceEdition("gitlab", "https://gitlab.com");
+    for (const raw of [
+      "https://gitlab.com",
+      "https://gitlab.com/",
+      "https://GitLab.com./api/v4",
+      "https://gitlab.com:443/api/v4/",
+    ]) {
+      expect(edition?.normalizeApiUrl(raw)).toBe("https://gitlab.com/api/v4");
+    }
+  });
+  test("rejects GitLab.com URLs that SaaS cannot serve, even when insecure HTTP is enabled", () => {
+    const edition = matchSourceEdition("gitlab", "https://gitlab.com");
+    for (const raw of [
+      "http://gitlab.com",
+      "https://gitlab.com:8443",
+      "https://gitlab.com/gitlab",
+      "https://gitlab.com/api/v3",
+    ]) {
+      expect(() => edition?.normalizeApiUrl(raw, { allowInsecureHttp: true })).toThrow(
+        "GitLab URL for this edition must be https://gitlab.com",
+      );
+    }
+  });
+  test("keeps self-managed GitLab URL shapes", () => {
+    const edition = matchSourceEdition("gitlab", "https://gitlab.gitlab.com.example");
+    expect(edition?.id).toBe("gitlab-self-managed");
+    expect(
+      edition?.normalizeApiUrl("http://git.example:8080/gitlab", { allowInsecureHttp: true }),
+    ).toBe("http://git.example:8080/gitlab/api/v4");
+  });
   test("recognizes only supported explicit providers", () => {
     expect(isSourceProvider("github")).toBe(true);
     expect(isSourceProvider("gitlab")).toBe(true);
