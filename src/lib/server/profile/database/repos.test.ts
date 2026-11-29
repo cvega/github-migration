@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { closeStore, initStore } from "$lib/server/core/db";
 import { analyzeRepo } from "../analysis/repos";
+import { getProfileRepoPage } from "../service";
 import type { RepoSignals } from "../types";
 import {
   findMissingProfileProjectPaths,
@@ -110,6 +111,20 @@ describe("profile repository persistence", () => {
     expect(getRunRepoProfiles("run")[0]?.warnings).toBeGreaterThan(0);
   });
 
+  test("repository pages carry resolved names only in unscoped planning", () => {
+    createRun();
+    for (const name of ["acme/legacy.git", "acme/other.git"]) {
+      const repo = signals(name);
+      recordRepoProfile("run", repo, analyzeRepo(repo));
+    }
+    completeProfileRun("run");
+    const search = "legacy";
+    const page = getProfileRepoPage("run", { search });
+    expect(page?.repos.map((repo) => repo.defaultTargetName)).toEqual(["legacy"]);
+    expect(getProfileRepoPage("run", { search, namespace: "acme" })?.repos[0]).not.toHaveProperty(
+      "defaultTargetName",
+    );
+  });
   test("supports bounded filtered pages and migration-plan projections", () => {
     createRun();
     const warning = signals("acme/warning", { hasDiscussions: true, discussionsCount: 1 });

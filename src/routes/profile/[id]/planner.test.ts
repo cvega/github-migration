@@ -47,7 +47,7 @@ function plannerFixture(eligible = repos.map((repo) => repo.nameWithOwner)) {
 describe("ProfileMigrationPlannerController", () => {
   test("keeps displayed and submitted names stable across filtered pages beyond the catalog cap", async () => {
     const first = { nameWithOwner: "acme/a/widget", warnings: 0, blockers: 0 };
-    const last = { ...first, nameWithOwner: "acme/z/widget" };
+    const last = { ...first, nameWithOwner: "acme/z/widget", defaultTargetName: "z-widget" };
     const catalog = [
       first,
       ...Array.from({ length: MAX_PROFILE_PLAN_REPOS - 1 }, (_, i) => ({
@@ -62,7 +62,6 @@ describe("ProfileMigrationPlannerController", () => {
       getPlanningRepos: () => catalog,
       getTargetNameExceptions: () => ({
         [first.nameWithOwner]: "a-widget",
-        [last.nameWithOwner]: "z-widget",
       }),
       getDefaultTargetOrg: () => "target",
       getTargets: () => [
@@ -83,6 +82,8 @@ describe("ProfileMigrationPlannerController", () => {
     page = [last];
     planner.toggleSelection(last.nameWithOwner);
     expect(planner.targetNameFor(first.nameWithOwner)).toBe("a-widget");
+    expect(planner.targetNameFor(last.nameWithOwner)).toBe("z-widget");
+    page = [first];
     expect(planner.targetNameFor(last.nameWithOwner)).toBe("z-widget");
     planner.setTargetName(last.nameWithOwner, "A-widget");
     expect(planner.targetNameError).toContain("used more than once");

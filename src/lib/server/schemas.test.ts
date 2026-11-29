@@ -73,7 +73,7 @@ function expectInitializedStore(path: string) {
   ).toEqual([
     ["auth", 5],
     ["migrate", 11],
-    ["profile", 1],
+    ["profile", 2],
   ]);
   expect(database.query("PRAGMA journal_mode").values()).toEqual([["wal"]]);
 }
@@ -126,7 +126,7 @@ test.each([
 });
 
 test.each([
-  "UPDATE app_schema_versions SET version = 2 WHERE domain = 'profile'",
+  "UPDATE app_schema_versions SET version = 1 WHERE domain = 'profile'",
   "DELETE FROM app_schema_versions WHERE domain = 'migrate'",
   "INSERT INTO app_schema_versions VALUES ('unexpected', 1)",
   "DROP TABLE profile_repos",

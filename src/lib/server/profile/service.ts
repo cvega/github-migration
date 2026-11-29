@@ -1,8 +1,4 @@
-import {
-  defaultProfileTargetNames,
-  MAX_PROFILE_PLAN_REPOS,
-  type ProfilePlanRepo,
-} from "$lib/profile/migration-plan";
+import { MAX_PROFILE_PLAN_REPOS, type ProfilePlanRepo } from "$lib/profile/migration-plan";
 import type { RepositoryAnalysisDetail } from "$lib/profile/repository-analysis";
 import type { ProfileInventorySummary } from "$lib/profile/types";
 import { getSourceClients } from "$lib/server/core/auth";
@@ -19,7 +15,6 @@ import {
   getProfileInventorySummary,
 } from "./database/inventories";
 import {
-  getRunPlanPaths,
   getRunRepoPlanProfiles,
   getRunRepoProfilesPage,
   iterateRunRepoProfiles,
@@ -34,6 +29,7 @@ import {
   ProfileRunCapacityError,
   setProfileRunApiCalls,
 } from "./database/runs";
+import { targetNameExceptionsFor } from "./database/target-names";
 import { publishProfileEvent } from "./events";
 import type { InventoryProfileClient, InventoryProfileInput } from "./inventory-runner";
 import { runProfile } from "./runner";
@@ -261,6 +257,7 @@ export function startBitbucketServerProfile<Client extends InventoryProfileClien
 }
 
 interface RepoProfileView extends StoredRepoProfile {
+  defaultTargetName?: string;
   insights: Insight[];
 }
 type DetailMetrics = { [K in keyof ProfileDetailRollup]: ProfileDetailRollup[K] | null };
@@ -311,8 +308,18 @@ export function getProfileRepoPage(
   if (run.sourceProvider === "github" && run.state !== "completed")
     return { repos: [], repoPage: { page: 1, totalPages: 1, total: 0, limit: 25 } };
   const page = getRunRepoProfilesPage(id, options);
+  const exceptions =
+    options.namespace === undefined && run.state === "completed"
+      ? targetNameExceptionsFor(id, page.repos)
+      : {};
   return {
-    repos: page.repos.map((repo) => ({ ...repo, insights: deriveInsights(repo.signals) })),
+    repos: page.repos.map((repo) => ({
+      ...repo,
+      ...(Object.hasOwn(exceptions, repo.nameWithOwner)
+        ? { defaultTargetName: exceptions[repo.nameWithOwner] }
+        : {}),
+      insights: deriveInsights(repo.signals),
+    })),
     repoPage: {
       page: page.page,
       totalPages: page.totalPages,
@@ -346,20 +353,13 @@ export function getProfileDetail(
     run.state === "completed" && adapter.capabilities.planning
       ? getRunRepoPlanProfiles(id, MAX_PROFILE_PLAN_REPOS)
       : [];
-  const paths =
-    planningRepos.length === MAX_PROFILE_PLAN_REPOS
-      ? getRunPlanPaths(id)
-      : planningRepos.map((repo) => repo.nameWithOwner);
-  const defaults = defaultProfileTargetNames(run.sourceProvider, run.org, paths);
   return {
     run,
     ...page,
     ...(rollup ?? { scale: null, composition: null, summary: null, estimate: null }),
     inventorySummary: inventorySummaryFor(run),
     planningRepos,
-    targetNameExceptions: Object.fromEntries(
-      [...defaults].filter(([path, name]) => adapter.projectName(path) !== name),
-    ),
+    targetNameExceptions: targetNameExceptionsFor(id, planningRepos),
     repositoryAnalysis: getRepositoryAnalysisDetail(id, options.analysisRunId),
   };
 }

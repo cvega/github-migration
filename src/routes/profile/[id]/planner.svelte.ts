@@ -197,6 +197,9 @@ export class ProfileMigrationPlannerController {
     return (
       this.currentTargetNames[sourceRepo] ??
       this.options.getTargetNameExceptions()?.[sourceRepo] ??
+      this.currentRepoOverrides[sourceRepo]?.defaultTargetName ??
+      this.options.getRepos().find((repo) => repo.nameWithOwner === sourceRepo)
+        ?.defaultTargetName ??
       getSourceProviderAdapter(this.options.getRun().sourceProvider).projectName(sourceRepo)
     );
   }

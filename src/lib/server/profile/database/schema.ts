@@ -22,6 +22,11 @@ export const PROFILE_DURABLE_TABLES = [
     notes: "Stores provider, namespace, counters, API calls, timestamps, and terminal failure",
   },
   {
+    name: "profile_target_name_exceptions",
+    purpose: "Resolved migration target names",
+    notes: "One entry per completed-run repository whose target differs from its source leaf",
+  },
+  {
     name: "profile_repos",
     purpose: "Repository analysis within a profile",
     notes: "Idempotent per run and repository; queried in filtered pages",
@@ -92,6 +97,13 @@ const PROFILE_DDL = `
     completed_at TEXT,
     failure_reason TEXT
   );
+
+  CREATE TABLE IF NOT EXISTS profile_target_name_exceptions (
+    run_id TEXT NOT NULL REFERENCES profile_runs(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    target_name TEXT NOT NULL,
+    PRIMARY KEY (run_id, path)
+  ) WITHOUT ROWID;
 
   -- One repository's migration catalog analysis within a run.
   -- UNIQUE(run_id, name_with_owner) makes re-recording idempotent (upsert),
@@ -302,7 +314,7 @@ export function pruneProfileHistory(
 /** Profile domain store descriptor — see `$lib/server/schemas`. */
 export const profileStore: DomainStore = {
   domain: "profile",
-  version: 1,
+  version: 2,
   tables: PROFILE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(PROFILE_DDL)).immediate();
