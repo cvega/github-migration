@@ -159,3 +159,22 @@ describe("migration run settlement", () => {
     expect(getMigration(id)?.state).toBe("reconciliation_required");
   });
 });
+
+test.each(["succeeded", "failed", "cancelled", "reconciliation_required"] as const)(
+  "settles a running migration as %s and releases the slot",
+  (state) => {
+    const id = "terminal-result";
+    insertMigration(migration(id, "running"));
+    const { token } = claimedRun(id);
+    let drains = 0;
+    createMigrationRunFinisher(() => {
+      drains++;
+    }).settleResult(id, token, migration(id, state));
+    expect(getMigration(id)?.state).toBe(state);
+    expect(activeMigrationRuns.isActive(id)).toBe(false);
+    expect(drains).toBe(1);
+    expect(getEvents(id).map((event) => event.eventType)).toEqual(
+      state === "cancelled" || state === "reconciliation_required" ? ["step"] : [],
+    );
+  },
+);
