@@ -7,10 +7,12 @@ durable history, and access scope when changing behavior.
 ## Start here
 
 - Read `CONTRIBUTING.md` and the relevant section of `docs/development.md`.
+- Use `docs/code-map.md` to find the files that own dispatch, recovery, routes,
+  providers and config before searching.
 - Use `package.json`, `scripts/gates.ts`, production contracts, and nearby tests
   for current commands and behavior. Design documents can describe future work;
   an executor file or environment setting alone does not establish support.
-- Use Bun at the version in `package.json` (currently 1.4.4). Server code depends
+- Use Bun at the version in `package.json` (currently 1.4.5). Server code depends
   on `bun:sqlite`; do not substitute Node, npm, or a different test runner.
 - For direct tests in a fresh checkout, first run `bunx --bun svelte-kit sync`
   to generate aliases/types.
@@ -54,8 +56,9 @@ production modules directly under `src/lib/server/`.
 
 - Determine supported routes from `src/lib/source-provider.ts`,
   `src/lib/migration-target.ts`, application capabilities, and executor registry.
-  Currently GitHub, GitLab and Bitbucket Server target GHEC; only Bitbucket Server
-  targets GHES. GitLab-to-GHES is paused despite retained exporter code.
+  Currently GitHub, GitLab, Bitbucket Server and Bitbucket Cloud target GHEC;
+  GitLab and Bitbucket Server target GHES. `docs/route-matrix.md` records each
+  route's support level.
 - A timeout, abort, or lost response does not prove a remote write failed.
   Preserve checkpoints and `reconciliation_required` when the outcome is unknown.
   A saved GHEC import ID resumes monitoring, not submission. Keep approved
@@ -183,19 +186,30 @@ and verify with `orcacompass verify --dispatch <dispatch-id>`. Use
    waiting for it. Route critical-path work to Codex or Claude Code through
    OrcaCompass. If Compass shows Codex or Claude Code near its usage limit,
    use Copilot for non-sensitive P2–P4 critical-path work.
-3. Use Copilot for remaining work unless rule 4 applies. GitHub managed policy
-   may set its model. Record the models Copilot reports and select a reviewer
-   according to the reviewer selection rules. Run up to six
-   Copilot builders concurrently. Pass `--model` only if the installed Orca
-   supports overriding the selected agent's model.
+3. Route remaining work to Codex or Claude Code through OrcaCompass too. Use
+   Copilot only as overflow: for non-sensitive P2–P4 work that is ready while
+   every Codex and Claude Code builder slot is busy, or while Compass shows both
+   near their usage limits. Copilot never replaces an available Codex or Claude
+   Code builder. Run up to three Copilot builders concurrently. GitHub managed
+   policy may set its model. Record the models Copilot reports and select a
+   reviewer according to the reviewer selection rules. Pass `--model` only if
+   the installed Orca supports overriding the selected agent's model.
 4. Use Qwen only when the user asks, for one bounded, non-sensitive P3 task at
    a time. Give it an isolated child worktree and a narrow spec. Keep the model
    and Ollama endpoint in Qwen's local configuration. Give the worker no
    credentials or production data.
 
-Run at most two Codex builders and two Claude Code builders concurrently.
+Run at most three Codex builders and three Claude Code builders concurrently.
 Prioritize reviews over starting Codex or Claude Code builders. Run at most
 three full `bun run verify` runs concurrently.
+
+Never run two builders at the same time on overlapping sensitive paths, or on
+the dispatch, restart and recovery code (`src/lib/server/migrate/manager.ts`,
+`src/lib/server/migrate/runs/**`, `src/lib/server/migrate/database/**`).
+Sequence that work: start the next one after the previous one merges.
+Builders describe their route-matrix change in the PR body and do not edit
+`docs/route-matrix.md`. After each wave merges, the coordinator applies all of
+its matrix changes in one docs PR.
 
 ### Reviewer selection
 
@@ -235,16 +249,20 @@ blocking review findings.
 
 ## Review bar
 
-- Findings use the P0–P4 scale. Block only on P0–P2 findings with a concrete
+- Findings use the P0–P4 scale. Block only on P0–P1 findings with a concrete
   failing scenario; unauthorized access, credential exposure, and unsafe
   handling of uncertain remote writes count even without a reproduced wrong
-  output. The coordinator files the remaining findings as one deferred P3 issue
-  per PR; deferred findings never block merge.
+  output.
+- The coordinator files each P2 as its own issue, linked to the PR. P2s never
+  block merge.
+- P3–P4 findings stay as notes on the PR and are never filed as issues.
 - Allow at most one re-review per PR. Skip areas that had no above-P3
   findings in their last round. The PR is ready once blockers are resolved
   and only non-blocking notes remain.
-- If a re-review finds a new P0–P2 introduced by the fix commits, stop and ask
-  the human instead of another round.
+- If a re-review finds a new P0–P1 introduced by the fix commits, stop and ask
+  the human instead of another round. A finding that is another instance of
+  the class the fix already covers (one more entry in the same list) is part
+  of the fix, not a new P1.
 - A P0-P1 that already exists on main gets filed as its own issue and doesn’t block an unrelated PR that doesn’t make it worse.
 
 ## Parallel Orca workers
@@ -260,6 +278,6 @@ blocking review findings.
 - Before fixing, search for the same pattern in sibling code paths (other providers,
   other routes, other transports, UI and storage layers that carry the same data).
   Fix sibling occurrences of a blocking finding in the same PR, or file each as
-  its own issue at the same priority; never put them in the deferred P3 issue.
+  its own issue at the same priority; never leave them only as PR notes.
 - For behavior findings, start with a test that fails on main and make it pass.
 - In the PR description, list the sibling paths you checked.

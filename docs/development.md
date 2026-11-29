@@ -1,6 +1,6 @@
 # Development
 
-The repository uses Bun 1.4.4, SvelteKit 3, Svelte 5, TypeScript, Tailwind 4,
+The repository uses Bun 1.4.5, SvelteKit 3, Svelte 5, TypeScript, Tailwind 4,
 Biome, and Playwright.
 
 ## Setup

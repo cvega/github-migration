@@ -6,7 +6,7 @@ base start command below. It includes the exporter override and the GHES-side se
 
 ## Requirements
 
-- Docker Engine with Compose for deployment, or Bun 1.4.4 for development.
+- Docker Engine with Compose for deployment, or Bun 1.4.5 for development.
 - Source-provider credentials with access to the repositories being profiled or migrated.
 - GitHub target credentials with organization and migration permissions.
 - An absolute `ARCHIVE_DIR` for GitLab-to-GHEC and Bitbucket-to-GHES.
