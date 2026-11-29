@@ -646,6 +646,31 @@ describe("new migration controller: review and submission", () => {
   });
 });
 
+describe("new migration controller: launch failures", () => {
+  test("names the launch when a non-Error value is thrown", async () => {
+    const { controller } = controllerFixture(baseData(), () => {
+      throw "offline";
+    });
+    controller.selectSourceProvider("github");
+    controller.selectTargetProfile("ghec");
+    controller.sourceRepoName = "api";
+    await controller.handleSubmit(submitEvent().event);
+    expect(controller.error).toBe("Migration request failed");
+  });
+
+  test("reports an unreadable rejection by its HTTP status", async () => {
+    const { controller } = controllerFixture(
+      baseData(),
+      () => new Response("<html>bad gateway</html>", { status: 502 }),
+    );
+    controller.selectSourceProvider("github");
+    controller.selectTargetProfile("ghec");
+    controller.sourceRepoName = "api";
+    await controller.handleSubmit(submitEvent().event);
+    expect(controller.error).toBe("HTTP 502");
+  });
+});
+
 describe("new migration controller: repository file input", () => {
   class FakeFileReader {
     result: string | null = null;

@@ -15,6 +15,23 @@ export interface EnvAuthFlags {
   targetEnvPat: boolean;
 }
 
+/** Server credential settings from the layout data, which decide the env auth flags. */
+export interface CredentialSettings {
+  sourceAuth?: { mode?: string; hasEnvPat?: boolean } | null;
+  targetAuth?: { mode?: string; hasEnvPat?: boolean } | null;
+  allowCredentialOverride?: boolean;
+}
+
+/** Which env-provided auth methods the server's credential settings offer. */
+export function envAuthFlags(settings: CredentialSettings): EnvAuthFlags {
+  return {
+    sourceEnvApp: settings.sourceAuth?.mode === "github-app",
+    sourceEnvPat: !!settings.sourceAuth?.hasEnvPat,
+    targetEnvApp: settings.targetAuth?.mode === "github-app",
+    targetEnvPat: !!settings.targetAuth?.hasEnvPat,
+  };
+}
+
 type Visibility = "" | "private" | "public" | "internal";
 
 function defaultAuthMode(envApp: boolean, envPat: boolean): AuthFieldMode {

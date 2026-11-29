@@ -9,11 +9,26 @@ function readReason(body: unknown): string | null {
   return reason.length > MAX_REASON_LENGTH ? `${reason.slice(0, MAX_REASON_LENGTH - 1)}…` : reason;
 }
 
-/** The reason in a failed API response, or `HTTP <status>` when it names none. */
-export async function readApiErrorReason(response: Response): Promise<string> {
+/**
+ * The reason in a failed API response, or `fallback` when it names none. The
+ * fallback defaults to `HTTP <status>`; callers pass their own when the status
+ * alone would not say which action failed.
+ */
+export async function readApiErrorReason(
+  response: Response,
+  fallback = `HTTP ${response.status}`,
+): Promise<string> {
   try {
-    return readReason(await response.json()) ?? `HTTP ${response.status}`;
+    return readReason(await response.json()) ?? fallback;
   } catch {
-    return `HTTP ${response.status}`;
+    return fallback;
   }
+}
+
+/**
+ * The message of an error thrown while sending a request, such as a network
+ * failure, or `fallback` naming the action when the thrown value is not an Error.
+ */
+export function describeRequestFailure(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
 }
