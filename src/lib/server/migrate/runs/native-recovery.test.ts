@@ -61,7 +61,11 @@ test.each(["gitlab", "bitbucket-server"] as const)(
       migrationLogUrl: null,
       failureReason: null,
       authMode: "env-pat",
-      requestOptions: serializeRequestOptions(plan),
+      requestOptions: serializeRequestOptions({
+        ...plan,
+        targetProfileId: "ghec",
+        targetRepo: "repo",
+      }),
     };
     const marker = "fixture-credential-in-request";
     const error = Object.assign(new Error(marker), {

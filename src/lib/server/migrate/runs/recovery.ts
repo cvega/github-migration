@@ -1,6 +1,5 @@
 import type { CreateMigrationRequest, Migration } from "$lib/migrate/types";
 import { getDb } from "$lib/server/core/db";
-import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import { getMigrationExecutor } from "$lib/source-provider";
 import {
   getQueuedEnvMigrations,
@@ -40,12 +39,6 @@ function defaults(
   };
 }
 
-/** Recovery resumes only against the admitted destination, never a substitute. */
-function targetChanged(migration: Migration): boolean {
-  const target = getMigrationTargetProfile(migration.targetProfileId);
-  return target?.platform !== migration.targetPlatform || target.apiUrl !== migration.targetApiUrl;
-}
-
 export function recoverMigrationRuns(
   overrides: Pick<MigrationRecoveryDependencies, "launchRecoveredPipeline" | "drainQueue"> &
     Partial<Pick<MigrationRecoveryDependencies, "hasExecutor" | "validateScope">>,
@@ -66,14 +59,6 @@ export function recoverMigrationRuns(
       updateMigrationState(migration.id, "reconciliation_required", {
         failureReason:
           "No executor is available for this route. Confirm the remote migration is inactive before completing review.",
-        completedAt: new Date().toISOString(),
-      });
-      continue;
-    }
-    if (targetChanged(migration)) {
-      updateMigrationState(migration.id, "reconciliation_required", {
-        failureReason:
-          "The saved target is missing or changed. Restore the original destination, then confirm the remote migration state.",
         completedAt: new Date().toISOString(),
       });
       continue;

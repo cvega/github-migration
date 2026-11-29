@@ -25,7 +25,7 @@ import { activeMigrationRuns } from "$lib/server/migrate/runs/active";
 import { createMigrationRunFinisher } from "$lib/server/migrate/runs/finish";
 import { recoverMigrationRuns } from "$lib/server/migrate/runs/recovery";
 import { MigrationRetired } from "$lib/server/migrate/runs/retirement";
-import { serializeRequestOptions } from "$lib/server/migrate/validate";
+import { requestForMigration, serializeRequestOptions } from "$lib/server/migrate/validate";
 import { GitLabClient } from "$lib/server/source/gitlab/client";
 import { collectGitLabApprovalRuleMetric } from "$lib/server/source/gitlab/metrics/approval-rules.collector";
 import {
@@ -446,7 +446,7 @@ async function setup(
     sourceApiUrl: source.apiUrl,
     targetProfile: requireMigrationTargetProfile("ghes"),
   });
-  row.requestOptions = serializeRequestOptions(plan);
+  row.requestOptions = serializeRequestOptions(requestForMigration(row, plan));
   row.authMode = "env-pat";
   insertMigration(row);
   const executor = getRegisteredMigrationExecutor(row);

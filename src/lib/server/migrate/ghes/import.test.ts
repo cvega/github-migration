@@ -95,8 +95,17 @@ function adapter(worker: ExporterWorker): ExporterGhesSourceAdapter {
   };
 }
 
-beforeEach(() => initStore(":memory:", [migrateStore]));
-afterEach(closeStore);
+// Queued GHES fixtures dispatch only against a configured destination.
+const priorGhesTarget = process.env.GHES_TARGET_API_URL;
+beforeEach(() => {
+  process.env.GHES_TARGET_API_URL = "https://ghes.example";
+  initStore(":memory:", [migrateStore]);
+});
+afterEach(() => {
+  closeStore();
+  if (priorGhesTarget === undefined) delete process.env.GHES_TARGET_API_URL;
+  else process.env.GHES_TARGET_API_URL = priorGhesTarget;
+});
 
 describe("GHES import execution", () => {
   test.each(["abort", "deadline"])(

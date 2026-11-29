@@ -20,7 +20,7 @@ import { getRegisteredMigrationExecutor } from "$lib/server/migrate/executors/re
 import type { StartMigrationOptions } from "$lib/server/migrate/github/migration-source";
 import { activeMigrationRuns } from "$lib/server/migrate/runs/active";
 import { createMigrationRunFinisher } from "$lib/server/migrate/runs/finish";
-import { serializeRequestOptions } from "$lib/server/migrate/validate";
+import { requestForMigration, serializeRequestOptions } from "$lib/server/migrate/validate";
 import { downloadGitLabArchive } from "$lib/server/source/gitlab/archive";
 import { GitLabClient } from "$lib/server/source/gitlab/client";
 import { collectGitLabApprovalRuleMetric } from "$lib/server/source/gitlab/metrics/approval-rules.collector";
@@ -142,7 +142,7 @@ function setupMigration(
     sourceApiUrl: source.apiUrl,
     targetProfile,
   });
-  row.requestOptions = serializeRequestOptions(plan);
+  row.requestOptions = serializeRequestOptions(requestForMigration(row, plan));
   insertMigration(row);
   const executor = getRegisteredMigrationExecutor(row);
   const submissions: StartMigrationOptions[] = [];

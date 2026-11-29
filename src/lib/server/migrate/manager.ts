@@ -48,6 +48,7 @@ import {
   requiresManualImportReview,
   resetMigration,
   searchMigrationsPaginated,
+  updateMigrationState,
 } from "./database/migrations";
 import { getMigrationStats, getStateCounts } from "./database/stats";
 import { getExecutorForMigration, getRegisteredMigrationExecutor } from "./executors/registry";
@@ -71,7 +72,7 @@ import {
 } from "./runs/queue";
 import { recoverMigrationRuns } from "./runs/recovery";
 import { auditSourceTlsOverride } from "./runs/source-tls-audit";
-import { savedDestinationInconsistency } from "./saved-destination";
+import { resolveSavedDestination, withResolvedDestination } from "./saved-destination";
 import {
   determineAuthModeFromRequest,
   migrationTlsPolicyError,
@@ -134,8 +135,10 @@ function ownedRequest(migration: Migration): CreateMigrationRequest {
 }
 
 function launchPipeline(id: string, request: CreateMigrationRequest): boolean {
-  const migration = getMigration(id);
-  if (!migration) throw new Error("Migration not found");
+  const stored = getMigration(id);
+  if (!stored) throw new Error("Migration not found");
+  // Clients are built from the resolved destination, never from the stored columns.
+  const migration = withResolvedDestination(stored);
   const executor = getExecutorForMigration(migration);
   const registration = activeMigrationRuns.claim(id, migration.state === "cancelling");
   if (!registration) return false;
@@ -162,7 +165,17 @@ function launchPipeline(id: string, request: CreateMigrationRequest): boolean {
   return true;
 }
 
-function launchRecoveredPipeline(migration: Migration): boolean {
+function launchRecoveredPipeline(stored: Migration): boolean {
+  const { destination, cause } = resolveSavedDestination(stored);
+  if (cause !== null) {
+    // Only the outcome is recorded; saved options, IDs and checkpoints stay for review.
+    updateMigrationState(stored.id, "failed", {
+      failureReason: cause,
+      completedAt: new Date().toISOString(),
+    });
+    return false;
+  }
+  const migration: Migration = { ...stored, ...destination };
   const executor = getExecutorForMigration(migration);
   const registration = activeMigrationRuns.claim(migration.id);
   if (!registration) return false;
@@ -382,15 +395,15 @@ export function restart(
     throw new MigrationRestartConflict(MANUAL_IMPORT_REVIEW);
   if (hasContradictoryRouteEvidence(migrationId))
     throw new MigrationRestartConflict(CONTRADICTORY_ROUTE_EVIDENCE_REASON);
-  // A run failed for its saved destination keeps its remote IDs; never reset them by restart.
-  const destinationError = existing.requestOptions && savedDestinationInconsistency(existing);
-  if (destinationError) throw new MigrationRestartConflict(destinationError);
   // Restart keeps the admitted destination; a missing or changed profile is never substituted.
   const target = getMigrationTargetProfile(existing.targetProfileId);
   if (target?.platform !== existing.targetPlatform || target.apiUrl !== existing.targetApiUrl)
     throw new MigrationRestartConflict(
       `The saved ${existing.targetPlatform.toUpperCase()} target is missing or changed. Restore the original destination before restarting.`,
     );
+  // A run failed for its saved destination keeps its remote IDs; never reset them by restart.
+  const destinationError = existing.requestOptions && resolveSavedDestination(existing).cause;
+  if (destinationError) throw new MigrationRestartConflict(destinationError);
   const request =
     existing.ownerUserId !== undefined
       ? ownedRequest(existing)

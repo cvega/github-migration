@@ -96,7 +96,8 @@ const destinationFields = {
   targetRepo: boundedString().optional(),
 };
 
-export const savedDestinationSchema = z.object(destinationFields);
+/** Saved options carry every destination field a real start serializes, so none may be absent. */
+export const savedDestinationSchema = z.object(destinationFields).required();
 
 export const createMigrationSchema = z
   .object({

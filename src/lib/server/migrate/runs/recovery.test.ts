@@ -47,8 +47,19 @@ function migration(id: string, state: Migration["state"]): Migration {
   };
 }
 
-beforeEach(() => initStore(":memory:", [migrateStore, authStore]));
-afterEach(closeStore);
+const GHES_KEYS = ["GHES_TARGET_ID", "GHES_TARGET_API_URL"] as const;
+const priorGhes = new Map<string, string | undefined>();
+beforeEach(() => {
+  for (const key of GHES_KEYS) priorGhes.set(key, process.env[key]);
+  initStore(":memory:", [migrateStore, authStore]);
+});
+afterEach(() => {
+  closeStore();
+  for (const [key, value] of priorGhes) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
 
 describe("migration recovery", () => {
   test("settles unreadable recovery candidates and preserves their checkpoints", () => {
@@ -212,7 +223,7 @@ describe("migration recovery", () => {
         requestOptions: JSON.stringify({ sourceRepo: "source/q", targetProfileId: "ghes" }),
       },
       "failed",
-      "Saved destination is inconsistent: targetProfileId differs from the admitted destination",
+      "Saved destination is inconsistent: targetProfileId option names no configured destination",
     ],
     [
       "a queued GitHub row with a saved import ID",
@@ -228,7 +239,7 @@ describe("migration recovery", () => {
         requestOptions: JSON.stringify({ sourceRepo: "source/q", targetProfileId: "ghes" }),
       },
       "failed",
-      "Saved destination is inconsistent: targetProfileId differs from the admitted destination",
+      "Saved destination is inconsistent: targetProfileId option names no configured destination",
     ],
   ] as const)("holds %s without launching it", (_name, fields, state, failureReason) => {
     insertMigration({ ...migration("q", "queued"), ...fields });
@@ -275,7 +286,7 @@ describe("migration recovery", () => {
     expect(getGhesImportJob("job")).toMatchObject({ phase: "exporting" });
   });
 
-  test("keeps checkpointed work for review when its saved target is missing or changed", () => {
+  test("fails checkpointed work whose saved target is missing or changed and keeps its ID", () => {
     insertMigration({ ...migration("missing-target", "running"), targetProfileId: "retired" });
     insertMigration({
       ...migration("moved-target", "running"),
@@ -293,9 +304,12 @@ describe("migration recovery", () => {
     expect(launched).toEqual([]);
     for (const id of ["missing-target", "moved-target"])
       expect(getMigration(id)).toMatchObject({
-        state: "reconciliation_required",
+        state: "failed",
         githubMigrationId: "remote-id",
-        failureReason: expect.stringContaining("target is missing or changed"),
+        failureReason:
+          id === "missing-target"
+            ? "Saved destination is inconsistent: targetProfileId option names no configured destination"
+            : "Saved destination is inconsistent: target_api_url column differs from the admitted destination",
       });
   });
 
@@ -386,6 +400,8 @@ describe("migration recovery", () => {
     "confirms an unsupported route in %s without discarding checkpoints or enabling restart",
     (phase) => {
       const id = "legacy";
+      process.env.GHES_TARGET_ID = "enterprise";
+      process.env.GHES_TARGET_API_URL = "https://ghes.example";
       insertMigration({
         ...migration(id, "running"),
         targetProfileId: "enterprise",

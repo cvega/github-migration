@@ -8,6 +8,7 @@
  * startup. The query functions themselves live in `./store`.
  */
 import type { Database } from "bun:sqlite";
+import type { Migration } from "$lib/migrate/types";
 import {
   ACTIVE_MIGRATION_STATES,
   EXECUTING_MIGRATION_STATES,
@@ -17,7 +18,7 @@ import {
 import { config } from "$lib/server/core/config";
 import type { DomainStore, DurableTableContract } from "$lib/server/core/db";
 import { isSourceProvider, matchSourceEdition, SOURCE_PROVIDERS } from "$lib/source-provider";
-import { savedDestinationInconsistency } from "../saved-destination";
+import { resolveSavedDestination } from "../saved-destination";
 import {
   CONTRADICTORY_ROUTE_EVIDENCE_REASON,
   CONTRADICTORY_ROUTE_EVIDENCE_SQL,
@@ -162,13 +163,17 @@ function failInconsistentSavedDestinations(db: Database, now: string): void {
         id: string;
         state: string;
         target_profile_id: string;
+        target_platform: string;
+        target_api_url: string;
         target_org: string;
         target_repo: string;
+        source_repo: string;
         request_options: string | null;
       },
       []
     >(
-      `SELECT id, state, target_profile_id, target_org, target_repo, request_options
+      `SELECT id, state, target_profile_id, target_platform, target_api_url, target_org,
+         target_repo, source_repo, request_options
        FROM migrations
        WHERE state IN ('queued', ${migrationStatesSql(EXECUTING_MIGRATION_STATES)})
          AND auth_mode IN ('env-app', 'env-pat') AND id NOT LIKE 'seed-%'`,
@@ -179,10 +184,13 @@ function failInconsistentSavedDestinations(db: Database, now: string): void {
      WHERE id = ? AND state = ?`,
   );
   for (const run of runs) {
-    const cause = savedDestinationInconsistency({
+    const { cause } = resolveSavedDestination({
       targetProfileId: run.target_profile_id,
+      targetPlatform: run.target_platform as Migration["targetPlatform"],
+      targetApiUrl: run.target_api_url,
       targetOrg: run.target_org,
       targetRepo: run.target_repo,
+      sourceRepo: run.source_repo,
       requestOptions: run.request_options,
     });
     if (cause) fail.run(cause, now, run.id, run.state);

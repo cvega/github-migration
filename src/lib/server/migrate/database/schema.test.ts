@@ -182,7 +182,7 @@ describe("migration startup recovery", () => {
            (id, github_migration_id, source_export_id, source_provider, source_api_url, source_org, source_repo,
             target_org, target_repo, state, started_at, pipeline_step, auth_mode, request_options)
           VALUES (?, ?, ?, ?, ?, 'acme', ?, 'acme-cloud', ?, ?, ?, ?, ?,
-            json_object('targetOrg', 'acme-cloud', 'targetRepo', ?))`,
+            json_object('targetProfileId', 'ghec', 'targetOrg', 'acme-cloud', 'targetRepo', ?))`,
       ).run(
         id,
         input.githubMigrationId ?? null,
