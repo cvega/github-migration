@@ -1,0 +1,82 @@
+{
+  "area: gitlab": [{"changed-files": [{"any-glob-to-any-file": [
+    "**/gitlab/**",
+    "**/gitlab-*",
+    "**/gitlab-*/**",
+    "**/*-gitlab.*"
+  ]}]}],
+  "area: bitbucket": [{"changed-files": [{"any-glob-to-any-file": [
+    "**/bitbucket/**",
+    "**/bitbucket-*",
+    "**/*-bitbucket.*"
+  ]}]}],
+  "area: github-source": [{"changed-files": [{"any-glob-to-any-file": [
+    "src/lib/server/core/github*",
+    "src/lib/server/migrate/github/**",
+    "**/github-to-ghec*",
+    "docs/github-resource-migration.md"
+  ]}]}],
+  "area: ghes": [{"changed-files": [{"any-glob-to-any-file": [
+    "**/ghes/**",
+    "**/*ghes*"
+  ]}]}],
+  "area: profile": [{"changed-files": [{"any-glob-to-any-file": [
+    "**/profile/**",
+    "src/lib/server/application/*profile*",
+    "src/lib/server/application/adapters/profile-*",
+    "src/lib/server/application/self-service/profiles*"
+  ]}]}],
+  "area: migrate": [{"changed-files": [{"any-glob-to-any-file": [
+    "**/migrate/**",
+    "src/lib/migration-*"
+  ]}]}],
+  "area: auth": [{"changed-files": [{"any-glob-to-any-file": [
+    "**/auth/**",
+    "**/auth.ts",
+    "src/hooks.server.ts",
+    "src/routes/login/**",
+    "src/routes/account/**",
+    "src/lib/server/core/credential-scope.ts",
+    "src/lib/server/application/self-service/**"
+  ]}]}],
+  "area: ui": [{"changed-files": [{"any-glob-to-any-file": [
+    "**/*.svelte",
+    "**/*.svelte.ts",
+    "src/lib/components/**",
+    "src/**/*.css",
+    "static/**"
+  ]}]}],
+  "area: ci": [{"changed-files": [{"any-glob-to-any-file": [
+    ".github/workflows/**",
+    ".github/*.yml",
+    ".github/*.yaml",
+    "scripts/checks/**",
+    "scripts/gates.ts",
+    "tests/scripts/pr-labels.test.ts"
+  ]}]}],
+  "area: docs": [{"changed-files": [{"any-glob-to-any-file": [
+    "**/*.md",
+    "docs/**"
+  ]}]}],
+  "area: deps": [{"changed-files": [{"any-glob-to-any-file": [
+    "package.json",
+    "bun.lock",
+    ".github/dependabot.yml"
+  ]}]}],
+  "sensitive": [{"changed-files": [{"any-glob-to-any-file": [
+    "src/lib/server/migrate/**",
+    "src/lib/server/core/auth/**",
+    "src/lib/server/core/github.ts",
+    "src/lib/server/core/credential-scope.ts",
+    "src/lib/server/core/db.ts",
+    "**/database/schema.ts",
+    "src/hooks.server.ts",
+    "src/routes/login/**",
+    "src/routes/account/**",
+    "src/lib/server/schemas.ts",
+    "src/lib/server/core/auth.ts",
+    "src/lib/server/core/ghes-target.ts",
+    "src/lib/server/core/targets.ts",
+    "src/lib/server/application/self-service/**"
+  ]}]}]
+}
