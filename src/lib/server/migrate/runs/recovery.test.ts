@@ -251,7 +251,7 @@ describe("migration recovery", () => {
     getDb()
       .prepare(`INSERT INTO ghes_import_jobs
         (id, migration_id, phase, exporter_job_id, created_at, updated_at)
-        VALUES ('job', 'cloud', 'exporting', 'container', '', '')`)
+        VALUES ('job', 'cloud', 'exporting', 'saved-export', '', '')`)
       .run();
     const launched: string[] = [];
     recoverMigrationRuns({
