@@ -1,0 +1,59 @@
+interface CloudDiscoveryConnection {
+  workspace: string;
+  email: string;
+  apiToken: string;
+  /** Operator-supplied expiration in Unix milliseconds. */
+  expiresAt: number;
+}
+
+const API_ORIGIN = "https://api.bitbucket.org";
+const WORKSPACE_SLUG = /^[a-z0-9][a-z0-9_-]*$/;
+
+/** Request preparation for a single workspace inventory traversal. */
+export class BitbucketCloudDiscovery {
+  readonly #workspace: string;
+  readonly #authorization: string;
+  readonly #expiresAt: number;
+  readonly #visited = new Set<string>();
+
+  constructor({ workspace, email, apiToken, expiresAt }: CloudDiscoveryConnection) {
+    if (
+      !WORKSPACE_SLUG.test(workspace) ||
+      !/^[^:\s@]+@[^:\s@]+$/.test(email) ||
+      !apiToken.trim() ||
+      !Number.isFinite(expiresAt)
+    ) {
+      throw new TypeError("Invalid Bitbucket Cloud discovery configuration");
+    }
+    this.#workspace = workspace;
+    this.#expiresAt = expiresAt;
+    this.#authorization = `Basic ${Buffer.from(`${email}:${apiToken}`).toString("base64")}`;
+  }
+
+  request(workspace: string, next?: string, now = Date.now()): Request {
+    if (workspace !== this.#workspace) throw new Error("Bitbucket Cloud workspace is out of scope");
+    if (!Number.isFinite(now) || now >= this.#expiresAt) {
+      throw new Error("Bitbucket Cloud API token expired. Rotate the token before discovery.");
+    }
+    const path = `/2.0/repositories/${workspace}`;
+    const url = URL.parse(next ?? API_ORIGIN + path);
+    if (
+      !url ||
+      url.origin !== API_ORIGIN ||
+      url.protocol !== "https:" ||
+      url.pathname !== path ||
+      url.username ||
+      url.password ||
+      url.hash
+    ) {
+      throw new Error("Invalid Bitbucket Cloud pagination link");
+    }
+    if (this.#visited.has(url.href)) throw new Error("Bitbucket Cloud pagination link repeated");
+    if (this.#visited.size >= 1_000) throw new Error("Bitbucket Cloud page limit reached");
+    this.#visited.add(url.href);
+    return new Request(url, {
+      redirect: "error",
+      headers: { Authorization: this.#authorization },
+    });
+  }
+}
