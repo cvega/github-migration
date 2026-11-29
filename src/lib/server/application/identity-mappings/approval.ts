@@ -1,0 +1,129 @@
+import { fail } from "@sveltejs/kit";
+import {
+  getTargetMannequinClient,
+  inviteMappedMannequin,
+  isMannequinTargetAuthAvailable,
+  mannequinTargetCredentialError,
+} from "$lib/server/application/mannequins";
+import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
+import { getMigrationTargetProfile } from "$lib/server/core/targets";
+import {
+  approveIdentityMapping,
+  listIdentityMappings,
+} from "$lib/server/migrate/database/identity-mappings";
+
+const LOGIN_PATTERN = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
+const NODE_ID_PATTERN = /^[a-zA-Z0-9_=-]{1,200}$/;
+
+function statusOf(error: unknown): number | null {
+  return error instanceof Error && "status" in error
+    ? Number((error as Error & { status: unknown }).status)
+    : null;
+}
+
+export async function inviteIdentity(locals: App.Locals, formData: FormData) {
+  const organization = String(formData.get("organization") ?? "").trim();
+  const mannequinId = String(formData.get("mannequinId") ?? "").trim();
+  const targetLogin = String(formData.get("targetLogin") ?? "").trim();
+  const targetId = String(formData.get("target") ?? "").trim();
+  const target = targetId ? getMigrationTargetProfile(targetId) : null;
+
+  if (!target?.organizations.includes(organization)) {
+    return fail(400, { mannequinId, error: "Choose a configured target organization." });
+  }
+  if (!NODE_ID_PATTERN.test(mannequinId)) {
+    return fail(400, { mannequinId, error: "The mannequin identifier is invalid." });
+  }
+  if (!LOGIN_PATTERN.test(targetLogin)) {
+    return fail(400, { mannequinId, error: "Enter a valid GitHub username." });
+  }
+  if (!isMannequinTargetAuthAvailable(target)) {
+    return fail(503, { mannequinId, error: "Target authentication is not configured." });
+  }
+  const credentialError = mannequinTargetCredentialError(target);
+  if (credentialError) return fail(503, { mannequinId, error: credentialError });
+
+  const invitation = await inviteMappedMannequin(
+    getTargetMannequinClient(target),
+    target,
+    organization,
+    mannequinId,
+    targetLogin,
+    locals,
+  );
+  if (invitation.outcome === "invitation already sent or uncertain") {
+    return fail(409, {
+      mannequinId,
+      error: "An invitation is already sent or its outcome is uncertain; verify it in GitHub.",
+    });
+  }
+  if (invitation.outcome !== "invitation sent") {
+    const status = invitation.status;
+    const message =
+      status === 404
+        ? `@${targetLogin} is not a visible member of ${organization}. The mapping was saved.`
+        : status === 401 || status === 403
+          ? "The target credential cannot create this invitation. The mapping was saved."
+          : "The invitation outcome is uncertain. Verify it in GitHub before retrying.";
+    return fail(status === 404 ? 400 : 502, { mannequinId, error: message });
+  }
+  return { mannequinId, success: `Invitation sent to @${invitation.targetLogin}.` };
+}
+
+export async function approveMapping(locals: App.Locals, formData: FormData) {
+  const targetId = String(formData.get("target") ?? "").trim();
+  const organization = String(formData.get("organization") ?? "").trim();
+  const sourceKind = String(formData.get("sourceKind") ?? "").trim();
+  const sourceIdentity = String(formData.get("sourceIdentity") ?? "").trim();
+  const targetLogin = String(formData.get("targetLogin") ?? "").trim();
+  const target = targetId ? getMigrationTargetProfile(targetId) : null;
+  if (
+    target?.platform !== "ghes" ||
+    !target.organizations.includes(organization) ||
+    !["ghe-migrator:bitbucket-server", "ghe-migrator:gitlab"].includes(sourceKind)
+  ) {
+    return fail(400, { sourceIdentity, error: "Choose a configured GHES target and source." });
+  }
+  if (!LOGIN_PATTERN.test(targetLogin)) {
+    return fail(400, { sourceIdentity, error: "Enter a valid GitHub username." });
+  }
+  if (!isMannequinTargetAuthAvailable(target)) {
+    return fail(503, { sourceIdentity, error: "GHES authentication is not configured." });
+  }
+  const mapping = listIdentityMappings(target.apiUrl, organization).find(
+    (item) => item.sourceKind === sourceKind && item.sourceIdentity === sourceIdentity,
+  );
+  if (!mapping) return fail(400, { sourceIdentity, error: "The source identity was not found." });
+  let user: { login: string };
+  try {
+    ({ data: user } = await getTargetMannequinClient(target).users.getByUsername({
+      username: targetLogin,
+    }));
+  } catch (error) {
+    const status = statusOf(error);
+    return fail(status === 404 ? 400 : 502, {
+      sourceIdentity,
+      error:
+        status === 404
+          ? `@${targetLogin} was not found on the GHES target.`
+          : "Could not verify the GHES target user. Try again.",
+    });
+  }
+  approveIdentityMapping({
+    targetApiUrl: target.apiUrl,
+    targetOrg: organization,
+    sourceKind,
+    sourceIdentity,
+    targetLogin: user.login,
+  });
+  recordOperatorAuditEvent(locals, {
+    action: "migration.identity_mapping_approved",
+    resourceType: "migration_identity",
+    resourceId: sourceIdentity,
+    metadata: { targetProfileId: target.id, organization, sourceKind, targetLogin: user.login },
+  });
+  return {
+    sourceIdentity,
+    success: `Mapped to @${user.login}. Restart the migration to apply it.`,
+  };
+}

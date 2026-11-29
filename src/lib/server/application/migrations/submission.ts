@@ -1,0 +1,36 @@
+import type { parsePaginationParams } from "$lib/migrate/types";
+import { parseAuthenticatedBody } from "$lib/server/application/migration-policy";
+import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
+import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
+import { listPaginated, searchPaginated, start } from "$lib/server/migrate/manager";
+import { createMigrationSchema, validateBody } from "$lib/server/migrate/schemas";
+import { operationResult } from "../operation-result";
+
+export async function submitMigration(locals: App.Locals, request: Request) {
+  const parsed = await parseAuthenticatedBody(request, (data) =>
+    validateBody(createMigrationSchema, data),
+  );
+  if ("failure" in parsed) return parsed.failure;
+  try {
+    const migration = start(parsed.body, undefined, locals?.user?.id ?? null);
+    recordOperatorAuditEvent(locals, {
+      action: "migration.started",
+      resourceType: "migration",
+      resourceId: migration.id,
+    });
+    return operationResult(migration, { status: 201 });
+  } catch (error) {
+    console.error("[api] POST /api/migrate failed:", safeErrorReason(error));
+    return operationResult(
+      { error: publicFailureMessage(error, "Internal server error") },
+      { status: 500 },
+    );
+  }
+}
+
+export function searchPaginatedMigrations(
+  pagination: ReturnType<typeof parsePaginationParams>,
+  query: string,
+) {
+  return query ? searchPaginated({ ...pagination, q: query }) : listPaginated(pagination);
+}
