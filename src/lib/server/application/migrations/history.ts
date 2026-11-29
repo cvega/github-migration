@@ -3,12 +3,14 @@ import { join } from "node:path";
 import { parsePaginationParams } from "$lib/migrate/types";
 import { visibleDashboard } from "$lib/server/application/self-service/visible-jobs";
 import {
-  listBatchesPaginated,
-  listPaginated,
-  searchBatchesPaginated,
-  searchPaginated,
-  stateCounts,
-} from "$lib/server/migrate/manager";
+  listBatchItemsPaginated,
+  searchBatchItemsPaginated,
+} from "$lib/server/migrate/database/batches";
+import {
+  listMigrationsPaginated,
+  searchMigrationsPaginated,
+} from "$lib/server/migrate/database/migrations";
+import { getStateCounts } from "$lib/server/migrate/database/stats";
 
 const MAX_QUERY_LEN = 100;
 
@@ -40,8 +42,8 @@ export function migrationHistory(queryParams: URLSearchParams, locals: App.Local
     return {
       scoped: false,
       q,
-      migrations: searchPaginated({ q, page, limit }),
-      batches: searchBatchesPaginated({ q, page: batchPage, limit: 10 }),
+      migrations: searchMigrationsPaginated({ q, page, limit }),
+      batches: searchBatchItemsPaginated({ q, page: batchPage, limit: 10 }),
       stateCounts: null,
       logoUrl: resolveLogoUrl(),
     };
@@ -50,9 +52,9 @@ export function migrationHistory(queryParams: URLSearchParams, locals: App.Local
   return {
     scoped: false,
     q: "",
-    migrations: listPaginated({ page, limit }),
-    batches: listBatchesPaginated({ page: batchPage, limit: 10 }),
-    stateCounts: stateCounts(),
+    migrations: listMigrationsPaginated({ page, limit }),
+    batches: listBatchItemsPaginated({ page: batchPage, limit: 10 }),
+    stateCounts: getStateCounts(),
     logoUrl: resolveLogoUrl(),
   };
 }

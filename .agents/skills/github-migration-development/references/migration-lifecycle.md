@@ -6,7 +6,8 @@ Start with `src/lib/migration-state.ts`, `src/lib/migration-target.ts`, and
 `src/lib/source-provider.ts`. Execution is composed in
 `src/lib/server/migrate/executors/registry.ts`; orchestration is in
 `src/lib/server/migrate/manager.ts` and `runs/{active,queue,recovery,finish,events}.ts`.
-Persistence and recovery classification live in `migrate/database/`.
+Startup recovery classification lives in `runs/startup-recovery.ts`;
+persistence lives in `migrate/database/`.
 
 Read the affected provider executor and its tests. Shared GHEC target mechanics
 live in `migrate/executors/archive-to-ghec.ts`, `native-to-ghec.ts`, and

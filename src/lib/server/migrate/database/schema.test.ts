@@ -3,11 +3,8 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  migrateStore,
-  pruneTerminalMigrationHistory,
-  recoverInterruptedMigrations,
-} from "./schema";
+import { recoverInterruptedMigrations } from "../runs/startup-recovery";
+import { migrateStore, pruneTerminalMigrationHistory } from "./schema";
 
 function insertMigration(db: Database, id: string): void {
   db.prepare(

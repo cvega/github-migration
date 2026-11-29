@@ -1,12 +1,12 @@
 import { error } from "@sveltejs/kit";
 import { parsePaginationParams } from "$lib/migrate/types";
 import { visibleBatch } from "$lib/server/application/self-service/visible-jobs";
-import { batchHasSavedTlsOverride } from "$lib/server/migrate/database/batches";
 import {
-  getBatchPaginated,
-  getBatchSourceProviders,
+  batchHasSavedTlsOverride,
+  getBatchSourceProviderValues,
   getRestartableBatchCount,
-} from "$lib/server/migrate/manager";
+} from "$lib/server/migrate/database/batches";
+import { getBatchPaginated } from "$lib/server/migrate/manager";
 import { isSourceProvider } from "$lib/source-provider";
 
 export function batchDetail(id: string, queryParams: URLSearchParams, locals: App.Locals) {
@@ -24,7 +24,7 @@ export function batchDetail(id: string, queryParams: URLSearchParams, locals: Ap
   }
   const result = getBatchPaginated(id, paging);
   if (!result) throw error(404, "Batch not found");
-  const providers = getBatchSourceProviders(id);
+  const providers = getBatchSourceProviderValues(id);
   return {
     scoped: false,
     savedInsecureSourceTls: batchHasSavedTlsOverride(id),

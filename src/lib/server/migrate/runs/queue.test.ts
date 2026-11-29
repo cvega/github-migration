@@ -12,7 +12,7 @@ import {
   updateMigrationState,
 } from "../database/migrations";
 import { insertSavedMigration as insertMigration } from "../database/saved-destination.fixture";
-import { migrateStore, recoverInterruptedMigrations } from "../database/schema";
+import { migrateStore } from "../database/schema";
 import { getRegisteredMigrationExecutor } from "../executors/registry";
 import type { GhesImportJobPhase } from "../ghes/job";
 import { cancel, confirmRestart, restart, restartBatch, start } from "../manager";
@@ -26,6 +26,7 @@ import {
   recordExistingGhesQueueHold,
   shouldQueueMigration,
 } from "./queue";
+import { recoverInterruptedMigrations } from "./startup-recovery";
 
 const savedTarget = { id: process.env.GHES_TARGET_ID, url: process.env.GHES_TARGET_API_URL };
 beforeEach(() => {

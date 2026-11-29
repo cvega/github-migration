@@ -136,7 +136,7 @@ post-migration indexing lag cannot overwrite them with transient zeroes.
 
 Every row in `migrations` moves through the states below. The state column is
 written only through `updateMigrationState` and a few guarded `UPDATE`
-statements in `migrate/database/migrations.ts` and `migrate/database/schema.ts`.
+statements in `migrate/database/migrations.ts` and `migrate/runs/startup-recovery.ts`.
 **Needs review** is the operator-facing name for `reconciliation_required`.
 
 ```mermaid
@@ -211,7 +211,7 @@ completed successfully is still recorded as `succeeded` (`settleResult`).
 | recovered run → `failed` or `reconciliation_required` | `launchRecoveredPipeline` records a `guardDispatch("recovery")` refusal using the guard's state | `migrate/manager.ts` |
 | recovered run → `reconciliation_required` | `resumeMigration` (no executor, scope error) and `launchRecoveredPipeline` (authorization or TLS policy changed) | `migrate/runs/recovery.ts`, `migrate/manager.ts` |
 | recovered queued run → `failed` | `restoreQueuedMigration` (no executor, lost options, scope error) | `migrate/runs/recovery.ts` |
-| active run → `failed` or `reconciliation_required` at startup or production shutdown | `recoverInterruptedMigrations`, per the predicates below | `migrate/database/schema.ts` |
+| active run → `failed` or `reconciliation_required` at startup or production shutdown | `recoverInterruptedMigrations`, per the predicates below | `migrate/runs/startup-recovery.ts` |
 | unreadable stored row → `failed` or `reconciliation_required` | `readDispatchCandidate` quarantines the attempt | `migrate/database/migrations.ts` |
 | `reconciliation_required` → `failed` | `confirmRestart`, using `markMigrationReviewed` | `migrate/manager.ts`, `migrate/database/migrations.ts` |
 

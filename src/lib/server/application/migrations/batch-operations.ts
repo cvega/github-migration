@@ -1,8 +1,8 @@
 import { parsePaginationParams } from "$lib/migrate/types";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
+import { batchExists } from "$lib/server/migrate/database/batches";
 import {
   BatchCancellationConflict,
-  batchExists,
   cancelBatch,
   getBatchPaginated,
 } from "$lib/server/migrate/manager";

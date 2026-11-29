@@ -7,7 +7,8 @@ import { restartOwnJob } from "$lib/server/application/self-service/jobs";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
 import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
-import { get, MigrationRestartConflict, restart } from "$lib/server/migrate/manager";
+import { getMigration } from "$lib/server/migrate/database/migrations";
+import { MigrationRestartConflict, restart } from "$lib/server/migrate/manager";
 import { restartMigrationSchema, validateBody } from "$lib/server/migrate/schemas";
 import { restartValidationInput } from "$lib/server/migrate/validate";
 import { operationResult } from "../operation-result";
@@ -16,7 +17,7 @@ export async function restartMigration(locals: App.Locals, id: string, request: 
   if (locals?.user?.role === "operator")
     return restartAssignedMigration(locals.user.id, id, request);
   requireAdminIfAuthEnabled(locals);
-  const existing = get(id);
+  const existing = getMigration(id);
   const parsed = await parseValidatedBody(request, (data) =>
     validateBody(restartMigrationSchema, data),
   );

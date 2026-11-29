@@ -3,7 +3,8 @@ import {
   validateAuthAvailable,
 } from "$lib/server/application/migration-policy";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
-import { batchExists, restartBatch } from "$lib/server/migrate/manager";
+import { batchExists } from "$lib/server/migrate/database/batches";
+import { restartBatch } from "$lib/server/migrate/manager";
 import { restartMigrationSchema, validateBody } from "$lib/server/migrate/schemas";
 import { operationResult } from "../operation-result";
 

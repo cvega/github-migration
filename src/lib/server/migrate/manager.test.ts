@@ -2,23 +2,15 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { Migration } from "$lib/migrate/types";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
-import * as batches from "./database/batches";
-import { getEvents, getRecentActivity } from "./database/events";
-import {
-  getMigration,
-  listMigrationsPaginated,
-  searchMigrationsPaginated,
-} from "./database/migrations";
+import { getRestartableBatchCount } from "./database/batches";
+import { getEvents } from "./database/events";
+import { getMigration } from "./database/migrations";
 import { insertSavedMigration as insertMigration } from "./database/saved-destination.fixture";
 import { migrateStore } from "./database/schema";
-import { getMigrationStats, getStateCounts } from "./database/stats";
 import { getRegisteredMigrationExecutor } from "./executors/registry";
-import * as manager from "./manager";
 import {
   cancel,
   confirmRestart,
-  getRestartableBatchCount,
-  MAX_CONCURRENT_MIGRATIONS,
   recoverOrphans,
   reopenMigrationAdmission,
   restart,
@@ -27,8 +19,7 @@ import {
   start,
   startBatch,
 } from "./manager";
-import { subscribeToGlobalMigrationEvents, subscribeToMigrationEvents } from "./runs/events";
-import * as queue from "./runs/queue";
+import { MAX_CONCURRENT_MIGRATIONS } from "./runs/queue";
 
 function migration(id: string, state: Migration["state"]): Migration {
   return {
@@ -61,39 +52,6 @@ function migration(id: string, state: Migration["state"]): Migration {
 
 beforeEach(() => initStore(":memory:", [authStore, migrateStore]));
 afterEach(closeStore);
-
-describe("migration manager read names", () => {
-  test("each read export is the canonical owner function", () => {
-    expect(manager.get).toBe(getMigration);
-    expect(manager.listPaginated).toBe(listMigrationsPaginated);
-    expect(manager.searchPaginated).toBe(searchMigrationsPaginated);
-    expect(manager.listBatchesPaginated).toBe(batches.listBatchItemsPaginated);
-    expect(manager.searchBatchesPaginated).toBe(batches.searchBatchItemsPaginated);
-    expect(manager.recentActivity).toBe(getRecentActivity);
-    expect(manager.events).toBe(getEvents);
-    expect(manager.subscribe).toBe(subscribeToMigrationEvents);
-    expect(manager.subscribeGlobal).toBe(subscribeToGlobalMigrationEvents);
-    expect(manager.batchExists).toBe(batches.batchExists);
-    expect(manager.getRestartableBatchCount).toBe(batches.getRestartableBatchCount);
-    expect(manager.MAX_CONCURRENT_MIGRATIONS).toBe(queue.MAX_CONCURRENT_MIGRATIONS);
-  });
-
-  test("each read wrapper returns what its owner function returns", () => {
-    insertMigration({ ...migration("batched", "failed"), batchId: "batch" });
-    expect(manager.getBatchSourceProviders("batch")).toEqual(
-      batches.getBatchSourceProviderValues("batch"),
-    );
-    expect(manager.stats()).toEqual(getMigrationStats());
-    const filters = {
-      period: "all",
-      sourceProvider: "github",
-      targetPlatform: "all",
-      mode: "batch",
-    } as const;
-    expect(manager.stats(filters)).toEqual(getMigrationStats(filters));
-    expect(manager.stateCounts()).toEqual(getStateCounts());
-  });
-});
 
 describe("migration manager", () => {
   test("reports an unreadable restart candidate by ID", () => {

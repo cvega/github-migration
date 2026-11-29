@@ -3,11 +3,12 @@ import type { Counts } from "$lib/migrate/types";
 import { ownJobActions } from "$lib/server/application/self-service/jobs";
 import { getVisibleDetail } from "$lib/server/application/self-service/visible-events";
 import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
+import { getEvents } from "$lib/server/migrate/database/events";
 import {
+  getMigration,
   ghesQueueBlockers,
   requiresManualImportReview,
 } from "$lib/server/migrate/database/migrations";
-import { events, get } from "$lib/server/migrate/manager";
 import {
   fetchMigrationTargetCounts,
   targetCountFailureReason,
@@ -25,10 +26,10 @@ export function migrationDetail(id: string, locals: App.Locals) {
       ...ownJobActions(locals.user.id, id),
     };
   }
-  const migration = get(id);
+  const migration = getMigration(id);
   if (!migration) throw error(404, "Migration not found");
 
-  const migrationEvents = events(id);
+  const migrationEvents = getEvents(id);
 
   return {
     scoped: false,
@@ -45,7 +46,7 @@ export function migrationDetail(id: string, locals: App.Locals) {
 export async function refreshCounts(id: string, locals: App.Locals) {
   if (locals?.user?.role === "operator") return fail(403, { countsError: "Not permitted." });
   requireAdminIfAuthEnabled(locals);
-  const migration = get(id);
+  const migration = getMigration(id);
   if (!migration) return fail(404, { countsError: "Migration not found." });
   if (migration.state !== "succeeded") {
     return fail(409, { countsError: "Counts can only be fetched for a successful migration." });
@@ -60,7 +61,7 @@ export async function refreshCounts(id: string, locals: App.Locals) {
     console.warn(`Could not fetch target resource counts for migration ${id}: ${reason}`);
     return fail(502, { countsError: `Could not fetch target resource counts: ${reason}` });
   }
-  if (get(migration.id)?.state !== "succeeded") {
+  if (getMigration(migration.id)?.state !== "succeeded") {
     return fail(409, { countsError: "The migration changed. Reload to see its latest counts." });
   }
   return { currentTarget: { id: migration.id, observedAt: new Date().toISOString(), counts } };

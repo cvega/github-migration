@@ -6,7 +6,6 @@ import {
   getRecoverableMigrations,
   updateMigrationState,
 } from "../database/migrations";
-import { recoverInterruptedMigrations } from "../database/schema";
 import {
   migrationTlsPolicyError,
   requestForMigration,
@@ -16,6 +15,7 @@ import {
 import { activeMigrationRuns } from "./active";
 import { recordExistingGhesQueueHold } from "./queue";
 import { auditSourceTlsOverride } from "./source-tls-audit";
+import { recoverInterruptedMigrations } from "./startup-recovery";
 
 export interface MigrationRecoveryDependencies {
   launchRecoveredPipeline(migration: Migration): boolean;
