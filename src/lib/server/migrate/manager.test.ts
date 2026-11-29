@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { Migration } from "$lib/migrate/types";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import { getRestartableBatchCount } from "./database/batches";
 import { getEvents } from "./database/events";
 import { getMigration } from "./database/migrations";
 import { insertSavedMigration as insertMigration } from "./database/saved-destination.fixture";
@@ -10,8 +11,6 @@ import { getRegisteredMigrationExecutor } from "./executors/registry";
 import {
   cancel,
   confirmRestart,
-  getRestartableBatchCount,
-  MAX_CONCURRENT_MIGRATIONS,
   recoverOrphans,
   reopenMigrationAdmission,
   restart,
@@ -20,6 +19,7 @@ import {
   start,
   startBatch,
 } from "./manager";
+import { MAX_CONCURRENT_MIGRATIONS } from "./runs/queue";
 
 function migration(id: string, state: Migration["state"]): Migration {
   return {

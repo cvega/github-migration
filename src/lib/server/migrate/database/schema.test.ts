@@ -1,13 +1,10 @@
 import { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  migrateStore,
-  pruneTerminalMigrationHistory,
-  recoverInterruptedMigrations,
-} from "./schema";
+import { recoverInterruptedMigrations } from "../runs/startup-recovery";
+import { migrateStore, pruneTerminalMigrationHistory } from "./schema";
 
 function insertMigration(db: Database, id: string): void {
   db.prepare(
@@ -48,6 +45,37 @@ test("prunes only terminal migrations beyond the retention limit", () => {
     { id: "review" },
   ]);
   db.close();
+});
+
+test("store startup stops interrupted runs before pruning retained history", () => {
+  const db = new Database(":memory:");
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    migrateStore.applySchema(db);
+    insertMigration(db, "interrupted");
+    insertMigration(db, "expired");
+    db.run(
+      "UPDATE migrations SET state = 'running', auth_mode = 'request-pat' WHERE id = 'interrupted'",
+    );
+    db.run(
+      "UPDATE migrations SET state = 'failed', completed_at = '2000-01-01T00:00:00.000Z' WHERE id = 'expired'",
+    );
+
+    migrateStore.onInit?.(db);
+
+    expect(log.mock.calls).toEqual([
+      [
+        "[migrate] Stopped 1 interrupted migration(s); check Failed and Needs review before restarting",
+      ],
+      ["[migrate] Pruned 1 retained migration(s)"],
+    ]);
+    expect(db.query("SELECT id, state, failure_reason FROM migrations").all()).toEqual([
+      { id: "interrupted", state: "failed", failure_reason: "Server restarted during migration" },
+    ]);
+  } finally {
+    log.mockRestore();
+    db.close();
+  }
 });
 
 describe("migration schema", () => {

@@ -17,7 +17,7 @@ constructs an executor.
 | [`migrate/runs/dispatch-guard.ts`](../src/lib/server/migrate/runs/dispatch-guard.ts) | `guardDispatch`: the only path to an executor. Resolves the destination and refuses unsafe fresh starts |
 | [`migrate/runs/queue.ts`](../src/lib/server/migrate/runs/queue.ts) | Shared queue: capacity, claims, GHES serialization, drain and launch |
 | [`migrate/runs/recovery.ts`](../src/lib/server/migrate/runs/recovery.ts) | Resuming recovered runs after startup |
-| [`migrate/database/schema.ts`](../src/lib/server/migrate/database/schema.ts) | Startup recovery: fails local interruptions, quarantines uncertain remote writes |
+| [`migrate/runs/startup-recovery.ts`](../src/lib/server/migrate/runs/startup-recovery.ts) | Startup recovery and its saved-destination checks: fails local interruptions, quarantines uncertain remote writes |
 | [`migrate/runs/active.ts`](../src/lib/server/migrate/runs/active.ts), [`finish.ts`](../src/lib/server/migrate/runs/finish.ts), [`retirement.ts`](../src/lib/server/migrate/runs/retirement.ts) | Live run registry, settling a finished run, and shutdown or reload aborts that must not cancel remote work |
 | [`migrate/runs/events.ts`](../src/lib/server/migrate/runs/events.ts) | Run events and the event stream |
 

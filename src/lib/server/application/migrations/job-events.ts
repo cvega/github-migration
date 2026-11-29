@@ -6,7 +6,8 @@ import {
   eventDownloadPages,
   getMigrationEventReplayWindow,
 } from "$lib/server/migrate/database/events";
-import { get, subscribe } from "$lib/server/migrate/manager";
+import { getMigration } from "$lib/server/migrate/database/migrations";
+import { subscribeToMigrationEvents } from "$lib/server/migrate/runs/events";
 import { migrationEventStream } from "./event-stream";
 
 export function readMigrationEvents(id: string, url: URL, request: Request, locals: App.Locals) {
@@ -24,7 +25,7 @@ export function readMigrationEvents(id: string, url: URL, request: Request, loca
       },
     });
   }
-  const migration = get(id);
+  const migration = getMigration(id);
   if (!migration) return new Response("Not found", { status: 404 });
   if (url.searchParams.get("download") === "1") {
     return downloadEvents(migration.id, locals);
@@ -32,10 +33,10 @@ export function readMigrationEvents(id: string, url: URL, request: Request, loca
   return migrationEventStream(
     locals,
     url.searchParams.get("after") ?? request.headers.get("Last-Event-ID"),
-    (controller) => subscribe(id, controller),
+    (controller) => subscribeToMigrationEvents(id, controller),
     (after) => getMigrationEventReplayWindow(id, after),
     (controller) => {
-      const state = get(id)?.state ?? migration.state;
+      const state = getMigration(id)?.state ?? migration.state;
       if (!isTerminalMigrationState(state)) return false;
       controller.enqueue(`data: ${JSON.stringify({ type: "done", state })}\n\n`);
       controller.close();

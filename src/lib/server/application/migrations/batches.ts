@@ -3,7 +3,8 @@ import { validateAuthAvailable } from "$lib/server/application/migration-policy"
 
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
-import { listBatchesPaginated, startBatch } from "$lib/server/migrate/manager";
+import { listBatchItemsPaginated } from "$lib/server/migrate/database/batches";
+import { startBatch } from "$lib/server/migrate/manager";
 import { batchMigrationSchema, validateBody } from "$lib/server/migrate/schemas";
 import { findMissingProfileProjectPaths } from "$lib/server/profile/database/repos";
 import { findRepositoriesAwaitingAnalysis } from "$lib/server/profile/database/repository-analysis-runs";
@@ -69,5 +70,5 @@ export function submitBatch(locals: App.Locals, input: Record<string, unknown>) 
 }
 
 export function listBatches(queryParams: URLSearchParams) {
-  return listBatchesPaginated(parsePaginationParams(queryParams));
+  return listBatchItemsPaginated(parsePaginationParams(queryParams));
 }

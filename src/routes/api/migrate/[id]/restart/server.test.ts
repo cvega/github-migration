@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { migrateStore } from "$lib/server/migrate/database/schema";
-import { cancel, MAX_CONCURRENT_MIGRATIONS } from "$lib/server/migrate/manager";
+import { cancel } from "$lib/server/migrate/manager";
+import { MAX_CONCURRENT_MIGRATIONS } from "$lib/server/migrate/runs/queue";
 import { POST } from "./+server";
 
 beforeEach(() => initStore(":memory:", [migrateStore, authStore]));

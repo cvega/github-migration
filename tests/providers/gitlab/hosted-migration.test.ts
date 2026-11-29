@@ -12,7 +12,8 @@ import {
   getRecoverableMigrations,
   insertMigration,
 } from "$lib/server/migrate/database/migrations";
-import { migrateStore, recoverInterruptedMigrations } from "$lib/server/migrate/database/schema";
+import { migrateStore } from "$lib/server/migrate/database/schema";
+import { recoverInterruptedMigrations } from "$lib/server/migrate/runs/startup-recovery";
 import { __setArchiveToGhecDependenciesForTests } from "$lib/server/migrate/executors/archive-to-ghec";
 import { __setGitLabToGhecDependenciesForTests } from "$lib/server/migrate/executors/gitlab-to-ghec";
 import { createRunningMigration } from "$lib/server/migrate/executors/native-to-ghec";

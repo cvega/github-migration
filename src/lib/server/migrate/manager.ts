@@ -5,9 +5,6 @@ import type {
   CreateMigrationRequest,
   Migration,
   MigrationEvent,
-  MigrationState,
-  MigrationStats,
-  MigrationStatsFilters,
   PaginatedResult,
   PaginationParams,
   RestartMigrationRequest,
@@ -24,14 +21,11 @@ import {
   getBatchListItem,
   getBatchMigrations,
   getBatchMigrationsPaginated,
-  getBatchSourceProviderValues,
   getBatchSummary,
   getRestartableBatchSourceProviderValues,
-  listBatchItemsPaginated,
-  searchBatchItemsPaginated,
 } from "./database/batches";
 import { CONTRADICTORY_ROUTE_EVIDENCE_REASON } from "./database/columns";
-import { getEvents, getRecentActivity, insertEvent } from "./database/events";
+import { insertEvent } from "./database/events";
 import {
   getGhesImportJobByMigrationId,
   updateGhesImportJobCheckpoint,
@@ -44,14 +38,11 @@ import {
   hasContradictoryRouteEvidence,
   hasUnexpectedDispatchCheckpoint,
   insertMigration,
-  listMigrationsPaginated,
   markMigrationReviewed,
   requiresManualImportReview,
   resetMigration,
-  searchMigrationsPaginated,
   updateMigrationState,
 } from "./database/migrations";
-import { getMigrationStats, getStateCounts } from "./database/stats";
 import { MANUAL_IMPORT_REVIEW } from "./ghes/job";
 import { newMigrationRecord } from "./migration-record";
 import { resolveEffectiveSourceApiUrl } from "./ports/source-runtime";
@@ -62,8 +53,6 @@ import {
   closeMigrationEventStream,
   createMigrationEventHandler,
   insertLifecycleStep,
-  subscribeToGlobalMigrationEvents,
-  subscribeToMigrationEvents,
 } from "./runs/events";
 import { createMigrationRunFinisher } from "./runs/finish";
 import {
@@ -83,12 +72,6 @@ import {
   safeParsePersistedRequestOptions,
   serializeRequestOptions,
 } from "./validate";
-
-export { MAX_CONCURRENT_MIGRATIONS } from "./runs/queue";
-export {
-  subscribeToGlobalMigrationEvents as subscribeGlobal,
-  subscribeToMigrationEvents as subscribe,
-};
 
 function drainQueue(): void {
   if (activeMigrationRuns.retiring) return;
@@ -580,30 +563,12 @@ export function restartBatch(
   return results;
 }
 
-export const get = getMigration;
-export const listPaginated = listMigrationsPaginated;
-export const searchPaginated = searchMigrationsPaginated;
-export { batchExists, getRestartableBatchCount } from "./database/batches";
-export const listBatchesPaginated = listBatchItemsPaginated;
-export const searchBatchesPaginated = searchBatchItemsPaginated;
-export const recentActivity = getRecentActivity;
-export const events = getEvents;
-
-export function getBatchSourceProviders(batchId: string): string[] {
-  return getBatchSourceProviderValues(batchId);
-}
 export function getBatchPaginated(
   batchId: string,
   params: PaginationParams,
 ): { summary: BatchListItem; migrations: PaginatedResult<Migration> } | null {
   const summary = getBatchListItem(batchId);
   return summary ? { summary, migrations: getBatchMigrationsPaginated(batchId, params) } : null;
-}
-export function stats(filters?: MigrationStatsFilters): MigrationStats {
-  return getMigrationStats(filters);
-}
-export function stateCounts(): Record<MigrationState, number> {
-  return getStateCounts();
 }
 export function recoverOrphans(): void {
   recoverMigrationRuns({ launchRecoveredPipeline, drainQueue });

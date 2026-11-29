@@ -10,13 +10,8 @@ import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { getGhesImportJobByMigrationId } from "$lib/server/migrate/database/import-jobs";
 import { migrateStore } from "$lib/server/migrate/database/schema";
 import { GhesSshClient } from "$lib/server/migrate/ghes/ssh";
-import {
-  cancel,
-  get,
-  recoverOrphans,
-  restart,
-  start,
-} from "$lib/server/migrate/manager";
+import { getMigration } from "$lib/server/migrate/database/migrations";
+import { cancel, recoverOrphans, restart, start } from "$lib/server/migrate/manager";
 import { configureMigrationSourceRuntime } from "$lib/server/migrate/ports/source-runtime";
 import { targetCountDependencies } from "$lib/server/migrate/target-counts";
 import { buildCloudArchive } from "$lib/server/source/bitbucket/cloud-archive";
@@ -118,9 +113,9 @@ test.each(["success", "lost import reply"])(
       if (scenario === "success") expect(cancel(next.id)).toBe(true);
       const expected =
         scenario === "success" ? "succeeded" : "reconciliation_required";
-      for (let i = 0; i < 500 && get(first.id)?.state !== expected; i++)
+      for (let i = 0; i < 500 && getMigration(first.id)?.state !== expected; i++)
         await Bun.sleep(5);
-      expect(get(first.id)?.state).toBe(expected);
+      expect(getMigration(first.id)?.state).toBe(expected);
       const checkpoint = getGhesImportJobByMigrationId(first.id);
       expect(checkpoint).toMatchObject({
         phase: scenario === "success" ? "succeeded" : "importing",
@@ -137,7 +132,7 @@ test.each(["success", "lost import reply"])(
       expect(submit).toHaveBeenCalledTimes(1);
       if (scenario !== "success") {
         expect(() => restart(first.id, {})).toThrow("reconciliation_required");
-        expect(get(next.id)?.state).toBe("queued");
+        expect(getMigration(next.id)?.state).toBe("queued");
         expect(cancel(next.id)).toBe(true);
       }
       expect(conflicts).toHaveBeenCalledTimes(1);
@@ -155,9 +150,9 @@ test.each(["success", "lost import reply"])(
           [first.id],
         );
         recoverOrphans();
-        for (let i = 0; i < 500 && get(first.id)?.state !== "succeeded"; i++)
+        for (let i = 0; i < 500 && getMigration(first.id)?.state !== "succeeded"; i++)
           await Bun.sleep(5);
-        expect(get(first.id)?.state).toBe("succeeded");
+        expect(getMigration(first.id)?.state).toBe("succeeded");
         expect(audit.mock.calls).toEqual([["fixture-guid"], ["fixture-guid"]]);
         expect(upload).toHaveBeenCalledTimes(1);
         expect(prepare).toHaveBeenCalledTimes(1);

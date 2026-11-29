@@ -2,7 +2,11 @@ import type { parsePaginationParams } from "$lib/migrate/types";
 import { parseAuthenticatedBody } from "$lib/server/application/migration-policy";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
-import { listPaginated, searchPaginated, start } from "$lib/server/migrate/manager";
+import {
+  listMigrationsPaginated,
+  searchMigrationsPaginated,
+} from "$lib/server/migrate/database/migrations";
+import { start } from "$lib/server/migrate/manager";
 import { createMigrationSchema, validateBody } from "$lib/server/migrate/schemas";
 import { operationResult } from "../operation-result";
 
@@ -32,5 +36,7 @@ export function searchPaginatedMigrations(
   pagination: ReturnType<typeof parsePaginationParams>,
   query: string,
 ) {
-  return query ? searchPaginated({ ...pagination, q: query }) : listPaginated(pagination);
+  return query
+    ? searchMigrationsPaginated({ ...pagination, q: query })
+    : listMigrationsPaginated(pagination);
 }

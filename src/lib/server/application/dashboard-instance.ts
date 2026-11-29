@@ -8,12 +8,12 @@ import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { beginInstanceStartup, registerInstanceTeardown } from "$lib/server/core/instance-handoff";
 import { acquireInstanceLock, type InstanceLock } from "$lib/server/core/instance-lock";
 import { safeErrorReason } from "$lib/server/core/safe-error";
-import { recoverInterruptedMigrations } from "$lib/server/migrate/database/schema";
 import {
   recoverOrphans,
   reopenMigrationAdmission,
   retireMigrations,
 } from "$lib/server/migrate/manager";
+import { recoverInterruptedMigrations } from "$lib/server/migrate/runs/startup-recovery";
 import { dispatchProfiles } from "$lib/server/profile/database/queue";
 import { stopActiveProfileRuns } from "$lib/server/profile/service";
 import { DOMAIN_STORES } from "$lib/server/schemas";

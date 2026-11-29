@@ -51,7 +51,7 @@ Read multiple references only when the change crosses those boundaries.
 
 If an export checkpoint exists but target-start may have succeeded without a
 saved target ID, do not restart from that export automatically. Trace the
-provider executor, `migrate/database/schema.ts`, checkpoint predicates, and
+provider executor, `migrate/runs/startup-recovery.ts`, checkpoint predicates, and
 `migrate/runs/recovery.ts`. Test that no second target submission occurs and
 that the durable job stays `reconciliation_required`. Separately test that a
 confirmed target ID resumes monitoring. This preserves the distinction between

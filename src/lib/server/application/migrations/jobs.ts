@@ -1,11 +1,13 @@
 import { cancelOwnJob } from "$lib/server/application/self-service/jobs";
 import { getVisibleJob } from "$lib/server/application/self-service/visible-jobs";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
-import { cancel, get } from "$lib/server/migrate/manager";
+import { getMigration } from "$lib/server/migrate/database/migrations";
+import { cancel } from "$lib/server/migrate/manager";
 import { operationResult } from "../operation-result";
 
 export function readMigration(id: string, locals: App.Locals) {
-  const migration = locals?.user?.role === "operator" ? getVisibleJob(locals.user.id, id) : get(id);
+  const migration =
+    locals?.user?.role === "operator" ? getVisibleJob(locals.user.id, id) : getMigration(id);
   return migration
     ? operationResult(migration)
     : operationResult({ error: "Not found" }, { status: 404 });
@@ -17,7 +19,7 @@ export function cancelMigration(locals: App.Locals, id: string) {
       ? operationResult({ status: "cancelled" })
       : operationResult({ error: "Migration is unavailable for cancellation" }, { status: 404 });
   }
-  const migration = get(id);
+  const migration = getMigration(id);
   if (!migration) return operationResult({ error: "Not found" }, { status: 404 });
   if (!cancel(id)) {
     return operationResult(

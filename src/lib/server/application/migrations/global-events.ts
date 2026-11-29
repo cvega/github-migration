@@ -1,5 +1,5 @@
 import { getGlobalEventReplayWindow } from "$lib/server/migrate/database/events";
-import { subscribeGlobal } from "$lib/server/migrate/manager";
+import { subscribeToGlobalMigrationEvents } from "$lib/server/migrate/runs/events";
 import { migrationEventStream } from "./event-stream";
 
 export function streamGlobalEvents(
@@ -10,7 +10,7 @@ export function streamGlobalEvents(
   return migrationEventStream(
     locals,
     queryParams.get("after") ?? request.headers.get("Last-Event-ID"),
-    subscribeGlobal,
+    subscribeToGlobalMigrationEvents,
     getGlobalEventReplayWindow,
   );
 }

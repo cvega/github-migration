@@ -249,12 +249,12 @@ const LIFECYCLE = `
   const lockModule = await import("./src/lib/server/core/instance-lock.ts");
   const dbModule = await import("./src/lib/server/core/db.ts");
   const profileService = await import("./src/lib/server/profile/service.ts");
-  const migrationSchema = await import("./src/lib/server/migrate/database/schema.ts");
+  const startupRecovery = await import("./src/lib/server/migrate/runs/startup-recovery.ts");
   const realAcquire = lockModule.acquireInstanceLock;
   const realClose = dbModule.closeStore;
   const realInit = dbModule.initStore;
   const realDrain = profileService.stopActiveProfileRuns;
-  const realRecover = migrationSchema.recoverInterruptedMigrations;
+  const realRecover = startupRecovery.recoverInterruptedMigrations;
   spyOn(lockModule, "acquireInstanceLock").mockImplementation((directory) => {
     seq.push("acquire");
     const lock = realAcquire(directory);
@@ -267,7 +267,7 @@ const LIFECYCLE = `
     return realDrain();
   });
   let failRecovery = false;
-  spyOn(migrationSchema, "recoverInterruptedMigrations").mockImplementation((...args) => {
+  spyOn(startupRecovery, "recoverInterruptedMigrations").mockImplementation((...args) => {
     seq.push("recover");
     if (failRecovery) throw new Error("recovery failed");
     return realRecover(...args);

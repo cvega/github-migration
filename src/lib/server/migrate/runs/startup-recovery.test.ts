@@ -8,8 +8,9 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
-import { CONTRADICTORY_ROUTE_EVIDENCE_REASON } from "./columns";
-import { migrateStore, recoverInterruptedMigrations } from "./schema";
+import { CONTRADICTORY_ROUTE_EVIDENCE_REASON } from "../database/columns";
+import { migrateStore } from "../database/schema";
+import { recoverInterruptedMigrations } from "./startup-recovery";
 
 const NOW_MS = Date.parse("2026-08-17T12:00:00.000Z");
 const NOW = new Date(NOW_MS).toISOString();

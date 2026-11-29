@@ -12,8 +12,9 @@ import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
 import { config } from "$lib/server/core/config";
 import { getCachedGitHubStatus } from "$lib/server/core/github-status";
 import { getMigrationTargetProfiles } from "$lib/server/core/targets";
+import { getRecentActivity } from "$lib/server/migrate/database/events";
 import { getActiveMigrationCount, getMigrationCount } from "$lib/server/migrate/database/stats";
-import { MAX_CONCURRENT_MIGRATIONS, recentActivity } from "$lib/server/migrate/manager";
+import { MAX_CONCURRENT_MIGRATIONS } from "$lib/server/migrate/runs/queue";
 import { countProfileRuns } from "$lib/server/profile/database/runs";
 
 export function dashboardSummary(locals: App.Locals) {
@@ -56,7 +57,7 @@ export function dashboardSummary(locals: App.Locals) {
     profileCount: countProfileRuns(),
     maxConcurrent: MAX_CONCURRENT_MIGRATIONS,
     ghStatus,
-    recentActivity: recentActivity(20),
+    recentActivity: getRecentActivity(20),
     authEnabled,
     currentUser: locals.user ?? null,
     setupComplete: setup.complete,
