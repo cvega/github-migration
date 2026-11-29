@@ -6,20 +6,24 @@
  * Readers are functions evaluated at call time, so each setting is validated
  * only when the feature that needs it runs, and an invalid value raises a
  * ConfigIssueError naming the variable and rule, never the value.
+ *
+ * `createConfig` returns an instance that reads its source once, on the first
+ * setting read, and parses every later read from that capture. The
+ * process-wide `config` instead reads the live environment on each call, so
+ * tests and operators that change `process.env` see the change.
  */
-import { type EnvironmentSource, processEnvironment } from "./environment";
+import { type EnvironmentSource, processEnvironment, readOnce } from "./environment";
 import { archiveSettings, exporterSettings, ghesTargetSettings } from "./ghes";
 import { authSettings, ghecTargetSettings, githubSourceSettings } from "./github";
 import { analyzerSettings, instanceSettings } from "./instance";
 import { retentionSettings, timeoutSettings } from "./limits";
 import { bitbucketSourceSettings, gitlabSourceSettings, profileSourceSettings } from "./providers";
-import { settingReader } from "./read";
+import { type SettingReader, settingReader } from "./read";
 
 export { childProcessEnvironment } from "./environment";
 export { decodeBase64Pem } from "./read";
 
-export function createConfig(source: EnvironmentSource = processEnvironment) {
-  const read = settingReader(source);
+function sections(read: SettingReader) {
   return {
     instance: instanceSettings(read),
     auth: authSettings(read),
@@ -41,7 +45,12 @@ export function createConfig(source: EnvironmentSource = processEnvironment) {
   };
 }
 
-export type AppConfig = ReturnType<typeof createConfig>;
+export type AppConfig = ReturnType<typeof sections>;
 
-/** Configuration over the live process environment. */
-export const config: AppConfig = createConfig();
+/** Configuration that reads `source` once, however often its settings are read. */
+export function createConfig(source: EnvironmentSource = processEnvironment): AppConfig {
+  return sections(settingReader(readOnce(source)));
+}
+
+/** Configuration over the live process environment, read on every access. */
+export const config: AppConfig = sections(settingReader(processEnvironment));

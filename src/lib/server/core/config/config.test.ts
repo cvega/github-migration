@@ -4,7 +4,7 @@ import { type ConfigRule, configIssueOf, configIssueText } from "../config-issue
 import { SETTING_NAMES, type SettingName } from "../setting-names";
 import { CONFIG_CATALOG, CONFIG_SECTIONS } from "./catalog";
 import type { Environment } from "./environment";
-import { type AppConfig, childProcessEnvironment, createConfig } from "./index";
+import { type AppConfig, childProcessEnvironment, config, createConfig } from "./index";
 
 const SENTINEL = "inert-config-sentinel";
 
@@ -246,6 +246,100 @@ describe("invalid settings", () => {
   test("every validated setting has an invalid-value case", () => {
     const covered = new Set(INVALID.map(([variable]) => variable));
     expect(SETTING_NAMES.filter((name) => !covered.has(name))).toEqual([]);
+  });
+});
+
+describe("read-once configuration instances", () => {
+  /** A source whose every read returns different values, like a mutating environment. */
+  function drifting(): { source: () => Environment; reads: () => number } {
+    let reads = 0;
+    return {
+      source: () => {
+        reads += 1;
+        return {
+          GHES_EXPORT_TIMEOUT_MS: String(reads),
+          GITLAB_SOURCE_PAT: ` token-${reads} `,
+          GH_SOURCE_ORG: `org-${reads}`,
+        };
+      },
+      reads: () => reads,
+    };
+  }
+
+  test("one instance returns the values its first read observed", () => {
+    const { source } = drifting();
+    const instance = createConfig(source);
+    expect(instance.timeouts.ghesExportMs()).toBe(1);
+    expect(instance.timeouts.ghesExportMs()).toBe(1);
+    expect(instance.sources.gitlab.token()).toBe("token-1");
+    expect(instance.sources.github.organizations()).toEqual(["org-1"]);
+    expect(instance.sources.github.organizations()).toEqual(["org-1"]);
+  });
+
+  test("the environment is not read until a setting is, and then only once", () => {
+    const { source, reads } = drifting();
+    const instance = createConfig(source);
+    expect(reads()).toBe(0);
+    instance.timeouts.ghesSshCommandMs();
+    instance.sources.gitlab.token();
+    instance.auth.credentialOverrideAllowed();
+    expect(reads()).toBe(1);
+  });
+
+  test("instances are isolated from each other and from later environment changes", () => {
+    const environment: Record<string, string> = { GHES_TARGET_SSH_PORT: "2222" };
+    const first = createConfig(() => environment);
+    expect(first.targets.ghes.sshPort()).toBe(2222);
+    environment.GHES_TARGET_SSH_PORT = "not-a-port";
+    expect(first.targets.ghes.sshPort()).toBe(2222);
+    const second = createConfig(() => environment);
+    expect(issueOf(() => second.targets.ghes.sshPort())?.variable).toBe("GHES_TARGET_SSH_PORT");
+    expect(first.targets.ghes.sshPort()).toBe(2222);
+  });
+
+  test("an invalid value is still reported only when its setting is read", () => {
+    const instance = configWith({ GHES_TARGET_SSH_PORT: "70000", EXPORTER_CPUS: "65" });
+    expect(instance.targets.ghes.sshHost()).toBeUndefined();
+    expect(instance.exporter.runtime()).toBe("docker");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(issueOf(() => instance.targets.ghes.sshPort())).toEqual({
+        variable: "GHES_TARGET_SSH_PORT",
+        text: configIssueText("GHES_TARGET_SSH_PORT", "port"),
+      });
+    }
+  });
+
+  test("an instance captures only cataloged variables", () => {
+    const touched = new Set<string>();
+    const environment = new Proxy<Record<string, string>>(
+      { UNRELATED_SECRET: SENTINEL, GH_SOURCE_PAT: "pat" },
+      {
+        get(target, key) {
+          touched.add(String(key));
+          return target[key as string];
+        },
+        ownKeys() {
+          throw new Error("the environment must not be enumerated");
+        },
+      },
+    );
+    const instance = createConfig(() => environment);
+    expect(instance.auth.source.pat()).toBe("pat");
+    expect(touched.has("GH_SOURCE_PAT")).toBe(true);
+    expect(touched.has("UNRELATED_SECRET")).toBe(false);
+  });
+
+  test("the process-wide configuration follows live environment overrides", () => {
+    const saved = process.env.GHES_EXPORT_TIMEOUT_MS;
+    try {
+      process.env.GHES_EXPORT_TIMEOUT_MS = "1000";
+      expect(config.timeouts.ghesExportMs()).toBe(1000);
+      process.env.GHES_EXPORT_TIMEOUT_MS = "2000";
+      expect(config.timeouts.ghesExportMs()).toBe(2000);
+    } finally {
+      if (saved === undefined) delete process.env.GHES_EXPORT_TIMEOUT_MS;
+      else process.env.GHES_EXPORT_TIMEOUT_MS = saved;
+    }
   });
 });
 
