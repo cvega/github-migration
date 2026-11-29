@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { CreateMigrationRequest } from "$lib/migrate/types";
 import { ActiveMigrationRuns } from "./active";
+import { isMigrationRetirement } from "./retirement";
 
 function request(sourceRepo: string): CreateMigrationRequest {
   return {
@@ -71,5 +72,53 @@ describe("queued migration requests", () => {
     expect(runs.dropQueued("migration-1")).toBe(true);
     expect(runs.dropQueued("migration-1")).toBe(false);
     expect(runs.takeQueued("migration-1")).toBeUndefined();
+  });
+});
+
+describe("migration run retirement", () => {
+  test("fences new claims, aborts live runs with a retirement reason and awaits settlement", async () => {
+    const runs = new ActiveMigrationRuns();
+    const registration = runs.claim("migration-1");
+    if (!registration) throw new Error("run was not claimed");
+    const settled = new Promise<void>((resolve) => {
+      registration.signal.addEventListener("abort", () => {
+        expect(isMigrationRetirement(registration.signal)).toBe(true);
+        expect(runs.isRetired("migration-1", registration.token)).toBe(true);
+        queueMicrotask(() => {
+          runs.finish("migration-1", registration.token);
+          resolve();
+        });
+      });
+    });
+    runs.attach("migration-1", registration.token, settled);
+
+    expect(await runs.retire(1000)).toBe(true);
+    expect(runs.retiring).toBe(true);
+    expect(runs.claim("migration-2")).toBeNull();
+    expect(runs.isActive("migration-1")).toBe(false);
+    expect(runs.isRetired("migration-1", registration.token)).toBe(false);
+
+    runs.reopen();
+    expect(runs.claim("migration-2")).not.toBeNull();
+  });
+
+  test("does not treat an operator cancellation as a retirement", async () => {
+    const runs = new ActiveMigrationRuns();
+    const registration = runs.claim("migration-1");
+    if (!registration) throw new Error("run was not claimed");
+    runs.attach("migration-1", registration.token, Promise.resolve());
+    runs.abort("migration-1");
+    await runs.retire(1000);
+    expect(isMigrationRetirement(registration.signal)).toBe(false);
+    expect(runs.isRetired("migration-1", registration.token)).toBe(false);
+  });
+
+  test("reports unsettled runs when the deadline passes", async () => {
+    const runs = new ActiveMigrationRuns();
+    const registration = runs.claim("migration-1");
+    if (!registration) throw new Error("run was not claimed");
+    runs.attach("migration-1", registration.token, new Promise<void>(() => {}));
+    expect(await runs.retire(10)).toBe(false);
+    expect(runs.isActive("migration-1")).toBe(true);
   });
 });

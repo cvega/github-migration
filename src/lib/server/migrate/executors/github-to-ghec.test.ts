@@ -9,6 +9,7 @@ import { getMigration, insertMigration } from "../database/migrations";
 import { migrateStore } from "../database/schema";
 import { __setArchiveTransportDependenciesForTests } from "../github/exports";
 import { restart } from "../manager";
+import { MigrationRetired } from "../runs/retirement";
 import {
   __setGitHubToGhecDependenciesForTests,
   resumeGitHubToGhecMigration,
@@ -400,5 +401,29 @@ describe("GitHub-to-GHEC executor", () => {
     expect(abortMigration).toHaveBeenCalledWith(clients.targetGraphql, "MIGRATION");
     expect(result).toMatchObject({ state, failureReason: reason });
     expect(result.completedAt).not.toBeNull();
+  });
+
+  test("does not cancel a recovered import when the run is retired for a server reload", async () => {
+    const controller = new AbortController();
+    const abortMigration = mock(async () => true);
+    restore = __setGitHubToGhecDependenciesForTests({
+      resolveSourceAuth: () => ({ token: "source-token" }),
+      resolveTargetAuth: () => ({ token: "target-token" }),
+      createClients: () => clients,
+      monitorGhecMigration: async () => {
+        controller.abort(new MigrationRetired());
+        throw controller.signal.reason;
+      },
+      abortMigration,
+    });
+
+    const result = await resumeGitHubToGhecMigration(
+      interruptedMigration(),
+      () => {},
+      controller.signal,
+    );
+
+    expect(abortMigration).not.toHaveBeenCalled();
+    expect(result.state).toBe("reconciliation_required");
   });
 });

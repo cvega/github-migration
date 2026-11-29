@@ -11,8 +11,10 @@ import {
   confirmRestart,
   MAX_CONCURRENT_MIGRATIONS,
   recoverOrphans,
+  reopenMigrationAdmission,
   restart,
   restartBatch,
+  retireMigrations,
   start,
   startBatch,
 } from "./manager";
@@ -311,6 +313,114 @@ describe("migration manager", () => {
     expect(getEvents(record.id).at(-1)).toMatchObject({
       eventType: "step",
       payload: { message: expect.stringContaining("eligible for restart") },
+    });
+  });
+});
+
+describe("migration retirement", () => {
+  const host = "https://source.example/api/v3";
+  const saved = { source: process.env.GH_SOURCE_API_URL };
+
+  function checkpointed(id: string): Migration {
+    return {
+      ...migration(id, "running"),
+      sourceApiUrl: host,
+      authMode: "env-pat",
+      githubMigrationId: "saved-id",
+      requestOptions: JSON.stringify({}),
+    };
+  }
+
+  // Settles only when its signal aborts, like a monitor waiting on a remote import.
+  function pendingUntilAborted(reasons: unknown[]) {
+    return (migrationRecord: Migration, emit: (event: never) => void, signal?: AbortSignal) =>
+      new Promise<Migration>((_, reject) => {
+        signal?.addEventListener(
+          "abort",
+          () => {
+            reasons.push(signal.reason);
+            (emit as (event: unknown) => void)({
+              migrationId: migrationRecord.id,
+              eventType: "failure",
+              phase: "FAILED",
+              payload: { error: "executor observed abort" },
+              createdAt: new Date().toISOString(),
+            });
+            reject(new Error("aborted"));
+          },
+          { once: true },
+        );
+      });
+  }
+
+  beforeEach(() => {
+    process.env.GH_SOURCE_API_URL = host;
+  });
+  afterEach(() => {
+    reopenMigrationAdmission();
+    if (saved.source === undefined) delete process.env.GH_SOURCE_API_URL;
+    else process.env.GH_SOURCE_API_URL = saved.source;
+  });
+
+  test("settles a pending executor before handoff and leaves its checkpoint for recovery", async () => {
+    const executor = getRegisteredMigrationExecutor(checkpointed("pending"));
+    const reasons: unknown[] = [];
+    using resume = spyOn(executor, "resume").mockImplementation(pendingUntilAborted(reasons));
+    using run = spyOn(executor, "run").mockImplementation(async () => {
+      throw new Error("unexpected submission");
+    });
+    insertMigration(checkpointed("pending"));
+    recoverOrphans();
+    await Bun.sleep(0);
+    expect(resume).toHaveBeenCalledTimes(1);
+    for (let index = 0; index < MAX_CONCURRENT_MIGRATIONS - 1; index += 1)
+      insertMigration(migration(`active-${index}`, "running"));
+    const queued = start({ sourceRepo: "org/queued", targetOrg: "dest", targetToken: "fixture" });
+    expect(queued.state).toBe("queued");
+
+    expect(await retireMigrations()).toBe(true);
+
+    expect(reasons).toHaveLength(1);
+    expect(getMigration("pending")).toMatchObject({
+      state: "running",
+      githubMigrationId: "saved-id",
+    });
+    expect(getEvents("pending").some((event) => event.eventType === "failure")).toBe(false);
+    // Finishing the run must not admit queued work while retired.
+    expect(getMigration(queued.id)?.state).toBe("queued");
+    expect(() =>
+      start({ sourceRepo: "org/late", targetOrg: "dest", targetToken: "fixture" }),
+    ).toThrow("admission is closed");
+    expect(() => restart("pending", {})).toThrow("admission is closed");
+
+    // The successor resumes monitoring from the saved ID and never submits again.
+    reopenMigrationAdmission();
+    recoverOrphans();
+    await Bun.sleep(0);
+    expect(resume).toHaveBeenCalledTimes(2);
+    expect(resume.mock.calls[1]?.[0].githubMigrationId).toBe("saved-id");
+    expect(run).not.toHaveBeenCalled();
+    expect(retireMigrations()).resolves.toBe(true);
+  });
+
+  test("reports an executor that ignores retirement instead of reporting it settled", async () => {
+    const executor = getRegisteredMigrationExecutor(checkpointed("stuck"));
+    let release: (value: Migration) => void = () => {};
+    using _resume = spyOn(executor, "resume").mockImplementation(
+      () => new Promise<Migration>((resolve) => (release = resolve)),
+    );
+    insertMigration(checkpointed("stuck"));
+    recoverOrphans();
+    await Bun.sleep(0);
+
+    expect(await retireMigrations(20)).toBe(false);
+
+    release({ ...checkpointed("stuck"), state: "failed", failureReason: "late" });
+    await Bun.sleep(0);
+    // A late outcome from a retired run is not recorded over the checkpoint.
+    expect(getMigration("stuck")).toMatchObject({
+      state: "running",
+      githubMigrationId: "saved-id",
     });
   });
 });

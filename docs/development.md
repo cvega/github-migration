@@ -24,6 +24,23 @@ those files to override the root file. Edit the root `.env` for persistent
 settings or set a variable in the shell for one launch, for example
 `ARCHIVE_DIR=/tmp/dev-archives bun run dev`. The shell value takes precedence.
 
+Vite does not load or watch dotenv files (`envDir: false`), so editing `.env`
+does not restart the development server and new values are not applied to a
+running one. Stop `bun run dev` and start it again after changing `.env`.
+If Vite restarts the server in the same process for another reason, such as
+editing `vite.config.ts`, the previous instance (detected through
+`import.meta.hot`, so never in a production build) stops admitting migrations
+and detaches its local runs without cancelling, stopping or resubmitting
+anything remote and without changing any persisted state; for Bitbucket-to-GHES
+that leaves the saved exporter and source lock in place. It then drains profile
+runs, closes its database and releases the data-directory lock, and the new
+instance's normal startup recovery resumes the saved checkpoints. Queued work
+waits for the new instance. If a run does not detach within five seconds, the old
+instance keeps the lock and the new one fails to start; restart `bun run dev`.
+Production shutdown is unchanged: signals drain profile runs and classify
+interrupted migrations, and running migrations are never aborted. A different
+process is still refused while the lock is held.
+
 SvelteKit configuration lives in `vite.config.ts`. The existing `$lib` import
 convention is retained through an explicit alias; `tsconfig.json` extends
 SvelteKit's generated `$app/tsconfig`.

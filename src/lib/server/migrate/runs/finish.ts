@@ -31,8 +31,15 @@ export function createMigrationRunFinisher(drainQueue: () => void): MigrationRun
     drainQueue();
   }
 
+  // A run retired for shutdown has no outcome to record: the checkpoint stays
+  // for recovery, which resumes monitoring or requires reconciliation. A
+  // genuinely completed import is still recorded.
   function settleResult(id: string, runToken: symbol, result: Migration): void {
     if (!activeMigrationRuns.owns(id, runToken)) return;
+    if (activeMigrationRuns.isRetired(id, runToken) && result.state !== "succeeded") {
+      activeMigrationRuns.finish(id, runToken);
+      return;
+    }
 
     const current = getMigration(id);
     if (current?.state === "cancelling") {
@@ -93,6 +100,10 @@ export function createMigrationRunFinisher(drainQueue: () => void): MigrationRun
 
   function settleError(id: string, runToken: symbol): void {
     if (!activeMigrationRuns.owns(id, runToken)) return;
+    if (activeMigrationRuns.isRetired(id, runToken)) {
+      activeMigrationRuns.finish(id, runToken);
+      return;
+    }
 
     const state = hasUnresolvedRemoteWork(id) ? "reconciliation_required" : "failed";
     // Provider errors can retain GraphQL variables, headers and signed URLs.

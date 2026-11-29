@@ -28,7 +28,9 @@ export default defineConfig(({ command, isPreview }) => ({
   resolve: {
     alias: { $lib: fileURLToPath(new URL("./src/lib", import.meta.url)) },
   },
-  envDir: process.env.PLAYWRIGHT_TEST ? false : undefined,
+  // The app reads `.env` once through `bun --env-file`; Vite must not load or watch it,
+  // because a dotenv change would otherwise restart the dev server in-process.
+  envDir: false,
   build: {
     // @primer/octicons bundles all icon SVGs (~900kB); not tree-shakeable.
     chunkSizeWarningLimit: 1000,

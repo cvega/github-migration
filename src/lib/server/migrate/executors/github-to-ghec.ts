@@ -25,6 +25,7 @@ import {
 } from "../github/migration-source";
 import type { MigrationEventEmitter } from "../github/monitor";
 import { isDefinitiveExportRejection } from "../ports/source-runtime";
+import { isMigrationRetirement } from "../runs/retirement";
 import { determineAuthModeFromRequest } from "../validate";
 import { executeArchiveToGhec, monitorGhecMigration } from "./archive-to-ghec";
 import { createRunningMigration } from "./native-to-ghec";
@@ -271,6 +272,9 @@ export async function runGitHubToGhecMigration(options: GitHubToGhecOptions): Pr
     ) {
       migration.state = "reconciliation_required";
       reason = "Source exports were accepted; check the source exports before restarting";
+    } else if (isMigrationRetirement(options.signal)) {
+      migration.state = "reconciliation_required";
+      reason = "Server stopped while the import was running; check the target before restarting";
     } else if (options.signal?.aborted) {
       reason = "Migration cancelled";
       if (migration.githubMigrationId) await cancelRemoteMigration(options, migration);
@@ -341,7 +345,7 @@ export async function resumeGitHubToGhecMigration(
     }
     return result;
   } catch {
-    if (signal?.aborted) {
+    if (signal?.aborted && !isMigrationRetirement(signal)) {
       await cancelRemoteMigration(
         {
           sourceProvider: "github",

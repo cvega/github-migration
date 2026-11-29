@@ -103,6 +103,8 @@ export function createMigrationEventHandler(
 ): (event: MigrationEvent) => void {
   return (event: MigrationEvent) => {
     if (!activeMigrationRuns.owns(id, runToken)) return;
+    // An executor unwinding from retirement is not reporting a real outcome.
+    if (activeMigrationRuns.isRetired(id, runToken) && event.eventType !== "complete") return;
 
     const current = getMigration(id);
     const postSuccessArchive =

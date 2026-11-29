@@ -1,4 +1,5 @@
 import type { CreateMigrationRequest } from "$lib/migrate/types";
+import { MigrationRetired } from "./retirement";
 
 export interface RunRegistration {
   signal: AbortSignal;
@@ -10,6 +11,50 @@ export class ActiveMigrationRuns {
   readonly #runTokens = new Map<string, symbol>();
   readonly #activePromises = new Map<string, Promise<void>>();
   readonly #queuedRequests = new Map<string, CreateMigrationRequest>();
+  readonly #retiredTokens = new Set<symbol>();
+  #retiring = false;
+
+  /** True once admission is fenced for shutdown or reload. */
+  get retiring(): boolean {
+    return this.#retiring;
+  }
+
+  /** True when this run was aborted by retirement, not by an operator. */
+  isRetired(id: string, token: symbol): boolean {
+    return this.owns(id, token) && this.#retiredTokens.has(token);
+  }
+
+  /**
+   * Fence admission, abort every live run with a retirement reason, and wait
+   * for each to settle. Resolves false if a run is still active at the
+   * deadline; the caller must then not hand the data directory over.
+   */
+  async retire(timeoutMs: number): Promise<boolean> {
+    this.#retiring = true;
+    for (const [id, controller] of this.#controllers) {
+      const token = this.#runTokens.get(id);
+      if (!token || controller.signal.aborted) continue;
+      this.#retiredTokens.add(token);
+      controller.abort(new MigrationRetired());
+    }
+    const pending = [...this.#activePromises.values()];
+    if (pending.length === 0) return true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), timeoutMs);
+    });
+    try {
+      const settled = await Promise.race([Promise.allSettled(pending).then(() => true), deadline]);
+      return settled && this.#activePromises.size === 0;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Reopen admission for a successor instance that shares this module. */
+  reopen(): void {
+    this.#retiring = false;
+  }
 
   activeIds(): IterableIterator<string> {
     return this.#activePromises.keys();
@@ -20,7 +65,7 @@ export class ActiveMigrationRuns {
   }
 
   claim(id: string, abortImmediately = false): RunRegistration | null {
-    if (this.isActive(id)) return null;
+    if (this.#retiring || this.isActive(id)) return null;
     const controller = new AbortController();
     if (abortImmediately) controller.abort();
     const token = Symbol(id);
@@ -43,6 +88,7 @@ export class ActiveMigrationRuns {
     if (!this.owns(id, token)) return false;
     this.#controllers.delete(id);
     this.#runTokens.delete(id);
+    this.#retiredTokens.delete(token);
     this.#activePromises.delete(id);
     return true;
   }
