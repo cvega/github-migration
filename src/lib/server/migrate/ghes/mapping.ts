@@ -1,5 +1,8 @@
 import { parse } from "csv-parse/sync";
 import { stringify } from "csv-stringify/sync";
+import { z } from "zod";
+
+const MISSING_COLUMNS = "ghe-migrator CSV is missing required mapping columns";
 
 type MappingRow = Record<string, string> & {
   model_name: string;
@@ -7,12 +10,22 @@ type MappingRow = Record<string, string> & {
   target_url: string;
 };
 
+// The header check guarantees the required columns; values must also be present.
+const mappingRow = z
+  .object({ model_name: z.string().min(1), source_url: z.string().min(1), target_url: z.string() })
+  .catchall(z.string());
+
+/** Check a parsed record in place: its own column order is what the audit CSV is written back in. */
+function isMappingRow(row: unknown): row is MappingRow {
+  return mappingRow.safeParse(row).success;
+}
+
 function parseRows(csv: string): MappingRow[] {
   if (!csv.trim()) return [];
-  const rows = parse(csv, {
+  const rows: unknown = parse(csv, {
     columns: (columns: string[]) => {
       if (!["model_name", "source_url", "target_url"].every((column) => columns.includes(column))) {
-        throw new Error("ghe-migrator CSV is missing required mapping columns");
+        throw new Error(MISSING_COLUMNS);
       }
       return columns;
     },
@@ -20,12 +33,8 @@ function parseRows(csv: string): MappingRow[] {
     skip_empty_lines: true,
     relax_column_count: false,
     trim: true,
-  }) as MappingRow[];
-  for (const row of rows) {
-    if (!row.model_name || !row.source_url) {
-      throw new Error("ghe-migrator CSV is missing required mapping columns");
-    }
-  }
+  });
+  if (!Array.isArray(rows) || !rows.every(isMappingRow)) throw new Error(MISSING_COLUMNS);
   return rows;
 }
 

@@ -1,7 +1,15 @@
 import type { Database } from "bun:sqlite";
-import { getDb } from "$lib/server/core/db";
+import { z } from "zod";
+import {
+  countRow,
+  getDb,
+  queryAggregate,
+  queryAll,
+  queryOne,
+  storedNumber,
+} from "$lib/server/core/db";
 import { recordAuditEvent } from "./audit";
-import type { AuthUser, StoredUser, UserRole } from "./model";
+import { type AuthUser, type StoredUser, USER_ROLES, type UserRole } from "./model";
 import {
   generateTemporaryPassword,
   hashPassword,
@@ -18,17 +26,24 @@ export function matchesUsernamePolicy(username: string): boolean {
   return USERNAME_PATTERN.test(username);
 }
 
-interface UserRow {
-  id: string;
-  username: string;
-  display_name: string | null;
-  password_hash: string;
-  role: UserRole;
-  is_active: number;
-  must_change_password: number;
-}
+// Mirrors the app_users columns, including their CHECK constraints.
+const userRow = z
+  .object({
+    id: z.string(),
+    username: z.string(),
+    display_name: z.string().nullable(),
+    password_hash: z.string(),
+    role: z.enum(USER_ROLES),
+    is_active: storedNumber,
+    must_change_password: storedNumber,
+  })
+  .describe("dashboard user");
 
-function mapUser(row: UserRow): StoredUser {
+const passwordChangeFlagRow = z
+  .object({ must_change_password: storedNumber })
+  .describe("dashboard user sign-in");
+
+function mapUser(row: z.output<typeof userRow>): StoredUser {
   return {
     id: row.id,
     username: row.username,
@@ -51,12 +66,14 @@ export function findUserByUsername(
   username: string,
   database: Database = getDb(),
 ): StoredUser | null {
-  const row = database
-    .prepare(
+  const row = queryOne(
+    database.prepare(
       `SELECT id, username, display_name, password_hash, role, is_active, must_change_password
        FROM app_users WHERE username = ?`,
-    )
-    .get(username.trim()) as UserRow | null;
+    ),
+    userRow,
+    username.trim(),
+  );
   return row ? mapUser(row) : null;
 }
 
@@ -68,23 +85,24 @@ export function findUserById(id: string, database: Database = getDb()): AuthUser
 }
 
 export function findStoredUserById(id: string, database: Database = getDb()): StoredUser | null {
-  const row = database
-    .prepare(
+  const row = queryOne(
+    database.prepare(
       `SELECT id, username, display_name, password_hash, role, is_active, must_change_password
        FROM app_users WHERE id = ?`,
-    )
-    .get(id) as UserRow | null;
+    ),
+    userRow,
+    id,
+  );
   return row ? mapUser(row) : null;
 }
 
 export function listUsers(database: Database = getDb()): AuthUser[] {
-  return (
-    database
-      .prepare(
-        `SELECT id, username, display_name, password_hash, role, is_active, must_change_password
+  return queryAll(
+    database.prepare(
+      `SELECT id, username, display_name, password_hash, role, is_active, must_change_password
          FROM app_users ORDER BY username COLLATE NOCASE`,
-      )
-      .all() as UserRow[]
+    ),
+    userRow,
   ).map(mapUser);
 }
 
@@ -104,15 +122,20 @@ export async function signInWithPassword(
   return database.transaction(() => {
     const now = new Date();
     const timestamp = now.toISOString();
-    const current = database
-      .query<{ must_change_password: number }, [string | null, string, string, string]>(
+    const current = queryOne(
+      database.query(
         `UPDATE app_users
          SET updated_at = CASE WHEN ?1 IS NULL THEN updated_at ELSE ?2 END,
              password_hash = COALESCE(?1, password_hash), last_login_at = ?2
          WHERE id = ?3 AND password_hash = ?4 AND is_active = 1
          RETURNING must_change_password`,
-      )
-      .get(upgradedHash, timestamp, user.id, user.passwordHash);
+      ),
+      passwordChangeFlagRow,
+      upgradedHash,
+      timestamp,
+      user.id,
+      user.passwordHash,
+    );
     if (!current) return null;
 
     const token = createSession(user.id, now, database);
@@ -224,10 +247,12 @@ export async function resetUserPassword(
 }
 
 function activeAdminCount(database: Database): number {
-  const row = database
-    .prepare("SELECT COUNT(*) AS count FROM app_users WHERE role = 'admin' AND is_active = 1")
-    .get() as { count: number };
-  return row.count;
+  return queryAggregate(
+    database.prepare(
+      "SELECT COUNT(*) AS count FROM app_users WHERE role = 'admin' AND is_active = 1",
+    ),
+    countRow,
+  ).count;
 }
 
 export function setUserRole(

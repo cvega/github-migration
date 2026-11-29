@@ -28,6 +28,15 @@ const scopedFiles = [
   "src/routes/migrate/batches/[[]id]/*.ts",
   "src/routes/migrate/new/*.ts",
   "src/routes/profile/[[]id]/live.svelte.ts",
+  // Validated row reads. Migration statistics, startup recovery, analysis start, and
+  // inventory saving join this list when their own function splits land.
+  "src/lib/server/core/db.ts",
+  "src/lib/server/core/retention.ts",
+  "src/lib/server/core/auth/*.ts",
+  "src/lib/server/application/request-body.ts",
+  "src/lib/server/migrate/ghes/mapping.ts",
+  "src/lib/server/migrate/database/{batches,columns,events,identity-mappings,import-jobs,metrics,migrations,remote-write-steps}.ts",
+  "src/lib/server/profile/database/{namespace,queue,repos,repository-analysis-jobs,results,runs,schema,target-names}.ts",
 ];
 
 const decisions = new Set([

@@ -1,35 +1,42 @@
-import { getDb } from "$lib/server/core/db";
+import { z } from "zod";
+import { getDb, lenientText, parseIdentifiedRow } from "$lib/server/core/db";
 import { type GhesImportJob, type GhesImportJobPhase, isGhesImportJobPhase } from "../ghes/job";
 
 const IMPORT_JOB_COLS = `id, migration_id, phase, exporter_job_id, archive_path,
 	archive_sha256, ghes_import_id, source_was_archived, failure_reason, created_at, updated_at`;
 
-function rowToGhesImportJob(row: Record<string, unknown>): GhesImportJob {
-  const id = row.id;
-  if (typeof id !== "string") throw new Error("Invalid GHES import job row: missing id");
-  if (typeof row.migration_id !== "string") {
-    throw new Error(`Invalid GHES import job row ${id}: missing migration_id`);
-  }
-  if (!isGhesImportJobPhase(row.phase)) {
-    throw new Error(`Invalid GHES import job row ${id}: invalid phase`);
-  }
-  if (typeof row.created_at !== "string" || typeof row.updated_at !== "string") {
-    throw new Error(`Invalid GHES import job row ${id}: missing timestamps`);
-  }
+/** Columns in the order they are checked, so the first failure keeps its established name. */
+const importJobRow = z.object({
+  id: z.string({ error: "missing id" }),
+  migration_id: z.string({ error: "missing migration_id" }),
+  phase: z.custom<GhesImportJobPhase>(isGhesImportJobPhase, { error: "invalid phase" }),
+  created_at: z.string({ error: "missing timestamps" }),
+  updated_at: z.string({ error: "missing timestamps" }),
+  exporter_job_id: lenientText,
+  archive_path: lenientText,
+  archive_sha256: lenientText,
+  ghes_import_id: lenientText,
+  // Only the stored flags 0 and 1 are a known archive state.
+  source_was_archived: z
+    .unknown()
+    .transform((value) => (value === 0 ? false : value === 1 ? true : null)),
+  failure_reason: lenientText,
+});
 
+function rowToGhesImportJob(row: unknown): GhesImportJob {
+  const job = parseIdentifiedRow(importJobRow, row, "GHES import job");
   return {
-    id,
-    migrationId: row.migration_id,
-    phase: row.phase,
-    exporterJobId: typeof row.exporter_job_id === "string" ? row.exporter_job_id : null,
-    archivePath: typeof row.archive_path === "string" ? row.archive_path : null,
-    archiveSha256: typeof row.archive_sha256 === "string" ? row.archive_sha256 : null,
-    ghesImportId: typeof row.ghes_import_id === "string" ? row.ghes_import_id : null,
-    sourceWasArchived:
-      row.source_was_archived === 0 ? false : row.source_was_archived === 1 ? true : null,
-    failureReason: typeof row.failure_reason === "string" ? row.failure_reason : null,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    id: job.id,
+    migrationId: job.migration_id,
+    phase: job.phase,
+    exporterJobId: job.exporter_job_id,
+    archivePath: job.archive_path,
+    archiveSha256: job.archive_sha256,
+    ghesImportId: job.ghes_import_id,
+    sourceWasArchived: job.source_was_archived,
+    failureReason: job.failure_reason,
+    createdAt: job.created_at,
+    updatedAt: job.updated_at,
   };
 }
 
@@ -57,14 +64,14 @@ export function insertGhesImportJob(job: GhesImportJob): void {
 export function getGhesImportJob(id: string): GhesImportJob | null {
   const row = getDb()
     .prepare(`SELECT ${IMPORT_JOB_COLS} FROM ghes_import_jobs WHERE id = ?`)
-    .get(id) as Record<string, unknown> | null;
+    .get(id);
   return row ? rowToGhesImportJob(row) : null;
 }
 
 export function getGhesImportJobByMigrationId(migrationId: string): GhesImportJob | null {
   const row = getDb()
     .prepare(`SELECT ${IMPORT_JOB_COLS} FROM ghes_import_jobs WHERE migration_id = ?`)
-    .get(migrationId) as Record<string, unknown> | null;
+    .get(migrationId);
   return row ? rowToGhesImportJob(row) : null;
 }
 
@@ -120,6 +127,6 @@ export function getRecoverableGhesImportJobs(): GhesImportJob[] {
 			 WHERE phase NOT IN ('succeeded', 'failed', 'cancelled', 'reconciliation_required')
 			 ORDER BY created_at, id`,
     )
-    .all() as Record<string, unknown>[];
+    .all();
   return rows.map(rowToGhesImportJob);
 }

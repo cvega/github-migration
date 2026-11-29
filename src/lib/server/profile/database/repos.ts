@@ -1,5 +1,14 @@
+import { z } from "zod";
 import type { ProfilePlanRepo } from "$lib/profile/migration-plan";
-import { getDb } from "$lib/server/core/db";
+import {
+  countRow,
+  getDb,
+  lenientNumber,
+  queryAggregate,
+  queryAll,
+  queryEach,
+  storedNumber,
+} from "$lib/server/core/db";
 import { parseSourceProjectInventory } from "$lib/source/inventory";
 import { getSourceProviderAdapter } from "$lib/source-provider";
 import type { RepoProfile } from "../analysis/repos";
@@ -8,16 +17,18 @@ import { repositoryNamespace } from "./namespace";
 import { parsePersistedCatalogMatches, parsePersistedRepoSignals } from "./results";
 import { getProfileRun } from "./runs";
 
-interface ProfileRepoRow {
-  name_with_owner: string;
-  signals: string;
-  blockers: number;
-  warnings: number;
-  infos: number;
-  applying_considerations: string;
-}
+const profileRepoRow = z
+  .object({
+    name_with_owner: z.string(),
+    signals: z.string(),
+    blockers: storedNumber,
+    warnings: storedNumber,
+    infos: storedNumber,
+    applying_considerations: z.string(),
+  })
+  .describe("profile repository");
 
-function rowToRepoProfile(row: ProfileRepoRow): StoredRepoProfile {
+function rowToRepoProfile(row: z.output<typeof profileRepoRow>): StoredRepoProfile {
   return {
     nameWithOwner: row.name_with_owner,
     signals: parsePersistedRepoSignals(row.signals),
@@ -87,12 +98,14 @@ export function recordRepoProfiles(
 }
 
 export function getRunRepoProfiles(runId: string): StoredRepoProfile[] {
-  const rows = getDb()
-    .prepare(
+  const rows = queryAll(
+    getDb().prepare(
       `SELECT name_with_owner, signals, blockers, warnings, infos, applying_considerations
 			 FROM profile_repos WHERE run_id = $id ORDER BY name_with_owner ASC`,
-    )
-    .all({ $id: runId }) as ProfileRepoRow[];
+    ),
+    profileRepoRow,
+    { $id: runId },
+  );
   return rows.map(rowToRepoProfile);
 }
 
@@ -111,12 +124,14 @@ export function* iterateRunRepoProfiles(
   namespace?: string,
 ): IterableIterator<StoredRepoProfile> {
   const scope = repositoryNamespace("name_with_owner", namespace);
-  const rows = getDb()
-    .prepare(
+  const rows = queryEach(
+    getDb().prepare(
       `SELECT name_with_owner, signals, blockers, warnings, infos, applying_considerations
 			 FROM profile_repos WHERE run_id = $id${scope.sql} ORDER BY name_with_owner ASC`,
-    )
-    .iterate({ $id: runId, ...scope.params }) as IterableIterator<ProfileRepoRow>;
+    ),
+    profileRepoRow,
+    { $id: runId, ...scope.params },
+  );
   for (const row of rows) yield rowToRepoProfile(row);
 }
 
@@ -143,31 +158,45 @@ export function getRunRepoProfilesPage(
   const scope = repositoryNamespace("name_with_owner", options.namespace);
   const where = `run_id = $id${scope.sql} AND instr(lower(name_with_owner), $search) > 0 AND ${readinessSql}`;
   const bindings = { $id: runId, $search: search, ...scope.params };
-  const total = (
-    getDb().prepare(`SELECT COUNT(*) AS count FROM profile_repos WHERE ${where}`).get(bindings) as {
-      count: number;
-    }
+  const total = queryAggregate(
+    getDb().prepare(`SELECT COUNT(*) AS count FROM profile_repos WHERE ${where}`),
+    countRow,
+    bindings,
   ).count;
   const totalPages = Math.max(1, Math.ceil(total / limit));
   const page = Math.min(requestedPage, totalPages);
-  const rows = getDb()
-    .prepare(
+  const rows = queryAll(
+    getDb().prepare(
       `SELECT name_with_owner, signals, blockers, warnings, infos, applying_considerations
 			 FROM profile_repos WHERE ${where}
 			 ORDER BY name_with_owner ASC LIMIT $limit OFFSET $offset`,
-    )
-    .all({ ...bindings, $limit: limit, $offset: (page - 1) * limit }) as ProfileRepoRow[];
+    ),
+    profileRepoRow,
+    { ...bindings, $limit: limit, $offset: (page - 1) * limit },
+  );
   return { repos: rows.map(rowToRepoProfile), page, totalPages, total, limit };
 }
 
-export interface PlanningRow {
-  nameWithOwner: string;
-  blockers: number;
-  warnings: number;
-  isEmpty: number | null;
-  releaseComplete: number | null;
-  rulesComplete: number | null;
-}
+// Flags are extracted from stored signal JSON. Only an exact 1 (JSON true) counts,
+// so any other extracted value reads as null rather than failing the row.
+export const planningRow = z
+  .object({
+    nameWithOwner: z.string(),
+    blockers: storedNumber,
+    warnings: storedNumber,
+    isEmpty: lenientNumber,
+    releaseComplete: lenientNumber,
+    rulesComplete: lenientNumber,
+  })
+  .describe("profile planning repository");
+
+export type PlanningRow = z.output<typeof planningRow>;
+
+const inventoryPlanningRow = z
+  .object({ nameWithOwner: z.string(), payload: z.string() })
+  .describe("inventory planning project");
+
+const projectPathRow = z.object({ path: z.string() }).describe("profile project path");
 
 export const PLANNING_COLUMNS = `name_with_owner AS nameWithOwner, blockers, warnings,
   json_extract(signals, '$.isEmpty') AS isEmpty,
@@ -189,25 +218,26 @@ export function getRunRepoPlanProfiles(
 ): ProfilePlanRepo[] {
   const boundedLimit = Math.max(0, Math.trunc(limit));
   const scope = repositoryNamespace("name_with_owner", namespace);
-  const profiles = getDb()
-    .prepare(
+  const profiles = queryAll(
+    getDb().prepare(
       `SELECT ${PLANNING_COLUMNS}
 			 FROM profile_repos WHERE run_id = $id${scope.sql}
 			 ORDER BY name_with_owner ASC LIMIT $limit`,
-    )
-    .all({ $id: runId, $limit: boundedLimit, ...scope.params }) as PlanningRow[];
+    ),
+    planningRow,
+    { $id: runId, $limit: boundedLimit, ...scope.params },
+  );
   if (profiles.length > 0) return profiles.map(planningRepo);
   const inventoryScope = repositoryNamespace("path", namespace);
-  const inventoryProjects = getDb()
-    .prepare(
+  const inventoryProjects = queryAll(
+    getDb().prepare(
       `SELECT path AS nameWithOwner, payload
 			 FROM profile_source_inventory_projects WHERE run_id = $id${inventoryScope.sql}
 			 ORDER BY position LIMIT $limit`,
-    )
-    .all({ $id: runId, $limit: boundedLimit, ...inventoryScope.params }) as Array<{
-    nameWithOwner: string;
-    payload: string;
-  }>;
+    ),
+    inventoryPlanningRow,
+    { $id: runId, $limit: boundedLimit, ...inventoryScope.params },
+  );
   return inventoryProjects.map((row) => {
     const project = parseSourceProjectInventory(JSON.parse(row.payload));
     const details = project.providerDetails;
@@ -230,20 +260,13 @@ export function findMissingProfileProjectPaths(runId: string, paths: readonly st
   const placeholders = uniquePaths.map(() => "?").join(", ");
   const run = getProfileRun(runId);
   if (!run) return uniquePaths;
-  const rows =
+  const sql =
     getSourceProviderAdapter(run.sourceProvider).profileKind === "source-inventory"
-      ? (getDb()
-          .prepare(
-            `SELECT path FROM profile_source_inventory_projects
-						 WHERE run_id = ? AND path IN (${placeholders})`,
-          )
-          .all(runId, ...uniquePaths) as Array<{ path: string }>)
-      : (getDb()
-          .prepare(
-            `SELECT name_with_owner AS path FROM profile_repos
-						 WHERE run_id = ? AND name_with_owner IN (${placeholders})`,
-          )
-          .all(runId, ...uniquePaths) as Array<{ path: string }>);
+      ? `SELECT path FROM profile_source_inventory_projects
+						 WHERE run_id = ? AND path IN (${placeholders})`
+      : `SELECT name_with_owner AS path FROM profile_repos
+						 WHERE run_id = ? AND name_with_owner IN (${placeholders})`;
+  const rows = queryAll(getDb().prepare(sql), projectPathRow, runId, ...uniquePaths);
   const found = new Set(rows.map((row) => row.path));
   return uniquePaths.filter((path) => !found.has(path));
 }

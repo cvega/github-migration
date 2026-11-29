@@ -166,6 +166,13 @@ follows TypeScript 7 semantics while that dependency is currently TypeScript 6.
   comparing provider names; only `src/lib/source/` and the modules that
   implement one provider may compare them.
 
+- Read SQLite rows through `queryOne`, `queryAll`, `queryEach` or
+  `queryAggregate` in `core/db.ts` with a zod schema for the row, instead of
+  asserting the type of `.get()` or `.all()`. A row that does not match fails
+  with an `InvalidRowError` that names the schema's description and never the
+  stored values. Shared retention windows and child-first deletes live in
+  `core/retention.ts`.
+
 Run `bun run verify boundaries` after moving server modules or changing imports.
 Run `bun run verify provider-rules` after adding provider-specific behavior.
 Run `bun run verify config-reads docs` after adding or renaming a setting; the

@@ -1,6 +1,7 @@
-import { Database } from "bun:sqlite";
+import { Database, type SQLQueryBindings, type Statement } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { z } from "zod";
 
 let db: Database | undefined;
 
@@ -27,22 +28,127 @@ export const VERSION_TABLE = {
   notes: "Startup requires exactly the current auth, migrate, and profile baselines",
 } as const;
 
+/** A stored row that does not have the shape its reader requires. */
+export class InvalidRowError extends Error {
+  override readonly name = "InvalidRowError";
+}
+
+/** Any number SQLite returns. A REAL column can hold ±Infinity, which `z.number()` rejects. */
+export const storedNumber = z.custom<number>((value) => typeof value === "number");
+
+/** A nullable text column, read as null when it holds anything but text. */
+export const lenientText = z.string().nullable().catch(null);
+
+/** A nullable numeric column, read as null when it holds anything but a number. */
+export const lenientNumber = storedNumber.nullable().catch(null);
+
+/** Any single column value bun:sqlite returns, usable again as a binding. */
+export const storedValue = z.union([
+  z.string(),
+  z.number(),
+  z.bigint(),
+  z.instanceof(Uint8Array),
+  z.null(),
+]);
+
+/**
+ * Validate one row against its schema. The error names only the schema's
+ * description: a ZodError omits input values, so stored secrets such as token
+ * digests never reach the message or its cause.
+ */
+export function parseRow<T>(schema: z.ZodType<T>, row: unknown): T {
+  const parsed = schema.safeParse(row);
+  if (parsed.success) return parsed.data;
+  throw new InvalidRowError(`Invalid stored ${schema.description ?? "database"} row`, {
+    cause: parsed.error,
+  });
+}
+
+const rowIdSchema = z.object({ id: z.unknown() });
+
+/** A row's `id` for an operator message, even when the rest of the row is unreadable. */
+export function storedRowId(row: unknown): string {
+  return String(rowIdSchema.safeParse(row).data?.id);
+}
+
+/**
+ * Validate a row keyed by an `id` column and name its first failing column:
+ * `Invalid <label> row <id>: <column message>`. The id is omitted when the id
+ * itself is the failure. List `id` first in the schema and the remaining
+ * columns in the order their failures should be reported.
+ */
+export function parseIdentifiedRow<T>(schema: z.ZodType<T>, row: unknown, label: string): T {
+  const parsed = schema.safeParse(row);
+  if (parsed.success) return parsed.data;
+  const [issue] = parsed.error.issues;
+  const subject =
+    issue?.path[0] === "id" ? `Invalid ${label} row` : `Invalid ${label} row ${storedRowId(row)}`;
+  throw new InvalidRowError(`${subject}: ${issue?.message}`, { cause: parsed.error });
+}
+
+/** The first row of a statement, validated, or null when it returns none. */
+export function queryOne<T, P extends SQLQueryBindings[]>(
+  statement: Statement<unknown, P>,
+  schema: z.ZodType<T>,
+  ...params: P
+): T | null {
+  const row = statement.get(...params);
+  return row === null || row === undefined ? null : parseRow(schema, row);
+}
+
+/** The single row an aggregate such as `COUNT(*)` always returns. */
+export function queryAggregate<T, P extends SQLQueryBindings[]>(
+  statement: Statement<unknown, P>,
+  schema: z.ZodType<T>,
+  ...params: P
+): T {
+  const row = queryOne(statement, schema, ...params);
+  if (row === null) {
+    throw new InvalidRowError(`Missing stored ${schema.description ?? "aggregate"} row`);
+  }
+  return row;
+}
+
+/** The `count` column of a `COUNT(*) AS count` query. */
+export const countRow = z.object({ count: storedNumber }).describe("row count");
+
+/** Every row of a statement, each validated before any is returned. */
+export function queryAll<T, P extends SQLQueryBindings[]>(
+  statement: Statement<unknown, P>,
+  schema: z.ZodType<T>,
+  ...params: P
+): T[] {
+  return statement.all(...params).map((row) => parseRow(schema, row));
+}
+
+/** Validate rows one at a time while the statement streams them. */
+export function* queryEach<T, P extends SQLQueryBindings[]>(
+  statement: Statement<unknown, P>,
+  schema: z.ZodType<T>,
+  ...params: P
+): Generator<T> {
+  for (const row of statement.iterate(...params)) yield parseRow(schema, row);
+}
+
+const tableNameRow = z.object({ name: z.string() }).describe("schema table");
+const versionRow = z
+  .object({ domain: z.string(), version: storedNumber })
+  .describe("domain schema version");
+const busyTimeoutRow = z.object({ timeout: storedNumber }).describe("busy timeout");
+
 export function validateSchema(database: Database, domains: readonly DomainStore[]): void {
   const tables = new Set(
-    database
-      .query<{ name: string }, []>("SELECT name FROM sqlite_schema WHERE type = 'table'")
-      .all()
-      .map((row) => row.name),
+    queryAll(
+      database.query("SELECT name FROM sqlite_schema WHERE type = 'table'"),
+      tableNameRow,
+    ).map((row) => row.name),
   );
   const incompatible = "Unsupported database schema. Start with a fresh data directory.";
   if (!tables.has(VERSION_TABLE.name)) throw new Error(incompatible);
   let rows: { domain: string; version: number }[];
   try {
-    rows = database
-      .query<{ domain: string; version: number }, []>(
-        "SELECT domain, version FROM app_schema_versions",
-      )
-      .all();
+    // An unreadable version row is as incompatible as a missing table.
+    rows = queryAll(database.query("SELECT domain, version FROM app_schema_versions"), versionRow);
   } catch (cause) {
     throw new Error(incompatible, { cause });
   }
@@ -108,7 +214,7 @@ export function enableWal(
   }: WalRetryOptions = {},
 ): void {
   const deadline = now() + timeoutMs;
-  const original = database.query<{ timeout: number }, []>("PRAGMA busy_timeout").get()?.timeout;
+  const original = queryOne(database.query("PRAGMA busy_timeout"), busyTimeoutRow)?.timeout;
   try {
     for (;;) {
       const remaining = Math.max(0, deadline - now());

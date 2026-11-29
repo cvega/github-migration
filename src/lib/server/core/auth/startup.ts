@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { countRow, queryAggregate } from "$lib/server/core/db";
 import { recordAuditEvent } from "./audit";
 import { createUser } from "./users";
 
@@ -16,6 +17,11 @@ export type AuthStartupResult =
       bootstrappedUser: false;
       unauthenticatedReason: "explicit" | "development-fallback";
     };
+
+function storedUserCount(database: Database): number {
+  return queryAggregate(database.prepare("SELECT COUNT(*) AS count FROM app_users"), countRow)
+    .count;
+}
 
 export async function initializeAuthentication(
   input: AuthStartupInput,
@@ -37,10 +43,7 @@ export async function initializeAuthentication(
     );
   }
 
-  const { count } = database.prepare("SELECT COUNT(*) AS count FROM app_users").get() as {
-    count: number;
-  };
-  if (count > 0) {
+  if (storedUserCount(database) > 0) {
     if (openValue === "true") {
       throw new Error(
         "Authentication configuration is contradictory: stored users and unauthenticated mode are both enabled.",

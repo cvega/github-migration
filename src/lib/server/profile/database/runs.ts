@@ -1,5 +1,13 @@
+import { z } from "zod";
 import type { ProfileInventorySummary } from "$lib/profile/types";
-import { getDb } from "$lib/server/core/db";
+import {
+  countRow,
+  getDb,
+  queryAggregate,
+  queryAll,
+  queryOne,
+  storedNumber,
+} from "$lib/server/core/db";
 import { assertMigrationSourceApiUrl } from "$lib/server/core/source-url";
 import type { NumericObservation } from "$lib/source/types";
 import {
@@ -14,23 +22,48 @@ import type { OrgResources, ProfileRun, ProfileRunState } from "../types";
 import { parsePersistedOrgResources, parsePersistedProfileRollup } from "./results";
 import { saveTargetNameExceptions } from "./target-names";
 
-interface ProfileRunRow {
-  id: string;
-  source_provider: string;
-  source_api_url: string;
-  org: string;
-  state: string;
-  total_repos: number;
-  profiled_repos: number;
-  blockers: number;
-  warnings: number;
-  observed_org_ruleset_count: number | null;
-  org_resources: string;
-  api_calls: number;
-  started_at: string;
-  completed_at: string | null;
-  failure_reason: string | null;
-}
+const PROFILE_RUN_STATES = [
+  "running",
+  "completed",
+  "failed",
+] as const satisfies readonly ProfileRunState[];
+
+const profileRunColumns = {
+  id: z.string(),
+  source_provider: z.string(),
+  source_api_url: z.string(),
+  org: z.string(),
+  state: z.enum(PROFILE_RUN_STATES),
+  total_repos: storedNumber,
+  profiled_repos: storedNumber,
+  blockers: storedNumber,
+  warnings: storedNumber,
+  observed_org_ruleset_count: storedNumber.nullable(),
+  org_resources: z.string(),
+  api_calls: storedNumber,
+  started_at: z.string(),
+  completed_at: z.string().nullable(),
+  failure_reason: z.string().nullable(),
+};
+
+const profileRunRow = z.object(profileRunColumns).describe("profile run");
+
+type ProfileRunRow = z.output<typeof profileRunRow>;
+
+const profileRunListRow = z
+  .object({ ...profileRunColumns, inventory_summary: z.string().nullable() })
+  .describe("profile run list item");
+
+const sourceReportRow = z
+  .object({
+    id: z.string(),
+    namespace: z.string(),
+    sourceProvider: z.custom<SourceProvider>(isSourceProvider),
+    sourceApiUrl: z.string(),
+  })
+  .describe("latest source report");
+
+const rollupRow = z.object({ detail_rollup: z.string().nullable() }).describe("profile rollup");
 
 const RUN_COLS =
   "id, source_provider, source_api_url, org, state, total_repos, profiled_repos, blockers, warnings, observed_org_ruleset_count, org_resources, api_calls, started_at, completed_at, failure_reason";
@@ -50,15 +83,17 @@ export function completedSourceRuns(scopes: SourceScope[] | null) {
 
 export function latestSourceReports(scopes: SourceScope[] | null) {
   const { from, params } = completedSourceRuns(scopes);
-  return getDb()
-    .query<SourceScope & { id: string }, string[]>(
+  return queryAll(
+    getDb().query(
       `SELECT id, namespace, sourceProvider, sourceApiUrl FROM (
       SELECT id, org AS namespace, source_provider AS sourceProvider, source_api_url AS sourceApiUrl,
         row_number() OVER (PARTITION BY source_provider,source_api_url,org COLLATE BINARY
           ORDER BY completed_at DESC,started_at DESC,id DESC) AS rank ${from}
     ) WHERE rank=1 ORDER BY namespace,sourceProvider,sourceApiUrl`,
-    )
-    .all(...params);
+    ),
+    sourceReportRow,
+    ...params,
+  );
 }
 
 export class ProfileRunCapacityError extends Error {
@@ -77,7 +112,7 @@ function rowToRun(row: ProfileRunRow): ProfileRun {
     sourceProvider: row.source_provider,
     sourceApiUrl: row.source_api_url,
     org: row.org,
-    state: row.state as ProfileRunState,
+    state: row.state,
     totalRepos: row.total_repos,
     profiledRepos: row.profiled_repos,
     blockers: row.blockers,
@@ -196,9 +231,11 @@ export function saveProfileRunRollup(runId: string, rollup: ProfileDetailRollup)
 }
 
 export function getProfileRunRollup(runId: string): ProfileDetailRollup | null {
-  const row = getDb().prepare("SELECT detail_rollup FROM profile_runs WHERE id = ?").get(runId) as {
-    detail_rollup: string | null;
-  } | null;
+  const row = queryOne(
+    getDb().prepare("SELECT detail_rollup FROM profile_runs WHERE id = ?"),
+    rollupRow,
+    runId,
+  );
   if (!row || row.detail_rollup === null) return null;
   return parsePersistedProfileRollup(row.detail_rollup);
 }
@@ -217,9 +254,11 @@ export function failProfileRun(runId: string, reason: string, nowMs?: number): v
 }
 
 export function getProfileRun(id: string): ProfileRun | null {
-  const row = getDb()
-    .prepare(`SELECT ${RUN_COLS} FROM profile_runs WHERE id = $id`)
-    .get({ $id: id }) as ProfileRunRow | null;
+  const row = queryOne(
+    getDb().prepare(`SELECT ${RUN_COLS} FROM profile_runs WHERE id = $id`),
+    profileRunRow,
+    { $id: id },
+  );
   return row && isSourceProvider(row.source_provider) ? rowToRun(row) : null;
 }
 
@@ -232,13 +271,15 @@ export function hasProfileHistory(): boolean {
 }
 
 export function listProfileRuns(limit = 50, offset = 0): ProfileRun[] {
-  const rows = getDb()
-    .prepare(
+  const rows = queryAll(
+    getDb().prepare(
       `SELECT ${RUN_COLS} FROM profile_runs
 			 WHERE source_provider IN (${SUPPORTED_PROVIDER_SQL})
 			 ORDER BY started_at DESC LIMIT $limit OFFSET $offset`,
-    )
-    .all({ $limit: limit, $offset: offset }) as ProfileRunRow[];
+    ),
+    profileRunRow,
+    { $limit: limit, $offset: offset },
+  );
   return rows.map(rowToRun);
 }
 
@@ -253,13 +294,13 @@ export function profileSearch(query: string) {
 
 export function countProfileRuns(query = ""): number {
   const filter = profileSearch(query);
-  return (
-    getDb()
-      .prepare(
-        `SELECT COUNT(*) AS count FROM profile_runs
+  return queryAggregate(
+    getDb().prepare(
+      `SELECT COUNT(*) AS count FROM profile_runs
 				 WHERE source_provider IN (${SUPPORTED_PROVIDER_SQL})${filter.sql}`,
-      )
-      .get(...filter.terms) as { count: number }
+    ),
+    countRow,
+    ...filter.terms,
   ).count;
 }
 
@@ -274,17 +315,19 @@ export function listProfileRunsWithInventoryCounts(
   query = "",
 ): ProfileRunListItem[] {
   const filter = profileSearch(query);
-  const rows = getDb()
-    .prepare(
+  const rows = queryAll(
+    getDb().prepare(
       `SELECT ${RUN_COLS}, inventories.summary AS inventory_summary
 			 FROM profile_runs
 			 LEFT JOIN profile_source_inventories inventories ON inventories.run_id = profile_runs.id
 			 WHERE source_provider IN (${SUPPORTED_PROVIDER_SQL})${filter.sql}
 			 ORDER BY started_at DESC, profile_runs.id DESC LIMIT ? OFFSET ?`,
-    )
-    .all(...filter.terms, limit, offset) as Array<
-    ProfileRunRow & { inventory_summary: string | null }
-  >;
+    ),
+    profileRunListRow,
+    ...filter.terms,
+    limit,
+    offset,
+  );
   return rows.map((row) => {
     const run = rowToRun(row);
     let inventoryProjectCount: NumericObservation | null = null;

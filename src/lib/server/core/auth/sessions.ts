@@ -1,23 +1,31 @@
 import type { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
-import { getDb } from "$lib/server/core/db";
-import type { AuthPrincipal, UserRole } from "./model";
+import { z } from "zod";
+import { getDb, queryAll, queryOne, storedNumber } from "$lib/server/core/db";
+import { type AuthPrincipal, USER_ROLES } from "./model";
 
 export const SESSION_COOKIE = "gh_migrate_session";
 export const SESSION_MAX_AGE = 7 * 24 * 60 * 60;
 const SESSION_MAX_COUNT = 5;
 const LAST_SEEN_WRITE_INTERVAL_MS = 5 * 60 * 1000;
 
-interface SessionRow {
-  token_hash: string;
-  user_id: string;
-  username: string;
-  display_name: string | null;
-  role: UserRole;
-  is_active: number;
-  must_change_password: number;
-  last_seen_at: string;
-}
+// Mirrors the app_sessions and app_users columns, including their CHECK constraints.
+const sessionRow = z
+  .object({
+    token_hash: z.string(),
+    user_id: z.string(),
+    username: z.string(),
+    display_name: z.string().nullable(),
+    role: z.enum(USER_ROLES),
+    is_active: storedNumber,
+    must_change_password: storedNumber,
+    last_seen_at: z.string(),
+  })
+  .describe("dashboard session");
+
+type SessionRow = z.output<typeof sessionRow>;
+
+const activeSessionTokenRow = z.object({ token_hash: z.string() }).describe("active session");
 
 export function hashSessionToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -39,13 +47,16 @@ export function createSession(
 
   database.transaction(() => {
     database.prepare("DELETE FROM app_sessions WHERE expires_at < ?").run(createdAt);
-    const active = database
-      .prepare(
+    const active = queryAll(
+      database.prepare(
         `SELECT token_hash FROM app_sessions
          WHERE user_id = ? AND revoked_at IS NULL AND expires_at >= ?
          ORDER BY created_at, token_hash`,
-      )
-      .all(userId, createdAt) as Array<{ token_hash: string }>;
+      ),
+      activeSessionTokenRow,
+      userId,
+      createdAt,
+    );
     for (const session of active.slice(0, Math.max(0, active.length - SESSION_MAX_COUNT + 1))) {
       database
         .prepare("UPDATE app_sessions SET revoked_at = ? WHERE token_hash = ?")
@@ -63,15 +74,18 @@ export function createSession(
 }
 
 function activeSession(tokenHash: string, nowIso: string, database: Database): SessionRow | null {
-  return database
-    .prepare(
+  return queryOne(
+    database.prepare(
       `SELECT s.token_hash, s.user_id, s.last_seen_at, u.username, u.display_name,
               u.role, u.is_active, u.must_change_password
        FROM app_sessions s
        JOIN app_users u ON u.id = s.user_id
        WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at >= ? AND u.is_active = 1`,
-    )
-    .get(tokenHash, nowIso) as SessionRow | null;
+    ),
+    sessionRow,
+    tokenHash,
+    nowIso,
+  );
 }
 
 export function hasActiveAdminSession(tokenHash: string): boolean {

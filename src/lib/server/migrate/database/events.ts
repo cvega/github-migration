@@ -1,10 +1,17 @@
-import type { ActivityItem, ActivityKind, EventType, MigrationEvent } from "$lib/migrate/types";
-import { getDb } from "$lib/server/core/db";
+import { z } from "zod";
+import {
+  type ActivityItem,
+  type ActivityKind,
+  type EventType,
+  MIGRATION_PHASES,
+  type MigrationEvent,
+} from "$lib/migrate/types";
+import { countRow, getDb, parseRow, queryAggregate, storedNumber } from "$lib/server/core/db";
 import { EVENTS_THIS_ATTEMPT_SQL } from "./columns";
 import { EXECUTABLE_PROVIDER_SQL, parsePersistedEventPayload } from "./migrations";
 
 const EVENT_COLS = "id, migration_id, event_type, phase, payload, created_at";
-const VALID_EVENT_TYPES = new Set<EventType>([
+const VALID_EVENT_TYPES: ReadonlySet<string> = new Set<EventType>([
   "banner",
   "step",
   "phase_change",
@@ -16,28 +23,58 @@ const VALID_EVENT_TYPES = new Set<EventType>([
 ]);
 const ACTIVITY_EVENT_TYPES = ["complete", "failure", "restart", "banner"] as const;
 
-function readEventPayload(row: Record<string, unknown>): MigrationEvent["payload"] | null {
+const storedEventRow = z.object({
+  id: storedNumber,
+  migration_id: z.string(),
+  event_type: z.string(),
+  // An unrecognized phase is dropped rather than hiding the event it labels.
+  phase: z.enum(MIGRATION_PHASES).nullable().catch(null),
+  payload: z.string(),
+  created_at: z.string(),
+});
+
+type StoredEvent = z.output<typeof storedEventRow>;
+
+const activityRow = storedEventRow
+  .omit({ phase: true })
+  .extend({ source_org: z.string(), source_repo: z.string() });
+
+const eventCursorRow = z.object({ id: storedNumber }).describe("migration event cursor");
+const eventHighWaterRow = z.object({ id: storedNumber }).describe("migration event high water");
+const lastEventRow = z.object({ last: storedNumber }).describe("migration event download bound");
+
+function isEventType(value: string): value is EventType {
+  return VALID_EVENT_TYPES.has(value);
+}
+
+function readEventPayload(
+  row: Pick<StoredEvent, "event_type" | "payload">,
+): MigrationEvent["payload"] | null {
+  if (!isEventType(row.event_type)) return null;
   try {
-    return parsePersistedEventPayload(row.event_type as EventType, row.payload as string);
+    return parsePersistedEventPayload(row.event_type, row.payload);
   } catch {
     // A malformed row must not prevent reading the rest of the history.
     return null;
   }
 }
 
-function rowsToEvents(rows: Record<string, unknown>[]): MigrationEvent[] {
+function rowsToEvents(rows: unknown[]): MigrationEvent[] {
   const events: MigrationEvent[] = [];
-  for (const row of rows) {
-    if (!VALID_EVENT_TYPES.has(row.event_type as EventType)) continue;
+  for (const candidate of rows) {
+    // Like an unreadable payload, an unreadable row is skipped rather than ending the history.
+    const parsed = storedEventRow.safeParse(candidate);
+    if (!parsed.success || !isEventType(parsed.data.event_type)) continue;
+    const row = parsed.data;
     const payload = readEventPayload(row);
     if (!payload) continue;
     events.push({
-      id: row.id as number,
-      migrationId: row.migration_id as string,
+      id: row.id,
+      migrationId: row.migration_id,
       eventType: row.event_type,
-      phase: row.phase ?? null,
+      phase: row.phase,
       payload,
-      createdAt: row.created_at as string,
+      createdAt: row.created_at,
     } as MigrationEvent);
   }
   return events;
@@ -80,14 +117,14 @@ export function insertQueuedGhesWaitSteps(message: string): void {
 export function getEvents(migrationId: string, afterId?: number): MigrationEvent[] {
   const rows =
     afterId !== undefined
-      ? (getDb()
+      ? getDb()
           .prepare(
             `SELECT ${EVENT_COLS} FROM events WHERE migration_id = ? AND id > ? ORDER BY id ASC`,
           )
-          .all(migrationId, afterId) as Record<string, unknown>[])
-      : (getDb()
+          .all(migrationId, afterId)
+      : getDb()
           .prepare(`SELECT ${EVENT_COLS} FROM events WHERE migration_id = ? ORDER BY id ASC`)
-          .all(migrationId) as Record<string, unknown>[]);
+          .all(migrationId);
   return rowsToEvents(rows);
 }
 
@@ -96,20 +133,21 @@ export const GLOBAL_EVENT_REPLAY_LIMIT = 1_000;
 /** Page a finite snapshot without holding a SQLite read cursor during network writes. */
 export function eventDownloadPages(migrationId: string) {
   const db = getDb();
-  const { last } = db
-    .query<{ last: number }, [string]>(
-      "SELECT COALESCE(MAX(id), 0) AS last FROM events WHERE migration_id = ?",
-    )
-    .get(migrationId)!;
+  const { last } = queryAggregate(
+    db.query("SELECT COALESCE(MAX(id), 0) AS last FROM events WHERE migration_id = ?"),
+    lastEventRow,
+    migrationId,
+  );
   return (function* () {
     let cursor = 0;
-    const query = db.query<Record<string, unknown>, [string, number, number]>(
+    const query = db.query(
       `SELECT ${EVENT_COLS} FROM events WHERE migration_id = ? AND id > ? AND id <= ? ORDER BY id LIMIT 128`,
     );
     while (cursor < last) {
       const rows = query.all(migrationId, cursor, last);
       if (!rows.length) return;
-      cursor = Number(rows.at(-1)?.id);
+      // Advance past every row on the page, including any that are skipped as unreadable.
+      cursor = parseRow(eventCursorRow, rows.at(-1)).id;
       yield rowsToEvents(rows);
     }
   })();
@@ -124,15 +162,15 @@ export interface EventReplayWindow {
 
 function eventReplayWindow(migrationId: string | null, afterId: number): EventReplayWindow {
   return getDb().transaction(() => {
-    const highWaterRow = (
+    const highWater = parseRow(
+      eventHighWaterRow,
       migrationId === null
         ? getDb().prepare("SELECT COALESCE(MAX(id), 0) AS id FROM events").get()
         : getDb()
             .prepare("SELECT COALESCE(MAX(id), 0) AS id FROM events WHERE migration_id = ?")
-            .get(migrationId)
-    ) as { id: number };
-    const highWater = highWaterRow.id;
-    const rows = (
+            .get(migrationId),
+    ).id;
+    const rows =
       migrationId === null
         ? getDb()
             .prepare(
@@ -151,10 +189,10 @@ function eventReplayWindow(migrationId: string | null, afterId: number): EventRe
 								ORDER BY id DESC LIMIT ?
 							) ORDER BY id ASC`,
             )
-            .all(afterId, highWater, migrationId, GLOBAL_EVENT_REPLAY_LIMIT)
-    ) as Record<string, unknown>[];
+            .all(afterId, highWater, migrationId, GLOBAL_EVENT_REPLAY_LIMIT);
     const events = rowsToEvents(rows);
-    const replayCountRow = (
+    const replayCountRow = parseRow(
+      countRow,
       migrationId === null
         ? getDb()
             .prepare("SELECT COUNT(*) AS count FROM events WHERE id > ? AND id <= ?")
@@ -163,8 +201,8 @@ function eventReplayWindow(migrationId: string | null, afterId: number): EventRe
             .prepare(
               "SELECT COUNT(*) AS count FROM events WHERE id > ? AND id <= ? AND migration_id = ?",
             )
-            .get(afterId, highWater, migrationId)
-    ) as { count: number };
+            .get(afterId, highWater, migrationId),
+    );
     const stale: EventReplayWindow["stale"] =
       afterId > highWater
         ? "cursor_ahead"
@@ -228,19 +266,21 @@ export function getRecentActivity(limit = 20): ActivityItem[] {
 				 AND m.source_provider IN (${EXECUTABLE_PROVIDER_SQL})
 			 ORDER BY e.id DESC LIMIT ?`,
     )
-    .all(...ACTIVITY_EVENT_TYPES, limit) as Record<string, unknown>[];
+    .all(...ACTIVITY_EVENT_TYPES, limit);
   const activity: ActivityItem[] = [];
-  for (const row of rows) {
-    const eventType = row.event_type as string;
+  for (const candidate of rows) {
+    const parsed = activityRow.safeParse(candidate);
+    if (!parsed.success) continue;
+    const row = parsed.data;
     const payload = readEventPayload(row);
     if (!payload) continue;
     activity.push({
-      id: row.id as number,
-      migrationId: row.migration_id as string,
-      kind: activityKind(eventType),
-      repo: `${row.source_org as string}/${row.source_repo as string}`,
-      summary: activitySummary(eventType, payload),
-      createdAt: row.created_at as string,
+      id: row.id,
+      migrationId: row.migration_id,
+      kind: activityKind(row.event_type),
+      repo: `${row.source_org}/${row.source_repo}`,
+      summary: activitySummary(row.event_type, payload),
+      createdAt: row.created_at,
     });
   }
   return activity;

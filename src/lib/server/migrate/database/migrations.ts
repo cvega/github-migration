@@ -19,7 +19,19 @@ import {
   RESTARTABLE_MIGRATION_STATES,
 } from "$lib/migration-state";
 import { isTargetPlatform } from "$lib/migration-target";
-import { getDb } from "$lib/server/core/db";
+import {
+  countRow,
+  getDb,
+  lenientNumber,
+  lenientText,
+  parseIdentifiedRow,
+  parseRow,
+  queryAggregate,
+  queryAll,
+  queryOne,
+  storedRowId,
+  storedValue,
+} from "$lib/server/core/db";
 import { assertMigrationSourceApiUrl } from "$lib/server/core/source-url";
 import { assertPersistableSourceApiUrl } from "$lib/source/url";
 import {
@@ -196,101 +208,104 @@ export function likePattern(query: string): string {
   return `%${query.replace(/[\\%_]/g, (character) => `\\${character}`)}%`;
 }
 
-export function rowToMigration(row: Record<string, unknown>): Migration {
-  const id = row.id;
-  if (typeof id !== "string") throw new Error("Invalid migration row: missing id");
-  const sourceApiUrl = row.source_api_url;
-  if (typeof sourceApiUrl !== "string") {
-    throw new Error(`Invalid migration row ${id}: missing source_api_url`);
-  }
-  const sourceProvider = row.source_provider;
-  if (!isSourceProvider(sourceProvider)) {
-    throw new Error(`Invalid migration row ${id}: invalid source_provider`);
-  }
-  const targetProfileId = row.target_profile_id;
-  if (typeof targetProfileId !== "string") {
-    throw new Error(`Invalid migration row ${id}: missing target_profile_id`);
-  }
-  const targetPlatform = row.target_platform;
-  if (!isTargetPlatform(targetPlatform)) {
-    throw new Error(`Invalid migration row ${id}: invalid target_platform`);
-  }
-  const targetApiUrl = row.target_api_url;
-  if (typeof targetApiUrl !== "string") {
-    throw new Error(`Invalid migration row ${id}: missing target_api_url`);
-  }
-  const sourceOrg = row.source_org;
-  const sourceRepo = row.source_repo;
-  const targetOrg = row.target_org;
-  const targetRepo = row.target_repo;
-  if (typeof sourceOrg !== "string")
-    throw new Error(`Invalid migration row ${id}: missing source_org`);
-  if (typeof sourceRepo !== "string")
-    throw new Error(`Invalid migration row ${id}: missing source_repo`);
-  if (typeof targetOrg !== "string")
-    throw new Error(`Invalid migration row ${id}: missing target_org`);
-  if (typeof targetRepo !== "string")
-    throw new Error(`Invalid migration row ${id}: missing target_repo`);
-  const state = row.state;
-  if (typeof state !== "string" || !ALL_MIGRATION_STATES.includes(state as MigrationState)) {
-    throw new Error(`Invalid migration row ${id}: invalid state "${state}"`);
-  }
-  const validAuthModes: AuthMode[] = ["request-pat", "request-app", "env-app", "env-pat"];
-  const startedAt = row.started_at;
-  if (typeof startedAt !== "string") {
-    throw new Error(`Invalid migration row ${id}: missing started_at`);
-  }
+const AUTH_MODES = [
+  "request-pat",
+  "request-app",
+  "env-app",
+  "env-pat",
+] as const satisfies AuthMode[];
 
-  if (typeof row.warnings_count !== "number") {
-    throw new Error(`Invalid migration row ${id}: invalid warnings_count`);
-  }
+const requiredText = (column: string) => z.string({ error: `missing ${column}` });
+const knownValue = <T>(column: string, isKnown: (value: unknown) => value is T) =>
+  z.custom<T>(isKnown, { error: `invalid ${column}` });
+
+/**
+ * One stored migration row. Columns are listed in the order they are checked,
+ * so the first failure reported is the same one the dashboard has always named.
+ */
+const migrationRowSchema = z.object({
+  id: requiredText("id"),
+  source_api_url: requiredText("source_api_url"),
+  source_provider: knownValue("source_provider", isSourceProvider),
+  target_profile_id: requiredText("target_profile_id"),
+  target_platform: knownValue("target_platform", isTargetPlatform),
+  target_api_url: requiredText("target_api_url"),
+  source_org: requiredText("source_org"),
+  source_repo: requiredText("source_repo"),
+  target_org: requiredText("target_org"),
+  target_repo: requiredText("target_repo"),
+  state: z.enum(ALL_MIGRATION_STATES, {
+    error: (issue) => `invalid state "${String(issue.input)}"`,
+  }),
+  started_at: requiredText("started_at"),
+  warnings_count: z.custom<number>((value) => typeof value === "number", {
+    error: "invalid warnings_count",
+  }),
+  // Optional columns read as absent when they hold an unusable value, as they always have.
+  owner_user_id: z.string().optional().catch(undefined),
+  batch_id: lenientText,
+  github_migration_id: lenientText,
+  failure_reason: lenientText,
+  migration_log_url: lenientText,
+  source_counts: lenientText,
+  target_counts: lenientText,
+  source_size_kb: lenientNumber,
+  completed_at: lenientText,
+  elapsed_seconds: lenientNumber,
+  auth_mode: z.enum(AUTH_MODES).nullable().catch(null),
+  request_options: lenientText,
+});
+
+type StoredMigration = z.output<typeof migrationRowSchema>;
+
+function toMigration(stored: StoredMigration): Migration {
+  const id = stored.id;
   return {
     id,
-    ...(typeof row.owner_user_id === "string" && { ownerUserId: row.owner_user_id }),
-    batchId: typeof row.batch_id === "string" ? row.batch_id : null,
-    githubMigrationId: typeof row.github_migration_id === "string" ? row.github_migration_id : null,
-    sourceProvider,
-    sourceApiUrl,
-    targetProfileId,
-    targetPlatform,
-    targetApiUrl,
-    sourceOrg,
-    sourceRepo,
-    targetOrg,
-    targetRepo,
-    state: state as MigrationState,
-    failureReason: typeof row.failure_reason === "string" ? row.failure_reason : null,
-    migrationLogUrl: typeof row.migration_log_url === "string" ? row.migration_log_url : null,
-    warningsCount: row.warnings_count,
+    ...(stored.owner_user_id !== undefined && { ownerUserId: stored.owner_user_id }),
+    batchId: stored.batch_id,
+    githubMigrationId: stored.github_migration_id,
+    sourceProvider: stored.source_provider,
+    sourceApiUrl: stored.source_api_url,
+    targetProfileId: stored.target_profile_id,
+    targetPlatform: stored.target_platform,
+    targetApiUrl: stored.target_api_url,
+    sourceOrg: stored.source_org,
+    sourceRepo: stored.source_repo,
+    targetOrg: stored.target_org,
+    targetRepo: stored.target_repo,
+    state: stored.state,
+    failureReason: stored.failure_reason,
+    migrationLogUrl: stored.migration_log_url,
+    warningsCount: stored.warnings_count,
     sourceCounts:
-      typeof row.source_counts === "string"
-        ? parsePersistedCounts(row.source_counts, `migration ${id} source counts`)
-        : null,
+      stored.source_counts === null
+        ? null
+        : parsePersistedCounts(stored.source_counts, `migration ${id} source counts`),
     targetCounts:
-      typeof row.target_counts === "string"
-        ? parsePersistedCounts(row.target_counts, `migration ${id} target counts`)
-        : null,
-    sourceSizeKb: typeof row.source_size_kb === "number" ? row.source_size_kb : null,
-    startedAt,
-    completedAt: typeof row.completed_at === "string" ? row.completed_at : null,
-    elapsedSeconds: typeof row.elapsed_seconds === "number" ? row.elapsed_seconds : null,
-    authMode:
-      typeof row.auth_mode === "string" && validAuthModes.includes(row.auth_mode as AuthMode)
-        ? (row.auth_mode as AuthMode)
-        : null,
-    requestOptions: typeof row.request_options === "string" ? row.request_options : null,
+      stored.target_counts === null
+        ? null
+        : parsePersistedCounts(stored.target_counts, `migration ${id} target counts`),
+    sourceSizeKb: stored.source_size_kb,
+    startedAt: stored.started_at,
+    completedAt: stored.completed_at,
+    elapsedSeconds: stored.elapsed_seconds,
+    authMode: stored.auth_mode,
+    requestOptions: stored.request_options,
   };
 }
 
-type StoredRow = Record<string, unknown>;
+export function rowToMigration(row: unknown): Migration {
+  return toMigration(parseIdentifiedRow(migrationRowSchema, row, "migration"));
+}
 
-function* readableMigrations(rows: Iterable<StoredRow>, onUnreadable?: (id: string) => void) {
+function* readableMigrations(rows: Iterable<unknown>, onUnreadable?: (id: string) => void) {
   for (const row of rows) {
     let migration: Migration;
     try {
       migration = rowToMigration(row);
     } catch {
-      onUnreadable?.(row.id as string);
+      onUnreadable?.(storedRowId(row));
       continue;
     }
     yield migration;
@@ -298,10 +313,20 @@ function* readableMigrations(rows: Iterable<StoredRow>, onUnreadable?: (id: stri
 }
 
 export function rowsToMigrations(
-  rows: Iterable<StoredRow>,
+  rows: Iterable<unknown>,
   onUnreadable?: (id: string) => void,
 ): Migration[] {
   return Array.from(readableMigrations(rows, onUnreadable));
+}
+
+const storedProviderSchema = z.object({ source_provider: z.unknown() });
+
+/** Rows from a provider this build does not support are hidden rather than unreadable. */
+function migrationFromKnownProvider(row: unknown): Migration | null {
+  if (!row || !isSourceProvider(storedProviderSchema.safeParse(row).data?.source_provider)) {
+    return null;
+  }
+  return rowToMigration(row);
 }
 
 export function insertMigration(migration: Migration): void {
@@ -372,8 +397,8 @@ export function getBatchMigrationByItem(
 				 WHERE batch_id = ? AND source_org = ? AND source_repo = ? AND target_repo = ?
 			 )`,
     )
-    .get(batchId, sourceOrg, sourceRepo, targetRepo) as Record<string, unknown> | null;
-  return row && isSourceProvider(row.source_provider) ? rowToMigration(row) : null;
+    .get(batchId, sourceOrg, sourceRepo, targetRepo);
+  return migrationFromKnownProvider(row);
 }
 
 export function updateMigrationState(
@@ -491,13 +516,19 @@ export function updateGitLabExportCheckpoint(
     .run({ $id: id, $step: step });
 }
 
+const sourceExportIdRow = z
+  .object({ source_export_id: z.string().nullable() })
+  .describe("migration source export");
+
 export function getResumableSourceExportId(id: string): string | null {
   return (
-    getDb()
-      .query<{ source_export_id: string }, [string]>(
+    queryOne(
+      getDb().query(
         `SELECT source_export_id FROM migrations WHERE id = ? AND ${PRE_IMPORT_EXPORT_SQL}`,
-      )
-      .get(id)?.source_export_id ?? null
+      ),
+      sourceExportIdRow,
+      id,
+    )?.source_export_id ?? null
   );
 }
 
@@ -513,24 +544,26 @@ export function updateMigrationSourceSize(id: string, sizeKb: number): void {
     .run({ $id: id, $source_size_kb: sizeKb });
 }
 
+// Every selected column holds some SQLite value, so the attempt can always be
+// matched for quarantine even when its migration columns are unreadable.
+const dispatchAttemptRow = z
+  .object({ record_id: storedValue, state: storedValue, started_at: storedValue })
+  .describe("migration dispatch attempt");
+
 // Quarantine only the selected attempt. The job, checkpoints and original
 // unreadable data remain available for inspection.
-function readDispatchCandidate(row: StoredRow): Migration | null {
+function readDispatchCandidate(row: unknown): Migration | null {
   try {
     return rowToMigration(row);
   } catch {
+    const attempt = parseRow(dispatchAttemptRow, row);
     getDb()
       .query(`UPDATE migrations
       SET state = CASE WHEN state != 'queued' OR ${UNRESOLVED_REMOTE_WORK_SQL}
             THEN 'reconciliation_required' ELSE 'failed' END,
           failure_reason = 'Stored migration data is unreadable', completed_at = ?
       WHERE rowid = ? AND state = ? AND started_at IS ?`)
-      .run(
-        new Date().toISOString(),
-        row.record_id as number,
-        row.state as string,
-        row.started_at as string,
-      );
+      .run(new Date().toISOString(), attempt.record_id, attempt.state, attempt.started_at);
     return null;
   }
 }
@@ -545,7 +578,7 @@ export function getRecoverableMigrations(): Migration[] {
 				 AND id NOT LIKE 'seed-%'
 			 ORDER BY started_at ASC`,
     )
-    .all() as Record<string, unknown>[];
+    .all();
   return rows.map(readDispatchCandidate).filter((migration) => migration !== null);
 }
 
@@ -558,7 +591,7 @@ export function getQueuedEnvMigrations(): Migration[] {
 				 AND id NOT LIKE 'seed-%'
 			 ORDER BY started_at ASC`,
     )
-    .all() as Record<string, unknown>[];
+    .all();
   return rows.map(readDispatchCandidate).filter((migration) => migration !== null);
 }
 
@@ -584,18 +617,14 @@ export function resetMigration(
 }
 
 export function getMigration(id: string): Migration | null {
-  const row = getDb().prepare(`SELECT ${MIGRATION_COLS} FROM migrations WHERE id = ?`).get(id) as
-    | Record<string, unknown>
-    | undefined;
-  if (!row || !isSourceProvider(row.source_provider)) return null;
-  return rowToMigration(row);
+  return migrationFromKnownProvider(
+    getDb().prepare(`SELECT ${MIGRATION_COLS} FROM migrations WHERE id = ?`).get(id),
+  );
 }
 
 export function getOwnedMigration(ownerUserId: string, id: string): Migration | null {
   const row = getDb()
-    .query<Record<string, unknown>, [string, string]>(
-      `SELECT ${MIGRATION_COLS} FROM migrations WHERE owner_user_id = ? AND id = ?`,
-    )
+    .query(`SELECT ${MIGRATION_COLS} FROM migrations WHERE owner_user_id = ? AND id = ?`)
     .get(ownerUserId, id);
   return row ? rowToMigration(row) : null;
 }
@@ -608,19 +637,20 @@ export function hasMigrationHistory(): boolean {
 
 export function listMigrationsPaginated(params: PaginationParams): PaginatedResult<Migration> {
   const offset = (params.page - 1) * params.limit;
-  const { count: total } = getDb()
-    .prepare(
+  const { count: total } = queryAggregate(
+    getDb().prepare(
       `SELECT COUNT(*) AS count FROM migrations
 			 WHERE source_provider IN (${EXECUTABLE_PROVIDER_SQL})`,
-    )
-    .get() as { count: number };
+    ),
+    countRow,
+  );
   const rows = getDb()
     .prepare(
       `SELECT ${MIGRATION_COLS} FROM migrations
 			 WHERE source_provider IN (${EXECUTABLE_PROVIDER_SQL})
 			 ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`,
     )
-    .all(params.limit, offset) as Record<string, unknown>[];
+    .all(params.limit, offset);
   return {
     data: rowsToMigrations(rows),
     total,
@@ -635,19 +665,21 @@ export function searchMigrationsPaginated(
 ): PaginatedResult<Migration> {
   const offset = (params.page - 1) * params.limit;
   const like = likePattern(params.q);
-  const { count: total } = getDb()
-    .prepare(
+  const { count: total } = queryAggregate(
+    getDb().prepare(
       `SELECT COUNT(*) AS count FROM migrations
 			 WHERE source_provider IN (${EXECUTABLE_PROVIDER_SQL}) AND ${SEARCH_MATCH_CLAUSE}`,
-    )
-    .get({ $q: like }) as { count: number };
+    ),
+    countRow,
+    { $q: like },
+  );
   const rows = getDb()
     .prepare(
       `SELECT ${MIGRATION_COLS} FROM migrations
 			 WHERE source_provider IN (${EXECUTABLE_PROVIDER_SQL}) AND ${SEARCH_MATCH_CLAUSE}
 			 ORDER BY started_at DESC, id DESC LIMIT $limit OFFSET $offset`,
     )
-    .all({ $q: like, $limit: params.limit, $offset: offset }) as Record<string, unknown>[];
+    .all({ $q: like, $limit: params.limit, $offset: offset });
   return {
     data: rowsToMigrations(rows),
     total,
@@ -656,6 +688,8 @@ export function searchMigrationsPaginated(
     totalPages: Math.ceil(total / params.limit),
   };
 }
+
+const blockingImportRow = z.object({ id: z.string() }).describe("unreconciled GHES import");
 
 const UNRECONCILED_GHES_IMPORT = `SELECT m.id FROM migrations m
   JOIN ghes_import_jobs job ON job.migration_id = m.id
@@ -667,10 +701,7 @@ export function ghesQueueBlockers(
   migration: Pick<Migration, "targetPlatform" | "state">,
 ): string[] {
   if (migration.targetPlatform !== "ghes" || migration.state !== "queued") return [];
-  return getDb()
-    .query<{ id: string }, []>(UNRECONCILED_GHES_IMPORT)
-    .all()
-    .map((row) => row.id);
+  return queryAll(getDb().query(UNRECONCILED_GHES_IMPORT), blockingImportRow).map((row) => row.id);
 }
 
 /** Fresh attempts cannot consume prior remote work. An explicit GHES restart
@@ -812,6 +843,6 @@ export function getNextQueuedMigration(
 			     OR (batch_id IN (SELECT batch_id FROM retries) AND id NOT IN (SELECT id FROM retries))))
 			 ORDER BY started_at ASC, id ASC LIMIT 1`,
     )
-    .get() as Record<string, unknown> | undefined;
-  return row ? { id: row.id as string, migration: readDispatchCandidate(row) } : null;
+    .get();
+  return row ? { id: storedRowId(row), migration: readDispatchCandidate(row) } : null;
 }

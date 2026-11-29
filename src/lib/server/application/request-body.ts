@@ -1,3 +1,7 @@
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /**
  * Safely parse a JSON request body. Returns the parsed object or an error string.
  */
@@ -10,10 +14,9 @@ export async function parseJsonBody(
   }
   try {
     const data = await request.json();
-    if (typeof data !== "object" || data === null || Array.isArray(data)) {
-      return { error: "Request body must be a JSON object", status: 400 };
-    }
-    return { data: data as Record<string, unknown> };
+    if (!isJsonObject(data)) return { error: "Request body must be a JSON object", status: 400 };
+    // The parsed object itself is returned, not a copy, so its own keys are kept exactly.
+    return { data };
   } catch {
     return { error: "Invalid JSON in request body", status: 400 };
   }
