@@ -215,6 +215,14 @@ for (const name of documentedEnv) {
 
 const envExamplePath = resolve(ROOT, ".env.example");
 const envExample = await Bun.file(envExamplePath).text();
+for (const [name, entry] of Object.entries(CONFIG_CATALOG)) {
+  if (entry.section !== "retention") continue;
+  const example = envExample.match(new RegExp(`^#[ \\t]*${name}=([0-9]+)\\r?$`, "m"))?.[1];
+  if (example !== String(entry.default)) {
+    errors.push(`.env.example default for ${name} must be ${entry.default}`);
+  }
+}
+
 const deploymentOnlyEnv = new Set<string>(DEPLOYMENT_ONLY_VARIABLES);
 for (const match of envExample.matchAll(/^#?\s*([A-Z][A-Z0-9_]*)=(\S*)/gm)) {
   const name = match[1] ?? "";
