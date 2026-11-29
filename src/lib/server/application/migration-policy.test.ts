@@ -1,0 +1,163 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { validateAuthAvailable } from "./migration-policy";
+
+const KEYS = [
+  "GH_SOURCE_PAT",
+  "GH_TARGET_PAT",
+  "GH_SOURCE_APP_ID",
+  "GH_SOURCE_APP_PRIVATE_KEY",
+  "GH_SOURCE_APP_INSTALLATION_ID",
+  "GH_TARGET_APP_ID",
+  "GH_TARGET_APP_PRIVATE_KEY",
+  "GH_TARGET_APP_INSTALLATION_ID",
+  "GH_ALLOW_CREDENTIAL_OVERRIDE",
+  "GH_ALLOWED_SOURCE_API_URLS",
+  "GH_SOURCE_API_URL",
+  "GH_SOURCE_ORG",
+  "GH_TARGET_ORG",
+  "GITLAB_SOURCE_API_URL",
+  "GITLAB_SOURCE_PAT",
+  "GITLAB_SOURCE_NAMESPACE",
+  "BITBUCKET_SERVER_URL",
+  "BITBUCKET_SERVER_USERNAME",
+  "BITBUCKET_SERVER_PASSWORD",
+  "BITBUCKET_SERVER_PROJECT_KEYS",
+  "BITBUCKET_SERVER_SSH_USERNAME",
+  "BITBUCKET_SERVER_SSH_PRIVATE_KEY",
+  "BITBUCKET_SERVER_SSH_HOST_KEY_SHA256",
+  "BITBUCKET_SERVER_ALLOW_INSECURE_HTTP",
+  "ARCHIVE_DIR",
+  "GHES_TARGET_API_URL",
+];
+let saved: Record<string, string | undefined>;
+
+beforeEach(() => {
+  saved = Object.fromEntries(KEYS.map((key) => [key, process.env[key]]));
+  for (const key of KEYS) delete process.env[key];
+});
+
+afterEach(() => {
+  for (const [key, value] of Object.entries(saved)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
+
+function configureGitLab(): void {
+  process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example.com";
+  process.env.GITLAB_SOURCE_PAT = "synthetic-gitlab";
+  process.env.ARCHIVE_DIR = "/archives";
+  process.env.GH_TARGET_PAT = "synthetic-target";
+}
+
+function configureBitbucket(): void {
+  process.env.BITBUCKET_SERVER_URL = "https://bitbucket.example.com";
+  process.env.BITBUCKET_SERVER_USERNAME = "migration-user";
+  process.env.BITBUCKET_SERVER_PASSWORD = "synthetic-password";
+  process.env.BITBUCKET_SERVER_SSH_USERNAME = "git";
+  process.env.BITBUCKET_SERVER_SSH_PRIVATE_KEY =
+    "-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----";
+  process.env.BITBUCKET_SERVER_SSH_HOST_KEY_SHA256 = "synthetic-fingerprint";
+  process.env.ARCHIVE_DIR = "/archives";
+  process.env.GH_TARGET_PAT = "synthetic-target";
+}
+
+describe("migration admission by source provider", () => {
+  test("keeps GitLab-to-GHES paused before any other rule", () => {
+    process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
+    expect(
+      validateAuthAvailable({
+        sourceProvider: "gitlab",
+        targetProfileId: "ghes",
+        sourceToken: "request",
+      }),
+    ).toBe("GitLab-to-GHES migration execution is paused");
+  });
+
+  test.each([
+    ["gitlab", "GitLab"],
+    ["bitbucket-server", "Bitbucket"],
+  ])("%s rejects request source credentials", (sourceProvider, label) => {
+    expect(validateAuthAvailable({ sourceProvider, sourceToken: "request" })).toBe(
+      `${label} source credentials must be configured on the server`,
+    );
+    expect(validateAuthAvailable({ sourceProvider, sourceApp: { appId: "1" } })).toBe(
+      `${label} source credentials must be configured on the server`,
+    );
+  });
+
+  test.each([
+    ["gitlab", "GitLab"],
+    ["bitbucket-server", "Bitbucket"],
+  ])("%s rejects every GitHub-only source option", (sourceProvider, label) => {
+    for (const option of [
+      "noSslVerify",
+      "lockSource",
+      "archiveSource",
+      "directPassthrough",
+      "gitArchivePath",
+      "metadataArchivePath",
+    ]) {
+      expect(validateAuthAvailable({ sourceProvider, [option]: true })).toBe(
+        `${label} migrations do not support GitHub source archive, lock, passthrough, or SSL override options`,
+      );
+    }
+  });
+
+  test("reports the first capability blocker of a server-credential source", () => {
+    expect(validateAuthAvailable({ sourceProvider: "gitlab" })).toBe("Source API URL is invalid");
+    process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example.com";
+    process.env.BITBUCKET_SERVER_URL = "https://bitbucket.example.com";
+    expect(validateAuthAvailable({ sourceProvider: "gitlab" })).toBe(
+      "Missing GitLab source authentication",
+    );
+    expect(validateAuthAvailable({ sourceProvider: "bitbucket-server" })).toBe(
+      "Missing Bitbucket Server source authentication",
+    );
+  });
+
+  test("a GitHub source cannot target GHES", () => {
+    process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
+    expect(validateAuthAvailable({ targetProfileId: "ghes" })).toBe(
+      "GitHub migrations to ghes.example.com are not supported",
+    );
+  });
+
+  test("a GitLab source must use the server-configured GitLab URL and scope", () => {
+    configureGitLab();
+    expect(validateAuthAvailable({ sourceProvider: "gitlab" })).toBeNull();
+    expect(
+      validateAuthAvailable({
+        sourceProvider: "gitlab",
+        sourceApiUrl: "https://gitlab.other.example/api/v4",
+      }),
+    ).toBe("Source API URL must match the server-configured GitLab source");
+    process.env.GITLAB_SOURCE_NAMESPACE = "platform";
+    expect(validateAuthAvailable({ sourceProvider: "gitlab", sourceRepo: "other/app" })).toBe(
+      "GitLab namespace 'other' is not configured for server credentials",
+    );
+  });
+
+  test("a Bitbucket source must use the server-configured Bitbucket URL and scope", () => {
+    configureBitbucket();
+    expect(validateAuthAvailable({ sourceProvider: "bitbucket-server" })).toBeNull();
+    expect(
+      validateAuthAvailable({
+        sourceProvider: "bitbucket-server",
+        sourceApiUrl: "https://bitbucket.other.example",
+      }),
+    ).toBe("Source API URL must match the server-configured Bitbucket source");
+    expect(
+      validateAuthAvailable({ sourceProvider: "bitbucket-server", sourceApiUrl: "not a url" }),
+    ).toBe("Source API URL is invalid");
+  });
+
+  test("a GitHub source with server credentials must use the configured GitHub URL", () => {
+    process.env.GH_SOURCE_PAT = "synthetic-source";
+    process.env.GH_TARGET_PAT = "synthetic-target";
+    expect(validateAuthAvailable({})).toBeNull();
+    expect(validateAuthAvailable({ sourceApiUrl: "https://ghes.example.com/api/v3" })).toBe(
+      "Source API URL must match the server-configured source when using server credentials",
+    );
+  });
+});

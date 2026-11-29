@@ -9,6 +9,7 @@ import {
 } from "$lib/server/migrate/executors/gitlab-to-ghec";
 import { BitbucketServerClient } from "$lib/server/source/bitbucket/client";
 import { GitLabClient } from "$lib/server/source/gitlab/client";
+import { createMigrationSourceRuntime } from "./source-runtime";
 
 test.each([
   ["gitlab", 502, "reconciliation_required"],
@@ -62,3 +63,34 @@ test.each([
     }
   },
 );
+
+test("each provider resolves a blank source URL to its own server-configured source", () => {
+  const keys = [
+    "GH_SOURCE_API_URL",
+    "GITLAB_SOURCE_API_URL",
+    "BITBUCKET_SERVER_URL",
+    "BITBUCKET_SERVER_ALLOW_INSECURE_HTTP",
+  ];
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  process.env.GH_SOURCE_API_URL = "https://ghes.example.com/api/v3";
+  process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example.com";
+  process.env.BITBUCKET_SERVER_URL = "http://bitbucket.example.com";
+  process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP = "true";
+  try {
+    const { resolveEffectiveSourceApiUrl: resolve } = createMigrationSourceRuntime();
+    expect(resolve({})).toBe("https://ghes.example.com/api/v3");
+    expect(resolve({ sourceToken: "request" })).toBe("https://api.github.com");
+    expect(resolve({ sourceProvider: "gitlab" })).toBe("https://gitlab.example.com/api/v4");
+    expect(resolve({ sourceProvider: "gitlab", sourceApiUrl: " https://gl.example " })).toBe(
+      "https://gl.example/api/v4",
+    );
+    expect(resolve({ sourceProvider: "bitbucket-server" })).toBe(
+      "http://bitbucket.example.com/rest/api/1.0",
+    );
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});

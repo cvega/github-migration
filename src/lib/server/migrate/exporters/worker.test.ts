@@ -71,3 +71,24 @@ describe("exporter worker checkpoints", () => {
     );
   });
 });
+
+describe("exporter worker routes", () => {
+  const unused: ExporterWorker = {
+    submit: async () => {
+      throw new Error("must not submit");
+    },
+    inspect: async () => {
+      throw new Error("must not inspect");
+    },
+    cancel: async () => {},
+  };
+
+  test("only GitLab and Bitbucket sources to GHES use an exporter", async () => {
+    await expect(
+      submitExporterArchive({ ...migration, sourceProvider: "github" }, unused),
+    ).rejects.toThrow("Only GitLab and Bitbucket can use an exporter worker");
+    await expect(
+      submitExporterArchive({ ...migration, targetPlatform: "ghec" }, unused),
+    ).rejects.toThrow("Exporter archives are only used for GHES targets");
+  });
+});

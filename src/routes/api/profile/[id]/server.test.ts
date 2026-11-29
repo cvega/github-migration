@@ -370,3 +370,39 @@ describe("GET /api/profile/[id]", () => {
     });
   });
 });
+
+describe("provider-only profile views", () => {
+  test.each(["github", "gitlab"] as const)(
+    "a %s profile has no Bitbucket LFS or activity report",
+    async (sourceProvider) => {
+      createProfileRun({
+        id: "not-bitbucket",
+        sourceProvider,
+        sourceApiUrl:
+          sourceProvider === "github" ? "https://api.github.com" : "https://gitlab.example/api/v4",
+        org: "acme",
+      });
+      for (const view of ["lfs", "activity"]) {
+        const response = await GET({
+          params: { id: "not-bitbucket" },
+          url: new URL(`https://example.test/api/profile/not-bitbucket?view=${view}`),
+        } as GetArgs);
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({ error: "Bitbucket profile not found" });
+      }
+    },
+  );
+
+  test("repository analysis starts only for a GitHub profile", () => {
+    createProfileRun({
+      id: "gitlab-analysis",
+      sourceProvider: "gitlab",
+      sourceApiUrl: "https://gitlab.example/api/v4",
+      org: "acme",
+    });
+    completeProfileRun("gitlab-analysis");
+    expect(() => startRepositoryAnalysis("gitlab-analysis")).toThrow(
+      "Repository analysis is available only for GitHub profiles",
+    );
+  });
+});

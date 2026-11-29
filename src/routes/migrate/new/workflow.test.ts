@@ -282,3 +282,19 @@ describe("new migration workflow", () => {
     ]);
   });
 });
+
+describe("source access rules per provider", () => {
+  test("only GitHub may leave the source API URL blank", () => {
+    for (const sourceProvider of ["gitlab", "bitbucket-server"] as const) {
+      expect(
+        validateMigrationStep("source-access", validState({ sourceProvider })).map(
+          (item) => item.message,
+        ),
+      ).toEqual(["Enter the source API URL."]);
+    }
+    expect(validateMigrationStep("source-access", validState())).toEqual([]);
+    expect(validateMigrationStep("source-access", validState({ sourceProvider: "" }))).toEqual([
+      expect.objectContaining({ message: "Enter the source API URL." }),
+    ]);
+  });
+});

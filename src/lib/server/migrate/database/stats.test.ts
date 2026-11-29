@@ -311,3 +311,48 @@ describe("migration statistics", () => {
     expect(getMigrationStats().successRate).toBeNull();
   });
 });
+
+describe("provider rules in migration statistics", () => {
+  test("only a Bitbucket-to-GHES archive write failure is relabeled", () => {
+    const failure = "Permission denied @ rb_sysopen - /workspace/x.tar.gz (Errno::EACCES)";
+    const routes = [
+      ["gitlab-ghes", "gitlab", "https://gitlab.example.com/api/v4", "ghes"],
+      ["bitbucket-ghec", "bitbucket-server", "https://bitbucket.example.com/rest/api/1.0", "ghec"],
+    ] as const;
+    for (const [id, sourceProvider, sourceApiUrl, targetPlatform] of routes) {
+      insertMigration(migration(id, "pending", { sourceProvider, sourceApiUrl, targetPlatform }));
+      updateMigrationState(id, "failed", {
+        failureReason: failure,
+        completedAt: "2026-11-20T00:00:00Z",
+      });
+    }
+    expect(getMigrationStats().failuresByReason.map((row) => [row.reason, row.count])).toEqual([
+      [failure, 2],
+    ]);
+  });
+
+  test("directions split GitHub sources by platform and leave other providers unsplit", () => {
+    const sources = [
+      ["cloud", "github", "https://api.github.com"],
+      ["server", "github", "https://ghes.example.com/api/v3"],
+      ["gitlab", "gitlab", "https://gitlab.example.com/api/v4"],
+      ["bitbucket", "bitbucket-server", "https://bitbucket.example.com/rest/api/1.0"],
+    ] as const;
+    for (const [id, sourceProvider, sourceApiUrl] of sources) {
+      insertMigration(migration(id, "pending", { sourceProvider, sourceApiUrl }));
+    }
+    const directions = getMigrationStats().directions.map((direction) => [
+      direction.sourceProvider,
+      direction.githubSourcePlatform,
+    ]);
+    expect(directions).toHaveLength(4);
+    expect(directions).toEqual(
+      expect.arrayContaining([
+        ["github", "ghec"],
+        ["github", "ghes"],
+        ["gitlab", null],
+        ["bitbucket-server", null],
+      ]),
+    );
+  });
+});

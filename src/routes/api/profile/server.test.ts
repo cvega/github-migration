@@ -61,3 +61,25 @@ test("lists bounded pages", async () => {
     pagination: { page: 3, totalPages: 3, total: 12, limit: 5 },
   });
 });
+
+test.each([
+  ["github", "acme", "startOrgProfile"],
+  ["bitbucket-server", "PROJ", "startBitbucketServerProfile"],
+] as const)("dispatches a %s profile to its starter", async (sourceProvider, org, starter) => {
+  const started: string[] = [];
+  restore = __setProfileRouteDependenciesForTests({
+    [starter]: (namespace: string) => {
+      started.push(namespace);
+      return { id: "run", org: namespace, sourceProvider } as never;
+    },
+  });
+  const response = await POST({
+    request: new Request("http://local/api/profile", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sourceProvider, org }),
+    }),
+  } as never);
+  expect(response.status).toBe(201);
+  expect(started).toEqual([org]);
+});

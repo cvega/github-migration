@@ -7,6 +7,7 @@ import { profileStore, recoverInterruptedProfiles } from "./database/schema";
 import { runProfile } from "./runner";
 import {
   getProfileDetail,
+  getProfileRepoPage,
   getProfileStatus,
   startOrgProfile,
   stopActiveProfileRuns,
@@ -171,4 +172,37 @@ test("shutdown snapshots dispatched calls when settlement exceeds the deadline",
     release.resolve();
     await finished.promise;
   }
+});
+
+test("a running GitHub profile hides its partial repository page", () => {
+  createProfileRun({
+    id: "github-running",
+    sourceProvider: "github",
+    sourceApiUrl: "https://api.github.com",
+    org: "acme",
+  });
+  expect(getProfileRepoPage("github-running")).toEqual({
+    repos: [],
+    repoPage: { page: 1, totalPages: 1, total: 0, limit: 25 },
+  });
+  expect(getProfileStatus("github-running")?.inventorySummary).toBeNull();
+});
+
+test("only a Bitbucket inventory summary carries LFS tracking", () => {
+  for (const [id, provider, sourceApiUrl] of [
+    ["gl", "gitlab", "https://gitlab.example.com/api/v4"],
+    ["bb", "bitbucket-server", "https://bb.example.com/rest/api/1.0"],
+  ] as const) {
+    createProfileRun({ id, sourceProvider: provider, sourceApiUrl, org: "PC" });
+    saveProfileInventory(id, {
+      version: 1,
+      provider,
+      sourceApiUrl,
+      namespace: "PC",
+      projectCount: { kind: "exact", value: 0 },
+      projects: [],
+    });
+  }
+  expect(getProfileStatus("gl")?.inventorySummary).not.toHaveProperty("lfsTracking");
+  expect(getProfileStatus("bb")?.inventorySummary).toHaveProperty("lfsTracking");
 });
