@@ -41,6 +41,13 @@ export function unavailableObservation(
   return null;
 }
 
+/** Pagination errors carry only fixed client text, never provider payloads. */
+export function warnPaginationUnavailable(endpointFamily: string, error: unknown): void {
+  if (error instanceof GitLabPaginationError) {
+    console.warn(`[gitlab] ${endpointFamily} count unavailable: ${error.message}`);
+  }
+}
+
 export function metric(
   endpointFamily: string,
   observation: ProfileNumericObservation,
@@ -105,9 +112,7 @@ export async function collectEnumeratedCountMetric(
     }
     const observation = unavailableObservation(error, scope);
     if (!observation) throw error;
-    if (error instanceof GitLabPaginationError) {
-      console.warn(`[gitlab] ${endpointFamily} count unavailable: ${error.message}`);
-    }
+    warnPaginationUnavailable(endpointFamily, error);
     return metric(endpointFamily, observation, options.nowMs ?? Date.now());
   }
 }

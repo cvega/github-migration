@@ -1,7 +1,12 @@
 import descriptor from "$lib/source/gitlab-metrics/commits.metric";
 import type { ProfileNumericMetric, SourceProjectInventory } from "$lib/source/types";
 import { type GitLabClient, GitLabRequestBudgetError } from "../client";
-import { budgetObservation, metric, unavailableObservation } from "./counts";
+import {
+  budgetObservation,
+  metric,
+  unavailableObservation,
+  warnPaginationUnavailable,
+} from "./counts";
 import { defineGitLabCollector, type GitLabMetricOptions } from "./types";
 
 export const GITLAB_COMMITS_SCOPE = "commits reachable from the default-branch head SHA";
@@ -82,6 +87,7 @@ export async function collectGitLabCommitMetric(
           budgetObservation(GITLAB_COMMITS_SCOPE, headSha ? 1 : 0)
         : unavailableObservation(error, GITLAB_COMMITS_SCOPE);
     if (!observation) throw error;
+    warnPaginationUnavailable("repository-commit-sequence", error);
     return metric("repository-commit-sequence", observation, nowMs);
   }
 }

@@ -2,11 +2,12 @@ import { describe, expect, test } from "bun:test";
 import type { ProfileInventorySummary } from "$lib/profile/types";
 import { GITLAB_PROFILE_METRIC_KEYS, type GitLabMetricKey } from "$lib/source/gitlab-metrics";
 import { gitLabMetricFixtures } from "$lib/source/gitlab-metrics/fixtures";
-import type {
-  GitLabProfileEnrichment,
-  GitLabProjectMetrics,
-  ProfileNumericMetric,
-  SourceNamespaceInventory,
+import {
+  type GitLabProfileEnrichment,
+  type GitLabProjectMetrics,
+  OBSERVATION_UNAVAILABLE_REASONS,
+  type ProfileNumericMetric,
+  type SourceNamespaceInventory,
 } from "$lib/source/types";
 import {
   parseProfileInventorySummary,
@@ -240,6 +241,18 @@ describe("summarizeGitLabEnrichment", () => {
       expect(summary.metrics?.containerRegistry).toEqual({ kind: "exact", value: 2 });
       expect(summary.containerRegistryTags).toEqual(expected);
       expect(parseProfileInventorySummary(summary)).toEqual(summary);
+    },
+  );
+
+  test.each(OBSERVATION_UNAVAILABLE_REASONS)(
+    "stored summaries keep the %s unavailable reason",
+    (reason) => {
+      const summary = summarizeProfileInventory(inventory());
+      const stored: ProfileInventorySummary = {
+        ...summary,
+        metrics: { tags: { kind: "unavailable", reason } },
+      };
+      expect(parseProfileInventorySummary(stored)).toEqual(stored);
     },
   );
 
