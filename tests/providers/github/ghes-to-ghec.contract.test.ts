@@ -982,6 +982,6 @@ describe("recovery from crash images taken during a real run (synthetic wire)", 
  *   and fidelity of the migrated data are all unverified.
  * - Preflight lookups (organization and repository existence, counts, size)
  *   are substituted; they are not part of the archive contract.
- * - Multipart (>100 MiB) upload and upload retry timing are covered by
+ * - Multipart (>100 MiB) upload and ambiguous upload responses are covered by
  *   `upload.test.ts`, not by this wire contract.
  */

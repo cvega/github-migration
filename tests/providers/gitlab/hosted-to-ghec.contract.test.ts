@@ -855,6 +855,11 @@ describe("GitLab.com -> GHEC recovery from crash images (synthetic wire)", () =>
       reason: "Server restarted with an unresolved remote migration outcome",
     },
     {
+      image: "archive_upload",
+      state: "reconciliation_required",
+      reason: "Server restarted with an unresolved remote migration outcome",
+    },
+    {
       image: "ghec_starting",
       state: "reconciliation_required",
       reason: "Server restarted with an unresolved remote migration outcome",
@@ -871,7 +876,7 @@ describe("GitLab.com -> GHEC recovery from crash images (synthetic wire)", () =>
     });
   });
 
-  test.each(["source_export", "source_export_ready", "archive_upload"])(
+  test.each(["source_export", "source_export_ready"])(
     "a crash at %s resumes from the acknowledged export without a second export",
     async (image) => {
       const images = await recordImages();

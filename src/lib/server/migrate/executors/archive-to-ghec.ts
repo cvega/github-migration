@@ -108,12 +108,13 @@ export async function executeArchiveToGhec(options: ArchiveToGhecOptions): Promi
   );
   options.signal?.throwIfAborted();
   dependencies.updateCheckpoint(options.migration.id, "ghec_starting");
+  // Registration is already a target write even before an import ID exists.
+  options.markRemoteStartMayHaveSucceeded?.(true);
   const migrationSourceId = await (
     options.createMigrationSource ?? dependencies.createMigrationSource
   )(options.clients.targetGraphql, organizationId);
 
   options.signal?.throwIfAborted();
-  options.markRemoteStartMayHaveSucceeded?.(true);
   const githubMigrationId = await dependencies.startMigration(options.clients.targetGraphql, {
     migrationSourceId,
     sourceRepoUrl: options.sourceRepoUrl,

@@ -42,6 +42,7 @@ import {
   getBatchMigrationByItem,
   getMigration,
   hasContradictoryRouteEvidence,
+  hasUnexpectedDispatchCheckpoint,
   insertMigration,
   listMigrationsPaginated,
   markMigrationReviewed,
@@ -415,7 +416,13 @@ export function restart(
     );
   // Before any request is rebuilt or the attempt reset: saved remote work resumes or is refused.
   const guarded = guardDispatch(existing, "restart");
-  if (guarded.refusal !== null) throw new MigrationRestartConflict(guarded.refusal);
+  if (guarded.refusal !== null) {
+    if (hasUnexpectedDispatchCheckpoint(migrationId, "restart"))
+      updateMigrationState(migrationId, "reconciliation_required", {
+        failureReason: guarded.refusal,
+      });
+    throw new MigrationRestartConflict(guarded.refusal);
+  }
   const request =
     existing.ownerUserId !== undefined
       ? ownedRequest(existing)
