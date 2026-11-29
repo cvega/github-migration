@@ -162,6 +162,7 @@ export class GitLabClient {
     const url = this.#projectUrl(projectPath, "/unarchive");
     let response: Response;
     try {
+      if (signal?.aborted) throw apiAborted();
       this.#apiCalls += 1;
       response = await this.#settings.fetch(url, {
         method: "POST",

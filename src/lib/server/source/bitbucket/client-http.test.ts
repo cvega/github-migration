@@ -119,6 +119,26 @@ describe("Bitbucket Server retry policy", () => {
     ).rejects.toMatchObject({ status: 0, message: "Bitbucket Server API request aborted" });
   });
 
+  test("never dispatches or counts a call for a request that was cancelled beforehand", async () => {
+    const cancelled = new AbortController();
+    cancelled.abort();
+    const { signal } = cancelled;
+    const requests: Array<[string, (client: BitbucketServerClient) => Promise<unknown>]> = [
+      ["get", (client) => client.get("/application-properties", {}, { signal })],
+      ["post", (client) => client.post("/migration/exports", {}, { signal })],
+      ["paginate", (client) => client.paginate("/projects", {}, { signal })],
+      ["getRepositorySizes", (client) => client.getRepositorySizes("P", "r", signal)],
+      ["startRepositoryExport", (client) => client.startRepositoryExport("P", "r", signal)],
+      ["getRepositoryExport", (client) => client.getRepositoryExport("7", signal)],
+    ];
+    for (const [name, request] of requests) {
+      const { client, calls } = bitbucket([json({})]);
+      await expect(request(client), name).rejects.toBeInstanceOf(BitbucketServerApiError);
+      expect(calls, name).toHaveLength(0);
+      expect(client.getApiCalls(), name).toBe(0);
+    }
+  });
+
   test("uses the real timer when no sleep is injected and aborts it on cancel", async () => {
     const queue: Queued[] = [json({}, 503, { "retry-after": "0" }), json({ ok: true })];
     const fetch = async () => {

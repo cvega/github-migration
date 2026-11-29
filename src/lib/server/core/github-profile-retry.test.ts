@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { createProfileClient } from "./github";
 
 // The profile client owns its retry timers so shutdown can cancel them: retry
@@ -85,48 +85,55 @@ describe("profile client retry delays", () => {
     expect(calls()).toBe(2);
   });
 
-  test("waits for the reported primary rate-limit reset, or a minute without one", async () => {
-    const reset = Math.floor(Date.now() / 1_000) + 100;
-    const withReset = profileClient([
-      {
-        status: 403,
-        headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) },
-      },
-      { status: 200 },
-    ]);
-    await withReset.client.orgs.get({ org: "acme" });
-    expect(withReset.delays).toHaveLength(1);
-    // Reset time plus one second of slack, measured from now.
-    expect(withReset.delays[0]).toBeGreaterThan(99_000);
-    expect(withReset.delays[0]).toBeLessThanOrEqual(101_500);
+  describe("with a pinned clock", () => {
+    // Reset delays are computed from the wall clock, so pin it.
+    const now = Date.UTC(2026, 0, 1);
+    const resetIn = (seconds: number) => String(now / 1_000 + seconds);
+    beforeEach(() => setSystemTime(new Date(now)));
+    afterEach(() => setSystemTime());
 
-    const withoutReset = profileClient([
-      { status: 403, headers: { "x-ratelimit-remaining": "0" } },
-      { status: 200 },
-    ]);
-    await withoutReset.client.orgs.get({ org: "acme" });
-    expect(withoutReset.delays).toEqual([60_000]);
+    test("waits for the reported primary rate-limit reset plus a second of slack", async () => {
+      const { client, delays } = profileClient([
+        {
+          status: 403,
+          headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": resetIn(100) },
+        },
+        { status: 200 },
+      ]);
+      await client.orgs.get({ org: "acme" });
+      expect(delays).toEqual([101_000]);
+    });
 
-    const stale = profileClient([
-      { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1" } },
-      { status: 200 },
-    ]);
-    await stale.client.orgs.get({ org: "acme" });
-    // An elapsed reset leaves no wait beyond the clamp at zero.
-    expect(stale.delays).toEqual([0]);
-  });
+    test("waits a minute when no reset is reported", async () => {
+      const { client, delays } = profileClient([
+        { status: 403, headers: { "x-ratelimit-remaining": "0" } },
+        { status: 200 },
+      ]);
+      await client.orgs.get({ org: "acme" });
+      expect(delays).toEqual([60_000]);
+    });
 
-  test("caps a far-future reset at the largest timer delay", async () => {
-    const reset = Math.floor(Date.now() / 1_000) + 10_000_000;
-    const { client, delays } = profileClient([
-      {
-        status: 403,
-        headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) },
-      },
-      { status: 200 },
-    ]);
-    await client.orgs.get({ org: "acme" });
-    expect(delays).toEqual([2_147_483_647]);
+    test("does not wait for a reset that has already passed", async () => {
+      const { client, delays } = profileClient([
+        { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1" } },
+        { status: 200 },
+      ]);
+      await client.orgs.get({ org: "acme" });
+      // The slack second does not offset a reset that is long past.
+      expect(delays).toEqual([0]);
+    });
+
+    test("caps a far-future reset at the largest timer delay", async () => {
+      const { client, delays } = profileClient([
+        {
+          status: 403,
+          headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": resetIn(10_000_000) },
+        },
+        { status: 200 },
+      ]);
+      await client.orgs.get({ org: "acme" });
+      expect(delays).toEqual([2_147_483_647]);
+    });
   });
 
   test("follows Retry-After on secondary limits and 429, defaulting to a minute", async () => {
@@ -150,11 +157,16 @@ describe("profile client retry delays", () => {
       deadline: () => deadline.signal,
     });
     await client.orgs.get({ org: "acme" });
+    expect(signals).toHaveLength(2);
     expect(waitSignals).toHaveLength(1);
-    expect(waitSignals[0]).toBe(signals[0] ?? undefined);
-    expect(waitSignals[0]?.aborted).toBe(false);
+    const operation = signals[0];
+    expect(operation).toBeDefined();
+    // Both dispatches and the wait share the one operation signal.
+    expect(signals[1]).toBe(operation);
+    expect(waitSignals[0]).toBe(operation ?? undefined);
+    expect(operation?.aborted).toBe(false);
     deadline.abort();
-    expect(waitSignals[0]?.aborted).toBe(true);
+    expect([...signals, ...waitSignals].every((signal) => signal?.aborted)).toBe(true);
   });
 });
 

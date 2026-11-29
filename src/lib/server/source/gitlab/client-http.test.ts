@@ -365,6 +365,48 @@ describe("GitLab export lifecycle requests", () => {
     expect(lost.calls).toHaveLength(1);
   });
 
+  test("never dispatches or counts a call for a request that was cancelled beforehand", async () => {
+    const cancelled = new AbortController();
+    cancelled.abort();
+    const { signal } = cancelled;
+    const directory = await mkdtemp(join(tmpdir(), "gitlab-preabort-"));
+    const requests: Array<[string, (client: GitLabClient) => Promise<unknown>]> = [
+      ["startProjectExport", (client) => client.startProjectExport("g/p", signal)],
+      ["unarchiveProject", (client) => client.unarchiveProject("g/p", signal)],
+      ["isProjectArchived", (client) => client.isProjectArchived("g/p", signal)],
+      ["getProjectExport", (client) => client.getProjectExport("g/p", signal)],
+      ["get", (client) => client.get("/version", {}, { signal })],
+      ["head", (client) => client.head("/version", {}, { signal })],
+      ["paginate", (client) => client.paginate("/projects", {}, { signal })],
+      ["count", (client) => client.count("/projects", {}, { signal })],
+      [
+        "downloadProjectExport",
+        (client) =>
+          client.downloadProjectExport("g/p", join(directory, "out"), {
+            signal,
+            maxBytes: 8,
+            timeoutMs: 1_000,
+          }),
+      ],
+    ];
+    try {
+      for (const [name, request] of requests) {
+        const { client, calls } = gitlab([json({ archived: false })]);
+        await expect(request(client), name).rejects.toBeInstanceOf(GitLabApiError);
+        expect(calls, name).toHaveLength(0);
+        expect(client.getApiCalls(), name).toBe(0);
+      }
+      // An unlock is a write, so a cancelled one still reports an unknown outcome.
+      const { client } = gitlab([json({})]);
+      await expect(client.unarchiveProject("g/p", signal)).rejects.toMatchObject({
+        status: 0,
+        message: "GitLab project unlock outcome is unknown",
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   test("reads the archived flag strictly", async () => {
     expect(await gitlab([json({ archived: true })]).client.isProjectArchived("g/p")).toBe(true);
     await expect(
