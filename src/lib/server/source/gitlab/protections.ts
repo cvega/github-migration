@@ -1,10 +1,11 @@
+import { z } from "zod";
 import { parseProfileNumericMetric } from "$lib/source/observations";
 import type {
-  OBSERVATION_UNAVAILABLE_REASONS,
   ProfileNumericMetric,
   ProfileNumericObservation,
   SourceProjectInventory,
 } from "$lib/source/types";
+import { OBSERVATION_UNAVAILABLE_REASONS } from "$lib/source/types";
 import {
   GitLabApiError,
   type GitLabClient,
@@ -32,25 +33,23 @@ export interface GitLabProtectionOptions {
   shared?: Map<string, Promise<unknown>>;
 }
 
-interface ProtectionRule {
-  name: string;
-  /** `undefined` when the instance does not report inheritance (Free tier, older GitLab). */
-  inherited: boolean | undefined;
-}
-
-type RuleList =
-  | { kind: "complete"; rules: ProtectionRule[] }
-  | { kind: "partial"; rules: ProtectionRule[] }
-  | { kind: "unavailable"; reason: UnavailableReason };
+const protectionRuleSchema = z.object({
+  name: z.string().min(1),
+  inherited: z.boolean().optional(),
+});
+type ProtectionRule = z.infer<typeof protectionRuleSchema>;
+const ruleListSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.enum(["complete", "partial"]), rules: z.array(protectionRuleSchema) }),
+  z.object({ kind: z.literal("unavailable"), reason: z.enum(OBSERVATION_UNAVAILABLE_REASONS) }),
+]);
+type RuleList = z.infer<typeof ruleListSchema>;
 
 class MalformedRuleError extends Error {}
 
 function parseRule(value: unknown): ProtectionRule {
-  if (typeof value !== "object" || value === null) throw new MalformedRuleError();
-  const { name, inherited } = value as { name?: unknown; inherited?: unknown };
-  if (typeof name !== "string" || name === "") throw new MalformedRuleError();
-  if (inherited !== undefined && typeof inherited !== "boolean") throw new MalformedRuleError();
-  return { name, inherited };
+  const rule = protectionRuleSchema.safeParse(value);
+  if (!rule.success) throw new MalformedRuleError();
+  return rule.data;
 }
 
 /**
@@ -98,11 +97,10 @@ function shared(
   read: () => Promise<RuleList>,
 ): Promise<RuleList> {
   if (!options.shared) return read();
-  let pending = options.shared.get(key) as Promise<RuleList> | undefined;
-  if (!pending) {
-    pending = read();
-    options.shared.set(key, pending);
-  }
+  const cached = options.shared.get(key);
+  if (cached) return cached.then((list) => ruleListSchema.parse(list));
+  const pending = read();
+  options.shared.set(key, pending);
   return pending;
 }
 

@@ -3,13 +3,8 @@ import descriptor, {
   gitLabMembershipScopeSchema,
 } from "$lib/source/gitlab-metrics/members.metric";
 import type { ProfileNumericMetric, ProfileNumericObservation } from "$lib/source/types";
-import {
-  GitLabApiError,
-  type GitLabClient,
-  GitLabPaginationError,
-  GitLabRequestBudgetError,
-} from "../client";
-import { budgetObservation, metric } from "./counts";
+import { GitLabApiError, type GitLabClient, GitLabPaginationError } from "../client";
+import { budgetObservation, classifyCollectorFailure, metric } from "./counts";
 import {
   defineGitLabCollector,
   type GitLabMetricCollector,
@@ -23,6 +18,35 @@ const SCOPE =
   "Membership counts are non-additive across scopes; mannequins are not target access grants";
 type MembershipMetric = ProfileNumericMetric & { scopes: GitLabMembershipScope[] };
 
+function recordMemberIds(ids: Set<number>, page: unknown[]) {
+  for (const member of page) {
+    if (
+      typeof member !== "object" ||
+      member === null ||
+      !("id" in member) ||
+      typeof member.id !== "number" ||
+      !Number.isSafeInteger(member.id) ||
+      member.id <= 0 ||
+      ids.has(member.id)
+    ) {
+      throw new GitLabPaginationError("GitLab member identity evidence is malformed");
+    }
+    ids.add(member.id);
+  }
+}
+
+function memberRequestOptions(options: GitLabMetricOptions) {
+  // Optional evidence stops at the lower of the shared ceiling and its reserved share.
+  const apiCallCeiling = Math.min(
+    options.apiCallCeiling ?? Number.POSITIVE_INFINITY,
+    options.optionalApiCallCeiling ?? Number.POSITIVE_INFINITY,
+  );
+  return {
+    signal: options.signal,
+    apiCallCeiling: Number.isFinite(apiCallCeiling) ? apiCallCeiling : undefined,
+  };
+}
+
 async function countMembers(
   client: GitLabClient,
   path: string,
@@ -33,11 +57,6 @@ async function countMembers(
   const scope = `${effective ? "Effective" : "Direct"} visible ${kind} members${effective ? ", including inherited and shared access" : " only"}; hidden invited members may be omitted; not a total audience or target access grant count`;
   const endpointFamily = `${kind}-members${effective ? "-all" : ""}`;
   const ids = new Set<number>();
-  // Optional evidence stops at the lower of the shared ceiling and its reserved share.
-  const apiCallCeiling = Math.min(
-    options.apiCallCeiling ?? Number.POSITIVE_INFINITY,
-    options.optionalApiCallCeiling ?? Number.POSITIVE_INFINITY,
-  );
   let observation: ProfileNumericObservation;
   let pagesRead = 0;
   let capped = false;
@@ -45,10 +64,7 @@ async function countMembers(
     for await (const page of client.paginatePages<unknown>(
       path,
       { per_page: MEMBER_PAGE_SIZE },
-      {
-        signal: options.signal,
-        apiCallCeiling: Number.isFinite(apiCallCeiling) ? apiCallCeiling : undefined,
-      },
+      memberRequestOptions(options),
     )) {
       if (pagesRead >= GITLAB_MEMBER_PAGE_LIMIT) {
         // The client only requests this page when the list continued. An empty
@@ -58,20 +74,7 @@ async function countMembers(
         break;
       }
       pagesRead += 1;
-      for (const member of page) {
-        if (
-          typeof member !== "object" ||
-          member === null ||
-          !("id" in member) ||
-          typeof member.id !== "number" ||
-          !Number.isSafeInteger(member.id) ||
-          member.id <= 0 ||
-          ids.has(member.id)
-        ) {
-          throw new GitLabPaginationError("GitLab member identity evidence is malformed");
-        }
-        ids.add(member.id);
-      }
+      recordMemberIds(ids, page);
     }
     observation = capped
       ? {
@@ -83,24 +86,14 @@ async function countMembers(
       : { kind: "exact", value: ids.size, basis: "enumerated", scope };
   } catch (error) {
     if (options.signal?.aborted) throw error;
-    if (error instanceof GitLabRequestBudgetError) {
-      observation = budgetObservation(scope, ids.size);
-    } else if (error instanceof GitLabPaginationError) {
-      observation = { kind: "unavailable", reason: "malformed", scope };
-    } else if (error instanceof GitLabApiError && [401, 403, 404].includes(error.status)) {
-      const reason = error.status === 404 ? "not-reported" : "forbidden";
-      observation =
-        ids.size > 0
-          ? {
-              kind: "at-least",
-              value: ids.size,
-              reason: "pagination-uncertain",
-              scope: `${scope}; incomplete: ${reason}`,
-            }
-          : { kind: "unavailable", reason, scope };
-    } else {
+    // Only pagination errors establish malformed member identity evidence.
+    if (
+      error instanceof GitLabApiError &&
+      error.status === 200 &&
+      !(error instanceof GitLabPaginationError)
+    )
       throw error;
-    }
+    observation = classifyCollectorFailure(error, scope, ids.size);
   }
   return {
     ...metric(endpointFamily, observation, options.nowMs ?? Date.now()),

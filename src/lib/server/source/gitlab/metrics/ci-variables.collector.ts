@@ -1,10 +1,8 @@
+import { z } from "zod";
 import descriptor from "$lib/source/gitlab-metrics/ci-variables.metric";
 import { parseProfileNumericMetric } from "$lib/source/observations";
-import type {
-  ProfileNumericMetric,
-  ProfileNumericObservation,
-  SourceProjectInventory,
-} from "$lib/source/types";
+import type { ProfileNumericObservation, SourceProjectInventory } from "$lib/source/types";
+import { OBSERVATION_UNAVAILABLE_REASONS } from "$lib/source/types";
 import { GitLabApiError, type GitLabClient, GitLabRequestBudgetError } from "../client";
 import { defineGitLabCollector, type GitLabMetricOptions } from "./types";
 
@@ -17,12 +15,11 @@ import { defineGitLabCollector, type GitLabMetricOptions } from "./types";
  * the metric unavailable rather than falling back to the list. Nothing here
  * logs, and no name, value or environment scope reaches the stored metric.
  */
-type Reason = Extract<ProfileNumericObservation, { kind: "unavailable" }>["reason"];
-interface Evidence {
-  value: number;
-  /** Present when `value` is not a complete count. */
-  reason?: Reason;
-}
+const evidenceSchema = z.object({
+  value: z.int().nonnegative(),
+  reason: z.enum(OBSERVATION_UNAVAILABLE_REASONS).optional(),
+});
+type Evidence = z.infer<typeof evidenceSchema>;
 
 const PROJECT_SCOPE =
   "project-local CI/CD variable entries visible to the caller, counted from pagination headers; each environment-scoped entry counts once and names, values and scopes are never requested";
@@ -35,9 +32,7 @@ function integer(value: string | null): number | null {
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
-/** Reads a one-entry-per-page HEAD response; headers that disagree are malformed, not a count. */
-function readCount(headers: Headers): Evidence {
-  const malformed: Evidence = { value: 0, reason: "malformed" };
+function validFirstPage(headers: Headers, next: string | null): boolean {
   const page = headers.get("x-page");
   const perPage = headers.get("x-per-page");
   if (
@@ -45,11 +40,17 @@ function readCount(headers: Headers): Evidence {
     (perPage !== null && integer(perPage) !== 1) ||
     headers.get("x-prev-page")
   ) {
-    return malformed;
+    return false;
   }
-  const next = headers.get("x-next-page");
-  if (next && integer(next) !== 2) return malformed;
 
+  return !next || integer(next) === 2;
+}
+
+/** Reads a one-entry-per-page HEAD response; headers that disagree are malformed, not a count. */
+function readCount(headers: Headers): Evidence {
+  const malformed: Evidence = { value: 0, reason: "malformed" };
+  const next = headers.get("x-next-page");
+  if (!validFirstPage(headers, next)) return malformed;
   const totalHeader = headers.get("x-total");
   const total = integer(totalHeader);
   if (totalHeader !== null && total === null) return malformed;
@@ -126,8 +127,9 @@ async function countGroups(
     let read: Promise<Evidence>;
     if (options.shared) {
       const key = `ci-variables:${path}`;
-      read = (options.shared.get(key) as Promise<Evidence> | undefined) ?? load();
-      options.shared.set(key, read);
+      const cached = options.shared.get(key);
+      read = cached ? cached.then((value) => evidenceSchema.parse(value)) : load();
+      if (!cached) options.shared.set(key, read);
     } else {
       read = load();
     }
@@ -158,5 +160,5 @@ export default defineGitLabCollector(descriptor, async (client, project, options
       observation: observe(PROJECT_SCOPE, local),
     }),
     groupLocal: observe(GROUP_SCOPE, groups),
-  } as ProfileNumericMetric;
+  };
 });

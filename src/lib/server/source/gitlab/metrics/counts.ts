@@ -26,6 +26,54 @@ export function budgetObservation(scope: string, itemsRead = 0): ProfileNumericO
     : { kind: "unavailable", reason: "request-budget", scope };
 }
 
+export function classifyCollectorFailure(
+  error: unknown,
+  scope: string,
+  partialCount: number,
+): ProfileNumericObservation {
+  if (!(error instanceof GitLabApiError)) throw error;
+  if (error instanceof GitLabRequestBudgetError) return budgetObservation(scope, partialCount);
+  if (error.status === 200) return { kind: "unavailable", reason: "malformed", scope };
+  const reason = error.status === 404 ? "not-reported" : "forbidden";
+  if (![401, 403, 404].includes(error.status)) throw error;
+  return partialCount > 0
+    ? {
+        kind: "at-least",
+        value: partialCount,
+        reason: "pagination-uncertain",
+        scope: `${scope}; incomplete: ${reason}`,
+      }
+    : { kind: "unavailable", reason, scope };
+}
+
+export async function collectProjectEntries(
+  client: GitLabClient,
+  projectId: string,
+  collection: string,
+  query: Record<string, string>,
+  scope: string,
+  options: GitLabMetricOptions,
+  observeEntry: (entry: unknown) => void,
+): Promise<ProfileNumericObservation> {
+  let count = 0;
+  try {
+    for await (const page of client.paginatePages<unknown>(
+      `/projects/${encodeURIComponent(projectId)}/${collection}`,
+      query,
+      { signal: options.signal, apiCallCeiling: options.apiCallCeiling },
+    )) {
+      for (const entry of page) {
+        observeEntry(entry);
+        count++;
+      }
+    }
+    return { kind: "exact", value: count, basis: "enumerated", scope };
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    return classifyCollectorFailure(error, scope, count);
+  }
+}
+
 export function unavailableObservation(
   error: unknown,
   scope: string,
