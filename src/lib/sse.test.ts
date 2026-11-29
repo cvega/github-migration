@@ -246,6 +246,35 @@ describe("createReconnectingEventSource", () => {
     expect(FakeEventSource.instances.filter((source) => !source.closed)).toHaveLength(1);
   });
 
+  test("an explicit reconnect cancels the pending retry and connects at once", () => {
+    const cleared: unknown[] = [];
+    const realClearTimeout = globalThis.clearTimeout;
+    globalThis.setTimeout = ((fn: () => void, delay?: number) => {
+      scheduled.push({ fn, delay: delay ?? 0 });
+      return scheduled.length as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof globalThis.setTimeout;
+    globalThis.clearTimeout = ((handle: unknown) => {
+      cleared.push(handle);
+    }) as typeof globalThis.clearTimeout;
+    try {
+      const conn = createReconnectingEventSource(options());
+      const first = latest();
+      first.emitError();
+      expect(scheduled).toHaveLength(1);
+      conn.reconnect();
+      expect(cleared).toEqual([1]);
+      expect(FakeEventSource.instances).toHaveLength(2);
+      expect(first.closed).toBe(true);
+      latest().emitError();
+      conn.destroy();
+      expect(cleared).toEqual([1, 2]);
+      conn.reconnect();
+      expect(FakeEventSource.instances).toHaveLength(2);
+    } finally {
+      globalThis.clearTimeout = realClearTimeout;
+    }
+  });
+
   test("destroy() closes the source and prevents further reconnects", () => {
     const conn = createReconnectingEventSource(options());
     const es = latest();

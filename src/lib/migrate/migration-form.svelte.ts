@@ -15,6 +15,23 @@ export interface EnvAuthFlags {
   targetEnvPat: boolean;
 }
 
+/** Server credential settings from the layout data, which decide the env auth flags. */
+export interface CredentialSettings {
+  sourceAuth?: { mode?: string; hasEnvPat?: boolean } | null;
+  targetAuth?: { mode?: string; hasEnvPat?: boolean } | null;
+  allowCredentialOverride?: boolean;
+}
+
+/** Which env-provided auth methods the server's credential settings offer. */
+export function envAuthFlags(settings: CredentialSettings): EnvAuthFlags {
+  return {
+    sourceEnvApp: settings.sourceAuth?.mode === "github-app",
+    sourceEnvPat: !!settings.sourceAuth?.hasEnvPat,
+    targetEnvApp: settings.targetAuth?.mode === "github-app",
+    targetEnvPat: !!settings.targetAuth?.hasEnvPat,
+  };
+}
+
 type Visibility = "" | "private" | "public" | "internal";
 
 function defaultAuthMode(envApp: boolean, envPat: boolean): AuthFieldMode {
@@ -23,10 +40,28 @@ function defaultAuthMode(envApp: boolean, envPat: boolean): AuthFieldMode {
   return "pat";
 }
 
-export function createMigrationForm(getEnv: () => EnvAuthFlags) {
-  const state = $state({
-    sourceAuthMode: "pat" as AuthFieldMode,
-    targetAuthMode: "pat" as AuthFieldMode,
+interface MigrationFormState {
+  sourceAuthMode: AuthFieldMode;
+  targetAuthMode: AuthFieldMode;
+  sourceToken: string;
+  targetToken: string;
+  sourceAppId: string;
+  sourceAppKey: string;
+  sourceAppInstallationId: string;
+  targetAppId: string;
+  targetAppKey: string;
+  targetAppInstallationId: string;
+  useSavedOptions: boolean;
+  skipReleases: boolean;
+  migrationMode: "dry-run" | "production";
+  directPassthrough: boolean;
+  noSslVerify: boolean;
+  targetRepoVisibility: Visibility;
+}
+
+/** Inputs a reopened modal clears; auth modes follow the environment instead. */
+function clearedInputs(): Omit<MigrationFormState, "sourceAuthMode" | "targetAuthMode"> {
+  return {
     sourceToken: "",
     targetToken: "",
     sourceAppId: "",
@@ -37,10 +72,52 @@ export function createMigrationForm(getEnv: () => EnvAuthFlags) {
     targetAppInstallationId: "",
     useSavedOptions: false,
     skipReleases: false,
-    migrationMode: "dry-run" as "dry-run" | "production",
+    migrationMode: "dry-run",
     directPassthrough: false,
     noSslVerify: false,
-    targetRepoVisibility: "" as Visibility,
+    targetRepoVisibility: "",
+  };
+}
+
+function requestApp(state: MigrationFormState, side: "source" | "target"): AppAuth | undefined {
+  if (state[`${side}AuthMode`] !== "app") return undefined;
+  return {
+    appId: state[`${side}AppId`],
+    privateKey: state[`${side}AppKey`],
+    installationId: state[`${side}AppInstallationId`],
+  };
+}
+
+function requestToken(state: MigrationFormState, side: "source" | "target"): string | undefined {
+  return state[`${side}AuthMode`] === "pat" ? state[`${side}Token`] || undefined : undefined;
+}
+
+/** Serialise the auth + options into a request payload; saved options send credentials only. */
+function buildMigrationPayload(state: MigrationFormState): RestartMigrationRequest {
+  const credentials = {
+    sourceToken: requestToken(state, "source"),
+    targetToken: requestToken(state, "target"),
+    sourceApp: requestApp(state, "source"),
+    targetApp: requestApp(state, "target"),
+  };
+  if (state.useSavedOptions) return credentials;
+  const production = state.migrationMode === "production";
+  return {
+    ...credentials,
+    skipReleases: state.skipReleases,
+    lockSource: production,
+    archiveSource: production,
+    directPassthrough: state.directPassthrough,
+    noSslVerify: state.noSslVerify,
+    targetRepoVisibility: state.targetRepoVisibility || undefined,
+  };
+}
+
+export function createMigrationForm(getEnv: () => EnvAuthFlags) {
+  const state = $state<MigrationFormState>({
+    sourceAuthMode: "pat",
+    targetAuthMode: "pat",
+    ...clearedInputs(),
   });
 
   /** Set source/target auth modes from the currently available env auth. */
@@ -50,61 +127,11 @@ export function createMigrationForm(getEnv: () => EnvAuthFlags) {
     state.targetAuthMode = defaultAuthMode(env.targetEnvApp, env.targetEnvPat);
   }
 
-  /** Clear all inputs back to defaults (used when (re)opening a modal). */
+  /** Clear all inputs back to defaults (used when (re)opening a modal), reusing saved options. */
   function reset() {
-    state.sourceToken = "";
-    state.targetToken = "";
-    state.sourceAppId = "";
-    state.sourceAppKey = "";
-    state.sourceAppInstallationId = "";
-    state.targetAppId = "";
-    state.targetAppKey = "";
-    state.targetAppInstallationId = "";
-    state.skipReleases = false;
-    state.migrationMode = "dry-run";
-    state.directPassthrough = false;
-    state.noSslVerify = false;
-    state.targetRepoVisibility = "";
-    state.useSavedOptions = true;
+    Object.assign(state, clearedInputs(), { useSavedOptions: true });
     initAuthModes();
   }
 
-  /** Serialise the auth + options into a request payload. */
-  function buildPayload(): RestartMigrationRequest {
-    const sourceApp: AppAuth | undefined =
-      state.sourceAuthMode === "app"
-        ? {
-            appId: state.sourceAppId,
-            privateKey: state.sourceAppKey,
-            installationId: state.sourceAppInstallationId,
-          }
-        : undefined;
-    const targetApp: AppAuth | undefined =
-      state.targetAuthMode === "app"
-        ? {
-            appId: state.targetAppId,
-            privateKey: state.targetAppKey,
-            installationId: state.targetAppInstallationId,
-          }
-        : undefined;
-
-    const credentials = {
-      sourceToken: state.sourceAuthMode === "pat" ? state.sourceToken || undefined : undefined,
-      targetToken: state.targetAuthMode === "pat" ? state.targetToken || undefined : undefined,
-      sourceApp,
-      targetApp,
-    };
-    if (state.useSavedOptions) return credentials;
-    return {
-      ...credentials,
-      skipReleases: state.skipReleases,
-      lockSource: state.migrationMode === "production",
-      archiveSource: state.migrationMode === "production",
-      directPassthrough: state.directPassthrough,
-      noSslVerify: state.noSslVerify,
-      targetRepoVisibility: state.targetRepoVisibility || undefined,
-    };
-  }
-
-  return { state, initAuthModes, reset, buildPayload };
+  return { state, initAuthModes, reset, buildPayload: () => buildMigrationPayload(state) };
 }

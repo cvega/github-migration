@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Octicon from "$lib/components/Octicon.svelte";
-	import { formatDateTime, formatElapsed } from "$lib/format";
-	import { buildMigrationReportLines } from "$lib/migrate/report";
+	import { formatElapsed } from "$lib/format";
+	import { buildFailureDetailReport, logEntriesOfSeverity } from "$lib/migrate/report";
 	import type {
 		FailureDetail,
 		Migration,
@@ -14,59 +14,13 @@
 		events = [],
 	}: { detail: FailureDetail; migration: Migration; events?: MigrationEvent[] } = $props();
 
-	const logEntries = $derived(detail.logEntries || []);
-	const errors = $derived(logEntries.filter((entry) => entry.severity === "ERROR"));
-	const warnings = $derived(logEntries.filter((entry) => entry.severity === "WARNING"));
+	const errors = $derived(logEntriesOfSeverity(detail, "ERROR"));
+	const warnings = $derived(logEntriesOfSeverity(detail, "WARNING"));
 	let copied = $state(false);
-
-	function summarizeEvent(event: MigrationEvent): string {
-		switch (event.eventType) {
-			case "step":
-				return event.payload.message || "";
-			case "phase_change":
-				return `${event.payload.from} -> ${event.payload.to}`;
-			case "milestone":
-				return event.payload.message || "";
-			case "snapshot": {
-				const snapshot = event.payload.progress?.current;
-				if (!snapshot) return event.phase ?? "";
-				return `${event.phase ?? ""} - ${snapshot.commits} commits, ${snapshot.issues} issues, ${snapshot.pullRequests} PRs`;
-			}
-			case "complete":
-				return `Migration succeeded${event.payload.elapsed ? ` in ${formatElapsed(event.payload.elapsed)}` : ""}`;
-			case "failure":
-				return event.payload.error || event.payload.detail?.failureReason || "Migration failed";
-			case "restart":
-				return event.payload.message || "Migration restarted";
-			default:
-				return "";
-		}
-	}
-
-	function buildReport(): string {
-		const lines = buildMigrationReportLines(migration);
-		if (errors.length > 0) {
-			lines.push("", `Errors (${errors.length}):`);
-			for (const entry of errors) lines.push(`  [${entry.modelName}] ${entry.message}`);
-		}
-		if (warnings.length > 0) {
-			lines.push("", `Warnings (${warnings.length}):`);
-			for (const entry of warnings) lines.push(`  [${entry.modelName}] ${entry.message}`);
-		}
-		if (events.length > 0) {
-			lines.push("", `Event log (${events.length}):`);
-			for (const event of events) {
-				const timestamp = formatDateTime(event.createdAt);
-				const message = summarizeEvent(event);
-				lines.push(`  ${timestamp}  ${event.eventType}${message ? `: ${message}` : ""}`);
-			}
-		}
-		return lines.join("\n");
-	}
 
 	async function copyReport() {
 		try {
-			await navigator.clipboard.writeText(buildReport());
+			await navigator.clipboard.writeText(buildFailureDetailReport(migration, detail, events));
 			copied = true;
 			setTimeout(() => (copied = false), 1500);
 		} catch {
