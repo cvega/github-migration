@@ -7,9 +7,10 @@ on:
   pull_request:
     types: [opened, edited, reopened, synchronize, ready_for_review]
 
-# Body-only edits get an isolated group so a skipped run cannot cancel Verify.
+# Edits that change neither the title nor the base branch get an isolated group
+# so a skipped run cannot cancel Verify.
 concurrency:
-  group: pr-${{ github.event.pull_request.number }}-${{ github.event.action == 'edited' && !github.event.changes.title && github.run_id || 'checks' }}
+  group: pr-${{ github.event.pull_request.number }}-${{ github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base && github.run_id || 'checks' }}
   cancel-in-progress: true
 
 permissions:
@@ -17,7 +18,7 @@ permissions:
 
 jobs:
   title:
-    if: github.event.action != 'edited' || github.event.changes.title != null
+    if: github.event.action != 'edited' || github.event.changes.title != null || github.event.changes.base != null
     name: PR title (Conventional Commits)
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -44,5 +45,5 @@ jobs:
 
   verify:
     name: Verify
-    if: ${{ !github.event.pull_request.draft && (github.event.action != 'edited' || github.event.changes.title != null) }}
+    if: ${{ !github.event.pull_request.draft && (github.event.action != 'edited' || github.event.changes.title != null || github.event.changes.base != null) }}
     uses: ./.github/workflows/verify.yml

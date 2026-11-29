@@ -20,7 +20,6 @@ jobs:
       - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
           script: |
-            const { matchesGlob } = require('node:path').posix
             const { repo } = context
             const { number, base } = context.payload.pull_request
             const { data: config } = await github.rest.repos.getContent({
@@ -36,15 +35,19 @@ jobs:
             if (!complete) core.warning('Incomplete PR file list. Existing path labels will be retained.')
             const paths = files.flatMap(f => f.previous_filename ? [f.filename, f.previous_filename] : [f.filename])
             const desired = new Set()
+            // Self-contained matcher so results do not depend on the runner's Node
+            // version (path.matchesGlob skips dot paths in Node, not in Bun).
+            // `**/` spans any directories, `**` anything, `*` a single path segment;
+            // dot paths are ordinary paths.
+            const regexes = new Map()
             function matches(path, pattern) {
-              // Directory ownership includes hidden descendants, which matchesGlob skips.
-              if (/^[^*]+\/\*\*$/.test(pattern)) return path.startsWith(pattern.slice(0, -2))
-              if (pattern.startsWith('**/')) {
-                // Match against each suffix so hidden ancestor directories are included.
-                const parts = path.split('/')
-                return parts.some((_, i) => matches(parts.slice(i).join('/'), pattern.slice(3)))
+              if (!regexes.has(pattern)) {
+                const source = pattern.split(/(\*\*\/|\*\*|\*)/).map(part =>
+                  part === '**/' ? '(?:.*/)?' : part === '**' ? '.*' : part === '*' ? '[^/]*'
+                    : part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('')
+                regexes.set(pattern, new RegExp('^' + source + '$', 's'))
               }
-              return matchesGlob(path, pattern)
+              return regexes.get(pattern).test(path)
             }
             for (const [label, groups] of Object.entries(rules)) {
               const patterns = groups[0]['changed-files'][0]['any-glob-to-any-file']
@@ -68,5 +71,12 @@ jobs:
             const missing = [...desired].filter(label => !existing.has(label))
             if (missing.length) await github.rest.issues.addLabels({ ...issue, labels: missing })
             for (const name of existing) {
-              if (managed.has(name) && !desired.has(name)) await github.rest.issues.removeLabel({ ...issue, name })
+              if (!managed.has(name) || desired.has(name)) continue
+              try {
+                await github.rest.issues.removeLabel({ ...issue, name })
+              } catch (error) {
+                // A concurrent run or a person already removed it.
+                if (error.status !== 404) throw error
+                core.info(`Label already removed: ${name}`)
+              }
             }

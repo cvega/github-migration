@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import path from "node:path";
 import { runInNewContext } from "node:vm";
 
 interface Workflow {
@@ -20,6 +19,7 @@ async function reconcile(
   existing: string[] = [],
   files: { filename: string; previous_filename?: string }[] = [],
   changedFiles = files.length,
+  removeLabel: (name: string) => void = () => {},
 ) {
   const added: string[] = [];
   const removed: string[] = [];
@@ -42,7 +42,10 @@ async function reconcile(
       pulls: { get: () => ({ data: pr }), listFiles: Symbol("listFiles") },
       issues: {
         addLabels: ({ labels }: { labels: string[] }) => added.push(...labels),
-        removeLabel: ({ name }: { name: string }) => removed.push(name),
+        removeLabel: ({ name }: { name: string }) => {
+          removeLabel(name);
+          removed.push(name);
+        },
       },
     },
     paginate: (endpoint: symbol) => {
@@ -53,12 +56,13 @@ async function reconcile(
   const script = labeler.jobs.label!.steps[0]!.with.script;
   await runInNewContext(`(async () => {\n${script}\n})()`, {
     Buffer,
-    core: { warning: () => {} },
+    core: { warning: () => {}, info: () => {} },
     context: { payload: { pull_request: { number: 7, base: { sha: "trusted-base" } } } },
     github,
+    // Matching must not depend on the runner's Node version; Bun and Node
+    // treat dot paths differently in path.matchesGlob.
     require: (key: string) => {
-      expect(key).toBe("node:path");
-      return path;
+      throw new Error(`unexpected require(${key})`);
     },
   });
   return { added, removed };
@@ -132,6 +136,70 @@ test("partial file lists retain path labels while updating type and size", async
   });
 });
 
+test("dot paths match like ordinary paths independent of the runtime", async () => {
+  const files = [
+    "notes/.hidden.md",
+    "src/.cache/theme.css",
+    "src/lib/server/profile/.archive/old.ts",
+    "tools/.hidden/gitlab-ci.yml",
+    "src/lib/components/.draft.svelte",
+    ".github/workflows/.shared.yml",
+    "scripts/.checks/ghes/probe.ts",
+  ].map((filename) => ({ filename }));
+  const { added } = await reconcile("chore: hidden", 1, [], files);
+  expect(added.sort()).toEqual(
+    [
+      "area: ci",
+      "area: docs",
+      "area: ghes",
+      "area: gitlab",
+      "area: profile",
+      "area: ui",
+      "size: XS",
+      "type: chore",
+    ].sort(),
+  );
+});
+
+test("label removal tolerates a concurrent 404 but surfaces other failures", async () => {
+  const labels = ["type: fix", "breaking", "size: S", "sensitive", "manual"];
+  const failWith = (status: number) => () => {
+    throw Object.assign(new Error("failed"), { status });
+  };
+  // Another run already removed the label: keep reconciling the rest.
+  const removed: string[] = [];
+  const result = await reconcile("ci: updated", 3, labels, [], 0, (name) => {
+    if (name === "type: fix") failWith(404)();
+    removed.push(name);
+  });
+  expect(result.added).toEqual(["type: ci", "size: XS"]);
+  expect(removed).toEqual(["breaking", "size: S", "sensitive"]);
+  await expect(reconcile("ci: updated", 3, labels, [], 0, failWith(403))).rejects.toThrow("failed");
+  await expect(
+    reconcile("ci: updated", 3, labels, [], 0, () => {
+      throw new Error("network");
+    }),
+  ).rejects.toThrow("network");
+});
+
+test("sensitive label patterns match the sensitive paths documented in AGENTS.md", async () => {
+  const agents = await Bun.file("AGENTS.md").text();
+  const section = /^### Sensitive paths\n([\s\S]*?)^#{1,3} /m.exec(agents)?.[1] ?? "";
+  const documented = [...section.matchAll(/`([^`]+)`/g)].map((m) => m[1]!);
+  expect(documented.length).toBeGreaterThan(5);
+  const rules = JSON.parse(config) as Record<
+    string,
+    { "changed-files": { "any-glob-to-any-file": string[] }[] }[]
+  >;
+  const configured = rules.sensitive![0]!["changed-files"][0]!["any-glob-to-any-file"];
+  expect([...configured].sort()).toEqual([...documented].sort());
+  // Each documented path (a directory glob becomes a nested file) is labeled.
+  for (const pattern of documented) {
+    const filename = pattern.replace("**/", "x/").replace("/**", "/nested/file.ts");
+    expect((await reconcile("fix: x", 1, [], [{ filename }])).added).toContain("sensitive");
+  }
+});
+
 test("all configured paths and coordinator labels have definitions", () => {
   const names = definitions.map((l) => l.name);
   for (const name of Object.keys(JSON.parse(config))) expect(names).toContain(name);
@@ -152,14 +220,33 @@ test("privileged labeling uses only API calls and body edits get isolated from V
   const checks = await workflow("pr");
   expect(checks.concurrency.group).toStartWith("pr-");
   expect(labeler.concurrency.group).toStartWith("labels-pr-");
-  expect(checks.concurrency.group).toContain(
-    "github.event.action == 'edited' && !github.event.changes.title && github.run_id",
-  );
-  for (const job of Object.values(checks.jobs))
-    expect(job.if).toContain(
-      "github.event.action != 'edited' || github.event.changes.title != null",
-    );
   const sync = await workflow("sync-labels");
   expect(Object.keys(sync.on)).toEqual(["push"]);
   expect(sync.on.push!.branches).toEqual(["main"]);
+});
+
+// Evaluates a workflow expression against the GitHub context subset it uses.
+const evaluate = (source: string, github: unknown) =>
+  new Function("github", `return (${source});`)(github);
+const context = (event: Record<string, unknown>) => ({
+  run_id: 99,
+  event: { changes: {}, pull_request: { number: 7, draft: false }, ...event },
+});
+
+test.each<[string, Record<string, unknown>, boolean]>([
+  ["opened", { action: "opened" }, true],
+  ["synchronize", { action: "synchronize" }, true],
+  ["body-only edit", { action: "edited", changes: { body: {} } }, false],
+  ["title edit", { action: "edited", changes: { title: {} } }, true],
+  ["retarget", { action: "edited", changes: { base: { ref: {} } } }, true],
+])("PR checks on %s", async (_name, event, runs) => {
+  const checks = await workflow("pr");
+  const github = context(event);
+  for (const job of Object.values(checks.jobs))
+    expect(Boolean(evaluate(job.if!.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), github))).toBe(runs);
+  const group = checks.concurrency.group.replace(/\$\{\{(.+?)\}\}/g, (_, e: string) =>
+    String(evaluate(e, github)),
+  );
+  // Skipped edits get their own group so they cannot cancel Verify.
+  expect(group).toBe(runs ? "pr-7-checks" : "pr-7-99");
 });
