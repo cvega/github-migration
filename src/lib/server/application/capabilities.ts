@@ -99,8 +99,6 @@ function unsupportedRouteMessage(
   targetProfile: MigrationTargetProfile,
 ): string {
   const adapter = getSourceProviderAdapter(sourceProvider);
-  const ghesRoute = adapter.ghes;
-  if (targetProfile.platform === "ghes" && ghesRoute.status === "paused") return ghesRoute.reason;
   return `${adapter.displayName} migrations to ${targetProfile.displayName} are not supported`;
 }
 

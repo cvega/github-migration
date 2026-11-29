@@ -226,12 +226,12 @@ checkpoints and `reconciliation_required` are kept. A saved GHEC import ID
 resumes monitoring, not submission. Restart uses the admitted source host and
 saved nonsecret options. Request-scoped credentials do not survive a restart,
 so GitHub App credentials are preferred for crash-recoverable work. GitLab to
-GHES is paused and recovery fails its unstarted queued jobs.
+GHES, once paused, now uses the shared GHES import checkpoints.
 
 *Proposal:* editions add no recovery state, checkpoint or write path.
 Recovery revalidates the stored `sourceApiUrl` against the current edition
-`support` and route status, using the same classification as today's paused
-route (see [Architecture](../architecture.md#concurrency-and-recovery)):
+`support` and route status, using the same classification as an unsupported
+edition (see [Architecture](../architecture.md#concurrency-and-recovery)):
 
 - A job provably unstarted (queued, with no remote write attempted and no
   checkpoint) may fail terminally with a value-free reason, before any
@@ -251,7 +251,7 @@ route (see [Architecture](../architecture.md#concurrency-and-recovery)):
 
 | Path | Status |
 |---|---|
-| GitLab to GHES | Paused; exporter code retained; never dispatched |
+| GitLab to GHES | Supported for both editions; synthetic contract tests only (see the [route matrix](../route-matrix.md)) |
 | Bitbucket Cloud (any target) | Unsupported for both targets |
 | GHE.com as a source | Proposed edition; route support decided by the route matrix |
 | GitLab.com as a distinct edition | Proposed edition; GitLab to GHEC behavior unchanged |

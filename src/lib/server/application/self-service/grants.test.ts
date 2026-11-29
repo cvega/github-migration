@@ -121,7 +121,6 @@ describe("exact operator grants", () => {
 
   test("restricts assignments to active named operators, configured supported routes and literal namespaces", () => {
     for (const invalid of [
-      { ...gitlab, targetProfileId: server.targetProfileId, targetOrg: server.targetOrg },
       { ...cloud, targetProfileId: server.targetProfileId, targetOrg: server.targetOrg },
       { ...cloud, targetOrg: "unknown" },
       { ...cloud, targetProfileId: "" },
@@ -137,6 +136,40 @@ describe("exact operator grants", () => {
     expect(() => assignGrant("admin", "bob", cloud)).toThrow();
     expect(listAdminGrants()).toEqual([]);
   });
+
+  test.each([
+    ["GitLab.com", "https://gitlab.com", "https://gitlab.com/api/v4"],
+    ["self-managed GitLab", "https://gitlab.example", "https://gitlab.example/api/v4"],
+  ])(
+    "a %s-to-GHES grant is exact to its source, namespace and destination",
+    (_edition, configured, sourceApiUrl) => {
+      process.env.GITLAB_SOURCE_API_URL = configured;
+      const ghes: Grant = {
+        ...gitlab,
+        sourceApiUrl,
+        targetProfileId: server.targetProfileId,
+        targetOrg: server.targetOrg,
+        canMigrate: true,
+      };
+      assignGrant("admin", "alice", ghes);
+      expect(listGrants("alice")).toMatchObject([ghes]);
+      const grants = (url: string, namespace: string) =>
+        grantsForSource("alice", "gitlab", url, namespace);
+      expect(grants(sourceApiUrl, "team")).toMatchObject([
+        { targetProfileId: "enterprise", targetOrg: "on-prem", canMigrate: true },
+      ]);
+      // A GHES grant never implies the GHEC route, another instance or a sibling group.
+      expect(grants(sourceApiUrl, "team").some((g) => g.targetProfileId === "ghec")).toBe(false);
+      const otherEdition =
+        sourceApiUrl === "https://gitlab.com/api/v4"
+          ? "https://gitlab.example/api/v4"
+          : "https://gitlab.com/api/v4";
+      expect(grants(otherEdition, "team")).toEqual([]);
+      expect(grants(sourceApiUrl, "team-other")).toEqual([]);
+      expect(grantsForSource("bob", "gitlab", sourceApiUrl, "team")).toEqual([]);
+      expect(() => assignGrant("admin", "bob", { ...ghes, sourceApiUrl: otherEdition })).toThrow();
+    },
+  );
 
   test("multiple destinations never remap a shared route; revoke only the named assignment", () => {
     assignGrant("admin", "alice", cloud);

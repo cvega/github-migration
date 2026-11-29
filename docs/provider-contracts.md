@@ -200,8 +200,9 @@ failure, without response bodies, header values, project paths, or credentials.
 
 Native GHEC migration requests a project export, polls completion, downloads
 the archive with a size and timeout bound, and records a durable export
-checkpoint. GitLab-to-GHES execution is paused; configuring a GitLab exporter
-does not enable it.
+checkpoint. GitLab-to-GHES runs the configured gl-exporter against the same
+GitLab URL and credentials, reads only the project's archive state and unarchive
+endpoints itself, and imports the archive through the shared GHES phases.
 
 ## Bitbucket Server
 

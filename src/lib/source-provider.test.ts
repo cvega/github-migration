@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
   findSourceProviderAdapter,
-  GITLAB_GHES_PAUSE_REASON,
   getGitHubSourcePlatform,
   getMigrationExecutor,
   getSourceProjectIdentity,
@@ -137,7 +136,7 @@ describe("source provider adapters", () => {
     const adapter = getSourceProviderAdapter("github");
     expect(getMigrationExecutor("github")).toBe("github-api");
     expect(getMigrationExecutor("gitlab")).toBe("gitlab-native");
-    expect(getMigrationExecutor("gitlab", "ghes")).toBeNull();
+    expect(getMigrationExecutor("gitlab", "ghes")).toBe("gitlab-ghes");
     expect(getMigrationExecutor("github", "ghes")).toBeNull();
     expect(getMigrationExecutor("bitbucket-server", "ghes")).toBe("bitbucket-server-ghes");
     expect(getMigrationExecutor("bitbucket-server")).toBe("bitbucket-server-native");
@@ -316,15 +315,26 @@ describe("provider rules carried by the adapters", () => {
     expect(isNamespaceInScope("bitbucket-server", "proj", "PROJ")).toBe(true);
   });
 
-  test("only Bitbucket Server has a supported GHES route and GitLab's is paused", () => {
+  test("GitLab and Bitbucket Server have supported exporter-backed GHES routes", () => {
     expect(SOURCE_PROVIDERS.map((p) => getSourceProviderAdapter(p).ghes.status)).toEqual([
       "unsupported",
-      "paused",
+      "supported",
       "supported",
     ]);
-    expect(getSourceProviderAdapter("gitlab").ghes).toMatchObject({
-      reason: GITLAB_GHES_PAUSE_REASON,
+    expect(getSourceProviderAdapter("gitlab").ghes).toEqual({
+      status: "supported",
+      executor: "gitlab-ghes",
+      mappingsUpfront: false,
+      serializesBatches: true,
+      archiveWriteFailure: "GitLab exporter could not write the migration archive",
     });
+    for (const sourceApiUrl of [
+      "https://gitlab.com/api/v4",
+      "https://gitlab.example.invalid/api/v4",
+    ]) {
+      expect(getMigrationExecutor("gitlab", "ghes", sourceApiUrl)).toBe("gitlab-ghes");
+      expect(getMigrationExecutor("gitlab", "ghec", sourceApiUrl)).toBe("gitlab-native");
+    }
   });
 
   test("classifies the migration form's source URL as cloud only for GitHub", () => {

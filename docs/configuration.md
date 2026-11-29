@@ -187,8 +187,9 @@ credentials; SSH and the pinned host key are on the **GHES** side.
 
 ## GHES Targets
 
-Only Bitbucket Server migrations can use the GHES target. Configuring a
-GitLab exporter does not enable the paused GitLab-to-GHES route.
+Bitbucket Server and GitLab migrations can use the GHES target. GitLab to GHES
+also needs `GITLAB_SOURCE_USERNAME` and `GL_EXPORTER_IMAGE` for the exporter;
+the [route matrix](route-matrix.md) states its evidence level.
 
 | Variable | Purpose |
 |---|---|
@@ -279,9 +280,9 @@ Outside Compose, `bun run dev` uses the root `.env` and inherited environment
 variables (see [local overrides](development.md#setup)); it does not apply
 settings from `docker-compose.yml` or its overrides. The steps below apply
 to a development host running a local Bitbucket or GitLab source stack; they
-change no production setting. Of these local routes, only **Bitbucket → GHES**
-starts exporter containers. GitLab sources target GHEC through the GitLab export
-API; `GL_EXPORTER_IMAGE` alone does not enable the paused GitLab-to-GHES route.
+change no production setting. Of these local routes, **Bitbucket → GHES** and
+**GitLab → GHES** start exporter containers. GitLab sources target GHEC through
+the GitLab export API, which needs no exporter image.
 
 **Binding and sign-in.** The development server listens on all interfaces by
 default, and `.env.example` enables `GH_MIGRATE_ALLOW_UNAUTHENTICATED=true`.
@@ -362,8 +363,8 @@ cloning**. For an internal CA, use an approved image trust store or mount a
 trusted CA bundle read-only at `/etc/ssl/certs/ca-certificates.crt` for the
 standalone run. Do not disable TLS verification.
 
-This prepares the **source archive only**. Building it or setting
-`GL_EXPORTER_IMAGE` does not enable the paused dashboard route or import into GHES.
+This prepares the **source archive only**; a standalone run imports nothing
+into GHES.
 In the 1.7.17 pilot, the manifest declared `main` and the archive contained the
 correct `main` tip, but its bare Git `HEAD` pointed to a nonexistent `master`.
 The default branch after a GHES import has not yet been verified.

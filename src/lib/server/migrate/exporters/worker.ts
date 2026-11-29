@@ -67,7 +67,7 @@ function assertExporterMigration(
   if (migration.targetPlatform !== "ghes") {
     throw new TypeError("Exporter archives are only used for GHES targets");
   }
-  // Every source with a GHES route, including a paused one, has an exporter.
+  // Every source with a GHES route has an exporter.
   const ghesRoute = findSourceProviderAdapter(migration.sourceProvider)?.ghes;
   if (!ghesRoute || ghesRoute.status === "unsupported") {
     throw new TypeError("Only GitLab and Bitbucket can use an exporter worker");

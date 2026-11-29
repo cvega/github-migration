@@ -1,6 +1,5 @@
 import { json } from "@sveltejs/kit";
 import { getFormDefaults, isCredentialOverrideAllowed } from "$lib/server/core/auth";
-import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { config } from "$lib/server/core/config";
 import {
   type CredentialScopeInput,
@@ -39,8 +38,6 @@ function allowedRequestSourceApiUrls(): Set<string> {
 
 type AuthCredentials = CredentialScopeInput;
 
-type AdmissionAudit = { locals: App.Locals; resourceType: "migration" | "batch" };
-
 type BodyValidator<T> = (
   data: Record<string, unknown>,
 ) => { ok: true; value: T } | { ok: false; error: string };
@@ -63,11 +60,10 @@ export async function parseValidatedBody<T>(
 export async function parseAuthenticatedBody<T extends AuthCredentials>(
   request: Request,
   validate: BodyValidator<T>,
-  audit?: AdmissionAudit,
 ): Promise<{ body: T } | { errorResponse: Response }> {
   const parsed = await parseValidatedBody(request, validate);
   if ("errorResponse" in parsed) return parsed;
-  const admission = checkMigrationAdmission(parsed.body, audit);
+  const admission = checkMigrationAdmission(parsed.body);
   if (!admission.admitted) {
     return { errorResponse: json({ error: admission.message }, { status: 400 }) };
   }
@@ -76,7 +72,6 @@ export async function parseAuthenticatedBody<T extends AuthCredentials>(
 
 /** Why a migration or batch was not admitted; each cause is one named rule below. */
 type AdmissionCause =
-  | "route-paused"
   | "credential-override-disabled"
   | "source-credentials-server-only"
   | "source-option-unsupported"
@@ -109,12 +104,6 @@ interface ResolvedAdmissionRequest extends AdmissionRequest {
 
 function rejection(cause: AdmissionCause, message: string | null): Rejection | null {
   return message === null ? null : { cause, message };
-}
-
-/** A paused route is never admitted, whatever else the request says. */
-function pausedRoute({ adapter, targetsGhes }: AdmissionRequest): Rejection | null {
-  const route = adapter.ghes;
-  return targetsGhes && route.status === "paused" ? rejection("route-paused", route.reason) : null;
 }
 
 function credentialOverride(request: AdmissionRequest): Rejection | null {
@@ -213,7 +202,6 @@ function allowedSourceUrl(request: ResolvedAdmissionRequest): Rejection | null {
 
 /** Rules that hold before the source URL is resolved, in the order they are reported. */
 const REQUEST_RULES = [
-  pausedRoute,
   credentialOverride,
   serverOnlySourceCredentials,
   unsupportedSourceOption,
@@ -261,35 +249,20 @@ function resolvedRejection(request: AdmissionRequest): Rejection | null {
   return firstRejection(RESOLVED_REQUEST_RULES, { ...request, sourceApiUrl });
 }
 
-function recordPausedStart(request: AdmissionRequest, audit: AdmissionAudit): void {
-  recordOperatorAuditEvent(audit.locals, {
-    action: `${audit.resourceType}.start_blocked`,
-    resourceType: audit.resourceType,
-    metadata: { sourceProvider: request.provider, targetPlatform: "ghes", reason: "route-paused" },
-  });
-}
-
 /**
- * Decide whether a migration or batch request may start: the route is open, the
- * credentials, options and source URL are allowed for its provider and target,
- * the route is ready, and the server-credential scope covers every repository.
+ * Decide whether a migration or batch request may start: the credentials,
+ * options and source URL are allowed for its provider and target, the route is
+ * ready, and the server-credential scope covers every repository.
  */
-export function checkMigrationAdmission(
-  input: CredentialScopeInput,
-  audit?: AdmissionAudit,
-): MigrationAdmission {
+export function checkMigrationAdmission(input: CredentialScopeInput): MigrationAdmission {
   const request = admissionRequest(input);
   const rejected = firstRejection(REQUEST_RULES, request) ?? resolvedRejection(request);
   if (!rejected) return { admitted: true };
-  if (audit && rejected.cause === "route-paused") recordPausedStart(request, audit);
   return { admitted: false, ...rejected };
 }
 
 /** The admission rejection message, or null when the request is admitted. */
-export function validateAuthAvailable(
-  creds: CredentialScopeInput,
-  audit?: AdmissionAudit,
-): string | null {
-  const admission = checkMigrationAdmission(creds, audit);
+export function validateAuthAvailable(creds: CredentialScopeInput): string | null {
+  const admission = checkMigrationAdmission(creds);
   return admission.admitted ? null : admission.message;
 }

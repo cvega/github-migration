@@ -98,7 +98,8 @@ also submits a GitLab project export to the native GitHub import service.
 in the archive; [GitLab's export coverage][gitlab-export] is not proof that
 GitHub will import it. **Not documented** means don't rely on automatic
 transfer; it is not a tested assertion that the importer drops the data.
-GitLab-to-GHES is paused in the dashboard. GitHub distinguishes the 40 GB
+GitLab-to-GHES archives come from gl-exporter instead, so this coverage does
+not describe them. GitHub distinguishes the 40 GB
 GitLab.com export limit (the whole archive) from the 40 GiB Git source limit
 (public preview); the project storage counters are not either measurement.
 

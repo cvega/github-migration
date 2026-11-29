@@ -28,6 +28,13 @@ const KEYS = [
   "BITBUCKET_SERVER_ALLOW_INSECURE_HTTP",
   "ARCHIVE_DIR",
   "GHES_TARGET_API_URL",
+  "GHES_TARGET_ADMIN_USERNAME",
+  "GHES_TARGET_ADMIN_PAT",
+  "GHES_TARGET_SSH_PRIVATE_KEY",
+  "GHES_TARGET_SSH_HOST_KEY_SHA256",
+  "EXPORTER_ARCHIVE_VOLUME",
+  "GITLAB_SOURCE_USERNAME",
+  "GL_EXPORTER_IMAGE",
 ];
 let saved: Record<string, string | undefined>;
 
@@ -48,6 +55,22 @@ function configureGitLab(): void {
   process.env.GITLAB_SOURCE_PAT = "synthetic-gitlab";
   process.env.ARCHIVE_DIR = "/archives";
   process.env.GH_TARGET_PAT = "synthetic-target";
+}
+
+/** GitLab plus the GHES appliance and gl-exporter settings, all synthetic. */
+function configureGitLabGhes(sourceUrl: string): void {
+  configureGitLab();
+  process.env.GITLAB_SOURCE_API_URL = sourceUrl;
+  process.env.GITLAB_SOURCE_NAMESPACE = "acme";
+  process.env.GITLAB_SOURCE_USERNAME = "migration-user";
+  process.env.GL_EXPORTER_IMAGE = "gh-migrate/gl-exporter:synthetic";
+  process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
+  process.env.GHES_TARGET_ADMIN_USERNAME = "site-admin";
+  process.env.GHES_TARGET_ADMIN_PAT = "synthetic-admin";
+  process.env.GHES_TARGET_SSH_PRIVATE_KEY =
+    "-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----";
+  process.env.GHES_TARGET_SSH_HOST_KEY_SHA256 = "synthetic-fingerprint";
+  process.env.EXPORTER_ARCHIVE_VOLUME = "gh-migrate-archives";
 }
 
 function configureBitbucket(): void {
@@ -93,32 +116,51 @@ describe("migration admission by source provider", () => {
       expect(admit("acme/widget", url)).toBe("Source API URL is invalid");
     }
   });
-  test("keeps GitLab.com-to-GHES paused even when the hosted source is fully configured", () => {
-    configureGitLab();
-    process.env.GITLAB_SOURCE_API_URL = "https://gitlab.com";
-    process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
-    expect(
-      validateAuthAvailable({
-        sourceProvider: "gitlab",
-        targetProfileId: "ghes",
-        sourceRepo: "acme/widget",
-      }),
-    ).toBe("GitLab-to-GHES migration execution is paused");
-  });
   test("blocks a hosted GitLab source whose configured URL cannot be GitLab.com", () => {
     configureGitLab();
     process.env.GITLAB_SOURCE_API_URL = "http://gitlab.com";
     expect(validateAuthAvailable({ sourceProvider: "gitlab" })).toBe("Source API URL is invalid");
   });
-  test("keeps GitLab-to-GHES paused before any other rule", () => {
-    process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
-    expect(
+  describe.each([
+    ["GitLab.com", "https://gitlab.com", "https://gitlab.example.com"],
+    ["self-managed GitLab", "https://gitlab.example.com", "https://gitlab.com"],
+  ])("%s to GHES", (_edition, sourceUrl, otherEditionUrl) => {
+    const admit = (overrides: Record<string, unknown> = {}) =>
       validateAuthAvailable({
         sourceProvider: "gitlab",
         targetProfileId: "ghes",
-        sourceToken: "request",
-      }),
-    ).toBe("GitLab-to-GHES migration execution is paused");
+        sourceRepo: "acme/team/widget",
+        ...overrides,
+      });
+
+    test("admits only the configured source, namespace and server credentials", () => {
+      configureGitLabGhes(sourceUrl);
+      expect(admit()).toBeNull();
+      expect(admit({ sourceApiUrl: `${sourceUrl}/api/v4` })).toBeNull();
+      expect(admit({ sourceRepo: "other/widget" })).toBe(
+        "GitLab namespace 'other' is not configured for server credentials",
+      );
+      expect(admit({ sourceApiUrl: otherEditionUrl })).toBe(
+        "Source API URL must match the server-configured GitLab source",
+      );
+      expect(admit({ sourceToken: "request" })).toBe(
+        "GitLab source credentials must be configured on the server",
+      );
+      process.env.GH_ALLOW_CREDENTIAL_OVERRIDE = "true";
+      expect(admit({ targetToken: "request" })).toBe(
+        "GHES target credentials must be configured on the server",
+      );
+    });
+
+    test("is not ready until the GitLab exporter can authenticate", () => {
+      configureGitLabGhes(sourceUrl);
+      delete process.env.GITLAB_SOURCE_USERNAME;
+      expect(admit()).toBe(
+        "GHES migration execution is not fully configured for GitLab: GITLAB_SOURCE_USERNAME is required",
+      );
+      // The GHEC route is unaffected by the GHES exporter settings.
+      expect(admit({ targetProfileId: undefined })).toBeNull();
+    });
   });
 
   test.each([

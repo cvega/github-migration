@@ -100,8 +100,8 @@ to validate the new paths without starting anything. Check the image tag separat
 - **GitLab:** The shared override builds `gh-migrate/gl-exporter:1.7.17`; the
   provider override and helper default to `gh-migrate/gitlab-exporter:1.7.17`.
   Both use the toolkit's GitLab Dockerfile. Set `GL_EXPORTER_IMAGE` explicitly
-  to use the same tag across builds and deployment. Neither tag enables the
-  paused GitLab-to-GHES route.
+  to use the same tag across builds and deployment. The GitLab-to-GHES route
+  runs whichever image `GL_EXPORTER_IMAGE` names.
 
 ## Authentication And Network
 

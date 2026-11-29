@@ -1,12 +1,10 @@
 import { error, fail } from "@sveltejs/kit";
 import type { Counts } from "$lib/migrate/types";
-import { isPausedPersistedRoute } from "$lib/migration-target";
 import { ownJobActions } from "$lib/server/application/self-service/jobs";
 import { getVisibleDetail } from "$lib/server/application/self-service/visible-events";
 import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
 import {
   ghesQueueBlockers,
-  hasUnreconciledGhesImport,
   requiresManualImportReview,
 } from "$lib/server/migrate/database/migrations";
 import { events, get } from "$lib/server/migrate/manager";
@@ -37,7 +35,6 @@ export const load: PageServerLoad = async ({ params, locals }) => {
     scoped: false,
     manualReview: requiresManualImportReview(params.id),
     blockers: ghesQueueBlockers(migration),
-    canReviewRemote: !isPausedPersistedRoute(migration) || hasUnreconciledGhesImport(params.id),
     canCancel: true,
     canRestart: true,
     migration,

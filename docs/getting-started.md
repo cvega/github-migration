@@ -64,11 +64,10 @@ to that exact browser-visible origin before starting the containers.
 |---|---|---|
 | Profile a source | GitHub organization, GitLab namespace, or Bitbucket project | Configure the source credentials, open **Profile**, and review the completed readiness report before planning migrations. |
 | Migrate to GHEC | GitHub, GitLab, or Bitbucket Server to GitHub Enterprise Cloud | Configure source and target credentials. GitLab also requires an absolute archive directory; Bitbucket requires pinned SFTP archive access. Profile the source when readiness findings are needed, then choose **New migration** and the GHEC target. |
-| Migrate to GHES | Bitbucket Server/Data Center to GitHub Enterprise Server | Follow the [deployment and pilot walkthrough](bitbucket-datacenter-to-ghes.md); this route uses the external exporter and GHES administrative SSH. |
+| Migrate to GHES | Bitbucket Server/Data Center or GitLab to GitHub Enterprise Server | Both routes use an external exporter and GHES administrative SSH. For Bitbucket, follow the [deployment and pilot walkthrough](bitbucket-datacenter-to-ghes.md). For GitLab, configure `GITLAB_SOURCE_USERNAME` and `GL_EXPORTER_IMAGE`; the [route matrix](route-matrix.md) states its evidence. |
 | Map identities | GHES users and teams, or mannequin attribution | Open **Mappings**. Save an exact match manually or by CSV. GHES resolves archive conflicts before import; mannequin attribution happens after import. |
 
-GitHub-to-GHES migration is not supported. GitLab-to-GHES execution is paused;
-GitLab profiling and migration to GHEC remain available. See the generated
+GitHub-to-GHES migration is not supported. See the generated
 [support matrix](architecture.md#migration-pipeline) for the authoritative
 source and target combinations.
 

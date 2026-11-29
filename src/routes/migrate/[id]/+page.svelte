@@ -25,7 +25,7 @@
 		Progress,
 	} from "$lib/migrate/types";
 	import { isActiveMigrationState, isRestartableMigrationState } from "$lib/migration-state";
-	import { getTargetPlatformPresentation, isPausedPersistedRoute, supportsMigrationTarget } from "$lib/migration-target";
+	import { getTargetPlatformPresentation, supportsMigrationTarget } from "$lib/migration-target";
 	import { getSourceProviderAdapter, sourceBaseUrl, sourceProjectUrl } from "$lib/source-provider";
 
 	let { data, form } = $props();
@@ -38,8 +38,7 @@
 	const savedInsecureSourceTls = $derived(tryParsePersistedRequestOptions(migration.requestOptions)?.noSslVerify === true);
 	const provider = $derived(getSourceProviderAdapter(migration.sourceProvider));
 	const restartSupported = $derived(!data.manualReview && provider.capabilities.restart &&
-		supportsMigrationTarget(migration.sourceProvider, migration.targetPlatform) &&
-		!isPausedPersistedRoute(migration));
+		supportsMigrationTarget(migration.sourceProvider, migration.targetPlatform));
 	const sourcePlatform = $derived(provider.sourcePlatform(migration.sourceApiUrl));
 	const targetPlatform = $derived(getTargetPlatformPresentation(migration.targetPlatform));
 	let eventLog = $state<MigrationEvent[]>([]);
@@ -480,7 +479,7 @@
 						aria-expanded={showCancelDialog}
 						onclick={() => (showCancelDialog = true)}
 						aria-label="Cancel migration">Cancel</CompactButton>
-				{:else if !data.scoped && migration.state === "reconciliation_required" && data.canReviewRemote}
+				{:else if !data.scoped && migration.state === "reconciliation_required"}
 					<CompactButton
 						aria-label="Review remote status"
 						aria-haspopup="dialog"

@@ -88,8 +88,7 @@ const gitlab: ServerSourceProviderAdapter = {
     summary: "GitLab migration archive storage is not configured",
     issues: getGitLabArchiveStorageIssues,
   },
-  // The GitLab-to-GHES route is paused, so its settings are never reported as a route blocker.
-  ghesConfigIssues: null,
+  ghesConfigIssues: (targetProfileId) => getGhesTargetConfigIssues(targetProfileId, "gitlab"),
 };
 
 const bitbucketServer: ServerSourceProviderAdapter = {

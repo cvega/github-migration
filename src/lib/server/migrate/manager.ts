@@ -13,11 +13,7 @@ import type {
   RestartMigrationRequest,
 } from "$lib/migrate/types";
 import { isExecutingMigrationState } from "$lib/migration-state";
-import {
-  GITLAB_GHES_PAUSE_REASON,
-  isPausedPersistedRoute,
-  supportsMigrationTarget,
-} from "$lib/migration-target";
+import { supportsMigrationTarget } from "$lib/migration-target";
 import { validateCredentialScope } from "$lib/server/core/credential-scope";
 import { getDb } from "$lib/server/core/db";
 import { safeErrorReason } from "$lib/server/core/safe-error";
@@ -44,7 +40,6 @@ import {
   claimQueuedMigrationCancellation,
   getBatchMigrationByItem,
   getMigration,
-  hasUnreconciledGhesImport,
   insertMigration,
   listMigrationsPaginated,
   markMigrationReviewed,
@@ -380,15 +375,14 @@ export function restart(
   if (existing.state !== "failed" && existing.state !== "cancelled") {
     throw new MigrationRestartConflict(`Cannot restart migration in state "${existing.state}"`);
   }
-  if (existing.targetPlatform === "ghes") {
-    if (requiresManualImportReview(migrationId))
-      throw new MigrationRestartConflict(MANUAL_IMPORT_REVIEW);
-    const target = getMigrationTargetProfile(existing.targetProfileId);
-    if (target?.platform !== "ghes" || target.apiUrl !== existing.targetApiUrl)
-      throw new MigrationRestartConflict(
-        "The saved GHES target is missing or changed. Restore the original destination before restarting.",
-      );
-  }
+  if (existing.targetPlatform === "ghes" && requiresManualImportReview(migrationId))
+    throw new MigrationRestartConflict(MANUAL_IMPORT_REVIEW);
+  // Restart keeps the admitted destination; a missing or changed profile is never substituted.
+  const target = getMigrationTargetProfile(existing.targetProfileId);
+  if (target?.platform !== existing.targetPlatform || target.apiUrl !== existing.targetApiUrl)
+    throw new MigrationRestartConflict(
+      `The saved ${existing.targetPlatform.toUpperCase()} target is missing or changed. Restore the original destination before restarting.`,
+    );
   const request =
     existing.ownerUserId !== undefined
       ? ownedRequest(existing)
@@ -433,14 +427,11 @@ export function restart(
 export function confirmRestart(migrationId: string, confirmation: string): Migration {
   const existing = getMigration(migrationId);
   if (!existing) throw new Error("Migration not found");
-  const paused = isPausedPersistedRoute(existing);
-  const executable =
-    !paused &&
-    supportsMigrationTarget(
-      existing.sourceProvider,
-      existing.targetPlatform,
-      existing.sourceApiUrl,
-    );
+  const executable = supportsMigrationTarget(
+    existing.sourceProvider,
+    existing.targetPlatform,
+    existing.sourceApiUrl,
+  );
   const expected = `${existing.targetOrg}/${existing.targetRepo}`;
   if (confirmation !== expected)
     throw new MigrationRestartConflict(`Confirmation must exactly match "${expected}"`);
@@ -453,17 +444,13 @@ export function confirmRestart(migrationId: string, confirmation: string): Migra
       message:
         executable && requiresManualImportReview(migrationId)
           ? `Manual review submitted: remote GHES operation reported inactive. ${MANUAL_IMPORT_REVIEW}`
-          : paused
-            ? "Manual review submitted: remote GHES operation reported inactive; GitLab-to-GHES execution remains paused."
-            : executable
-              ? "Manual review submitted: remote migration reported inactive; migration is now eligible for restart."
-              : "Manual review submitted: remote migration reported inactive; execution remains unsupported for this route.",
+          : executable
+            ? "Manual review submitted: remote migration reported inactive; migration is now eligible for restart."
+            : "Manual review submitted: remote migration reported inactive; execution remains unsupported for this route.",
     },
     createdAt: new Date().toISOString(),
   };
   getDb().transaction(() => {
-    if (paused && !hasUnreconciledGhesImport(migrationId))
-      throw new MigrationRestartConflict(GITLAB_GHES_PAUSE_REASON);
     if (!markMigrationReviewed(migrationId)) {
       throw new MigrationRestartConflict(
         `Cannot confirm restart for migration in state "${getMigration(migrationId)?.state ?? "missing"}"`,
@@ -478,7 +465,7 @@ export function confirmRestart(migrationId: string, confirmation: string): Migra
     event.id = insertEvent(event);
   })();
   broadcastMigrationEvent(migrationId, event);
-  if (paused || existing.targetPlatform === "ghes") drainQueue();
+  if (existing.targetPlatform === "ghes") drainQueue();
   return getMigration(migrationId) as Migration;
 }
 
@@ -555,9 +542,7 @@ export function restartBatch(
         error:
           error instanceof MigrationRestartConflict
             ? error.message
-            : error instanceof Error && error.message === GITLAB_GHES_PAUSE_REASON
-              ? GITLAB_GHES_PAUSE_REASON
-              : safeErrorReason(error, "Migration restart failed"),
+            : safeErrorReason(error, "Migration restart failed"),
       });
     }
   }

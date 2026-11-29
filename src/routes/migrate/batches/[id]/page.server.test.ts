@@ -46,16 +46,18 @@ describe("batch detail loader", () => {
       sourceProvider: "gitlab",
       targetPlatform: "ghes",
     });
+    // GitHub sources have no GHES route, so this one is not restartable.
+    insertMigration({ ...migration("three"), state: "failed", targetPlatform: "ghes" });
     const result = await load({
       params: { id: "batch-one" },
       url: new URL("http://localhost/migrate/batches/batch-one?page=0&limit=500"),
     } as never);
     if (!result) throw new Error("Expected batch page data");
 
-    expect(result.batch.totalCount).toBe(2);
+    expect(result.batch.totalCount).toBe(3);
     expect(result.migrations.page).toBe(1);
     expect(result.migrations.limit).toBe(100);
-    expect(result.restartableCount).toBe(1);
+    expect(result.restartableCount).toBe(2);
     expect(result.sourceProvider).toBeNull();
   });
 

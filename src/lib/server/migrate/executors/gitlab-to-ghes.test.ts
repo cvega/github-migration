@@ -82,7 +82,7 @@ test("fails before export when the configured GitLab source changed", async () =
   expect(workerCreated).toBe(false);
 });
 
-test("the retained recovery adapter cannot resume another provider's GHES job", () => {
+test("the GitLab recovery adapter cannot resume another provider's GHES job", () => {
   const record: Migration = { ...migration(), sourceProvider: "bitbucket-server" };
   restore = __setGitLabToGhesDependenciesForTests({
     getSourceClient: () => ({

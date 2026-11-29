@@ -40,11 +40,11 @@ tests are described below. Casey assigns verified after checking a real migratio
 | `ghes → ghec` | Supported for eligible GHES sources | [Contract-tested](../tests/providers/github/ghes-to-ghec.contract.test.ts) | `github` → [`github-api`](../src/lib/server/migrate/executors/github-to-ghec.ts), using GHES Git and metadata archives | [Offline GHES export and recovery coverage](#github-evidence). No live GHES export-to-GHEC import contract to verify archive transport and migrated data. |
 | `bb → ghes` | Unsupported | — | No Bitbucket Cloud adapter or executor | No route-specific test. The Data Center exporter coverage uses the self-hosted API. Cloud workspace authentication, discovery and archive generation for GHES import are gaps. |
 | `bb → ghec` | Unsupported | — | No Bitbucket Cloud adapter or executor | No route-specific test. The Data Center native export and shared-home SFTP flow provides no Cloud coverage. Cloud workspace authentication, discovery and a compatible GHEC import path are gaps. |
-| `gl → ghes` | Paused | — | Shared `gitlab` adapter. No registered executor. The [retained GitLab-to-GHES module](../src/lib/server/migrate/executors/gitlab-to-ghes.ts) is unreachable through normal dispatch. | [Offline pause coverage](#gitlab-evidence) is family-wide. No GitLab.com-to-GHES execution coverage. Hosted export and GHES importer compatibility remain unverified. |
+| `gl → ghes` | Supported when GitLab.com is the configured source and the GHES exporter settings are present | [Contract-tested](../tests/providers/gitlab/ghes-migration.test.ts) | `gitlab` → [`gitlab-ghes`](../src/lib/server/migrate/executors/gitlab-to-ghes.ts), using gl-exporter, SCP and `ghe-migrator` | [Synthetic hosted exporter-to-GHES contract](#gitlab-evidence). No recorded GitLab.com, gl-exporter or `ghe-migrator` exchange and no live GHES import. Whether gl-exporter supports GitLab.com, its behavior under GitLab.com limits, and migrated data fidelity are unverified. |
 | `gl → ghec` | Supported by the shared route when GitLab.com is the configured source. Hosted execution is unverified. | — | `gitlab` → [`gitlab-native`](../src/lib/server/migrate/executors/gitlab-to-ghec.ts), using project export and the GHEC archive importer | [Offline GitLab.com client/discovery and shared executor coverage](#gitlab-evidence). The live fixture is self-managed. GitLab.com export permissions, limits and archive behavior through target import remain unverified. |
 | `bbdc → ghes` | Supported | [Contract-tested](../src/lib/server/migrate/executors/bitbucket-to-ghes.test.ts) | `bitbucket-server` → [`bitbucket-server-ghes`](../src/lib/server/migrate/executors/bitbucket-to-ghes.ts), using the external exporter, SSH transfer and `ghe-migrator` | [Offline checkpoint, queue and seeded browser coverage plus a live source profile contract](#bitbucket-data-center-evidence). No live exporter-to-GHES import contract. The [manual pilot](bitbucket-datacenter-to-ghes.md) describes validation an operator can perform. |
 | `bbdc → ghec` | Supported | [Contract-tested](../tests/providers/bitbucket/native-ghec.test.ts) | `bitbucket-server` → [`bitbucket-server-native`](../src/lib/server/migrate/executors/bitbucket-to-ghec.ts), using native export, shared-home SFTP and the GHEC archive importer | [Offline export checkpoint and recovery coverage plus a live source profile contract](#bitbucket-data-center-evidence). No live native export, SFTP retrieval or GHEC import contract. |
-| `glee → ghes` | Paused | — | Shared `gitlab` adapter. No registered executor. The [retained GitLab-to-GHES module](../src/lib/server/migrate/executors/gitlab-to-ghes.ts) is unreachable through normal dispatch. | [Offline pause and retained component coverage plus a live source export contract](#gitlab-evidence). No live exporter-to-GHES import or target fidelity evidence. |
+| `glee → ghes` | Supported when the GHES exporter settings are present | [Contract-tested](../tests/providers/gitlab/ghes-migration.test.ts) | `gitlab` → [`gitlab-ghes`](../src/lib/server/migrate/executors/gitlab-to-ghes.ts), using gl-exporter, SCP and `ghe-migrator` | [Synthetic CE and EE tier exporter-to-GHES contracts](#gitlab-evidence). The tier scenarios are synthetic, not provider builds. No live gl-exporter run against an EE tier and no live GHES import or target fidelity evidence; the default branch after import is unverified. |
 | `glee → ghec` | Supported | [Contract-tested](../tests/providers/gitlab/self-managed-migration.test.ts) | `gitlab` → [`gitlab-native`](../src/lib/server/migrate/executors/gitlab-to-ghec.ts), using project export and the GHEC archive importer | [Offline executor and live self-managed CE source export coverage](#gitlab-evidence). No live archive upload-to-GHEC import contract or live EE tier coverage. |
 
 ## Test evidence
@@ -54,7 +54,7 @@ configuration blockers and the source families that can target GHES. The
 [admission tests](../src/lib/server/application/migration-policy.test.ts) cover
 configured source URL and credential scope checks. The
 [registry tests](../src/lib/server/migrate/executors/registry.test.ts) assert
-run and resume selection for four provider/target pairs. These are offline.
+run and resume selection for five provider/target pairs. These are offline.
 
 The only checked-in live source contracts for these offerings are for
 self-managed GitLab and Bitbucket Data Center. Their scheduled or manually
@@ -133,14 +133,23 @@ dashboard workflow or rendering. [Provider contract verification](provider-contr
   uses a [self-managed CE fixture](../tests/providers/gitlab/compose.yml).
   The [contract](../tests/providers/gitlab/live.ts) checks inventory pagination,
   seeded metrics and a downloaded project export containing a Git bundle.
-- **Paused execution.** The [admission tests](../src/lib/server/application/migration-policy.test.ts)
-  check rejection before other admission rules and the
-  [registry tests](../src/lib/server/migrate/executors/registry.test.ts) check
-  that GitLab cannot dispatch to GHES. [Recovery tests](../src/lib/server/migrate/runs/recovery.test.ts)
-  check that recovery fails unstarted paused work and preserves uncertain
-  import state for review. The [retained executor tests](../src/lib/server/migrate/executors/gitlab-to-ghes.test.ts)
-  check source-configuration drift and cross-provider resume rejection in
-  isolation.
+- **GHES synthetic contract.** The [GHES contract tests](../tests/providers/gitlab/ghes-migration.test.ts)
+  run GitLab.com and self-managed CE Free, EE Free, EE Premium and EE Ultimate
+  fixtures through the registered executor, the real exporter worker, SSH
+  client, recovery policy and SQLite store. Only the GitLab fetch, container
+  runtime CLI, SSH transport and target-count lookup are synthetic. Each
+  edition checks admission and credential placement, a checkpoint before every
+  remote write, a scoped exporter, a byte-identical archive on the appliance,
+  mappings to the admitted GHES organization and repository, audit recovery on
+  the same GUID, and reconciliation without resubmission after a lost prepare
+  or import response. Premium and Ultimate add paid-tier fields; Ultimate adds
+  a manifest GHES is synthetically shown failing to import, which stops before
+  unlock. [Admission](../src/lib/server/application/migration-policy.test.ts),
+  [grant](../src/lib/server/application/self-service/grants.test.ts),
+  [capability](../src/lib/server/application/capabilities.test.ts) and
+  [recovery](../src/lib/server/migrate/runs/recovery.test.ts) tests cover both
+  editions. The [fixture README](../tests/providers/gitlab/README.md)
+  lists the assumptions and the documentation consulted.
 
 ## Upstream product references
 

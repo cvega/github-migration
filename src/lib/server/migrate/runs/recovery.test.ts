@@ -206,58 +206,49 @@ describe("migration recovery", () => {
       getDb().query("SELECT state, source_export_id FROM migrations WHERE id='export'").get(),
     ).toEqual({ state: "reconciliation_required", source_export_id: "saved" });
   });
-  test("preserves the checkpoint of a queued job on a paused route", () => {
-    insertMigration({
-      ...migration("checkpoint", "queued"),
-      sourceProvider: "gitlab",
-      targetProfileId: "enterprise",
-      githubMigrationId: "remote-id",
-    });
-    recoverMigrationRuns({
-      launchRecoveredPipeline: () => {
-        throw new Error("unexpected launch");
-      },
-      drainQueue: () => {},
-    });
-    expect(getMigration("checkpoint")).toMatchObject({
-      state: "reconciliation_required",
-      githubMigrationId: "remote-id",
-    });
-  });
-
-  test("fails unstarted paused work but preserves uncertain GHES jobs for review", () => {
-    for (const state of ["queued", "running", "cancelling"] as const) {
-      insertMigration({
-        ...migration(state, state),
+  test.each(["https://gitlab.com/api/v4", "https://gitlab.example.invalid/api/v4"])(
+    "recovers GitLab-to-GHES work from %s only through its saved checkpoint",
+    (sourceApiUrl) => {
+      const ghes = (id: string, state: Migration["state"]): Migration => ({
+        ...migration(id, state),
+        githubMigrationId: null,
         sourceProvider: "gitlab",
-        targetProfileId: "enterprise",
+        sourceApiUrl,
+        targetProfileId: "ghes",
+        targetPlatform: "ghes",
+        targetApiUrl: "https://ghes.example/api/v3",
       });
-    }
-    getDb()
-      .prepare(`INSERT INTO ghes_import_jobs (id, migration_id, phase, created_at, updated_at)
-      VALUES ('job', 'running', 'exporting', '', '')`)
-      .run();
-    recoverMigrationRuns({
-      launchRecoveredPipeline: () => {
-        throw new Error("must not resume");
-      },
-      drainQueue: () => {},
-    });
-    expect(activeMigrationRuns.takeQueued("queued")).toBeUndefined();
-    expect(getMigration("queued")).toMatchObject({
-      state: "failed",
-      failureReason: expect.stringContaining("paused"),
-    });
-    for (const id of ["running", "cancelling"]) {
-      expect(getMigration(id)).toMatchObject({
-        state: "reconciliation_required",
-        failureReason: expect.stringContaining("paused"),
+      for (const state of ["queued", "running", "cancelling"] as const) {
+        insertMigration(ghes(state, state));
+      }
+      insertMigration(ghes("exporting", "running"));
+      getDb()
+        .prepare(`INSERT INTO ghes_import_jobs
+        (id, migration_id, phase, exporter_job_id, created_at, updated_at)
+        VALUES ('job', 'exporting', 'exporting', 'gh-migrate-gl-exporting', '', '')`)
+        .run();
+      const launched: string[] = [];
+      recoverMigrationRuns({
+        launchRecoveredPipeline: (recovered) => {
+          launched.push(recovered.id);
+          return true;
+        },
+        drainQueue: () => {},
+        validateScope: () => null,
       });
-    }
-    expect(getDb().query("SELECT phase FROM ghes_import_jobs WHERE id = 'job'").get()).toEqual({
-      phase: "exporting",
-    });
-  });
+      // Only the saved exporter checkpoint resumes; it is never replaced by a new export.
+      expect(launched).toEqual(["exporting"]);
+      expect(getGhesImportJob("job")).toMatchObject({
+        phase: "exporting",
+        exporterJobId: "gh-migrate-gl-exporting",
+      });
+      expect(activeMigrationRuns.takeQueued("queued")).toBeDefined();
+      expect(getMigration("queued")?.state).toBe("queued");
+      expect(getMigration("running")?.state).toBe("failed");
+      expect(getMigration("cancelling")?.state).toBe("reconciliation_required");
+    },
+  );
+
   test("requires review for checkpointed work when the executor is unavailable", () => {
     insertMigration(migration("active", "running"));
     insertMigration(migration("queued", "queued"));

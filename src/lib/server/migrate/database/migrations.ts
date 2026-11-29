@@ -32,14 +32,13 @@ import { logEntrySchema } from "../failure-log";
 import {
   EVENTS_THIS_ATTEMPT_SQL,
   MANUAL_GHES_IMPORT_SQL,
-  PAUSED_GITLAB_ROUTE_SQL,
   PRE_IMPORT_EXPORT_SQL,
   RECOVERABLE_CHECKPOINT_SQL,
   MIGRATION_COLS as STORED_COLS,
   UNRESOLVED_REMOTE_WORK_SQL,
 } from "./columns";
 
-export const MIGRATION_COLS = `${STORED_COLS}, owner_user_id, ${PAUSED_GITLAB_ROUTE_SQL} AS route_paused`;
+export const MIGRATION_COLS = `${STORED_COLS}, owner_user_id`;
 
 const countsSchema = z
   .object({
@@ -253,7 +252,6 @@ export function rowToMigration(row: Record<string, unknown>): Migration {
     targetProfileId,
     targetPlatform,
     targetApiUrl,
-    ...(row.route_paused === 1 && { routeExecutionPaused: true as const }),
     sourceOrg,
     sourceRepo,
     targetOrg,
