@@ -18,11 +18,10 @@ import type { MigrationEventEmitter } from "../github/monitor";
 import { emitNativeStep } from "../runs/events";
 import { monitorGhecMigration } from "./archive-to-ghec";
 import {
-  classifyNativeFailure,
   createRunningMigration,
   nativeToGhecDependencies,
-  prepareNativeTarget,
   resumeNativeToGhecMigration,
+  runNativeToGhecMigration,
   uploadAndExecuteNativeArchive,
 } from "./native-to-ghec";
 
@@ -150,44 +149,31 @@ export async function runBitbucketToGhecMigration(
 ): Promise<Migration> {
   const sourceClient = dependencies.getSourceClient();
   const migration = createMigration(options, sourceClient.apiUrl);
-  let clients: GitHubTargetClients | null = null;
-  let sourceWriteMayHaveSucceeded = false;
-  let remoteStartMayHaveSucceeded = false;
-  try {
-    clients = await prepareNativeTarget(options, migration, dependencies);
-    sourceWriteMayHaveSucceeded = true;
-    const exportId = await sourceClient.startRepositoryExport(
-      migration.sourceOrg,
-      migration.sourceRepo,
-      options.signal,
-    );
-    dependencies.updateSourceExportCheckpoint(migration.id, "source_export", exportId);
-    sourceWriteMayHaveSucceeded = false;
-    emitNativeStep(options.emit, migration.id, `Bitbucket export ${exportId} started`);
-    return await executeFromExport(
-      options,
-      migration,
-      exportId,
-      sourceClient,
-      clients,
-      (unknown) => {
-        remoteStartMayHaveSucceeded = unknown;
-      },
-    );
-  } catch (error) {
-    if (dependencies.isDefinitiveApiError(error)) {
-      sourceWriteMayHaveSucceeded = false;
-    }
-    return classifyNativeFailure({
-      signal: options.signal,
-      migration,
-      clients,
-      sourceWriteMayHaveSucceeded,
-      remoteStartMayHaveSucceeded,
-      abortMigration: async (targetClients, migrationId) =>
-        dependencies.abortMigration(targetClients.targetGraphql, migrationId),
-    });
-  }
+  return runNativeToGhecMigration({
+    request: options,
+    migration,
+    sourceClient,
+    dependencies,
+    startSourceExport: async (client) => {
+      const exportId = await client.startRepositoryExport(
+        migration.sourceOrg,
+        migration.sourceRepo,
+        options.signal,
+      );
+      dependencies.updateSourceExportCheckpoint(migration.id, "source_export", exportId);
+      return exportId;
+    },
+    exportStartedMessage: (exportId) => `Bitbucket export ${exportId} started`,
+    continueFromExport: (request, client, clients, markRemoteStartMayHaveSucceeded, exportId) =>
+      executeFromExport(
+        request,
+        migration,
+        exportId,
+        client,
+        clients,
+        markRemoteStartMayHaveSucceeded,
+      ),
+  });
 }
 
 export async function resumeBitbucketToGhecMigration(

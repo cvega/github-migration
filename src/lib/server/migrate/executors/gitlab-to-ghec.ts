@@ -14,11 +14,10 @@ import type { MigrationEventEmitter } from "../github/monitor";
 import { emitNativeStep } from "../runs/events";
 import { monitorGhecMigration } from "./archive-to-ghec";
 import {
-  classifyNativeFailure,
   createRunningMigration,
   nativeToGhecDependencies,
-  prepareNativeTarget,
   resumeNativeToGhecMigration,
+  runNativeToGhecMigration,
   uploadAndExecuteNativeArchive,
 } from "./native-to-ghec";
 
@@ -176,29 +175,19 @@ export async function runGitLabToGhecMigration(options: GitLabToGhecOptions): Pr
   assertSupportedOptions(options);
   const sourceClient = dependencies.getSourceClient();
   const migration = createMigration(options, sourceClient.apiUrl);
-  let clients: GitHubTargetClients | null = null;
-  let sourceWriteMayHaveSucceeded = false;
-  let remoteStartMayHaveSucceeded = false;
-  try {
-    clients = await prepareNativeTarget(options, migration, dependencies);
-    sourceWriteMayHaveSucceeded = true;
-    await sourceClient.startProjectExport(projectPath(migration), options.signal);
-    dependencies.updateGitLabExportCheckpoint(migration.id, "source_export");
-    sourceWriteMayHaveSucceeded = false;
-    emitNativeStep(options.emit, migration.id, "GitLab export started");
-    return await executeFromExport(options, migration, sourceClient, clients, (unknown) => {
-      remoteStartMayHaveSucceeded = unknown;
-    });
-  } catch (error) {
-    if (dependencies.isDefinitiveApiError(error)) sourceWriteMayHaveSucceeded = false;
-    return classifyNativeFailure({
-      signal: options.signal,
-      migration,
-      clients,
-      sourceWriteMayHaveSucceeded,
-      remoteStartMayHaveSucceeded,
-      abortMigration: async (targetClients, migrationId) =>
-        dependencies.abortMigration(targetClients.targetGraphql, migrationId),
-    });
-  }
+  return runNativeToGhecMigration({
+    request: options,
+    migration,
+    sourceClient,
+    dependencies,
+    // GitLab issues no export ID; the checkpoint marks the acknowledged project export.
+    startSourceExport: async (client) => {
+      await client.startProjectExport(projectPath(migration), options.signal);
+      dependencies.updateGitLabExportCheckpoint(migration.id, "source_export");
+      return "gitlab";
+    },
+    exportStartedMessage: () => "GitLab export started",
+    continueFromExport: (request, client, clients, markRemoteStartMayHaveSucceeded) =>
+      executeFromExport(request, migration, client, clients, markRemoteStartMayHaveSucceeded),
+  });
 }

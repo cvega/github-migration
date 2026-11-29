@@ -126,6 +126,17 @@ function failure(name: string, action: string, result: CommandResult): Error {
   );
 }
 
+/** Parses NAME=value entries; the value may itself contain "=". */
+function parseCommandEnvironment(entries: string[]): Record<string, string> {
+  return Object.fromEntries(
+    entries.map((entry) => {
+      const separator = entry.indexOf("=");
+      if (separator < 1) throw new TypeError("Exporter environment entry must use NAME=value");
+      return [entry.slice(0, separator), entry.slice(separator + 1)];
+    }),
+  );
+}
+
 export class DockerExporterWorker implements ExporterWorker {
   constructor(
     readonly config: DockerExporterConfig,
@@ -147,68 +158,79 @@ export class DockerExporterWorker implements ExporterWorker {
     const jobId = this.identify(request);
     const archiveName = `${jobId}.tar.gz`;
     const command = this.definition.command(request, `/workspace/${archiveName}`);
-    const environment = Object.fromEntries(
-      command.environment.map((entry) => {
-        const separator = entry.indexOf("=");
-        if (separator < 1) throw new TypeError("Exporter environment entry must use NAME=value");
-        return [entry.slice(0, separator), entry.slice(separator + 1)];
-      }),
-    );
-    const environmentArgs = Object.keys(environment).flatMap((name) => ["-e", name]);
-    const sandbox = this.config.sandbox;
+    const environment = parseCommandEnvironment(command.environment);
     const archiveDirectory = await this.dependencies.statDirectory(this.config.archiveDirectory);
     if (!archiveDirectory.isDirectory())
       throw new TypeError("Exporter archive path is not a directory");
+    const createArgs = this.createArguments(request, jobId, archiveDirectory, environment, command);
     try {
-      const created = await this.dependencies.run(
-        [
-          this.config.exporterRuntime,
-          "create",
-          "--name",
-          jobId,
-          "--label",
-          `${OWNER_LABEL}=${request.migrationId}`,
-          "--read-only",
-          "--user",
-          `${archiveDirectory.uid}:${archiveDirectory.gid}`,
-          "--tmpfs",
-          `/tmp:rw,noexec,nosuid,nodev,size=${sandbox.tmpfsSize}`,
-          "--cap-drop",
-          "ALL",
-          "--security-opt",
-          "no-new-privileges",
-          "--pids-limit",
-          String(sandbox.pidsLimit),
-          "--memory",
-          sandbox.memory,
-          "--cpus",
-          String(sandbox.cpus),
-          "--network",
-          sandbox.network,
-          "--mount",
-          `type=volume,source=${this.config.exporterArchiveVolume},target=/workspace`,
-          ...environmentArgs,
-          this.config.exporterImage,
-          ...command.arguments,
-        ],
-        signal,
-        environment,
-      );
-      if (created.exitCode !== 0) throw failure(this.definition.displayName, "create", created);
-      const id = created.stdout.trim();
-      if (!CONTAINER_ID.test(id)) throw new ExporterOwnershipError();
-      await this.dependencies.remove(resolve(this.config.archiveDirectory, archiveName));
-      const started = await this.dependencies.run(
-        [this.config.exporterRuntime, "start", id],
-        signal,
-      );
-      if (started.exitCode !== 0) throw failure(this.definition.displayName, "start", started);
+      await this.createAndStart(createArgs, archiveName, environment, signal);
     } catch (error) {
+      // Remove only a container this migration owns; a failed create may leave none.
       await this.cleanup(jobId, request.migrationId);
       throw error;
     }
     return { jobId };
   }
+  /**
+   * The sandboxed create command. Secrets travel in the child environment and
+   * are named, never valued, on the command line.
+   */
+  private createArguments(
+    request: ExporterArchiveRequest,
+    jobId: string,
+    archiveDirectory: { uid: number; gid: number },
+    environment: Record<string, string>,
+    command: { arguments: string[] },
+  ): string[] {
+    const sandbox = this.config.sandbox;
+    return [
+      this.config.exporterRuntime,
+      "create",
+      "--name",
+      jobId,
+      "--label",
+      `${OWNER_LABEL}=${request.migrationId}`,
+      "--read-only",
+      "--user",
+      `${archiveDirectory.uid}:${archiveDirectory.gid}`,
+      "--tmpfs",
+      `/tmp:rw,noexec,nosuid,nodev,size=${sandbox.tmpfsSize}`,
+      "--cap-drop",
+      "ALL",
+      "--security-opt",
+      "no-new-privileges",
+      "--pids-limit",
+      String(sandbox.pidsLimit),
+      "--memory",
+      sandbox.memory,
+      "--cpus",
+      String(sandbox.cpus),
+      "--network",
+      sandbox.network,
+      "--mount",
+      `type=volume,source=${this.config.exporterArchiveVolume},target=/workspace`,
+      ...Object.keys(environment).flatMap((name) => ["-e", name]),
+      this.config.exporterImage,
+      ...command.arguments,
+    ];
+  }
+  /** Creates the container, clears a stale archive of the same name, then starts it. */
+  private async createAndStart(
+    createArgs: string[],
+    archiveName: string,
+    environment: Record<string, string>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const created = await this.dependencies.run(createArgs, signal, environment);
+    if (created.exitCode !== 0) throw failure(this.definition.displayName, "create", created);
+    const id = created.stdout.trim();
+    if (!CONTAINER_ID.test(id)) throw new ExporterOwnershipError();
+    await this.dependencies.remove(resolve(this.config.archiveDirectory, archiveName));
+    const started = await this.dependencies.run([this.config.exporterRuntime, "start", id], signal);
+    if (started.exitCode !== 0) throw failure(this.definition.displayName, "start", started);
+  }
+
   private async ownedContainer(jobId: string, migrationId: string, signal?: AbortSignal) {
     let result: CommandResult;
     try {

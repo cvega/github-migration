@@ -53,6 +53,7 @@ import {
 } from "./database/migrations";
 import { getMigrationStats, getStateCounts } from "./database/stats";
 import { MANUAL_IMPORT_REVIEW } from "./ghes/job";
+import { newMigrationRecord } from "./migration-record";
 import { resolveEffectiveSourceApiUrl } from "./ports/source-runtime";
 import { activeMigrationRuns } from "./runs/active";
 import { guardDispatch } from "./runs/dispatch-guard";
@@ -241,33 +242,17 @@ function newMigration(request: CreateMigrationRequest, batchId?: string): Migrat
   const sourceProvider = request.sourceProvider ?? "github";
   const { target, sourceApiUrl } = requireStartRoute(request);
   requireCredentialScope(request);
-  const identity = getSourceProjectIdentity(sourceProvider, request.sourceRepo);
-  return {
+  return newMigrationRecord({
     id: Bun.randomUUIDv7(),
     batchId: batchId ?? null,
-    githubMigrationId: null,
+    state: "pending",
     sourceProvider,
     sourceApiUrl,
-    targetProfileId: target.id,
-    targetPlatform: target.platform,
-    targetApiUrl: target.apiUrl,
-    sourceOrg: identity.namespace,
-    sourceRepo: identity.name,
+    sourceRepo: request.sourceRepo,
+    targetProfile: target,
     targetOrg: request.targetOrg,
-    targetRepo: request.targetRepo || identity.name,
-    state: "pending",
-    failureReason: null,
-    migrationLogUrl: null,
-    warningsCount: 0,
-    sourceCounts: null,
-    targetCounts: null,
-    sourceSizeKb: null,
-    startedAt: new Date().toISOString(),
-    completedAt: null,
-    elapsedSeconds: null,
-    authMode: null,
-    requestOptions: null,
-  };
+    targetRepo: request.targetRepo,
+  });
 }
 
 /** Commit the complete batch and its ownership before making any item runnable. */

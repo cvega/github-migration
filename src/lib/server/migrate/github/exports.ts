@@ -201,13 +201,17 @@ async function startArchivePair(
   }
 }
 
+type ArchiveIds = { gitArchiveId: number; metadataArchiveId: number };
+type ArchiveUrls = { gitArchiveUrl: string; metadataArchiveUrl: string };
+type ArchivePaths = { gitPath: string; metadataPath: string };
+
 export async function resolveMigrationArchives(
   clients: GitHubClients,
   migration: Migration,
   options: ArchiveOptions,
   emitStep: (message: string) => void,
   markExportPending?: (pending: boolean) => void,
-): Promise<{ gitArchiveUrl: string; metadataArchiveUrl: string }> {
+): Promise<ArchiveUrls> {
   if (getGitHubSourcePlatform(migration.sourceApiUrl) === "ghec") {
     emitStep("GHEC to GHEC migration - no archive export needed");
     return { gitArchiveUrl: "", metadataArchiveUrl: "" };
@@ -220,29 +224,49 @@ export async function resolveMigrationArchives(
   );
   options.signal?.throwIfAborted();
   markExportPending?.(true);
-  const { gitArchiveId, metadataArchiveId } = await startArchivePair(clients, migration, options);
+  const archiveIds = await startArchivePair(clients, migration, options);
   markExportPending?.(false);
   if (options.directPassthrough) {
-    const gitArchiveUrl = await transportDependencies.waitForArchive(
-      clients.source,
-      migration.sourceOrg,
-      gitArchiveId,
-      options.signal,
-    );
-    const metadataArchiveUrl = await transportDependencies.waitForArchive(
-      clients.source,
-      migration.sourceOrg,
-      metadataArchiveId,
-      options.signal,
-    );
-    assertTrustedArchiveHost(gitArchiveUrl, migration.sourceApiUrl);
-    assertTrustedArchiveHost(metadataArchiveUrl, migration.sourceApiUrl);
-    return { gitArchiveUrl, metadataArchiveUrl };
+    return passthroughArchiveUrls(clients, migration, archiveIds, options.signal);
   }
 
   emitStep("Waiting for archive exports to complete");
-  const [gitSourceUrl, metadataSourceUrl] = await runArchivePair(
-    options.signal,
+  const sourceUrls = await waitForArchivePair(clients, migration, archiveIds, options.signal);
+  return transferArchivesToTarget(clients, migration, options, sourceUrls, emitStep);
+}
+
+/** Direct transfer hands GitHub the source archive URLs, pinned to the source origin. */
+async function passthroughArchiveUrls(
+  clients: GitHubClients,
+  migration: Migration,
+  { gitArchiveId, metadataArchiveId }: ArchiveIds,
+  signal: AbortSignal | undefined,
+): Promise<ArchiveUrls> {
+  const gitArchiveUrl = await transportDependencies.waitForArchive(
+    clients.source,
+    migration.sourceOrg,
+    gitArchiveId,
+    signal,
+  );
+  const metadataArchiveUrl = await transportDependencies.waitForArchive(
+    clients.source,
+    migration.sourceOrg,
+    metadataArchiveId,
+    signal,
+  );
+  assertTrustedArchiveHost(gitArchiveUrl, migration.sourceApiUrl);
+  assertTrustedArchiveHost(metadataArchiveUrl, migration.sourceApiUrl);
+  return { gitArchiveUrl, metadataArchiveUrl };
+}
+
+function waitForArchivePair(
+  clients: GitHubClients,
+  migration: Migration,
+  { gitArchiveId, metadataArchiveId }: ArchiveIds,
+  parentSignal: AbortSignal | undefined,
+): Promise<[string, string]> {
+  return runArchivePair(
+    parentSignal,
     (signal) =>
       transportDependencies.waitForArchive(
         clients.source,
@@ -258,58 +282,88 @@ export async function resolveMigrationArchives(
         signal,
       ),
   );
+}
 
+/** Download both archives into a private directory, upload them, then remove it. */
+async function transferArchivesToTarget(
+  clients: GitHubClients,
+  migration: Migration,
+  options: ArchiveOptions,
+  sourceUrls: [string, string],
+  emitStep: (message: string) => void,
+): Promise<ArchiveUrls> {
   emitStep("Downloading archives from source");
   const archiveBase = config.archive.downloadRoot();
   mkdirSync(archiveBase, { recursive: true });
   const temporaryDirectory = mkdtempSync(join(archiveBase, "gh-migrate-"));
   try {
-    const gitPath = join(temporaryDirectory, "git-archive.tar.gz");
-    const metadataPath = join(temporaryDirectory, "metadata-archive.tar.gz");
-    const sourceToken = await clients.getSourceToken();
-    await runArchivePair(
-      options.signal,
-      (signal) =>
-        downloadArchiveToFile(gitSourceUrl, sourceToken, gitPath, {
-          noSslVerify: options.noSslVerify,
-          sourceApiUrl: migration.sourceApiUrl,
-          signal,
-        }),
-      (signal) =>
-        downloadArchiveToFile(metadataSourceUrl, sourceToken, metadataPath, {
-          noSslVerify: options.noSslVerify,
-          sourceApiUrl: migration.sourceApiUrl,
-          signal,
-        }),
-    );
-
+    const paths = {
+      gitPath: join(temporaryDirectory, "git-archive.tar.gz"),
+      metadataPath: join(temporaryDirectory, "metadata-archive.tar.gz"),
+    };
+    await downloadArchivePair(clients, migration, options, sourceUrls, paths);
     emitStep("Uploading archives to GitHub storage");
-    const organizationId = await transportDependencies.getOrgDatabaseId(
-      clients.targetGraphql,
-      migration.targetOrg,
-    );
-    const targetToken = await clients.getTargetToken();
-    const gitArchiveUrl = await transportDependencies.uploadArchive(
-      Bun.file(gitPath),
-      "git-archive.tar.gz",
-      organizationId,
-      targetToken,
-      undefined,
-      options.signal,
-    );
-    const metadataArchiveUrl = await transportDependencies.uploadArchive(
-      Bun.file(metadataPath),
-      "metadata-archive.tar.gz",
-      organizationId,
-      targetToken,
-      undefined,
-      options.signal,
-    );
+    const archiveUrls = await uploadArchivePair(clients, migration, paths, options.signal);
     emitStep("Archives uploaded");
-    return { gitArchiveUrl, metadataArchiveUrl };
+    return archiveUrls;
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
   }
+}
+
+async function downloadArchivePair(
+  clients: GitHubClients,
+  migration: Migration,
+  options: ArchiveOptions,
+  [gitSourceUrl, metadataSourceUrl]: [string, string],
+  { gitPath, metadataPath }: ArchivePaths,
+): Promise<void> {
+  const sourceToken = await clients.getSourceToken();
+  await runArchivePair(
+    options.signal,
+    (signal) =>
+      downloadArchiveToFile(gitSourceUrl, sourceToken, gitPath, {
+        noSslVerify: options.noSslVerify,
+        sourceApiUrl: migration.sourceApiUrl,
+        signal,
+      }),
+    (signal) =>
+      downloadArchiveToFile(metadataSourceUrl, sourceToken, metadataPath, {
+        noSslVerify: options.noSslVerify,
+        sourceApiUrl: migration.sourceApiUrl,
+        signal,
+      }),
+  );
+}
+
+async function uploadArchivePair(
+  clients: GitHubClients,
+  migration: Migration,
+  { gitPath, metadataPath }: ArchivePaths,
+  signal: AbortSignal | undefined,
+): Promise<ArchiveUrls> {
+  const organizationId = await transportDependencies.getOrgDatabaseId(
+    clients.targetGraphql,
+    migration.targetOrg,
+  );
+  const targetToken = await clients.getTargetToken();
+  const gitArchiveUrl = await transportDependencies.uploadArchive(
+    Bun.file(gitPath),
+    "git-archive.tar.gz",
+    organizationId,
+    targetToken,
+    undefined,
+    signal,
+  );
+  const metadataArchiveUrl = await transportDependencies.uploadArchive(
+    Bun.file(metadataPath),
+    "metadata-archive.tar.gz",
+    organizationId,
+    targetToken,
+    undefined,
+    signal,
+  );
+  return { gitArchiveUrl, metadataArchiveUrl };
 }
 
 export function assertTrustedArchiveHost(downloadUrl: string, sourceApiUrl: string): void {
@@ -322,69 +376,114 @@ export function assertTrustedArchiveHost(downloadUrl: string, sourceApiUrl: stri
   }
 }
 
+interface ArchiveDownloadOptions {
+  noSslVerify?: boolean;
+  sourceApiUrl: string;
+  signal?: AbortSignal;
+  maxBytes?: number;
+  timeoutMs?: number;
+}
+type ArchiveWriter = ReturnType<ReturnType<typeof Bun.file>["writer"]>;
+const ARCHIVE_REDIRECT_STATUSES = [301, 302, 303, 307, 308];
+
 async function downloadArchiveToFile(
   url: string,
   token: string,
   destinationPath: string,
-  options: {
-    noSslVerify?: boolean;
-    sourceApiUrl: string;
-    signal?: AbortSignal;
-    maxBytes?: number;
-    timeoutMs?: number;
-  },
+  options: ArchiveDownloadOptions,
 ): Promise<void> {
   const maxBytes = options.maxBytes ?? ARCHIVE_MAX_BYTES;
   const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? ARCHIVE_DOWNLOAD_TIMEOUT_MS);
   const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
-  let currentUrl = url;
-  let response: Response | undefined;
-  let writer: ReturnType<ReturnType<typeof Bun.file>["writer"]> | undefined;
+  let writer: ArchiveWriter | undefined;
   try {
-    for (let redirects = 0; redirects <= ARCHIVE_REDIRECT_LIMIT; redirects += 1) {
-      assertTrustedArchiveHost(currentUrl, options.sourceApiUrl);
-      const policyError = options.noSslVerify && sourceTlsPolicyError(options.sourceApiUrl);
-      if (policyError) throw new Error(policyError);
-      response = await fetch(currentUrl, {
-        headers: { Authorization: `Bearer ${token}` },
-        redirect: "manual",
-        signal,
-        ...(options.noSslVerify ? { tls: { rejectUnauthorized: false } } : {}),
-      });
-      if (![301, 302, 303, 307, 308].includes(response.status)) break;
-      const location = response.headers.get("location");
-      if (!location) throw new Error("Archive redirect did not include a location");
-      if (redirects === ARCHIVE_REDIRECT_LIMIT) {
-        throw new Error("Archive download exceeded the redirect limit");
-      }
-      currentUrl = new URL(location, currentUrl).toString();
-    }
-    if (!response?.ok) throw new Error(`Download failed: ${response?.status ?? "no response"}`);
-    const contentLength = Number(response.headers.get("content-length"));
-    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-      throw new Error(`Archive exceeds the ${maxBytes}-byte download limit`);
-    }
-    if (!response.body) throw new Error("Archive download returned an empty body");
-
+    const response = await fetchFollowingTrustedRedirects(url, token, options, signal);
+    const body = archiveBodyWithinLimit(response, maxBytes);
     writer = Bun.file(destinationPath).writer();
-    let bytesWritten = 0;
-    const reader = response.body.getReader();
-    while (true) {
-      signal.throwIfAborted();
-      const { done, value } = await reader.read();
-      if (done) break;
-      bytesWritten += value.byteLength;
-      if (bytesWritten > maxBytes) {
-        await reader.cancel();
-        throw new Error(`Archive exceeds the ${maxBytes}-byte download limit`);
-      }
-      writer.write(value);
-    }
-    await writer.flush();
+    await writeArchiveWithinLimit(body, writer, maxBytes, signal);
   } catch (error) {
+    // Never leave a partial archive that a later step could upload.
     rmSync(destinationPath, { force: true });
     throw error;
   } finally {
     writer?.end();
   }
+}
+
+/**
+ * Follows a bounded number of redirects manually so every hop is checked
+ * against the source origin before the source token is sent to it.
+ */
+async function fetchFollowingTrustedRedirects(
+  url: string,
+  token: string,
+  options: ArchiveDownloadOptions,
+  signal: AbortSignal,
+): Promise<Response | undefined> {
+  let currentUrl = url;
+  let response: Response | undefined;
+  for (let redirects = 0; redirects <= ARCHIVE_REDIRECT_LIMIT; redirects += 1) {
+    response = await fetchArchiveFromSource(currentUrl, token, options, signal);
+    if (!ARCHIVE_REDIRECT_STATUSES.includes(response.status)) break;
+    const location = response.headers.get("location");
+    if (!location) throw new Error("Archive redirect did not include a location");
+    if (redirects === ARCHIVE_REDIRECT_LIMIT) {
+      throw new Error("Archive download exceeded the redirect limit");
+    }
+    currentUrl = new URL(location, currentUrl).toString();
+  }
+  return response;
+}
+
+function fetchArchiveFromSource(
+  url: string,
+  token: string,
+  options: ArchiveDownloadOptions,
+  signal: AbortSignal,
+): Promise<Response> {
+  assertTrustedArchiveHost(url, options.sourceApiUrl);
+  const policyError = options.noSslVerify && sourceTlsPolicyError(options.sourceApiUrl);
+  if (policyError) throw new Error(policyError);
+  return fetch(url, {
+    headers: { Authorization: `Bearer ${token}` },
+    redirect: "manual",
+    signal,
+    ...(options.noSslVerify ? { tls: { rejectUnauthorized: false } } : {}),
+  });
+}
+
+function archiveBodyWithinLimit(
+  response: Response | undefined,
+  maxBytes: number,
+): ReadableStream<Uint8Array> {
+  if (!response?.ok) throw new Error(`Download failed: ${response?.status ?? "no response"}`);
+  const contentLength = Number(response.headers.get("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw new Error(`Archive exceeds the ${maxBytes}-byte download limit`);
+  }
+  if (!response.body) throw new Error("Archive download returned an empty body");
+  return response.body;
+}
+
+/** Streams the body to disk, stopping as soon as it passes the size limit. */
+async function writeArchiveWithinLimit(
+  body: ReadableStream<Uint8Array>,
+  writer: ArchiveWriter,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<void> {
+  let bytesWritten = 0;
+  const reader = body.getReader();
+  while (true) {
+    signal.throwIfAborted();
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytesWritten += value.byteLength;
+    if (bytesWritten > maxBytes) {
+      await reader.cancel();
+      throw new Error(`Archive exceeds the ${maxBytes}-byte download limit`);
+    }
+    writer.write(value);
+  }
+  await writer.flush();
 }

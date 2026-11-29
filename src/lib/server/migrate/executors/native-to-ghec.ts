@@ -9,11 +9,11 @@ import {
   type GitHubTargetClients,
 } from "$lib/server/core/github";
 import type { SourceProvider } from "$lib/source/types";
-import { getSourceProjectIdentity } from "$lib/source-provider";
 import { updateCheckpoint } from "../database/migrations";
 import { type abortRepositoryMigration, getOrgDatabaseId } from "../github/migration-source";
 import type { MigrationEventEmitter } from "../github/monitor";
 import { uploadArchive } from "../github/upload";
+import { newMigrationRecord } from "../migration-record";
 import { emitNativeStep } from "../runs/events";
 import { isMigrationRetirement } from "../runs/retirement";
 import { requestForMigration, safeParsePersistedRequestOptions } from "../validate";
@@ -43,39 +43,35 @@ export const nativeToGhecDependencies: NativeToGhecDependencies = {
   updateCheckpoint,
 };
 
+type NativeRequest = CreateMigrationRequest & { signal?: AbortSignal; emit: MigrationEventEmitter };
+type MarkRemoteStart = (unknown: boolean) => void;
+
+/** Waits for, downloads and imports an acknowledged source export. */
+export type ContinueFromSourceExport<SourceClient> = (
+  request: NativeRequest,
+  sourceClient: SourceClient,
+  clients: GitHubTargetClients,
+  markRemoteStartMayHaveSucceeded: MarkRemoteStart,
+  exportId: string,
+) => Promise<Migration>;
+
 export function createRunningMigration(input: {
   request: CreateMigrationRequest & { id?: string };
   sourceProvider: SourceProvider;
   sourceApiUrl: string;
   targetProfile: MigrationTargetProfile;
 }): Migration {
-  const identity = getSourceProjectIdentity(input.sourceProvider, input.request.sourceRepo);
-  return {
+  return newMigrationRecord({
     id: input.request.id ?? Bun.randomUUIDv7(),
     batchId: null,
-    githubMigrationId: null,
+    state: "running",
     sourceProvider: input.sourceProvider,
     sourceApiUrl: input.sourceApiUrl,
-    targetProfileId: input.targetProfile.id,
-    targetPlatform: input.targetProfile.platform,
-    targetApiUrl: input.targetProfile.apiUrl,
-    sourceOrg: identity.namespace,
-    sourceRepo: identity.name,
+    sourceRepo: input.request.sourceRepo,
+    targetProfile: input.targetProfile,
     targetOrg: input.request.targetOrg,
-    targetRepo: input.request.targetRepo || identity.name,
-    state: "running",
-    failureReason: null,
-    migrationLogUrl: null,
-    warningsCount: 0,
-    sourceCounts: null,
-    targetCounts: null,
-    sourceSizeKb: null,
-    startedAt: new Date().toISOString(),
-    completedAt: null,
-    elapsedSeconds: null,
-    authMode: null,
-    requestOptions: null,
-  };
+    targetRepo: input.request.targetRepo,
+  });
 }
 
 function nativeTargetAuthMode(
@@ -94,6 +90,21 @@ function createNativeTargetClients(
 ): GitHubTargetClients {
   const targetAuth = dependencies.resolveTargetAuth(request.targetToken, request.targetApp);
   return dependencies.createClients(targetAuth, targetApiUrl);
+}
+
+/** Cancels a GHEC import through the target GraphQL client. */
+function abortThroughTargetGraphql(abortMigration: typeof abortRepositoryMigration) {
+  return async (clients: GitHubTargetClients, migrationId: string) =>
+    abortMigration(clients.targetGraphql, migrationId);
+}
+
+function holdForReconciliation(migration: Migration, failureReason: string): Migration {
+  return {
+    ...migration,
+    state: "reconciliation_required",
+    failureReason,
+    completedAt: new Date().toISOString(),
+  };
 }
 
 export async function prepareNativeTarget(
@@ -123,7 +134,99 @@ export async function prepareNativeTarget(
   return clients;
 }
 
-export async function resumeNativeToGhecMigration<SourceClient extends { apiUrl: string }>(input: {
+/**
+ * The native-to-GHEC start pipeline shared by sources that export an archive:
+ * prepare the target, request the source export, then continue from it.
+ */
+export async function runNativeToGhecMigration<SourceClient>(input: {
+  request: NativeRequest;
+  migration: Migration;
+  sourceClient: SourceClient;
+  dependencies: Parameters<typeof prepareNativeTarget>[2] & {
+    abortMigration: typeof abortRepositoryMigration;
+    isDefinitiveApiError: (error: unknown) => boolean;
+  };
+  /** Requests the source export and saves its checkpoint; resolves to the export ID. */
+  startSourceExport: (sourceClient: SourceClient) => Promise<string>;
+  exportStartedMessage: (exportId: string) => string;
+  continueFromExport: ContinueFromSourceExport<SourceClient>;
+}): Promise<Migration> {
+  const { request, migration, dependencies } = input;
+  let clients: GitHubTargetClients | null = null;
+  let sourceWriteMayHaveSucceeded = false;
+  let remoteStartMayHaveSucceeded = false;
+  try {
+    clients = await prepareNativeTarget(request, migration, dependencies);
+    // The source export is uncertain from the request until its checkpoint is
+    // saved: a lost response or a failed checkpoint write may still leave an
+    // export running at the source.
+    sourceWriteMayHaveSucceeded = true;
+    const exportId = await input.startSourceExport(input.sourceClient);
+    sourceWriteMayHaveSucceeded = false;
+    emitNativeStep(request.emit, migration.id, input.exportStartedMessage(exportId));
+    return await input.continueFromExport(
+      request,
+      input.sourceClient,
+      clients,
+      (unknown) => {
+        remoteStartMayHaveSucceeded = unknown;
+      },
+      exportId,
+    );
+  } catch (error) {
+    // A definitive provider rejection proves the export was not created.
+    if (dependencies.isDefinitiveApiError(error)) sourceWriteMayHaveSucceeded = false;
+    return classifyNativeFailure({
+      signal: request.signal,
+      migration,
+      clients,
+      sourceWriteMayHaveSucceeded,
+      remoteStartMayHaveSucceeded,
+      abortMigration: abortThroughTargetGraphql(dependencies.abortMigration),
+    });
+  }
+}
+
+type ResumeCheckpoint = { kind: "monitor" | "export"; id: string };
+
+/**
+ * The saved evidence a resume may act on, or the reconciliation result when
+ * neither a GHEC import ID nor a confirmed pre-import export with its approved
+ * options was saved.
+ */
+function readResumeCheckpoint(
+  migration: Migration,
+  getSourceExportId: () => string | null,
+):
+  | { checkpoint: ResumeCheckpoint; saved: ReturnType<typeof safeParsePersistedRequestOptions> }
+  | { refusal: Migration } {
+  const saved = migration.requestOptions
+    ? safeParsePersistedRequestOptions(migration.requestOptions)
+    : null;
+  if (migration.githubMigrationId) {
+    return { checkpoint: { kind: "monitor", id: migration.githubMigrationId }, saved };
+  }
+  const exportId = getSourceExportId();
+  if (!exportId) {
+    return {
+      refusal: holdForReconciliation(
+        migration,
+        "No confirmed pre-import export checkpoint; check the target before restarting",
+      ),
+    };
+  }
+  if (!saved) {
+    return {
+      refusal: holdForReconciliation(
+        migration,
+        "Approved import options are missing; review the plan and target before restarting",
+      ),
+    };
+  }
+  return { checkpoint: { kind: "export", id: exportId }, saved };
+}
+
+interface ResumeInput<SourceClient extends { apiUrl: string }> {
   signal?: AbortSignal;
   emit: MigrationEventEmitter;
   migration: Migration;
@@ -134,30 +237,59 @@ export async function resumeNativeToGhecMigration<SourceClient extends { apiUrl:
   getSourceExportId: () => string | null;
   getSourceClient: () => SourceClient;
   resumeMessage: (exportId: string) => string;
-  executeFromExport: (
-    request: CreateMigrationRequest & { signal?: AbortSignal; emit: MigrationEventEmitter },
-    sourceClient: SourceClient,
-    clients: GitHubTargetClients,
-    markRemoteStartMayHaveSucceeded: (unknown: boolean) => void,
-    exportId: string,
-  ) => Promise<Migration>;
-}): Promise<Migration> {
-  const saved = input.migration.requestOptions
-    ? safeParsePersistedRequestOptions(input.migration.requestOptions)
-    : null;
-  const checkpoint = input.migration.githubMigrationId
-    ? { kind: "monitor", id: input.migration.githubMigrationId }
-    : { kind: "export", id: input.getSourceExportId() };
-  if (!checkpoint.id || (checkpoint.kind === "export" && !saved)) {
-    return {
-      ...input.migration,
-      state: "reconciliation_required",
-      failureReason: !checkpoint.id
-        ? "No confirmed pre-import export checkpoint; check the target before restarting"
-        : "Approved import options are missing; review the plan and target before restarting",
-      completedAt: new Date().toISOString(),
-    };
+  executeFromExport: ContinueFromSourceExport<SourceClient>;
+}
+
+async function reconnectToGhecImport<SourceClient extends { apiUrl: string }>(
+  input: ResumeInput<SourceClient>,
+  clients: GitHubTargetClients,
+  githubMigrationId: string,
+): Promise<Migration> {
+  emitNativeStep(
+    input.emit,
+    input.migration.id,
+    `Reconnecting to in-flight migration ${githubMigrationId}`,
+  );
+  return input.dependencies.monitorGhecMigration(
+    clients,
+    input.migration,
+    githubMigrationId,
+    input.emit,
+    input.signal,
+  );
+}
+
+async function continueConfirmedExport<SourceClient extends { apiUrl: string }>(
+  input: ResumeInput<SourceClient>,
+  request: NativeRequest,
+  clients: GitHubTargetClients,
+  exportId: string,
+  markRemoteStartMayHaveSucceeded: MarkRemoteStart,
+): Promise<Migration> {
+  const sourceClient = input.getSourceClient();
+  // The saved export ID belongs to the source that accepted it.
+  if (sourceClient.apiUrl !== input.migration.sourceApiUrl) {
+    return holdForReconciliation(
+      input.migration,
+      "Configured source URL changed since submission; check the recorded export",
+    );
   }
+  emitNativeStep(input.emit, input.migration.id, input.resumeMessage(exportId));
+  return input.executeFromExport(
+    request,
+    sourceClient,
+    clients,
+    markRemoteStartMayHaveSucceeded,
+    exportId,
+  );
+}
+
+export async function resumeNativeToGhecMigration<SourceClient extends { apiUrl: string }>(
+  input: ResumeInput<SourceClient>,
+): Promise<Migration> {
+  const resumable = readResumeCheckpoint(input.migration, input.getSourceExportId);
+  if ("refusal" in resumable) return resumable.refusal;
+  const { checkpoint, saved } = resumable;
   const request = {
     ...requestForMigration(input.migration, saved ?? {}),
     emit: input.emit,
@@ -168,38 +300,11 @@ export async function resumeNativeToGhecMigration<SourceClient extends { apiUrl:
   try {
     clients = createNativeTargetClients(request, input.migration.targetApiUrl, input.dependencies);
     if (checkpoint.kind === "monitor") {
-      emitNativeStep(
-        input.emit,
-        input.migration.id,
-        `Reconnecting to in-flight migration ${checkpoint.id}`,
-      );
-      return await input.dependencies.monitorGhecMigration(
-        clients,
-        input.migration,
-        checkpoint.id,
-        input.emit,
-        input.signal,
-      );
+      return await reconnectToGhecImport(input, clients, checkpoint.id);
     }
-    const sourceClient = input.getSourceClient();
-    if (sourceClient.apiUrl !== input.migration.sourceApiUrl) {
-      return {
-        ...input.migration,
-        state: "reconciliation_required",
-        failureReason: "Configured source URL changed since submission; check the recorded export",
-        completedAt: new Date().toISOString(),
-      };
-    }
-    emitNativeStep(input.emit, input.migration.id, input.resumeMessage(checkpoint.id));
-    return await input.executeFromExport(
-      request,
-      sourceClient,
-      clients,
-      (unknown) => {
-        remoteStartMayHaveSucceeded = unknown;
-      },
-      checkpoint.id,
-    );
+    return await continueConfirmedExport(input, request, clients, checkpoint.id, (unknown) => {
+      remoteStartMayHaveSucceeded = unknown;
+    });
   } catch {
     return classifyNativeFailure({
       signal: input.signal,
@@ -207,8 +312,7 @@ export async function resumeNativeToGhecMigration<SourceClient extends { apiUrl:
       clients,
       sourceWriteMayHaveSucceeded: false,
       remoteStartMayHaveSucceeded,
-      abortMigration: async (targetClients, migrationId) =>
-        input.dependencies.abortMigration(targetClients.targetGraphql, migrationId),
+      abortMigration: abortThroughTargetGraphql(input.dependencies.abortMigration),
     });
   }
 }
