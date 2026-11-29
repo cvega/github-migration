@@ -11,6 +11,11 @@ export interface GitLabMetricOptions {
   signal?: AbortSignal;
   nowMs?: number;
   apiCallCeiling?: number;
+  /**
+   * Lower ceiling for optional evidence (membership), so required metrics keep a
+   * reserve of the shared budget. Optional collectors stop at the lower of the two.
+   */
+  optionalApiCallCeiling?: number;
   /** Authorized profile namespace, for collectors that read group-level settings. */
   namespace?: string;
   /** Per-run memo shared by collectors that read the same list. */

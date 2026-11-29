@@ -13,6 +13,9 @@ import { GITLAB_METRIC_COLLECTORS_IN_ORDER } from "./metrics";
 import type { GitLabMetricOptions } from "./metrics/types";
 import { GitLabGroupHookCache } from "./webhooks";
 
+/** Optional evidence (membership) may issue requests only until this share of the budget is spent; the rest is reserved for required metrics. */
+export const GITLAB_OPTIONAL_BUDGET_SHARE = 0.25;
+
 interface GitLabProjectProfile {
   sourceId: string;
   path: string;
@@ -54,12 +57,17 @@ export async function collectGitLabProfileEnrichment(
   }
 
   const workers = enrichmentWorkers(options.signal);
+  const startingCalls = client.getApiCalls();
+  // The client counts every attempt synchronously before sending it, so this
+  // one ceiling cannot be overshot by concurrent workers or retries.
+  const apiCallCeiling = options.apiCallCeiling ?? startingCalls + requestBudget;
   const metricOptions: GitLabMetricOptions = {
     signal: workers.signal,
     nowMs: options.nowMs,
-    // The client counts every attempt synchronously before sending it, so this
-    // one ceiling cannot be overshot by concurrent workers or retries.
-    apiCallCeiling: options.apiCallCeiling ?? client.getApiCalls() + requestBudget,
+    apiCallCeiling,
+    optionalApiCallCeiling:
+      startingCalls +
+      Math.floor(Math.max(0, apiCallCeiling - startingCalls) * GITLAB_OPTIONAL_BUDGET_SHARE),
     namespace: inventory.namespace,
     shared: new Map(),
     groupHookCache: new GitLabGroupHookCache(),

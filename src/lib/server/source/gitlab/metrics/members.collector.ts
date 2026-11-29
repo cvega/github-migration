@@ -16,6 +16,9 @@ import {
   type GitLabMetricOptions,
 } from "./types";
 
+/** Pages counted from any one optional member list; one more may be probed to prove it continues. */
+export const GITLAB_MEMBER_PAGE_LIMIT = 5;
+const MEMBER_PAGE_SIZE = 100;
 const SCOPE =
   "Membership counts are non-additive across scopes; mannequins are not target access grants";
 type MembershipMetric = ProfileNumericMetric & { scopes: GitLabMembershipScope[] };
@@ -30,16 +33,30 @@ async function countMembers(
   const scope = `${effective ? "Effective" : "Direct"} visible ${kind} members${effective ? ", including inherited and shared access" : " only"}; hidden invited members may be omitted; not a total audience or target access grant count`;
   const endpointFamily = `${kind}-members${effective ? "-all" : ""}`;
   const ids = new Set<number>();
+  // Optional evidence stops at the lower of the shared ceiling and its reserved share.
+  const apiCallCeiling = Math.min(
+    options.apiCallCeiling ?? Number.POSITIVE_INFINITY,
+    options.optionalApiCallCeiling ?? Number.POSITIVE_INFINITY,
+  );
   let observation: ProfileNumericObservation;
+  let pagesRead = 0;
+  let capped = false;
   try {
     for await (const page of client.paginatePages<unknown>(
       path,
-      {},
+      { per_page: MEMBER_PAGE_SIZE },
       {
         signal: options.signal,
-        apiCallCeiling: options.apiCallCeiling,
+        apiCallCeiling: Number.isFinite(apiCallCeiling) ? apiCallCeiling : undefined,
       },
     )) {
+      if (pagesRead >= GITLAB_MEMBER_PAGE_LIMIT) {
+        // The client only requests this page when the list continued; its
+        // members are not counted, so the total stays a lower bound.
+        capped = true;
+        break;
+      }
+      pagesRead += 1;
       for (const member of page) {
         if (
           typeof member !== "object" ||
@@ -55,7 +72,14 @@ async function countMembers(
         ids.add(member.id);
       }
     }
-    observation = { kind: "exact", value: ids.size, basis: "enumerated", scope };
+    observation = capped
+      ? {
+          kind: "at-least",
+          value: ids.size,
+          reason: "page-cap",
+          scope: `${scope}; stopped after ${GITLAB_MEMBER_PAGE_LIMIT} pages`,
+        }
+      : { kind: "exact", value: ids.size, basis: "enumerated", scope };
   } catch (error) {
     if (options.signal?.aborted) throw error;
     if (error instanceof GitLabRequestBudgetError) {

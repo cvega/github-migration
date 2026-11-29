@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { GitLabClient } from "../client";
-import { collectGitLabMembers } from "./members.collector";
+import { collectGitLabMembers, GITLAB_MEMBER_PAGE_LIMIT } from "./members.collector";
 
 const project = { sourceId: "42", path: "platform/services/api", defaultBranch: null };
 const options = { namespace: "platform", shared: new Map<string, Promise<unknown>>() };
@@ -148,6 +148,9 @@ describe("GitLab scoped membership evidence", () => {
         collectGitLabMembers(client, p, { ...options, shared }),
       ),
     );
+    // Each project reads its own direct and effective lists; the shared parent is read once.
+    expect(calls.filter((path) => path.includes("/projects/"))).toHaveLength(4);
+    expect(calls).toHaveLength(6);
     expect(calls.filter((path) => path.includes("/groups/"))).toHaveLength(2);
     expect(metrics.map((metric) => metric.scopes[1]?.effective.observation)).toEqual([
       expect.objectContaining({ kind: "exact", value: 1 }),
@@ -206,5 +209,101 @@ describe("GitLab scoped membership evidence", () => {
     await expect(
       collectGitLabMembers(client, project, { ...options, signal: controller.signal }),
     ).rejects.toThrow("GitLab API request aborted");
+  });
+});
+
+const fullPage = (page: number) =>
+  json(
+    Array.from({ length: 100 }, (_, index) => ({ id: (page - 1) * 100 + index + 1 })),
+    { "X-Next-Page": String(page + 1) },
+  );
+
+describe("GitLab scoped membership bounds", () => {
+  test("stops each optional member list at the page limit as a lower bound", async () => {
+    const limit = GITLAB_MEMBER_PAGE_LIMIT;
+    const { client, calls } = fixture([
+      ...Array.from({ length: limit + 1 }, (_, index) => fullPage(index + 1)),
+      json([]),
+      json([]),
+      json([]),
+    ]);
+    const metric = await collectGitLabMembers(client, project, { ...options, shared: new Map() });
+    expect(metric.scopes[0]?.direct.observation).toMatchObject({
+      kind: "at-least",
+      value: limit * 100,
+      reason: "page-cap",
+      scope: expect.stringContaining(`${limit}`),
+    });
+    expect(metric.scopes[0]?.direct.observation.kind).not.toBe("exact");
+    // The capped list reads `limit` pages plus one uncounted probe proving it continues;
+    // the other three lists issue one request each.
+    expect(calls).toHaveLength(limit + 1 + 3);
+    expect(
+      calls.slice(0, limit + 1).every((url) => url.pathname.endsWith("/projects/42/members")),
+    ).toBe(true);
+    expect(metric.scopes[0]?.effective.observation).toMatchObject({ kind: "exact", value: 0 });
+  });
+
+  test("keeps a list that ends exactly at the page limit exact", async () => {
+    const limit = GITLAB_MEMBER_PAGE_LIMIT;
+    const pages = Array.from({ length: limit }, (_, index) =>
+      index + 1 < limit
+        ? fullPage(index + 1)
+        : json(
+            Array.from({ length: 100 }, (_, i) => ({ id: index * 100 + i + 1 })),
+            {
+              "X-Next-Page": "",
+            },
+          ),
+    );
+    const { client, calls } = fixture([...pages, json([]), json([]), json([])]);
+    const metric = await collectGitLabMembers(client, project, { ...options, shared: new Map() });
+    expect(metric.scopes[0]?.direct.observation).toMatchObject({
+      kind: "exact",
+      value: limit * 100,
+    });
+    expect(calls).toHaveLength(limit + 3);
+  });
+
+  test("never spends past the optional ceiling reserved below the shared budget", async () => {
+    const { client, calls } = fixture([
+      json([{ id: 1 }], { "X-Next-Page": "2" }),
+      json([{ id: 2 }]),
+    ]);
+    const metric = await collectGitLabMembers(client, project, {
+      ...options,
+      shared: new Map(),
+      apiCallCeiling: 100,
+      optionalApiCallCeiling: 1,
+    });
+    expect(calls).toHaveLength(1);
+    expect(metric.scopes[0]?.direct.observation).toMatchObject({
+      kind: "at-least",
+      value: 1,
+      reason: "request-budget",
+    });
+    for (const observation of [
+      metric.scopes[0]?.effective.observation,
+      metric.scopes[1]?.direct.observation,
+      metric.scopes[1]?.effective.observation,
+    ]) {
+      expect(observation).toMatchObject({ kind: "unavailable", reason: "request-budget" });
+    }
+    expect(metric.observation).toMatchObject({ kind: "unavailable", reason: "unsupported" });
+  });
+
+  test.each([
+    ["within one page", [json([{ id: 1 }, { id: 2 }, { id: 1 }])]],
+    ["across pages", [json([{ id: 1 }, { id: 2 }], { "X-Next-Page": "2" }), json([{ id: 2 }])]],
+  ])("does not report an exact count for duplicate member IDs %s", async (_name, first) => {
+    const { client, calls } = fixture([...first, json([]), json([]), json([])]);
+    const metric = await collectGitLabMembers(client, project, { ...options, shared: new Map() });
+    expect(metric.scopes[0]?.direct.observation).toEqual({
+      kind: "unavailable",
+      reason: "malformed",
+      scope: expect.any(String),
+    });
+    expect(metric.scopes[0]?.effective.observation).toMatchObject({ kind: "exact", value: 0 });
+    expect(calls.length).toBeLessThanOrEqual(first.length + 3);
   });
 });

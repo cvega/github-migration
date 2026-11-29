@@ -10,6 +10,7 @@ import {
   type SourceNamespaceInventory,
 } from "$lib/source/types";
 import {
+  MAX_SUMMARY_MEMBERSHIP_SCOPES,
   parseProfileInventorySummary,
   summarizeGitLabEnrichment,
   summarizeProfileInventory,
@@ -144,6 +145,70 @@ describe("summarizeProfileInventory", () => {
       ]),
     );
   });
+  describe("bounded membership scopes", () => {
+    const members = gitLabMetricFixtures().members;
+    const projectScope = members.scopes[0]!;
+    function enrichmentWith(count: number): GitLabProfileEnrichment {
+      return {
+        version: 2,
+        provider: "gitlab",
+        sourceApiUrl: "https://gitlab.invalid/api/v4",
+        namespace: "platform/products",
+        projects: Array.from({ length: count }, (_, index) => ({
+          sourceId: String(index),
+          path: `platform/products/p${index}`,
+          metrics: gitLabMetricFixtures({
+            members: {
+              ...members,
+              scopes: [{ ...projectScope, path: `platform/products/p${index}` }],
+            },
+          }),
+        })),
+      };
+    }
+    const summarize = (count: number) =>
+      summarizeGitLabEnrichment(summarizeProfileInventory(inventory()), enrichmentWith(count));
+
+    test("keeps the first scopes and states how many were omitted", () => {
+      const count = MAX_SUMMARY_MEMBERSHIP_SCOPES + 37;
+      const summary = parseProfileInventorySummary(summarize(count));
+      expect(summary.membershipScopes).toHaveLength(MAX_SUMMARY_MEMBERSHIP_SCOPES);
+      expect(summary.membershipScopes?.[0]?.path).toBe("platform/products/p0");
+      expect(summary.membershipScopes?.at(-1)?.path).toBe(
+        `platform/products/p${MAX_SUMMARY_MEMBERSHIP_SCOPES - 1}`,
+      );
+      expect(summary.membershipScopesOmitted).toBe(37);
+      // Retained scopes keep their exact observations; nothing is summed or zeroed.
+      expect(summary.membershipScopes?.[0]?.direct.observation).toMatchObject({
+        kind: "exact",
+        value: 2,
+      });
+      expect(JSON.stringify(summary).length).toBeLessThan(200_000);
+    });
+
+    test("reports zero omitted scopes at and below the bound", () => {
+      for (const count of [0, 1, MAX_SUMMARY_MEMBERSHIP_SCOPES]) {
+        const summary = parseProfileInventorySummary(summarize(count));
+        expect(summary.membershipScopes).toHaveLength(count);
+        expect(summary.membershipScopesOmitted).toBe(0);
+      }
+    });
+
+    test("rejects stored summaries that exceed the bound", () => {
+      const summary = summarize(MAX_SUMMARY_MEMBERSHIP_SCOPES);
+      const extra = summary.membershipScopes![0]!;
+      expect(() =>
+        parseProfileInventorySummary({
+          ...summary,
+          membershipScopes: [
+            ...summary.membershipScopes!,
+            { ...extra, path: "platform/products/extra" },
+          ],
+        }),
+      ).toThrow();
+    });
+  });
+
   test("summarizes project state and preserves lower-bound totals", () => {
     const summary = summarizeProfileInventory(inventory());
 

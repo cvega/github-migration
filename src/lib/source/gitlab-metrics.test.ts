@@ -42,6 +42,9 @@ describe("GitLab profile metric registry", () => {
     }
     const positions = GITLAB_PROFILE_METRICS.map(({ card }) => card.position);
     expect(new Set(positions).size).toBe(positions.length);
+    const orders = GITLAB_PROFILE_METRICS.map(({ order }) => order);
+    expect(orders).toEqual([...orders].sort((left, right) => left - right));
+    expect(new Set(orders).size).toBe(orders.length);
   });
 
   test("renders the Repository contents cards in the established order", () => {
@@ -66,6 +69,8 @@ describe("GitLab profile metric registry", () => {
       ["packageVersions", "Package versions to republish"],
       ["deployKeys", "Deploy keys"],
     ]);
+    const cardPositions = GITLAB_PROFILE_METRIC_CARDS.map(({ position }) => position);
+    expect(cardPositions).toEqual([...cardPositions].sort((left, right) => left - right));
     expect(GITLAB_PROFILE_METRIC_CARDS).toEqual(
       [...GITLAB_PROFILE_METRICS]
         .sort((left, right) => left.card.position - right.card.position)

@@ -31,9 +31,14 @@ const BITBUCKET_PROFILE_METRIC_KEYS = [
   "forks",
 ] as const;
 
+/** Most membership scopes serialized into a summary; the rest are counted, not listed. */
+export const MAX_SUMMARY_MEMBERSHIP_SCOPES = 100;
+
 export interface ProfileInventorySummary {
   approvalPolicy?: GitLabApprovalPolicy;
   membershipScopes?: GitLabMembershipScope[];
+  /** Scopes collected but not listed in `membershipScopes`; their counts are not shown. */
+  membershipScopesOmitted?: number;
   pullMirrorProjects?: NumericObservation;
   containerRegistryTags?: NumericObservation;
   deployKeyAccess?: { readOnly: NumericObservation; pushCapable: NumericObservation };
@@ -93,7 +98,11 @@ const profileInventorySummarySchema = z
   .object({
     projectCount: numericObservationSchema,
     approvalPolicy: gitLabApprovalPolicySchema.optional(),
-    membershipScopes: z.array(gitLabMembershipScopeSchema).max(20_000).optional(),
+    membershipScopes: z
+      .array(gitLabMembershipScopeSchema)
+      .max(MAX_SUMMARY_MEMBERSHIP_SCOPES)
+      .optional(),
+    membershipScopesOmitted: z.number().int().nonnegative().optional(),
     pullMirrorProjects: numericObservationSchema.optional(),
     containerRegistryTags: numericObservationSchema.optional(),
     deployKeyAccess: z
@@ -191,6 +200,24 @@ export function summarizeProfileInventory(
   return summary;
 }
 
+/** Unique scopes in collection order, bounded so page data cannot grow with project count. */
+function boundMembershipScopes(
+  enrichment: GitLabProfileEnrichment,
+): Pick<ProfileInventorySummary, "membershipScopes" | "membershipScopesOmitted"> {
+  const unique = new Map<string, GitLabMembershipScope>();
+  for (const { metrics } of enrichment.projects) {
+    for (const scope of metrics.members.scopes) {
+      const key = `${scope.kind}:${scope.path}`;
+      if (!unique.has(key)) unique.set(key, scope);
+    }
+  }
+  const scopes = [...unique.values()];
+  return {
+    membershipScopes: scopes.slice(0, MAX_SUMMARY_MEMBERSHIP_SCOPES),
+    membershipScopesOmitted: Math.max(0, scopes.length - MAX_SUMMARY_MEMBERSHIP_SCOPES),
+  };
+}
+
 /** Add UI-facing aggregates while retaining detailed v2 observations separately. */
 export function summarizeGitLabEnrichment(
   summary: ProfileInventorySummary,
@@ -235,13 +262,7 @@ export function summarizeGitLabEnrichment(
       requiresApprovals: approvalPresence("requiresApprovals"),
       hasRequiredProtectedBranchRules: approvalPresence("hasRequiredProtectedBranchRules"),
     },
-    membershipScopes: [
-      ...new Map(
-        enrichment.projects.flatMap(({ metrics }) =>
-          metrics.members.scopes.map((scope) => [`${scope.kind}:${scope.path}`, scope] as const),
-        ),
-      ).values(),
-    ],
+    ...boundMembershipScopes(enrichment),
     pullMirrorProjects: sumObservations(
       enrichment.projects.map(
         ({
