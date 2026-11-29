@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from "svelte";
 	import Octicon from "$lib/components/Octicon.svelte";
-	import { getTargetPlatformPresentation, isTargetPlatform } from "$lib/migration-target";
+	import { getTargetPlatformPresentation, isTargetPlatform, UNVERIFIED_ROUTE_NOTICE } from "$lib/migration-target";
 	import { bitbucketProjectDetails } from "$lib/source/provider-details";
 	import type { ProfileMigrationPlannerController } from "./planner.svelte";
 
@@ -59,6 +59,9 @@
 				</dl>
 			{:else}
 				<p class="mt-1 ml-6 text-sm text-gray-400">Choose repositories and target names, then launch them as one batch.</p>
+			{/if}
+			{#if scoped ? assignment : planner.targetProfileId}
+				<p class="mt-2 ml-6 text-xs text-gray-400">{UNVERIFIED_ROUTE_NOTICE}</p>
 			{/if}
 		</div>
 		<div class="flex flex-wrap items-end gap-2 empty:hidden lg:justify-end">

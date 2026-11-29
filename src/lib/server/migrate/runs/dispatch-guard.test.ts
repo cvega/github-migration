@@ -4,7 +4,7 @@ import type { Migration } from "$lib/migrate/types";
 import { TARGET_PLATFORMS } from "$lib/migration-target";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
-import { SOURCE_EDITIONS } from "$lib/source/editions";
+import { BITBUCKET_CLOUD_API_URL, SOURCE_EDITIONS } from "$lib/source/editions";
 import { getMigrationExecutor, matchSourceEdition, SOURCE_PROVIDERS } from "$lib/source-provider";
 import { insertMigration } from "../database/migrations";
 import { migrateStore } from "../database/schema";
@@ -173,6 +173,7 @@ const routes = [
   ["gitlab", gitlabHosted, "ghec", nativeGhec],
   ["gitlab", gitlabServer, "ghec", nativeGhec],
   ["bitbucket-server", bitbucket, "ghec", nativeGhec],
+  ["bitbucket-server", BITBUCKET_CLOUD_API_URL, "ghec", nativeGhec],
   ["gitlab", gitlabHosted, "ghes", ["source_export", ...GHES_IMPORT_JOB_PHASES]],
   ["gitlab", gitlabServer, "ghes", ["source_export", ...GHES_IMPORT_JOB_PHASES]],
   ["bitbucket-server", bitbucket, "ghes", ["source_export", ...GHES_IMPORT_JOB_PHASES]],
@@ -182,11 +183,16 @@ test("every supported source edition and target has interruption cases", () => {
   const expected = SOURCE_PROVIDERS.flatMap((provider) =>
     SOURCE_EDITIONS[provider]
       .filter((edition) => edition.support.status === "supported")
-      .flatMap((edition) =>
-        TARGET_PLATFORMS.filter((target) => getMigrationExecutor(provider, target)).map((target) =>
-          [edition.id, target].join("/"),
-        ),
-      ),
+      .flatMap((edition) => {
+        const sample = routes.find(
+          ([family, url]) =>
+            family === provider && matchSourceEdition(provider, url)?.id === edition.id,
+        );
+        if (!sample) throw new Error(`Missing interruption fixture for ${edition.id}`);
+        return TARGET_PLATFORMS.filter((target) =>
+          getMigrationExecutor(provider, target, sample[1]),
+        ).map((target) => [edition.id, target].join("/"));
+      }),
   );
   expect(
     routes

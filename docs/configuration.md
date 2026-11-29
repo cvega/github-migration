@@ -159,6 +159,20 @@ kept, and anything not collected is recorded as unavailable with reason
 bound, and a commit count whose default-branch head was read but whose sequence
 lookup was refused is recorded as at least one.
 
+## Bitbucket Cloud source
+
+| Variable | Purpose |
+|---|---|
+| `BITBUCKET_SOURCE_EDITION` | Select `cloud` or the default `data-center` for this deployment |
+| `BITBUCKET_CLOUD_WORKSPACE` | Exact Cloud workspace slug |
+| `BITBUCKET_CLOUD_EMAIL` | Atlassian account email for REST Basic authentication |
+| `BITBUCKET_CLOUD_API_TOKEN` | Dedicated API token with repository and pull-request read scopes |
+| `BITBUCKET_CLOUD_TOKEN_EXPIRES_AT` | Token expiration as an ISO 8601 timestamp |
+
+Cloud migrations use the canonical API URL `https://api.bitbucket.org/2.0`. Supply an absolute writable `ARCHIVE_DIR` with space for the mirror and compressed archive and install Git and tar on the dashboard host. The dashboard image includes both tools.
+
+Cloud archive coverage includes Git refs, commits, repository metadata and same-repository pull requests. See the [fixture assumptions and fidelity limits](../tests/providers/bitbucket/cloud/README.md).
+
 ## Bitbucket Server Source
 
 For a complete GHES deployment, including a working Compose configuration, see

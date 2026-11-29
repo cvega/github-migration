@@ -99,7 +99,11 @@ export class ProfileMigrationPlannerController {
     return this.options
       .getTargets()
       .filter((target) =>
-        supportsMigrationTarget(this.options.getRun().sourceProvider, target.platform),
+        supportsMigrationTarget(
+          this.options.getRun().sourceProvider,
+          target.platform,
+          this.options.getRun().sourceApiUrl,
+        ),
       );
   }
 

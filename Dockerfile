@@ -17,7 +17,7 @@ WORKDIR /app
 # Patch OS packages before installing runtime tools so the shipped image carries
 # Alpine's latest security fixes and clears the release vulnerability gate.
 RUN apk upgrade --no-cache && \
-	apk add --no-cache docker-cli sqlite su-exec && \
+	apk add --no-cache docker-cli git sqlite su-exec && \
 		addgroup -S app && adduser -S app -G app && \
 		mkdir -p /data /archives
 COPY --from=build --chown=app:app /app/build ./build

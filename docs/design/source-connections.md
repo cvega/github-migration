@@ -18,7 +18,7 @@ availability; they must not fork identity, grant, queue or recovery logic.
 |---|---|---|
 | `github` | GitHub.com, GHE.com (data residency) | GitHub Enterprise Server |
 | `gitlab` | GitLab.com | GitLab Self-Managed |
-| `bitbucket-server` | none supported (Bitbucket Cloud is proposed, below) | Bitbucket Data Center / Server |
+| `bitbucket-server` | Bitbucket Cloud (one configured workspace) | Bitbucket Data Center / Server |
 
 ## Existing behavior
 
@@ -36,11 +36,9 @@ Verified against the code at the commit this document was written from.
   environment settings (`GH_SOURCE_*`, `GITLAB_SOURCE_*`, `BITBUCKET_SERVER_*`).
   Only GitHub accepts request-scoped source credentials
   (`requestSourceCredentials`), gated by `GH_ALLOW_CREDENTIAL_OVERRIDE`.
-- Edition is *inferred*, not stored. GitHub: `api.github.com`, `github.com`,
-  `ghe.com` and `*.ghe.com` are cloud, everything else is GHES. GitLab and
-  Bitbucket: `isCloudSourceUrl` is always false, so the form labels both as
-  self-hosted. There is no GitLab.com or Bitbucket Cloud branch beyond the
-  "Enterprise group (required on GitLab.com)" field label.
+- Source editions are inferred from the API URL. GitHub.com, GHE.com,
+  GitLab.com and the canonical Bitbucket Cloud API URL identify hosted editions.
+  A deployment explicitly selects Cloud credentials or Data Center credentials for Bitbucket.
 - Durable state records `source_provider` and `source_api_url` per migration,
   grant route and profile report, never a connection identifier.
 
@@ -168,19 +166,13 @@ repository-list endpoint, reject redirects and repeated links, and bound
 pages and items. A failed page cannot establish an exact repository count.
 Validate each returned repository against the admitted workspace before
 exposing it. Keep Cloud discovery independent of migration admission and
-both Data Center archive executors. Both Cloud target routes remain unsupported.
+both Data Center archive executors. The GHEC route builds a Git and REST metadata archive. The GHES route remains unsupported.
 
-The server-side request builder implements local workspace, credential-expiry,
-origin, redirect, cycle and page-count guards. It accepts an operator-supplied
-expiry in Unix milliseconds and prepares requests without sending them.
-Discovery transport and response parsing await provider recordings.
-
-Offline verification requires sanitized provider recordings of the workspace
-repository list, continuation and terminal pages, and authentication failure.
-Preserve response status, pagination and workspace/repository relationships
-while removing authorization headers, tokens and identifying customer data.
-The checked-in Data Center fixtures exercise a different API and cannot
-establish this Cloud contract.
+The Cloud inventory client bounds pages, validates repository identities and publishes an exact
+count only after reading the terminal page. Cloud uses dedicated credentials selected by
+`BITBUCKET_SOURCE_EDITION`. Git and REST authenticate separately at their fixed HTTPS origins.
+See [configuration](../configuration.md#bitbucket-cloud-source) and the
+[synthetic contract and remaining fidelity gaps](../../tests/providers/bitbucket/cloud/README.md).
 
 ## Exact grants
 
@@ -252,7 +244,7 @@ edition (see [Architecture](../architecture.md#concurrency-and-recovery)):
 | Path | Status |
 |---|---|
 | GitLab to GHES | Supported for both editions; synthetic contract tests only (see the [route matrix](../route-matrix.md)) |
-| Bitbucket Cloud (any target) | Unsupported for both targets |
+| Bitbucket Cloud to GHES | Unsupported |
 | GHE.com as a source | Proposed edition; route support decided by the route matrix |
 | GitLab.com as a distinct edition | Proposed edition; GitLab to GHEC behavior unchanged |
 

@@ -1,3 +1,4 @@
+import { BITBUCKET_CLOUD_REPO_SLUG } from "$lib/source/editions";
 import type { SourceProvider } from "$lib/source/types";
 import {
   getSourceProjectIdentity,
@@ -59,6 +60,14 @@ const CONFIGURED_SOURCE_NAMESPACES: Record<SourceProvider, () => string[]> = {
   "bitbucket-server": () => config.sources.bitbucket.projectKeys(),
 };
 
+// A Cloud workspace is a credential boundary even for connection-wide profile access.
+function requiredWorkspace(provider: SourceProvider): string | undefined {
+  const bindings: Partial<Record<SourceProvider, string>> =
+    config.sources.bitbucket.edition() === "cloud"
+      ? { "bitbucket-server": config.sources.bitbucket.cloudWorkspace() ?? "" }
+      : {};
+  return bindings[provider];
+}
 function configuredSourceNamespaces(provider: SourceProvider): string[] {
   return CONFIGURED_SOURCE_NAMESPACES[provider]();
 }
@@ -78,6 +87,12 @@ function sourceScopeError(provider: SourceProvider, input: CredentialScopeInput)
       namespace = getSourceProjectIdentity(provider, repository).namespace;
     } catch {
       return "Invalid source repository path for server credentials";
+    }
+    const workspace = requiredWorkspace(provider);
+    if (workspace !== undefined) {
+      if (namespace !== workspace) return "Bitbucket Cloud workspace is outside configured scope";
+      if (!BITBUCKET_CLOUD_REPO_SLUG.test(repository.slice(namespace.length + 1)))
+        return "Invalid Bitbucket Cloud repository slug";
     }
     if (configured.length && !isInConfiguredScope(provider, namespace, configured)) {
       const subject = getSourceProviderAdapter(provider).presentation.migrationScopeSubject;
@@ -112,6 +127,9 @@ export function validateProfileCredentialScope(
   sourceProvider: SourceProvider,
   namespace: string,
 ): string | null {
+  const workspace = requiredWorkspace(sourceProvider);
+  if (workspace !== undefined)
+    return namespace === workspace ? null : "Bitbucket Cloud workspace is outside configured scope";
   if (config.sources.profile.connectionScope().includes(sourceProvider)) return null;
   const configured = configuredSourceNamespaces(sourceProvider);
   if (configured.length === 0 || isInConfiguredScope(sourceProvider, namespace, configured)) {

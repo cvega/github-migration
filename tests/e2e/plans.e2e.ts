@@ -19,6 +19,7 @@ test("reviews migration risks and exports the approved plan", async ({ page }) =
 	await plan.getByLabel("Target organization").fill("migration-target");
 	await expect(launch).toBeDisabled();
 	await plan.getByRole("combobox", { name: "Destination", exact: true }).selectOption("ghec");
+		await expect(plan.getByText("This route has not been verified end to end.")).toBeVisible();
 	await plan.getByLabel("Target organization").fill("migration-target");
 	await expect(launch).toBeEnabled();
 
@@ -78,6 +79,7 @@ for (const width of [1280, 390]) {
 		await selectFirst.check();
 		await expect(first).toHaveValue(`prof01-${name}`);
 		await plan.getByRole("combobox", { name: "Destination", exact: true }).selectOption("ghec");
+		await expect(plan.getByText("This route has not been verified end to end.")).toBeVisible();
 		await plan.getByLabel("Target organization").fill("migration-target");
 		const launch = plan.getByRole("button", { name: "Launch batch" });
 		await expect(launch).toBeEnabled();

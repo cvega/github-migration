@@ -1,3 +1,4 @@
+import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 /**
  * Authoritative registry for provider capabilities, identity syntax, inventory
  * limits, profile capacity lanes, presentation, GHES route support and
@@ -24,6 +25,7 @@ export type MigrationExecutor =
   | "gitlab-native"
   | "gitlab-ghes"
   | "bitbucket-server-ghes"
+  | "bitbucket-cloud-archive"
   | "bitbucket-server-native";
 
 interface SourceProviderCapabilities {
@@ -383,7 +385,7 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
       inventoryLayout: "repositories",
       apiStatus: "label",
       formSource: {
-        cloud: { label: "Bitbucket Server / Data Center", icon: "bitbucket-logo" },
+        cloud: { label: "Bitbucket Cloud", icon: "bitbucket-logo" },
         selfHosted: { label: "Bitbucket Server / Data Center", icon: "bitbucket-logo" },
       },
     },
@@ -399,10 +401,12 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
     githubPlatform: () => null,
     isCloudSourceUrl: (raw) => matchSourceEdition("bitbucket-server", raw)?.hosting === "cloud",
     projectUrl: (apiUrl, namespace, repository) =>
-      `${apiWebBaseUrl(apiUrl, "/rest/api/1.0")}/projects/${encodeURIComponent(namespace)}/repos/${encodeURIComponent(repository)}`,
-    sourcePlatform: () => ({
-      label: "Bitbucket Server",
-      displayName: "Bitbucket Server",
+      apiUrl === BITBUCKET_CLOUD_API_URL
+        ? `https://bitbucket.org/${encodeURIComponent(namespace)}/${encodeURIComponent(repository)}`
+        : `${apiWebBaseUrl(apiUrl, "/rest/api/1.0")}/projects/${encodeURIComponent(namespace)}/repos/${encodeURIComponent(repository)}`,
+    sourcePlatform: (apiUrl) => ({
+      label: apiUrl === BITBUCKET_CLOUD_API_URL ? "Bitbucket Cloud" : "Bitbucket Server",
+      displayName: apiUrl === BITBUCKET_CLOUD_API_URL ? "Bitbucket Cloud" : "Bitbucket Server",
       icon: "bitbucket-logo",
     }),
     isValidNamespace: (namespace) => BITBUCKET_PROJECT_KEY_RE.test(namespace),
@@ -455,6 +459,11 @@ export function getMigrationExecutor(
     matchSourceEdition(provider, sourceApiUrl)?.support.status !== "supported"
   )
     return null;
+  if (provider === "bitbucket-server" && sourceApiUrl && adapter.isCloudSourceUrl(sourceApiUrl)) {
+    return targetPlatform === "ghec" && sourceApiUrl === BITBUCKET_CLOUD_API_URL
+      ? "bitbucket-cloud-archive"
+      : null;
+  }
   if (targetPlatform === "ghes") {
     const route = adapter.ghes;
     return route.status === "supported" ? route.executor : null;

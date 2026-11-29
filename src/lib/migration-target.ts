@@ -23,6 +23,8 @@ const TARGET_PLATFORM_PRESENTATION: Record<
   ghes: { label: "GHES", displayName: "GitHub Enterprise Server", icon: "mark-github" },
 };
 
+export const UNVERIFIED_ROUTE_NOTICE = "This route has not been verified end to end.";
+
 export function isTargetPlatform(value: unknown): value is TargetPlatform {
   return TARGET_PLATFORMS.includes(value as TargetPlatform);
 }

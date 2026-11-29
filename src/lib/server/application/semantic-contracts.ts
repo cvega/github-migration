@@ -12,6 +12,7 @@ import { VERSION_TABLE } from "$lib/server/core/db";
 import { MIGRATE_DURABLE_TABLES } from "$lib/server/migrate/database/schema";
 import { GHES_IMPORT_JOB_PHASES } from "$lib/server/migrate/ghes/job";
 import { PROFILE_DURABLE_TABLES } from "$lib/server/profile/database/schema";
+import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import {
   getMigrationExecutor,
   getSourceProviderAdapter,
@@ -37,17 +38,29 @@ export interface SemanticContracts {
 }
 
 function migrationRoutes(): MigrationRouteContract[] {
-  return SOURCE_PROVIDERS.flatMap((sourceProvider) =>
+  const sources = [
+    ...SOURCE_PROVIDERS.map((sourceProvider) => ({
+      sourceProvider,
+      apiUrl: undefined,
+      displayName: getSourceProviderAdapter(sourceProvider).displayName,
+    })),
+    {
+      sourceProvider: "bitbucket-server" as const,
+      apiUrl: BITBUCKET_CLOUD_API_URL,
+      displayName: "Bitbucket Cloud",
+    },
+  ];
+  return sources.flatMap(({ sourceProvider, apiUrl, displayName }) =>
     TARGET_PLATFORMS.map((targetPlatform) => {
-      const executor = getMigrationExecutor(sourceProvider, targetPlatform);
-      if (supportsMigrationTarget(sourceProvider, targetPlatform) !== (executor !== null)) {
+      const executor = getMigrationExecutor(sourceProvider, targetPlatform, apiUrl);
+      if (supportsMigrationTarget(sourceProvider, targetPlatform, apiUrl) !== (executor !== null)) {
         throw new Error(
           `Migration support and executor registry disagree for ${sourceProvider}->${targetPlatform}`,
         );
       }
       return {
         sourceProvider,
-        sourceDisplayName: getSourceProviderAdapter(sourceProvider).displayName,
+        sourceDisplayName: displayName,
         targetPlatform,
         targetDisplayName: getTargetPlatformPresentation(targetPlatform).displayName,
         executor,

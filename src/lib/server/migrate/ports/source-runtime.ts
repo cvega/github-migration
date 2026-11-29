@@ -41,6 +41,7 @@ export interface BitbucketMigrationSourceClient {
 }
 
 export interface MigrationSourceRuntime {
+  buildCloudArchive(workspace: string, slug: string, signal?: AbortSignal): Promise<string>;
   resolveEffectiveSourceApiUrl(input: SourceUrlInput): string;
   getGitLabMigrationSourceClient(): GitLabMigrationSourceClient;
   getGitLabGhesSourceClient(): GitLabGhesSourceClient;
@@ -90,6 +91,10 @@ export function getBitbucketMigrationSourceClient(): BitbucketMigrationSourceCli
 
 export function getBitbucketMigrationSourceConfig(): { apiUrl: string; authAvailable: boolean } {
   return getRuntime().getBitbucketMigrationSourceConfig();
+}
+
+export function buildCloudArchive(workspace: string, slug: string, signal?: AbortSignal) {
+  return getRuntime().buildCloudArchive(workspace, slug, signal);
 }
 
 export function downloadGitLabMigrationArchive(
