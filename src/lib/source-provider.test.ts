@@ -151,10 +151,76 @@ describe("source provider adapters", () => {
     }
   });
 
+  test.each([
+    ["github", "https://api.github.com", "github-api", null],
+    ["github", "https://api.tenant.ghe.com", "github-api", null],
+    ["github", "https://github.example.test/api/v3", "github-api", null],
+    [
+      "bitbucket-server",
+      "https://bitbucket.example.test/rest/api/1.0",
+      "bitbucket-server-native",
+      "bitbucket-server-ghes",
+    ],
+    ["github", "", null, null],
+    ["gitlab", "not-a-url", null, null],
+    ["bitbucket-server", "https://bitbucket.org/workspace", null, null],
+  ] as const)("selects executors for %s at %s", (provider, apiUrl, ghec, ghes) => {
+    expect(getMigrationExecutor(provider, "ghec", apiUrl)).toBe(ghec);
+    expect(getMigrationExecutor(provider, "ghes", apiUrl)).toBe(ghes);
+  });
+
+  test.each([
+    ["github", ["github-com", "ghe-com", "ghes"], "https://api.github.com", "github"],
+    ["gitlab", ["gitlab-com", "gitlab-self-managed"], null, "gitlab"],
+    ["bitbucket-server", ["bitbucket-cloud", "bitbucket-dc"], null, "bitbucket-server"],
+  ] as const)(
+    "exposes the configured editions and inventory lane for %s",
+    (provider, ids, api, lane) => {
+      const adapter = getSourceProviderAdapter(provider);
+
+      expect(adapter.editions.map((edition) => edition.id)).toEqual([...ids]);
+      expect(adapter.publicApiUrl).toBe(api);
+      expect(adapter.profileCapacityKey).toBe(lane);
+      expect(adapter.inventoryProjectLimit).toBe(10_000);
+    },
+  );
+
+  test("applies Bitbucket Cloud workspace presentation and repository links", () => {
+    const apiUrl = "https://api.bitbucket.org/2.0";
+    const adapter = getSourceProviderAdapter("bitbucket-server");
+
+    expect(adapter.isCloudSourceUrl(apiUrl)).toBe(true);
+    expect(adapter.isCloudSourceUrl("https://bitbucket.example.test/rest/api/1.0")).toBe(false);
+    expect(adapter.sourcePlatform(apiUrl)).toEqual({
+      label: "Bitbucket Cloud",
+      displayName: "Bitbucket Cloud",
+      icon: "bitbucket-logo",
+    });
+    expect(sourceProjectUrl("bitbucket-server", apiUrl, "app-team", "widget")).toBe(
+      "https://bitbucket.org/app-team/widget",
+    );
+  });
+
+  test("preserves a self-managed GitLab mount path when forming repository links", () => {
+    const adapter = getSourceProviderAdapter("gitlab");
+    const origin = "https://code.example.test/gitlab";
+
+    expect(adapter.isCloudSourceUrl(origin)).toBe(false);
+    expect(adapter.isCloudSourceUrl("https://gitlab.com/api/v4")).toBe(true);
+    expect(adapter.githubPlatform(origin)).toBeNull();
+    expect(sourceProjectUrl("gitlab", origin, "team", "widget")).toBe(`${origin}/team/widget`);
+    expect(sourceProjectUrl("gitlab", `${origin}/api/v4///`, "team", "widget")).toBe(
+      `${origin}/team/widget`,
+    );
+  });
+
   test("keeps GitHub identities to owner/repository", () => {
     const adapter = getSourceProviderAdapter("github");
 
     expect(adapter.isValidNamespace("octo-org")).toBe(true);
+    expect(adapter.isValidNamespace("a")).toBe(true);
+    expect(adapter.isValidNamespace("a".repeat(39))).toBe(true);
+    expect(adapter.isValidNamespace("a".repeat(40))).toBe(false);
     expect(adapter.isValidNamespace("-octo")).toBe(false);
     expect(adapter.isValidNamespace("octo!")).toBe(false);
     expect(adapter.isValidProjectPath("octo/widget")).toBe(true);
@@ -248,11 +314,16 @@ describe("source provider adapters", () => {
 
     expect(adapter.isValidNamespace("PLATFORM_1")).toBe(true);
     expect(adapter.isValidNamespace("platform-team")).toBe(true);
+    expect(adapter.isValidNamespace("P")).toBe(true);
+    expect(adapter.isValidNamespace("P".repeat(255))).toBe(true);
+    expect(adapter.isValidNamespace("P".repeat(256))).toBe(false);
     expect(adapter.isValidNamespace("platform/team")).toBe(false);
     expect(adapter.isValidProjectPath("PLATFORM_1/widget.repo")).toBe(true);
     expect(adapter.isValidProjectPath(`PLATFORM_1/${"x".repeat(255)}`)).toBe(true);
     expect(adapter.isValidProjectPath(`PLATFORM_1/${"x".repeat(256)}`)).toBe(false);
     expect(adapter.isValidProjectPath("PLATFORM_1/nested/widget")).toBe(false);
+    expect(adapter.isValidProjectPath("_PLATFORM/widget")).toBe(false);
+    expect(adapter.isProjectInNamespace("_PLATFORM/widget", "_PLATFORM")).toBe(false);
     expect(adapter.isProjectInNamespace("platform_1/widget", "PLATFORM_1")).toBe(true);
     expect(adapter.isProjectInNamespace("other/widget", "PLATFORM_1")).toBe(false);
     expect(adapter.isProjectInNamespace("invalid", "PLATFORM_1")).toBe(false);
@@ -296,6 +367,7 @@ describe("source provider adapters", () => {
     expect(pathOverLimit).toHaveLength(2_049);
     expect(gitlab.isValidProjectPath(pathAtLimit)).toBe(true);
     expect(gitlab.isValidProjectPath(pathOverLimit)).toBe(false);
+    expect(gitlab.isValidProjectPath("platform/white space/widget")).toBe(false);
     expect(() => getSourceProjectIdentity("github", "invalid")).toThrow(
       "GitHub source repository path is invalid",
     );
@@ -312,9 +384,23 @@ describe("provider rules carried by the adapters", () => {
 
   test("only GitLab scopes descendant namespaces", () => {
     expect(isNamespaceInScope("gitlab", "Platform/Team", "platform")).toBe(true);
+    expect(isNamespaceInScope("gitlab", "platform/team", "Platform")).toBe(true);
+    expect(isNamespaceInScope("gitlab", "platform/team", "platform/team/subteam")).toBe(false);
     expect(isNamespaceInScope("gitlab", "platformer", "platform")).toBe(false);
     expect(isNamespaceInScope("github", "acme/team", "acme")).toBe(false);
+    expect(isNamespaceInScope("bitbucket-server", "PROJ/team", "PROJ")).toBe(false);
     expect(isNamespaceInScope("bitbucket-server", "proj", "PROJ")).toBe(true);
+  });
+
+  test.each([
+    ["github", true, "github-rate-limits"],
+    ["gitlab", false, null],
+    ["bitbucket-server", false, "label"],
+  ] as const)("exposes migration form options supported by %s", (provider, archive, apiStatus) => {
+    const adapter = getSourceProviderAdapter(provider);
+
+    expect(adapter.sourceArchiveOptions).toBe(archive);
+    expect(adapter.presentation.apiStatus).toBe(apiStatus);
   });
 
   test("GitLab and Bitbucket Server have supported exporter-backed GHES routes", () => {
@@ -330,6 +416,13 @@ describe("provider rules carried by the adapters", () => {
       serializesBatches: true,
       archiveWriteFailure: "GitLab exporter could not write the migration archive",
     });
+    expect(getSourceProviderAdapter("bitbucket-server").ghes).toEqual({
+      status: "supported",
+      executor: "bitbucket-server-ghes",
+      mappingsUpfront: true,
+      serializesBatches: true,
+      archiveWriteFailure: "Bitbucket exporter could not write the migration archive",
+    });
     for (const sourceApiUrl of [
       "https://gitlab.com/api/v4",
       "https://gitlab.example.invalid/api/v4",
@@ -339,9 +432,10 @@ describe("provider rules carried by the adapters", () => {
     }
   });
 
-  test("classifies the migration form's source URL as cloud only for GitHub", () => {
+  test("classifies an omitted GitHub source URL as cloud", () => {
     const github = getSourceProviderAdapter("github");
     expect(github.isCloudSourceUrl("")).toBe(true);
+    expect(github.isCloudSourceUrl(" \t ")).toBe(true);
     expect(github.isCloudSourceUrl(" https://api.github.com ")).toBe(true);
     expect(github.isCloudSourceUrl("https://acme.ghe.com")).toBe(true);
     expect(github.isCloudSourceUrl("https://ghes.example.com/api/v3")).toBe(false);
@@ -350,6 +444,26 @@ describe("provider rules carried by the adapters", () => {
     expect(github.githubPlatform("https://api.github.com")).toBe("ghec");
     expect(getSourceProviderAdapter("bitbucket-server").githubPlatform("x")).toBeNull();
   });
+
+  test.each([
+    ["github", "https://api.tenant.ghe.com", "GitHub Enterprise Cloud", "mark-github"],
+    ["github", "https://github.example.test/api/v3", "GitHub Enterprise Server", "server"],
+    ["bitbucket-server", "https://api.bitbucket.org/2.0", "Bitbucket Cloud", "bitbucket-logo"],
+    [
+      "bitbucket-server",
+      "https://bitbucket.example.test/rest/api/1.0",
+      "Bitbucket Server / Data Center",
+      "bitbucket-logo",
+    ],
+  ] as const)(
+    "shows the source edition on the migration form for %s at %s",
+    (provider, apiUrl, label, icon) => {
+      const adapter = getSourceProviderAdapter(provider);
+      const hosting = adapter.isCloudSourceUrl(apiUrl) ? "cloud" : "selfHosted";
+
+      expect(adapter.presentation.formSource[hosting]).toEqual({ label, icon });
+    },
+  );
 
   test("names each provider's namespaces and profile features", () => {
     const names = SOURCE_PROVIDERS.map((provider) => {
