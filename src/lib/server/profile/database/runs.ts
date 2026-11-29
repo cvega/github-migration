@@ -1,3 +1,4 @@
+import type { ProfileInventorySummary } from "$lib/profile/types";
 import { getDb } from "$lib/server/core/db";
 import { assertMigrationSourceApiUrl } from "$lib/server/core/source-url";
 import type { NumericObservation } from "$lib/source/types";
@@ -7,7 +8,7 @@ import {
   SOURCE_PROVIDERS,
   type SourceProvider,
 } from "$lib/source-provider";
-import { type ProfileInventorySummary, parseProfileInventorySummary } from "../analysis/overview";
+import { parseProfileInventorySummary } from "../analysis/overview";
 import type { ProfileDetailRollup } from "../analysis/rollup";
 import type { OrgResources, ProfileRun, ProfileRunState } from "../types";
 import { parsePersistedOrgResources, parsePersistedProfileRollup } from "./results";

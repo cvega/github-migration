@@ -1,3 +1,4 @@
+import type { ProfileInventorySummary } from "$lib/profile/types";
 import { getDb } from "$lib/server/core/db";
 import { parseConfiguredSourceInventory as parseSourceNamespaceInventory } from "$lib/server/core/source-url";
 import {
@@ -12,7 +13,6 @@ import type {
 } from "$lib/source/types";
 import { getSourceProviderAdapter } from "$lib/source-provider";
 import {
-  type ProfileInventorySummary,
   parseProfileInventorySummary,
   summarizeBitbucketEnrichment,
   summarizeGitLabEnrichment,

@@ -6,6 +6,8 @@ import {
 } from "$lib/source/gitlab-metrics";
 import { profileNumericMetricSchema } from "$lib/source/observations";
 import type { BitbucketProfileEnrichment, GitLabProfileEnrichment } from "$lib/source/types";
+import type { SourceProvider } from "$lib/source-provider";
+import { createUniqueProjectCheck } from "./unique-projects";
 
 const BITBUCKET_PROFILE_METRIC_KEYS = [
   "commits",
@@ -14,6 +16,37 @@ const BITBUCKET_PROFILE_METRIC_KEYS = [
   "tags",
   "forks",
 ] as const;
+
+/**
+ * Checks what the object schema cannot: every metric belongs to the enrichment
+ * provider, and no project repeats a sourceId or path.
+ */
+function refineProfileEnrichment<Key extends string>(
+  provider: SourceProvider,
+  metricKeys: readonly Key[],
+  pathKey?: (path: string) => string,
+) {
+  return (
+    enrichment: {
+      projects: { sourceId: string; path: string; metrics: Record<Key, { provider: string }> }[];
+    },
+    context: z.RefinementCtx,
+  ): void => {
+    const checkUniqueProject = createUniqueProjectCheck(context, pathKey);
+    for (const [index, project] of enrichment.projects.entries()) {
+      for (const key of metricKeys) {
+        if (project.metrics[key].provider !== provider) {
+          context.addIssue({
+            code: "custom",
+            path: ["projects", index, "metrics", key, "provider"],
+            message: "must match the enrichment provider",
+          });
+        }
+      }
+      checkUniqueProject(project, index);
+    }
+  };
+}
 
 const gitLabProjectProfileSchema = z
   .object({
@@ -43,30 +76,7 @@ const gitLabProfileEnrichmentSchema = z
     projects: z.array(gitLabProjectProfileSchema).max(10_000),
   })
   .strict()
-  .superRefine((enrichment, context) => {
-    const sourceIds = new Set<string>();
-    const paths = new Set<string>();
-    for (const [index, project] of enrichment.projects.entries()) {
-      for (const key of GITLAB_PROFILE_METRIC_KEYS) {
-        if (project.metrics[key].provider !== "gitlab") {
-          context.addIssue({
-            code: "custom",
-            path: ["projects", index, "metrics", key, "provider"],
-            message: "must match the enrichment provider",
-          });
-        }
-      }
-      if (sourceIds.has(project.sourceId) || paths.has(project.path)) {
-        context.addIssue({
-          code: "custom",
-          path: ["projects", index],
-          message: "must have a unique sourceId and path",
-        });
-      }
-      sourceIds.add(project.sourceId);
-      paths.add(project.path);
-    }
-  });
+  .superRefine(refineProfileEnrichment("gitlab", GITLAB_PROFILE_METRIC_KEYS));
 
 export const bitbucketActivitySchema = z
   .object({
@@ -111,31 +121,11 @@ const bitbucketProfileEnrichmentSchema = z
     projects: z.array(bitbucketProjectProfileSchema).max(10_000),
   })
   .strict()
-  .superRefine((enrichment, context) => {
-    const sourceIds = new Set<string>();
-    const paths = new Set<string>();
-    for (const [index, project] of enrichment.projects.entries()) {
-      for (const key of BITBUCKET_PROFILE_METRIC_KEYS) {
-        if (project.metrics[key].provider !== "bitbucket-server") {
-          context.addIssue({
-            code: "custom",
-            path: ["projects", index, "metrics", key, "provider"],
-            message: "must match the enrichment provider",
-          });
-        }
-      }
-      const canonicalPath = project.path.toLowerCase();
-      if (sourceIds.has(project.sourceId) || paths.has(canonicalPath)) {
-        context.addIssue({
-          code: "custom",
-          path: ["projects", index],
-          message: "must have a unique sourceId and path",
-        });
-      }
-      sourceIds.add(project.sourceId);
-      paths.add(canonicalPath);
-    }
-  });
+  .superRefine(
+    refineProfileEnrichment("bitbucket-server", BITBUCKET_PROFILE_METRIC_KEYS, (path) =>
+      path.toLowerCase(),
+    ),
+  );
 
 export function parseGitLabProfileEnrichment(value: unknown): GitLabProfileEnrichment {
   return gitLabProfileEnrichmentSchema.parse(value) as GitLabProfileEnrichment;

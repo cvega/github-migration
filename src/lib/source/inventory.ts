@@ -1,14 +1,12 @@
 import { z } from "zod";
-import {
-  OBSERVATION_UNAVAILABLE_REASONS,
-  type SourceNamespaceInventory,
-  type SourceProjectInventory,
-} from "$lib/source/types";
+import { numericObservationSchema } from "$lib/source/numeric-observation";
+import type { SourceNamespaceInventory, SourceProjectInventory } from "$lib/source/types";
 import {
   getSourceProviderAdapter,
   SOURCE_PROVIDERS,
   type SourceProvider,
 } from "$lib/source-provider";
+import { createUniqueProjectCheck } from "./unique-projects";
 import { assertPersistableSourceApiUrl } from "./url";
 
 export type {
@@ -31,17 +29,6 @@ export function assertSourceInventoryProjectLimit(
     throw new RangeError(`${provider} inventory exceeds the ${limit}-project collection limit`);
   }
 }
-
-const numericObservationSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("exact"), value: z.number().int().nonnegative() }).strict(),
-  z.object({ kind: z.literal("at-least"), value: z.number().int().nonnegative() }).strict(),
-  z
-    .object({
-      kind: z.literal("unavailable"),
-      reason: z.enum(OBSERVATION_UNAVAILABLE_REASONS),
-    })
-    .strict(),
-]);
 
 const optionalWebUrl = z
   .string()
@@ -163,8 +150,7 @@ const sourceNamespaceInventorySchema = z
         message: "must be empty when the project count is unavailable",
       });
     }
-    const sourceIds = new Set<string>();
-    const paths = new Set<string>();
+    const checkUniqueProject = createUniqueProjectCheck(context);
     for (const [index, project] of inventory.projects.entries()) {
       if (project.provider !== inventory.provider) {
         context.addIssue({
@@ -194,15 +180,7 @@ const sourceNamespaceInventorySchema = z
           message: "must belong to the inventory namespace",
         });
       }
-      if (sourceIds.has(project.sourceId) || paths.has(project.path)) {
-        context.addIssue({
-          code: "custom",
-          path: ["projects", index],
-          message: "must have a unique sourceId and path",
-        });
-      }
-      sourceIds.add(project.sourceId);
-      paths.add(project.path);
+      checkUniqueProject(project, index);
     }
   });
 
