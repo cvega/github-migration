@@ -6,7 +6,7 @@ import { insertMigration } from "./migrations";
  * columns) under any options the test set. Options a test sets explicitly win, so
  * deliberate contradictions and unreadable options are kept as written.
  */
-export function withSavedDestination(migration: Migration): Migration {
+function withSavedDestination(migration: Migration): Migration {
   let options: Record<string, unknown> = {};
   if (migration.requestOptions !== null) {
     try {
