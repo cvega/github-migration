@@ -30,19 +30,20 @@ export function assertSafeApiPath(path: string, label: string): void {
 }
 
 function assertSafeSegment(segment: string, label: string): void {
+  // Nested encoding can hide a dot segment. Each decoding pass must shorten the input or finish.
   let decoded = segment;
   for (let depth = 0; depth <= segment.length; depth += 1) {
-    let next: string;
+    let decodedOnce: string;
     try {
-      next = decodeURIComponent(decoded);
+      decodedOnce = decodeURIComponent(decoded);
     } catch {
       throw new TypeError(`${label} path contains invalid encoding`);
     }
-    if (next === "." || next === "..") {
+    if (decodedOnce === "." || decodedOnce === "..") {
       throw new TypeError(`${label} path must not contain dot segments`);
     }
-    if (next === decoded) return;
+    if (decodedOnce === decoded) return;
     if (depth === segment.length) throw new TypeError(`${label} path contains excessive encoding`);
-    decoded = next;
+    decoded = decodedOnce;
   }
 }

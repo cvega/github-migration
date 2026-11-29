@@ -132,6 +132,7 @@ const GATES: Gate[] = [
   { name: "deadcode", cmd: ["bunx", "--bun", "knip"] },
   { name: "cycles", cmd: ["bun", "scripts/checks/cycles.ts"] },
   { name: "boundaries", cmd: ["bun", "scripts/checks/boundaries.ts"] },
+  { name: "function-limits", cmd: ["bun", "scripts/checks/function-limits.ts"] },
   { name: "config-reads", cmd: ["bun", "scripts/checks/config-reads.ts"] },
   { name: "provider-rules", cmd: ["bun", "scripts/checks/provider-rules.ts"] },
   {

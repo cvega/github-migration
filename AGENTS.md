@@ -19,6 +19,21 @@ durable history, and access scope when changing behavior.
 - Keep changes within the requested behavior. Preserve existing public payloads
   and durable schemas unless the task includes their migration or cutover.
 
+## Code quality
+
+- Give each function one responsibility and a name that describes its result or effect.
+  Aim for at most 60 lines and 15 branches. Explain in a nearby comment when a
+  longer sequence needs to stay together. Comments should record the reason for
+  a decision, especially around access scope, retries and uncertain writes.
+- Read settings through typed sections in `server/core/config/`. Server routes
+  import server values through application or core. Put provider-specific rules
+  in the provider implementations or their shared adapter registry.
+- Validate SQLite rows at the read boundary before using them as domain data.
+  Avoid asserting the return type of `.get()` or `.all()`.
+- Run `bun run verify function-limits config-reads boundaries provider-rules deadcode`.
+  The function limits cover the refactored GHES import sequence and shared HTTP
+  primitives. Expand their coverage when the remaining function refactors land.
+
 ## Ownership
 
 | Location | Owns |

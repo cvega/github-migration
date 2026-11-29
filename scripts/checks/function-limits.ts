@@ -1,0 +1,61 @@
+import ts from "typescript";
+
+// These are the completed function extractions. Expand the scope as each deferred refactor lands.
+const scopedFiles = ["src/lib/server/migrate/ghes/import.ts", "src/lib/server/core/http/**/*.ts"];
+
+const decisions = new Set([
+  ts.SyntaxKind.IfStatement,
+  ts.SyntaxKind.ConditionalExpression,
+  ts.SyntaxKind.CaseClause,
+  ts.SyntaxKind.CatchClause,
+  ts.SyntaxKind.ForStatement,
+  ts.SyntaxKind.ForOfStatement,
+  ts.SyntaxKind.ForInStatement,
+  ts.SyntaxKind.WhileStatement,
+  ts.SyntaxKind.DoStatement,
+  ts.SyntaxKind.AmpersandAmpersandToken,
+  ts.SyntaxKind.BarBarToken,
+  ts.SyntaxKind.QuestionQuestionToken,
+]);
+
+export function functionLimits(file: string, source: string): string[] {
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const violations: string[] = [];
+  const lineAt = (position: number) => tree.getLineAndCharacterOfPosition(position).line + 1;
+
+  function visit(node: ts.Node): number {
+    let branches = decisions.has(node.kind) ? 1 : 0;
+    ts.forEachChild(node, (child) => {
+      branches += visit(child);
+    });
+    if (ts.isFunctionLike(node) && "body" in node && node.body) {
+      const first = lineAt(node.getStart(tree));
+      const lines = lineAt(node.end - 1) - first + 1;
+      if (lines > 60 || branches > 15) {
+        violations.push(
+          `${file}:${first} ${node.name?.getText(tree) ?? "(anonymous)"} (${lines} lines, ${branches} branches)`,
+        );
+      }
+      return 0; // A nested callback owns its decisions.
+    }
+    return branches;
+  }
+
+  visit(tree);
+  return violations;
+}
+
+if (import.meta.main) {
+  const violations: string[] = [];
+  for (const pattern of scopedFiles) {
+    for (const file of new Bun.Glob(pattern).scanSync(".")) {
+      if (/\.(test|spec)\.ts$/.test(file)) continue;
+      violations.push(...functionLimits(file, await Bun.file(file).text()));
+    }
+  }
+  if (violations.length) {
+    console.error(violations.join("\n"));
+    process.exit(1);
+  }
+  console.log("Completed function refactors meet the 60-line and 15-branch limits.");
+}
