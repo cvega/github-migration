@@ -132,6 +132,116 @@ saved, recovery monitors that import instead.
 The final successful observation supplies persisted resource counts so
 post-migration indexing lag cannot overwrite them with transient zeroes.
 
+### Run lifecycle
+
+Every row in `migrations` moves through the states below. The state column is
+written only through `updateMigrationState` and a few guarded `UPDATE`
+statements in `migrate/database/migrations.ts` and `migrate/database/schema.ts`.
+**Needs review** is the operator-facing name for `reconciliation_required`.
+
+```mermaid
+stateDiagram-v2
+	[*] --> queued: start, restart or operator batch, held or no free slot
+	[*] --> pending: start or restart, slot free
+	queued --> pending: drain claims the next eligible item
+	queued --> cancelled: cancel before execution
+	queued --> failed: startup recovery of a queued run
+	queued --> reconciliation_required: startup recovery with remote evidence
+	pending --> running: first executor step
+	pending --> cancelling: cancel
+	pending --> failed: guard refusal, lost request or launch failure
+	pending --> reconciliation_required: guard refusal with saved remote work
+	running --> succeeded: complete event or result
+	running --> failed: failure event, result or error
+	running --> cancelling: cancel
+	running --> reconciliation_required: unresolved remote work
+	cancelling --> cancelled: executor confirms
+	cancelling --> reconciliation_required: remote outcome unclear
+	failed --> pending: restart
+	failed --> queued: restart, held or no free slot
+	failed --> reconciliation_required: restart refused on a GHEC write checkpoint
+	cancelled --> pending: restart
+	cancelled --> queued: restart, held or no free slot
+	cancelled --> reconciliation_required: restart refused on a GHEC write checkpoint
+	reconciliation_required --> failed: confirm restart
+	succeeded --> [*]
+```
+
+`queued` holds no capacity; `pending`, `running` and `cancelling` do. A run is
+queued when the ten-run limit is reached, when a GHES target finds the appliance
+busy, or when a serialized GHES batch is blocked by a sibling (`shouldQueueMigration`
+in `migrate/runs/queue.ts`). `enqueueOwnedBatch` always inserts its items as
+`queued` and then drains; `getNextQueuedMigration` applies the same GHES and
+batch-hold rules when choosing what to claim. Drain writes `pending` before it
+runs `guardDispatch`, so a guard refusal or a missing in-memory request leaves
+the row `failed` or `reconciliation_required` from `pending`, never from `queued`.
+
+Restarting `reconciliation_required` is not possible directly. An administrator
+(when authentication is enabled, `requireAdminIfAuthEnabled`) confirms the remote
+work is inactive by typing the exact `targetOrg/targetRepo`, which moves the row
+to `failed`; the run is then restartable. For GHES this also releases the
+appliance hold so queued siblings can run, but restart eligibility is separate:
+an import whose outcome is unknown still refuses restart
+(`requiresManualImportReview`) even after the hold is released.
+
+A server shutdown or reload retires the run without recording an outcome. In
+production, shutdown then runs `recoverInterruptedMigrations`, so interrupted
+rows leave as resumable, `failed` or `reconciliation_required` (see below). A
+development reload only detaches the local runs and leaves every persisted state
+to the successor's recovery. In both cases a retired run that had already
+completed successfully is still recorded as `succeeded` (`settleResult`).
+
+| Edge | Owning function | File |
+|---|---|---|
+| start → `queued` or `pending` | `start`, using `shouldQueueMigration` | `migrate/manager.ts`, `migrate/runs/queue.ts` |
+| operator batch → `queued` | `enqueueOwnedBatch`, then `drainQueue` | `migrate/manager.ts` |
+| restart → `queued` or `pending` | `restart`, using `resetMigration` (only from `failed` or `cancelled`) | `migrate/manager.ts`, `migrate/database/migrations.ts` |
+| `failed`, `cancelled` → `reconciliation_required` on restart | `requireRestartableMigration`, before any reset, when `guardDispatch("restart")` refuses and `hasUnexpectedDispatchCheckpoint` finds a GHEC write checkpoint without an inactive confirmation | `migrate/manager.ts`, `migrate/database/migrations.ts` |
+| `queued` → `pending` | `drainMigrationQueue`, a transactional claim | `migrate/runs/queue.ts` |
+| `queued` → `cancelled` | `cancel`, using `claimQueuedMigrationCancellation` | `migrate/manager.ts`, `migrate/database/migrations.ts` |
+| `pending`, `running` → `cancelling` | `cancel`, using `claimMigrationCancellation`, then aborts the run | `migrate/manager.ts`, `migrate/database/migrations.ts` |
+| `pending` → `running` | `projectStep` and `projectSnapshot`, from executor events | `migrate/runs/events.ts` |
+| `running` → `succeeded` | `projectCompletion` on a `complete` event, or `storeResult` | `migrate/runs/events.ts`, `migrate/runs/finish.ts` |
+| `running` → `failed` | `projectFailure` on a `failure` event, `storeResult`, or `settleError` with no unresolved remote work | `migrate/runs/events.ts`, `migrate/runs/finish.ts` |
+| `running` → `reconciliation_required` | `settleError` when `hasUnresolvedRemoteWork`, or an executor result that reports it | `migrate/runs/finish.ts`, `migrate/database/migrations.ts` |
+| `cancelling` → `cancelled` | `settleCancellation` when the result is `cancelled` | `migrate/runs/finish.ts` |
+| `cancelling` → `reconciliation_required` | `settleCancellation` for any other result; the event projector does the same for a late `complete` or `failure` | `migrate/runs/finish.ts`, `migrate/runs/events.ts` |
+| `pending` → `failed` or `reconciliation_required` at drain | `guardDispatch("queue")` refusal, recorded by `drainMigrationQueue` using the guard's own state; a missing in-memory request is recorded `failed` | `migrate/runs/dispatch-guard.ts`, `migrate/runs/queue.ts` |
+| `pending` → `failed` at launch | `launchClaimedMigration` when the launcher throws or refuses and no run owns the row | `migrate/runs/queue.ts` |
+| recovered run → `failed` or `reconciliation_required` | `launchRecoveredPipeline` records a `guardDispatch("recovery")` refusal using the guard's state | `migrate/manager.ts` |
+| recovered run → `reconciliation_required` | `resumeMigration` (no executor, scope error) and `launchRecoveredPipeline` (authorization or TLS policy changed) | `migrate/runs/recovery.ts`, `migrate/manager.ts` |
+| recovered queued run → `failed` | `restoreQueuedMigration` (no executor, lost options, scope error) | `migrate/runs/recovery.ts` |
+| active run → `failed` or `reconciliation_required` at startup or production shutdown | `recoverInterruptedMigrations`, per the predicates below | `migrate/database/schema.ts` |
+| unreadable stored row → `failed` or `reconciliation_required` | `readDispatchCandidate` quarantines the attempt | `migrate/database/migrations.ts` |
+| `reconciliation_required` → `failed` | `confirmRestart`, using `markMigrationReviewed` | `migrate/manager.ts`, `migrate/database/migrations.ts` |
+
+The choice between `failed` and `reconciliation_required` is made by the
+predicate of each path, not by one shared rule:
+
+- **Invalid or unsupported source, active runs** (`recoverInterruptedMigrations`):
+  an active run whose stored source URL is invalid or unsupported becomes
+  `failed` only when it is `queued` with no GHEC ID, export ID, checkpoint or
+  GHES job; otherwise it becomes `reconciliation_required`.
+- **Inconsistent saved destination** (`failInconsistentSavedDestinations`, queued
+  or executing environment-auth runs): `reconciliation_required` when
+  `UNRESOLVED_REMOTE_WORK_SQL` matches (cancelling, a GHEC ID, an export ID, a
+  remote-write step, or a GHES job), else `failed`.
+- **Contradictory route evidence** (`CONTRADICTORY_ROUTE_EVIDENCE_SQL`): any
+  active row with saved options naming another target profile, a queued row that
+  holds remote IDs or a checkpoint, or a checkpoint kind its target never writes
+  becomes `reconciliation_required` unconditionally.
+- **Other interrupted runs** (the orphan sweep): `reconciliation_required` when
+  `UNRESOLVED_REMOTE_WORK_SQL` matches, else `failed`. Environment-auth
+  executing runs with a `RECOVERABLE_CHECKPOINT_SQL` checkpoint, and
+  environment-auth queued runs, are left for resume or re-enqueue.
+- **Dispatch** (`guardDispatch`): `hasUnexpectedDispatchCheckpoint` for the entry
+  (`queue`, `recovery` or `restart`) forces `reconciliation_required`; otherwise a
+  destination refusal gives `reconciliation_required` when `hasSavedRemoteWork`
+  finds saved work and `failed` when it does not.
+
+`migrate/database/remote-write-steps.ts` classifies each pipeline step and GHES
+phase these predicates use.
+
 ### GHES imports
 
 Bitbucket Server can target an administrator-configured GHES
