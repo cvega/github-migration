@@ -54,9 +54,8 @@ test("excludes tests, generated files and the styleguide only", () => {
   expect(isScanned("src/lib/server/styleguide.ts")).toBe(true);
 });
 
-test("exceptions all cite the follow-up issue and match exact file and function", () => {
+test("exceptions match exact file and function", () => {
   expect(exceptions).toHaveLength(8);
-  expect(exceptions.every((entry) => entry.issue === "gh-migrate-dashboard-fwa.2")).toBe(true);
   const violation = (file: string, name: string) => ({
     file,
     name,

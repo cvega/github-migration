@@ -1,53 +1,41 @@
 import ts from "typescript";
 
-const exceptionIssue = "gh-migrate-dashboard-fwa.2";
-
-// Temporary exceptions, matched by exact file and function name. Each one is removed by the issue
-// it names; a listed function that no longer exceeds the limits fails the check so entries cannot go stale.
+// Temporary exceptions, matched by exact file and function name. A listed function that no longer exceeds the limits fails the check so entries cannot go stale.
 export const exceptions: readonly {
   file: string;
   name: string;
-  issue: string;
 }[] = [
   {
     file: "src/lib/server/source/bitbucket/cloud-archive.ts",
     name: "buildCloudArchive",
-    issue: exceptionIssue,
   },
   {
     file: "src/lib/server/source/bitbucket/cloud-inventory.ts",
     name: "inventory",
-    issue: exceptionIssue,
   },
   {
     file: "src/lib/server/migrate/database/schema.ts",
     name: "recoverInterruptedMigrations",
-    issue: exceptionIssue,
   },
   {
     file: "src/lib/server/application/identity-mappings/saved.ts",
     name: "saveMappingInput",
-    issue: exceptionIssue,
   },
   {
     file: "src/lib/server/application/identity-mappings/approval.ts",
     name: "inviteIdentity",
-    issue: exceptionIssue,
   },
   {
     file: "src/lib/server/application/profiles/reports.ts",
     name: "readProfileReport",
-    issue: exceptionIssue,
   },
   {
     file: "src/lib/server/core/auth.ts",
     name: "fetchLiveRateLimits",
-    issue: exceptionIssue,
   },
   {
     file: "src/lib/server/source/gitlab/metrics/ci-variables.collector.ts",
     name: "readCount",
-    issue: exceptionIssue,
   },
 ];
 
@@ -146,8 +134,7 @@ export function unexcused(violations: Violation[]): string[] {
     })
     .map((violation) => violation.text);
   exceptions.forEach((entry, index) => {
-    if (!used.has(index))
-      failures.push(`${entry.file} ${entry.name}: stale exception (${entry.issue})`);
+    if (!used.has(index)) failures.push(`${entry.file} ${entry.name}: stale exception`);
   });
   return failures;
 }

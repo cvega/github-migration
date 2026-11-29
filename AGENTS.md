@@ -33,8 +33,7 @@ durable history, and access scope when changing behavior.
 - Run `bun run verify function-limits config-reads boundaries provider-rules deadcode`.
   The function limits scan all production TypeScript and Svelte scripts in `src`
   (not tests, generated files or the styleguide). The only exceptions are the
-  temporary ones listed in `scripts/checks/function-limits.ts`, tracked by
-  gh-migrate-dashboard-fwa.2.
+  temporary ones listed in `scripts/checks/function-limits.ts`.
 
 ## Ownership
 
