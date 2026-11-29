@@ -15,7 +15,7 @@ import {
 import mirrorsCollector from "./metrics/mirrors.collector";
 import { collectGitLabReleaseMetric, GITLAB_RELEASES_SCOPE } from "./metrics/releases.collector";
 import { collectGitLabTagMetric, GITLAB_TAGS_SCOPE } from "./metrics/tags.collector";
-import { collectGitLabProfileEnrichment } from "./profile";
+import { collectGitLabProfileEnrichment, GITLAB_OPTIONAL_BUDGET_SHARE } from "./profile";
 
 function clientWithResponses(responses: Response[], maxRetries = 0) {
   const calls: URL[] = [];
@@ -1352,5 +1352,57 @@ describe("GitLab profile request budget", () => {
       ).rejects.toThrow("GitLab profile request budget must be a non-negative integer");
     }
     expect(DEFAULT_GITLAB_PROFILE_REQUEST_BUDGET).toBeGreaterThan(0);
+  });
+});
+
+describe("GitLab optional membership budget", () => {
+  test("stops member lists at the reserved ceiling so required metrics keep the rest", async () => {
+    const requests: string[] = [];
+    const memberCalls: number[] = [];
+    const client = new GitLabClient({
+      baseUrl: "https://gitlab.example.com",
+      token: "secret-token",
+      maxRetries: 0,
+      fetch: async (input) => {
+        const url = new URL(input.toString());
+        requests.push(url.pathname);
+        await Bun.sleep(1);
+        if (/\/(?:project|group)s\/[^/]+\/members(?:\/all)?$/.test(url.pathname)) {
+          memberCalls.push(client.getApiCalls());
+          const page = Number(url.searchParams.get("page"));
+          return jsonResponse(
+            Array.from({ length: 100 }, (_, index) => ({ id: page * 100 + index })),
+            { "X-Next-Page": String(page + 1) },
+          );
+        }
+        if (url.pathname.endsWith("/sequence")) return jsonResponse({ count: 7 });
+        if (/\/projects\/\d+$/.test(url.pathname)) {
+          return jsonResponse({ ci_config_path: null, auto_devops_enabled: false });
+        }
+        return jsonResponse([]);
+      },
+    });
+    const requestBudget = 400;
+    const enrichment = await collectGitLabProfileEnrichment(client, budgetInventory(10), {
+      concurrency: 1,
+      requestBudget,
+    });
+    expect(memberCalls.length).toBeGreaterThan(0);
+    // The counter is incremented before each send, so it is the call's ordinal.
+    expect(Math.max(...memberCalls)).toBeLessThanOrEqual(
+      requestBudget * GITLAB_OPTIONAL_BUDGET_SHARE,
+    );
+    for (const { metrics } of enrichment.projects) {
+      const { members, ...required } = metrics;
+      for (const metric of Object.values(required)) {
+        expect(metric.observation).not.toMatchObject({ reason: "request-budget" });
+      }
+      for (const { direct, effective } of members.scopes) {
+        for (const { observation } of [direct, effective]) {
+          expect(observation.kind).not.toBe("exact");
+        }
+      }
+    }
+    expect(requests.length).toBeLessThan(requestBudget);
   });
 });

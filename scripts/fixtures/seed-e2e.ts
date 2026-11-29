@@ -534,6 +534,7 @@ const gitLabSummary = {
   },
   webhookEvents: { projectWebhooks: [], groupWebhooks: ["deployment", "pipeline"] },
   membershipScopes: gitLabFixtureMetrics.members.scopes,
+  membershipScopesOmitted: 3,
 };
 db.prepare(
   `INSERT INTO profile_source_inventories (run_id, project_count, summary, fetched_at)

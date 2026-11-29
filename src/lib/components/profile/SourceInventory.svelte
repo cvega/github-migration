@@ -193,6 +193,9 @@
 						{:else}
 							<p class="mt-3">No membership scopes were reported for this profile.</p>
 						{/each}
+						{#if summary.membershipScopesOmitted}
+							<p class="mt-3 border-t border-[var(--workbench-rule-muted)] pt-3">{summary.membershipScopesOmitted} further membership {summary.membershipScopesOmitted === 1 ? "scope was" : "scopes were"} collected but not listed here; their counts are not shown.</p>
+						{/if}
 					</details>
 				{/if}
 				{#if summary.deployKeyAccess && summary.projectsCaptured > 0}

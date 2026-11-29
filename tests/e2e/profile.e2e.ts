@@ -128,6 +128,7 @@ for (const width of [1280, 768, 390]) {
 		await expect(membership.getByText("At least 1", { exact: true })).toBeVisible();
 		await expect(membership.locator("dd").filter({ hasText: "Unavailable" })).toBeVisible();
 		await expect(membership.getByText("(forbidden)", { exact: true })).toBeVisible();
+		await expect(membership.getByText("3 further membership scopes were collected but not listed here; their counts are not shown.")).toBeVisible();
 		await membership.screenshot({ path: testInfo.outputPath("gitlab-membership.png") });
 		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 		const storage = page.getByRole("heading", { name: "Source storage" }).locator("..");

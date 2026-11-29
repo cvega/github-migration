@@ -233,6 +233,8 @@ export type ProfileInventoryMetricKey = GitLabMetricKey | "pullRequests" | "fork
 export interface ProfileInventorySummary {
   approvalPolicy?: GitLabApprovalPolicy;
   membershipScopes?: GitLabMembershipScope[];
+  /** Scopes collected but not listed in `membershipScopes`; their counts are not shown. */
+  membershipScopesOmitted?: number;
   pullMirrorProjects?: NumericObservation;
   containerRegistryTags?: NumericObservation;
   deployKeyAccess?: { readOnly: NumericObservation; pushCapable: NumericObservation };
