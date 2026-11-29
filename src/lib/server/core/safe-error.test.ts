@@ -27,7 +27,9 @@ test("surfaces a known failure's own message, with or without a caller context",
 test("a token-shaped value in the context or a wrapped error never changes a known failure", () => {
   const token = "ghp_inertFixture0123456789abcdefghijkl";
   const failure = KnownFailure.providerStatus("GitHub", 401);
-  Object.defineProperty(failure, "cause", { value: new Error(`Bearer ${token}`) });
+  expect(() =>
+    Object.defineProperty(failure, "cause", { value: new Error(`Bearer ${token}`) }),
+  ).toThrow(TypeError);
   expect(safeErrorReason(failure)).not.toContain(token);
   expect(safeErrorReason(failure, "Upload failed")).toBe(
     "Upload failed: GitHub responded with HTTP 401",
@@ -52,4 +54,22 @@ test("public messages reveal only known failures and otherwise use the caller's 
   expect(publicFailureMessage("plain string", "Internal server error")).toBe(
     "Internal server error",
   );
+});
+
+test("a look-alike or rewritten known failure never reaches a public message", () => {
+  const token = "ghp_inertFixture0123456789abcdefghijkl";
+  const spoofs = [
+    Object.assign(Object.create(KnownFailure.prototype), { code: "permission", message: token }),
+    Object.assign(new Error(token), { name: "KnownFailure", code: "permission" }),
+  ];
+  for (const spoof of spoofs) {
+    expect(safeErrorReason(spoof)).not.toContain(token);
+    expect(safeErrorReason(spoof, "Import failed")).not.toContain(token);
+    expect(publicFailureMessage(spoof, "Internal server error")).toBe("Internal server error");
+  }
+  const failure = KnownFailure.dockerUnavailable();
+  expect(() => {
+    (failure as { message: string }).message = token;
+  }).toThrow(TypeError);
+  expect(safeErrorReason(failure)).toBe("Docker is not available to the dashboard process");
 });

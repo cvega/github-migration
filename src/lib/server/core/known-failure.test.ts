@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { KnownFailure, type KnownFailureCode } from "./known-failure";
+import {
+  isKnownFailure,
+  KnownFailure,
+  type KnownFailureCode,
+  knownFailureMessage,
+} from "./known-failure";
 
 // Inert fixtures shaped like credentials and provider diagnostics.
 const TOKEN = "ghp_inertFixture0123456789abcdefghijkl";
@@ -7,11 +12,55 @@ const SIGNED_URL = "https://fixture.invalid/archive?signature=inert";
 
 describe("KnownFailure", () => {
   test("carries a stable code and the message written by our code", () => {
-    const failure = new KnownFailure("setting-missing", "ARCHIVE_DIR is required");
+    const failure = KnownFailure.settingMissing("ARCHIVE_DIR");
     expect(failure).toBeInstanceOf(Error);
     expect(failure.name).toBe("KnownFailure");
     expect(failure.code).toBe("setting-missing");
     expect(failure.message).toBe("ARCHIVE_DIR is required");
+  });
+
+  test("cannot be constructed outside the factories", () => {
+    const Forged = KnownFailure as unknown as new (code: string, message: string) => KnownFailure;
+    expect(() => new Forged("setting-missing", `provider said ${TOKEN}`)).toThrow(TypeError);
+    class Subclass extends (KnownFailure as unknown as new (...args: unknown[]) => KnownFailure) {
+      constructor() {
+        super("permission", `provider said ${TOKEN}`);
+      }
+    }
+    expect(() => new Subclass()).toThrow(TypeError);
+    expect(() => Reflect.construct(Forged, ["permission", TOKEN], Object)).toThrow(TypeError);
+  });
+
+  test("a look-alike object is not a known failure", () => {
+    const spoofs = [
+      Object.assign(Object.create(KnownFailure.prototype), { code: "permission", message: TOKEN }),
+      Object.assign(new Error(TOKEN), { name: "KnownFailure", code: "permission" }),
+      { name: "KnownFailure", code: "permission", message: TOKEN },
+    ];
+    for (const spoof of spoofs) {
+      expect(isKnownFailure(spoof)).toBe(false);
+      expect(knownFailureMessage(spoof)).toBeNull();
+    }
+    expect(isKnownFailure(KnownFailure.dockerUnavailable())).toBe(true);
+  });
+
+  test("its public text cannot be changed after creation", () => {
+    const failure = KnownFailure.providerStatus("GitHub", 502);
+    const text = "GitHub responded with HTTP 502";
+    expect(() => {
+      (failure as { message: string }).message = TOKEN;
+    }).toThrow(TypeError);
+    expect(() => Object.defineProperty(failure, "message", { value: TOKEN })).toThrow(TypeError);
+    expect(() => Object.defineProperty(failure, "cause", { value: new Error(TOKEN) })).toThrow(
+      TypeError,
+    );
+    expect(() => {
+      (failure as { code: string }).code = "permission";
+    }).toThrow(TypeError);
+    expect(() => Object.setPrototypeOf(failure, Object.prototype)).toThrow(TypeError);
+    expect(failure.message).toBe(text);
+    expect(knownFailureMessage(failure)).toBe(text);
+    expect(failure.code).toBe("provider-status");
   });
 
   test("never keeps a cause, so provider errors cannot ride along", () => {
@@ -75,12 +124,17 @@ describe("KnownFailure", () => {
   });
 
   test("factories accept only identifiers and numbers, so provider text cannot enter", () => {
-    for (const bad of [TOKEN, SIGNED_URL, "ARCHIVE DIR", "archive_dir", ""]) {
+    const unrecognized = [
+      TOKEN.toUpperCase(),
+      "SYNTHETIC_CREDENTIAL_SHAPED_VALUE_0123456789",
+      "NOT_A_SUPPORTED_SETTING",
+    ];
+    for (const bad of [TOKEN, SIGNED_URL, "ARCHIVE DIR", "archive_dir", "", ...unrecognized]) {
       for (const make of [
-        () => KnownFailure.settingMissing(bad),
-        () => KnownFailure.settingInvalid(bad, "port"),
-        () => KnownFailure.permission(bad),
-        () => KnownFailure.filesystemMissing(bad),
+        () => KnownFailure.settingMissing(bad as never),
+        () => KnownFailure.settingInvalid(bad as never, "port"),
+        () => KnownFailure.permission(bad as never),
+        () => KnownFailure.filesystemMissing(bad as never),
       ]) {
         const error = (() => {
           try {

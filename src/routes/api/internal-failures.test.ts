@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { authStore } from "$lib/server/core/auth/schema";
+import { ConfigIssueError } from "$lib/server/core/config-issue";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { KnownFailure } from "$lib/server/core/known-failure";
 import { migrateStore } from "$lib/server/migrate/database/schema";
@@ -218,6 +219,39 @@ describe("known failures in API routes", () => {
       });
     } finally {
       for (const spy of spies) spy.mockRestore();
+    }
+  });
+});
+
+describe("look-alike failures in API routes", () => {
+  test("profile start ignores spoofed or rewritten failure classes", async () => {
+    const spoofs = [
+      Object.assign(Object.create(KnownFailure.prototype), {
+        code: "permission",
+        message: `credential ${TOKEN_SHAPED}`,
+      }),
+      Object.assign(Object.create(ConfigIssueError.prototype), {
+        issue: { variable: "ARCHIVE_DIR", text: `ARCHIVE_DIR is ${TOKEN_SHAPED}` },
+      }),
+    ];
+    for (const spoof of spoofs) {
+      const restore = __setProfileRouteDependenciesForTests({
+        startOrgProfile: () => {
+          throw spoof;
+        },
+      });
+      try {
+        const response = await startProfile({
+          request: jsonRequest("http://local/api/profile", {
+            sourceProvider: "github",
+            org: "acme",
+          }),
+        } as never);
+        expect(JSON.stringify(await response.json())).not.toContain(TOKEN_SHAPED);
+        expect(JSON.stringify(errors.mock.calls)).not.toContain(TOKEN_SHAPED);
+      } finally {
+        restore();
+      }
     }
   });
 });

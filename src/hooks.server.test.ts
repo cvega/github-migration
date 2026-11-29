@@ -212,7 +212,14 @@ test("unexpected errors reach the client only as a reference and never log provi
         event,
         kind: "unknown",
       });
-      console.log("RESULT " + JSON.stringify({ unexpected, expected: expected ?? null, known }));
+      const spoof = Object.assign(Object.create(KnownFailure.prototype), {
+        code: "permission",
+        message: "provider said ghp_inertFixture0123456789abcdefghijkl",
+      });
+      const spoofed = await handleError({ error: spoof, event, kind: "unknown" });
+      console.log(
+        "RESULT " + JSON.stringify({ unexpected, expected: expected ?? null, known, spoofed }),
+      );
       process.exit(0);
     `;
     const result = runHookScript(script, {
@@ -228,6 +235,7 @@ test("unexpected errors reach the client only as a reference and never log provi
     expect(outcome.known.message).toMatch(
       /^The path configured in ARCHIVE_DIR does not exist \(ref: [0-9a-f]{8}\)$/,
     );
+    expect(outcome.spoofed.message).toMatch(/^Internal error \(ref: [0-9a-f]{8}\)$/);
     const log = result.stderr.toString();
     expect(log).toMatch(/\[error [0-9a-f]{8}\] POST \/api\/migrate Error\n/);
     expect(log).not.toContain("ghp_inert");

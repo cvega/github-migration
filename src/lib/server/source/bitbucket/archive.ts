@@ -7,6 +7,7 @@ import {
   ConfigIssueError,
   collectConfigIssues,
 } from "$lib/server/core/config-issue";
+import type { SettingName } from "$lib/server/core/setting-names";
 import { verifySshHostKey } from "$lib/server/core/ssh-host-key";
 
 interface SftpArchiveConfig {
@@ -36,7 +37,7 @@ interface ArchiveDependencies {
 const DEFAULT_SHARED_HOME = "/var/atlassian/application-data/bitbucket/shared";
 const DEFAULT_MAX_ARCHIVE_BYTES = 40 * 1024 * 1024 * 1024;
 
-function positiveInteger(name: string, value: string | undefined, fallback: number): number {
+function positiveInteger(name: SettingName, value: string | undefined, fallback: number): number {
   if (!value?.trim()) return fallback;
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed) || parsed < 1) {
@@ -51,7 +52,7 @@ function decodePrivateKey(value: string): string {
   return Buffer.from(trimmed, "base64").toString("utf8");
 }
 
-function required(name: string, raw: string | undefined): string {
+function required(name: SettingName, raw: string | undefined): string {
   const value = raw?.trim();
   if (!value) throw new ConfigIssueError(name, "required");
   return value;
