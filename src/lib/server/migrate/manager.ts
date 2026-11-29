@@ -221,7 +221,7 @@ function launchRecoveredPipeline(stored: Migration): boolean {
 }
 
 function requireStartRoute(
-  request: Pick<CreateMigrationRequest, "sourceProvider" | "targetProfileId">,
+  request: Pick<CreateMigrationRequest, "sourceProvider" | "sourceApiUrl" | "targetProfileId">,
 ) {
   const sourceProvider = request.sourceProvider ?? "github";
   const target = requireMigrationTargetProfile(request.targetProfileId);
@@ -230,12 +230,15 @@ function requireStartRoute(
       `${getSourceProviderAdapter(sourceProvider).displayName} cannot target ${target.platform.toUpperCase()}`,
     );
   }
-  return target;
+  const sourceApiUrl = resolveEffectiveSourceApiUrl(request);
+  if (!supportsMigrationTarget(sourceProvider, target.platform, sourceApiUrl))
+    throw new TypeError(`${sourceProvider} cannot migrate to ${target.platform}`);
+  return { target, sourceApiUrl };
 }
 
 function newMigration(request: CreateMigrationRequest, batchId?: string): Migration {
   const sourceProvider = request.sourceProvider ?? "github";
-  const target = requireStartRoute(request);
+  const { target, sourceApiUrl } = requireStartRoute(request);
   requireCredentialScope(request);
   const identity = getSourceProjectIdentity(sourceProvider, request.sourceRepo);
   return {
@@ -243,7 +246,7 @@ function newMigration(request: CreateMigrationRequest, batchId?: string): Migrat
     batchId: batchId ?? null,
     githubMigrationId: null,
     sourceProvider,
-    sourceApiUrl: resolveEffectiveSourceApiUrl(request),
+    sourceApiUrl,
     targetProfileId: target.id,
     targetPlatform: target.platform,
     targetApiUrl: target.apiUrl,

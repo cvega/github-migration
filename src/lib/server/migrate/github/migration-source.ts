@@ -27,6 +27,17 @@ export async function createGitHubMigrationSource(
   });
 }
 
+export async function createBitbucketCloudMigrationSource(
+  gql: typeof graphql,
+  orgId: string,
+): Promise<string> {
+  return createTypedMigrationSource(gql, orgId, {
+    name: "Bitbucket Cloud Source",
+    sourceUrl: "https://bitbucket.org",
+    type: "GITHUB_ARCHIVE",
+  });
+}
+
 export async function createBitbucketMigrationSource(
   gql: typeof graphql,
   orgId: string,

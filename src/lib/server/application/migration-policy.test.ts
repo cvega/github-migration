@@ -18,6 +18,11 @@ const KEYS = [
   "GITLAB_SOURCE_API_URL",
   "GITLAB_SOURCE_PAT",
   "GITLAB_SOURCE_NAMESPACE",
+  "BITBUCKET_SOURCE_EDITION",
+  "BITBUCKET_CLOUD_API_TOKEN",
+  "BITBUCKET_CLOUD_EMAIL",
+  "BITBUCKET_CLOUD_WORKSPACE",
+  "BITBUCKET_CLOUD_TOKEN_EXPIRES_AT",
   "BITBUCKET_SERVER_URL",
   "BITBUCKET_SERVER_USERNAME",
   "BITBUCKET_SERVER_PASSWORD",
@@ -86,6 +91,33 @@ function configureBitbucket(): void {
 }
 
 describe("migration admission by source provider", () => {
+  test("Cloud admission binds one workspace, credential and GHEC target", () => {
+    configureBitbucket();
+    Object.assign(process.env, {
+      BITBUCKET_SOURCE_EDITION: "cloud",
+      BITBUCKET_CLOUD_WORKSPACE: "work",
+      BITBUCKET_CLOUD_EMAIL: "worker@example.invalid",
+      BITBUCKET_CLOUD_TOKEN_EXPIRES_AT: "2099-01-01",
+      GHES_TARGET_API_URL: "https://appliance.example/api/v3",
+    });
+    const admit = (sourceRepo: string, sourceApiUrl?: string, targetProfileId = "ghec") =>
+      validateAuthAvailable({
+        sourceProvider: "bitbucket-server",
+        sourceRepo,
+        sourceApiUrl,
+        targetProfileId,
+      });
+    expect(admit("work/repo")).not.toBeNull();
+    process.env.BITBUCKET_CLOUD_API_TOKEN = "local-test";
+    expect(admit("work/repo")).toBeNull();
+    expect(admit("work/Repo")).not.toBeNull();
+    expect(admit("WORK/repo")).not.toBeNull();
+    expect(admit("work-extra/repo")).not.toBeNull();
+    expect(admit("work/repo", "https://dc.example/rest/api/1.0")).not.toBeNull();
+    expect(admit("work/repo", undefined, "ghes")).not.toBeNull();
+    process.env.BITBUCKET_CLOUD_TOKEN_EXPIRES_AT = "2000-01-01";
+    expect(admit("work/repo")).not.toBeNull();
+  });
   test("rejects Bitbucket Cloud even with a fully configured Data Center connection", () => {
     configureBitbucket();
     process.env.BITBUCKET_SERVER_URL = "https://api.bitbucket.org/2.0";

@@ -22,6 +22,14 @@ function decodeSftpPrivateKey(value: string): string {
 
 export function bitbucketSourceSettings(read: SettingReader) {
   return {
+    edition: () => read.trimmed("BITBUCKET_SOURCE_EDITION") ?? "data-center",
+    cloudWorkspace: () => read.trimmed("BITBUCKET_CLOUD_WORKSPACE"),
+    cloudCredentials: () => ({
+      workspace: read.trimmed("BITBUCKET_CLOUD_WORKSPACE") ?? "",
+      email: read.trimmed("BITBUCKET_CLOUD_EMAIL") ?? "",
+      apiToken: read.trimmed("BITBUCKET_CLOUD_API_TOKEN") ?? "",
+      expiresAt: Date.parse(read.trimmed("BITBUCKET_CLOUD_TOKEN_EXPIRES_AT") ?? ""),
+    }),
     url: (): string | undefined => read.raw("BITBUCKET_SERVER_URL"),
     /** The server URL required for SFTP archive transfer. */
     sftpUrl(): URL {
@@ -38,7 +46,10 @@ export function bitbucketSourceSettings(read: SettingReader) {
     password: (): string | undefined => read.raw("BITBUCKET_SERVER_PASSWORD"),
     requiredPassword: (): string => read.required("BITBUCKET_SERVER_PASSWORD"),
     allowInsecureHttp: (): boolean => read.flag("BITBUCKET_SERVER_ALLOW_INSECURE_HTTP"),
-    projectKeys: (): string[] => read.tokens("BITBUCKET_SERVER_PROJECT_KEYS"),
+    projectKeys: (): string[] =>
+      read.trimmed("BITBUCKET_SOURCE_EDITION") === "cloud"
+        ? [read.trimmed("BITBUCKET_CLOUD_WORKSPACE") ?? ""]
+        : read.tokens("BITBUCKET_SERVER_PROJECT_KEYS"),
     sshHost: (): string | undefined => read.trimmed("BITBUCKET_SERVER_SSH_HOST"),
     sshPort: (): number => read.positiveInteger("BITBUCKET_SERVER_SSH_PORT"),
     sshUsername: (): string => read.required("BITBUCKET_SERVER_SSH_USERNAME"),

@@ -1,4 +1,5 @@
 import { getSourceClients, isSourceAppConfigured } from "$lib/server/core/auth";
+import { config } from "$lib/server/core/config";
 import { validateProfileCredentialScope } from "$lib/server/core/credential-scope";
 import { organizationPage } from "$lib/server/core/github-organizations";
 import { getBitbucketServerSourceClient } from "$lib/server/source/bitbucket/config";
@@ -14,6 +15,14 @@ interface NamespacePage {
 }
 
 async function bitbucketProjectPage(cursor: number, signal: AbortSignal): Promise<NamespacePage> {
+  if (config.sources.bitbucket.edition() === "cloud") {
+    const key = config.sources.bitbucket.cloudWorkspace();
+    return {
+      host: "api.bitbucket.org",
+      entries: key && cursor === 0 ? [{ key, name: key }] : [],
+      next: null,
+    };
+  }
   const client = getBitbucketServerSourceClient();
   const data = await client.get<{
     values: { key: string; name: string }[];

@@ -5,6 +5,7 @@ import {
 } from "$lib/server/migrate/ports/source-runtime";
 import { downloadBitbucketArchive } from "$lib/server/source/bitbucket/archive";
 import { BitbucketServerApiError } from "$lib/server/source/bitbucket/client";
+import { buildCloudArchive } from "$lib/server/source/bitbucket/cloud-archive";
 import {
   getBitbucketServerSourceClient,
   getBitbucketServerSourceConfig,
@@ -16,6 +17,7 @@ import { getServerSourceProviderAdapter } from "./source-providers";
 
 export function createMigrationSourceRuntime(): MigrationSourceRuntime {
   return {
+    buildCloudArchive,
     resolveEffectiveSourceApiUrl: (input) => {
       const requested = typeof input.sourceApiUrl === "string" ? input.sourceApiUrl.trim() : "";
       return getServerSourceProviderAdapter(getInputSourceProvider(input)).resolveSourceApiUrl(

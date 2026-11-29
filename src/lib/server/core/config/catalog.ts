@@ -68,6 +68,11 @@ export const CONFIG_CATALOG = {
   GITLAB_SOURCE_MAX_ARCHIVE_BYTES: { section: "sources.gitlab", default: 40 * GIB },
   GITLAB_SOURCE_PROFILE_REQUEST_BUDGET: { section: "sources.gitlab", default: 100_000 },
 
+  BITBUCKET_SOURCE_EDITION: { section: "sources.bitbucket" },
+  BITBUCKET_CLOUD_WORKSPACE: { section: "sources.bitbucket" },
+  BITBUCKET_CLOUD_EMAIL: { section: "sources.bitbucket" },
+  BITBUCKET_CLOUD_API_TOKEN: { section: "sources.bitbucket", secret: true },
+  BITBUCKET_CLOUD_TOKEN_EXPIRES_AT: { section: "sources.bitbucket" },
   BITBUCKET_SERVER_URL: { section: "sources.bitbucket" },
   BITBUCKET_SERVER_USERNAME: { section: "sources.bitbucket" },
   BITBUCKET_SERVER_PASSWORD: { section: "sources.bitbucket", secret: true },

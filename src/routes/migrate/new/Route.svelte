@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Octicon from "$lib/components/Octicon.svelte";
 	import SourceProviderSelector from "$lib/components/SourceProviderSelector.svelte";
+	import {UNVERIFIED_ROUTE_NOTICE} from "$lib/migration-target";
 	import type { NewMigrationController } from "./workflow.svelte";
 
 	let { controller }: { controller: NewMigrationController } = $props();
@@ -43,6 +44,7 @@
 				bind:value={controller.sourceProvider}
 				onselect={(provider) => controller.selectSourceProvider(provider)}
 				purpose="migration"
+				bitbucketCloud={controller.bitbucketCloud}
 				accent="blue"
 				hideLegend
 			/>
@@ -140,7 +142,7 @@
 				{canContinue ? "Path selected" : "Select both endpoints to continue"}
 			</p>
 			<p class="mt-0.5 text-xs text-gray-500">
-				Repository and credential fields are configured next.
+				{selectedEndpoints === 2 ? UNVERIFIED_ROUTE_NOTICE : "Repository and credential fields are configured next."}
 			</p>
 		</div>
 		<div class="flex gap-2">

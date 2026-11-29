@@ -1,6 +1,10 @@
 import type { SourceProvider } from "./types";
 import { parseSourceApiUrl } from "./url";
 
+export const BITBUCKET_CLOUD_API_URL = "https://api.bitbucket.org/2.0";
+
+export const BITBUCKET_CLOUD_REPO_SLUG = /^[a-z0-9][a-z0-9._-]{0,254}$/;
+
 type EditionId =
   | "github-com"
   | "ghe-com"
@@ -118,10 +122,16 @@ export const SOURCE_EDITIONS: Record<SourceProvider, readonly SourceEdition[]> =
     ]),
   ],
   "bitbucket-server": [
-    edition("bitbucket-cloud", "cloud", bitbucketCloud, "bitbucket-server", "/2.0", ["basic"], {
-      status: "unsupported",
-      reason: "Bitbucket Cloud sources are not supported",
-    }),
+    edition(
+      "bitbucket-cloud",
+      "cloud",
+      bitbucketCloud,
+      "bitbucket-server",
+      "/2.0",
+      ["basic"],
+      undefined,
+      "https://api.bitbucket.org",
+    ),
     edition(
       "bitbucket-dc",
       "self-hosted",

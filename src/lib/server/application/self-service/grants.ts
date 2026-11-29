@@ -62,7 +62,7 @@ function allowedTarget(grant: Grant, targets: Connections) {
   const target = targets.find(
     (t) =>
       t.id === grant.targetProfileId &&
-      supportsMigrationTarget(grant.sourceProvider, t.platform) &&
+      supportsMigrationTarget(grant.sourceProvider, t.platform, grant.sourceApiUrl) &&
       t.entries.some((e) => e.org === grant.targetOrg),
   );
   return target && (!grant.canMigrate || !migrationRestriction(grant)) ? target : null;
@@ -82,7 +82,7 @@ export function mappingChoices(source: Source | undefined) {
   const destinations = restriction
     ? []
     : targetConnections().flatMap((target) =>
-        supportsMigrationTarget(source.sourceProvider, target.platform)
+        supportsMigrationTarget(source.sourceProvider, target.platform, source.sourceApiUrl)
           ? target.entries.map(({ org: targetOrg }) => ({
               key: JSON.stringify([
                 source.sourceProvider,

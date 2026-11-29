@@ -1,5 +1,6 @@
 import { createMigrationForm } from "$lib/migrate/migration-form.svelte";
 import { type MigrationTargetProfile, supportsMigrationTarget } from "$lib/migration-target";
+import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import {
   getMigrationExecutor,
   getSourceProviderAdapter,
@@ -394,6 +395,10 @@ export class NewMigrationController {
     return this.data.gitlabNamespaces ?? [];
   }
 
+  get bitbucketCloud(): boolean {
+    return this.data.bitbucketSourceApiUrl === BITBUCKET_CLOUD_API_URL;
+  }
+
   get bitbucketProjectKeys(): string[] {
     return this.data.bitbucketProjectKeys ?? [];
   }
@@ -445,7 +450,11 @@ export class NewMigrationController {
     const sourceProvider = this.sourceProvider;
     if (!sourceProvider) return [];
     return this.configuredTargetProfiles.filter((profile) =>
-      supportsMigrationTarget(sourceProvider, profile.platform),
+      supportsMigrationTarget(
+        sourceProvider,
+        profile.platform,
+        this.configuredSources[sourceProvider].apiUrl || undefined,
+      ),
     );
   }
 
@@ -656,16 +665,25 @@ export class NewMigrationController {
   }
 
   get sourceNamespaceLabel(): string {
-    return this.sourcePresentation.namespaceField;
+    return this.sourceApiUrl === BITBUCKET_CLOUD_API_URL &&
+      this.sourceAdapter?.isCloudSourceUrl(this.sourceApiUrl)
+      ? "Workspace"
+      : this.sourcePresentation.namespaceField;
   }
 
   get sourceNamespacePlaceholder(): string {
-    return this.sourcePresentation.namespacePlaceholder;
+    return this.sourceApiUrl === BITBUCKET_CLOUD_API_URL &&
+      this.sourceAdapter?.isCloudSourceUrl(this.sourceApiUrl)
+      ? "workspace"
+      : this.sourcePresentation.namespacePlaceholder;
   }
 
   /** Namespace kind a bare repository name in a batch list is resolved against. */
   get sourceNamespacePrefix(): string {
-    return this.sourcePresentation.namespacePrefix;
+    return this.sourceApiUrl === BITBUCKET_CLOUD_API_URL &&
+      this.sourceAdapter?.isCloudSourceUrl(this.sourceApiUrl)
+      ? "workspace"
+      : this.sourcePresentation.namespacePrefix;
   }
 
   get sourceHost(): string {
@@ -709,7 +727,11 @@ export class NewMigrationController {
       targetProfileCompatible:
         !!this.sourceProvider &&
         !!configuredTarget &&
-        supportsMigrationTarget(this.sourceProvider, configuredTarget.platform),
+        supportsMigrationTarget(
+          this.sourceProvider,
+          configuredTarget.platform,
+          this.configuredSources[this.sourceProvider].apiUrl || undefined,
+        ),
       targetProfileExecutionReady:
         configuredTarget?.platform !== "ghes" || this.selectedTargetReady,
       hasSourceNamespaces: this.hasSourceOrgs,
@@ -794,7 +816,11 @@ export class NewMigrationController {
   selectSourceProvider(provider: SourceProvider): void {
     this.sourceProvider = provider;
     const compatibleTargets = this.configuredTargetProfiles.filter((profile) =>
-      supportsMigrationTarget(provider, profile.platform),
+      supportsMigrationTarget(
+        provider,
+        profile.platform,
+        this.configuredSources[provider].apiUrl || undefined,
+      ),
     );
     if (
       this.targetProfileId &&

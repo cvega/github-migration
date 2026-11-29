@@ -17,6 +17,7 @@ import {
 } from "$lib/migration-state";
 import { config } from "$lib/server/core/config";
 import type { DomainStore, DurableTableContract } from "$lib/server/core/db";
+import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { isSourceProvider, matchSourceEdition, SOURCE_PROVIDERS } from "$lib/source-provider";
 import { resolveSavedDestination } from "../saved-destination";
 import {
@@ -202,8 +203,8 @@ export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.
   // Inspect admitted URLs before credentials or normal recovery can consume checkpoints.
   const active = `state IN (${migrationStatesSql(ACTIVE_MIGRATION_STATES)}) AND id NOT LIKE 'seed-%'`;
   const connections = db
-    .query<{ source_provider: string; source_api_url: string }, []>(
-      `SELECT DISTINCT source_provider, source_api_url FROM migrations WHERE ${active}`,
+    .query<{ source_provider: string; source_api_url: string; target_platform: string }, []>(
+      `SELECT DISTINCT source_provider, source_api_url, target_platform FROM migrations WHERE ${active}`,
     )
     .all();
   const stop = db.prepare(
@@ -213,17 +214,28 @@ export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.
        AND NOT EXISTS (SELECT 1 FROM ghes_import_jobs WHERE migration_id = migrations.id)
        THEN 'failed' ELSE 'reconciliation_required' END,
        failure_reason = ?, completed_at = ?
-     WHERE ${active} AND source_provider = ? AND source_api_url = ?`,
+     WHERE ${active} AND source_provider = ? AND source_api_url = ? AND target_platform = ?`,
   );
   for (const connection of connections) {
     if (!isSourceProvider(connection.source_provider)) continue;
-    const support = matchSourceEdition(
+    const edition = matchSourceEdition(connection.source_provider, connection.source_api_url);
+    const unsupportedCloud =
+      edition?.id === "bitbucket-cloud" &&
+      (connection.source_api_url !== BITBUCKET_CLOUD_API_URL ||
+        connection.target_platform !== "ghec");
+    if (edition?.support.status === "supported" && !unsupportedCloud) continue;
+    const reason = unsupportedCloud
+      ? "Unsupported Bitbucket Cloud route"
+      : edition && edition.support.status !== "supported"
+        ? edition.support.reason
+        : "Persisted source API URL is invalid";
+    stop.run(
+      reason,
+      now,
       connection.source_provider,
       connection.source_api_url,
-    )?.support;
-    if (support?.status === "supported") continue;
-    const reason = support ? support.reason : "Persisted source API URL is invalid";
-    stop.run(reason, now, connection.source_provider, connection.source_api_url);
+      connection.target_platform,
+    );
   }
   failInconsistentSavedDestinations(db, now);
   // Before any queue or resume path can start fresh work from a contradictory row.

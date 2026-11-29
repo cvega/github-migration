@@ -221,7 +221,7 @@ export async function uploadAndExecuteNativeArchive(input: {
   archiveName: string;
   uploadMessage: string;
   sourceRepoUrl: string;
-  metadataArchiveUrl: string;
+  metadataArchiveUrl?: string;
   createMigrationSource: Parameters<typeof executeArchiveToGhec>[0]["createMigrationSource"];
   signal?: AbortSignal;
   emit: MigrationEventEmitter;
@@ -252,7 +252,7 @@ export async function uploadAndExecuteNativeArchive(input: {
       sourceToken: PLACEHOLDER_SOURCE_TOKEN,
       targetToken,
       gitArchiveUrl,
-      metadataArchiveUrl: input.metadataArchiveUrl,
+      metadataArchiveUrl: input.metadataArchiveUrl ?? gitArchiveUrl,
       signal: input.signal,
       emit: input.emit,
       createMigrationSource: input.createMigrationSource,

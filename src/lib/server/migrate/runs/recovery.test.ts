@@ -193,7 +193,9 @@ describe("migration recovery", () => {
         sourceApiUrl: "https://dc.example/rest/api/1.0",
       });
     }
-    getDb().run("UPDATE migrations SET source_api_url='https://api.bitbucket.org/2.0'");
+    getDb().run(
+      "UPDATE migrations SET source_api_url='https://api.bitbucket.org/2.0', target_platform='ghes'",
+    );
     getDb().run("UPDATE migrations SET source_export_id='saved' WHERE id='export'");
     recoverMigrationRuns({
       validateScope: () => {

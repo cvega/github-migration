@@ -30,6 +30,11 @@ import { getVisibleDetail } from "./visible-events";
 import { getVisibleJob, listVisibleJobs, visibleBatch, visibleDashboard } from "./visible-jobs";
 
 const config = {
+  BITBUCKET_SOURCE_EDITION: "data-center",
+  BITBUCKET_CLOUD_WORKSPACE: "src",
+  BITBUCKET_CLOUD_EMAIL: "test@example.invalid",
+  BITBUCKET_CLOUD_API_TOKEN: "local-fixture",
+  BITBUCKET_CLOUD_TOKEN_EXPIRES_AT: "2099-01-01",
   GH_SOURCE_PAT: "source",
   GH_SOURCE_ORG: "SRC",
   GH_SOURCE_API_URL: "https://api.github.com",
@@ -83,12 +88,16 @@ afterEach(() => {
   }
 });
 
-function fixture(sourceProvider: SourceProvider = "github", targetProfileId = "ghec") {
+function fixture(
+  sourceProvider: SourceProvider = "github",
+  targetProfileId = "ghec",
+  namespace = "SRC",
+) {
   const sourceApiUrl = resolveEffectiveSourceApiUrl({ sourceProvider });
   const grant = {
     sourceProvider,
     sourceApiUrl,
-    namespace: "SRC",
+    namespace,
     targetProfileId,
     targetOrg: "dest",
     canMigrate: true,
@@ -96,8 +105,8 @@ function fixture(sourceProvider: SourceProvider = "github", targetProfileId = "g
   for (const user of ["alice", "bob"]) assignGrant("admin", user, grant);
   getDb().run(
     `INSERT INTO profile_runs(id,source_provider,source_api_url,org,state,started_at,completed_at)
-    VALUES ('profile',?,?,'SRC','completed','2026-01-01','2026-01-02')`,
-    [sourceProvider, sourceApiUrl],
+    VALUES ('profile',?,?,?,'completed','2026-01-01','2026-01-02')`,
+    [sourceProvider, sourceApiUrl, namespace],
   );
   if (sourceProvider === "github") {
     getDb().run(
@@ -108,10 +117,14 @@ function fixture(sourceProvider: SourceProvider = "github", targetProfileId = "g
       `INSERT INTO profile_source_inventories(run_id, project_count, summary, fetched_at)
        VALUES ('profile', '{"kind":"exact","value":1}', '{}', 'now')`,
     );
-    getDb().run(`INSERT INTO profile_source_inventory_projects(run_id,position,source_id,path,payload)
-      VALUES ('profile',0,'1','SRC/repo','{}')`);
+    getDb().run(
+      `INSERT INTO profile_source_inventory_projects(run_id,position,source_id,path,payload)
+      VALUES ('profile',0,'1',?,'{}')`,
+      [`${namespace}/repo`],
+    );
   }
   const executor = getRegisteredMigrationExecutor({
+    sourceApiUrl,
     sourceProvider,
     targetPlatform: targetProfileId === "ghec" ? "ghec" : "ghes",
   });
@@ -128,6 +141,18 @@ function fixture(sourceProvider: SourceProvider = "github", targetProfileId = "g
     executor,
   };
 }
+
+test("Cloud operator dispatch requires the exact inventoried repository and current grant", async () => {
+  process.env.BITBUCKET_SOURCE_EDITION = "cloud";
+  const { selection, run } = fixture("bitbucket-server", "ghec", "src");
+  expect(() => submitOwnBatch("alice", { ...selection, repos: ["other"] })).toThrow();
+  expect(() => submitOwnBatch("alice", { ...selection, repos: ["Repo"] })).toThrow();
+  submitOwnBatch("alice", selection);
+  await Bun.sleep(0);
+  expect(run).toHaveBeenCalledTimes(1);
+  process.env.BITBUCKET_CLOUD_WORKSPACE = "neighbor";
+  expect(() => submitOwnBatch("alice", selection)).toThrow();
+});
 
 test("owned actions exclude a manual-only GHES import from restart", async () => {
   const { selection } = fixture("bitbucket-server", "enterprise");

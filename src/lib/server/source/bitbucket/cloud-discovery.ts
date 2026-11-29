@@ -30,11 +30,16 @@ export class BitbucketCloudDiscovery {
     this.#authorization = `Basic ${Buffer.from(`${email}:${apiToken}`).toString("base64")}`;
   }
 
-  request(workspace: string, next?: string, now = Date.now()): Request {
+  headers(workspace: string, now = Date.now()): Headers {
     if (workspace !== this.#workspace) throw new Error("Bitbucket Cloud workspace is out of scope");
     if (!Number.isFinite(now) || now >= this.#expiresAt) {
       throw new Error("Bitbucket Cloud API token expired. Rotate the token before discovery.");
     }
+    return new Headers({ Authorization: this.#authorization });
+  }
+
+  request(workspace: string, next?: string, now = Date.now()): Request {
+    const headers = this.headers(workspace, now);
     const path = `/2.0/repositories/${workspace}`;
     const url = URL.parse(next ?? API_ORIGIN + path);
     if (
@@ -53,7 +58,7 @@ export class BitbucketCloudDiscovery {
     this.#visited.add(url.href);
     return new Request(url, {
       redirect: "error",
-      headers: { Authorization: this.#authorization },
+      headers,
     });
   }
 }

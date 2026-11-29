@@ -1,3 +1,4 @@
+import { config } from "$lib/server/core/config";
 import {
   runBitbucketInventoryProfile,
   runGitLabInventoryProfile,
@@ -8,6 +9,7 @@ import {
   startOrgProfile,
 } from "$lib/server/profile/service";
 import { BitbucketServerApiError } from "$lib/server/source/bitbucket/client";
+import { CloudInventoryClient } from "$lib/server/source/bitbucket/cloud-inventory";
 import { getBitbucketServerSourceClient } from "$lib/server/source/bitbucket/config";
 import { discoverBitbucketInventory } from "$lib/server/source/bitbucket/inventory";
 import { collectBitbucketProfileEnrichment } from "$lib/server/source/bitbucket/profile";
@@ -74,8 +76,17 @@ export const profileStarters = {
       newId: () => Bun.randomUUIDv7(),
     });
   },
-  "bitbucket-server": (namespace: string) =>
-    startBitbucketServerProfile(namespace, {
+  "bitbucket-server": (namespace: string) => {
+    if (config.sources.bitbucket.edition() === "cloud")
+      return startBitbucketServerProfile(namespace, {
+        buildSourceClient: () => new CloudInventoryClient(),
+        run: (client, input, onProgress) =>
+          runBitbucketInventoryProfile(client, input, onProgress, {
+            discover: (source, workspace, options) => source.inventory(workspace, options),
+          }),
+        newId: () => Bun.randomUUIDv7(),
+      });
+    return startBitbucketServerProfile(namespace, {
       buildSourceClient: getBitbucketServerSourceClient,
       run: (client, input, onProgress) =>
         runBitbucketInventoryProfile(client, input, onProgress, {
@@ -89,5 +100,6 @@ export const profileStarters = {
           isApiError: (error) => error instanceof BitbucketServerApiError,
         }),
       newId: () => Bun.randomUUIDv7(),
-    }),
+    });
+  },
 };

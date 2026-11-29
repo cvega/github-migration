@@ -11,20 +11,24 @@ import {
   isSourceAuthAvailable,
 } from "$lib/server/core/auth";
 import { config } from "$lib/server/core/config";
-import type { ConfigIssue } from "$lib/server/core/config-issue";
+import { type ConfigIssue, collectConfigIssues } from "$lib/server/core/config-issue";
 import { getGhesTargetConfigIssues } from "$lib/server/core/ghes-target";
 import { normalizeGitHubApiUrl } from "$lib/server/core/github";
 import { getBitbucketSftpIssues } from "$lib/server/source/bitbucket/archive";
 import { normalizeBitbucketServerApiUrl } from "$lib/server/source/bitbucket/client";
-import { getBitbucketServerSourceConfig } from "$lib/server/source/bitbucket/config";
+import { getActiveBitbucketSourceConfig } from "$lib/server/source/bitbucket/config";
 import { getGitLabArchiveStorageIssues } from "$lib/server/source/gitlab/archive";
 import { normalizeGitLabApiUrl } from "$lib/server/source/gitlab/client";
 import { getGitLabSourceConfig } from "$lib/server/source/gitlab/config";
+import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import type { SourceProvider } from "$lib/source-provider";
 
 /** Archive transport that a GHEC migration from this source needs configured first. */
 interface GhecArchiveTransport {
-  code: "gitlab-archive-storage-missing" | "bitbucket-sftp-missing";
+  code:
+    | "gitlab-archive-storage-missing"
+    | "bitbucket-sftp-missing"
+    | "bitbucket-cloud-storage-missing";
   summary: string;
   issues(): ConfigIssue[];
 }
@@ -92,25 +96,41 @@ const gitlab: ServerSourceProviderAdapter = {
 };
 
 const bitbucketServer: ServerSourceProviderAdapter = {
-  sourceAuthSettings: [
-    "BITBUCKET_SERVER_URL",
-    "BITBUCKET_SERVER_USERNAME",
-    "BITBUCKET_SERVER_PASSWORD",
-  ],
-  serverAuthAvailable: () => getBitbucketServerSourceConfig().authAvailable,
-  grantSourceApiUrl: () => getBitbucketServerSourceConfig().apiUrl,
+  get sourceAuthSettings() {
+    return config.sources.bitbucket.edition() === "cloud"
+      ? [
+          "BITBUCKET_CLOUD_WORKSPACE",
+          "BITBUCKET_CLOUD_EMAIL",
+          "BITBUCKET_CLOUD_API_TOKEN",
+          "BITBUCKET_CLOUD_TOKEN_EXPIRES_AT",
+        ]
+      : ["BITBUCKET_SERVER_URL", "BITBUCKET_SERVER_USERNAME", "BITBUCKET_SERVER_PASSWORD"];
+  },
+  serverAuthAvailable: () => getActiveBitbucketSourceConfig().authAvailable,
+  grantSourceApiUrl: () => getActiveBitbucketSourceConfig().apiUrl,
   resolveSourceApiUrl: (requested) =>
-    normalizeBitbucketServerApiUrl(requested || getBitbucketServerSourceConfig().apiUrl, {
-      allowInsecureHttp: config.sources.bitbucket.allowInsecureHttp(),
-    }),
+    config.sources.bitbucket.edition() === "cloud" &&
+    (!requested || requested === BITBUCKET_CLOUD_API_URL)
+      ? BITBUCKET_CLOUD_API_URL
+      : normalizeBitbucketServerApiUrl(requested || getActiveBitbucketSourceConfig().apiUrl, {
+          allowInsecureHttp: config.sources.bitbucket.allowInsecureHttp(),
+        }),
   configuredSourceUrlError: (effective) =>
-    effective === getBitbucketServerSourceConfig().apiUrl
+    effective === getActiveBitbucketSourceConfig().apiUrl
       ? null
       : "Source API URL must match the server-configured Bitbucket source",
-  ghecArchive: {
-    code: "bitbucket-sftp-missing",
-    summary: "Bitbucket migration SFTP is not configured",
-    issues: getBitbucketSftpIssues,
+  get ghecArchive(): GhecArchiveTransport {
+    if (config.sources.bitbucket.edition() === "cloud")
+      return {
+        code: "bitbucket-cloud-storage-missing",
+        summary: "Bitbucket Cloud archive storage is not configured",
+        issues: () => collectConfigIssues([config.archive.directory]),
+      };
+    return {
+      code: "bitbucket-sftp-missing",
+      summary: "Bitbucket migration SFTP is not configured",
+      issues: getBitbucketSftpIssues,
+    };
   },
   ghesConfigIssues: (targetProfileId) =>
     getGhesTargetConfigIssues(targetProfileId, "bitbucket-server"),

@@ -1,4 +1,4 @@
-import { getBitbucketServerSourceConfig } from "$lib/server/source/bitbucket/config";
+import { getActiveBitbucketSourceConfig } from "$lib/server/source/bitbucket/config";
 import { getGitLabSourceConfig } from "$lib/server/source/gitlab/config";
 import type { SourceProvider } from "$lib/source-provider";
 import { getFormDefaults, getGitHubSourceConfig, isTargetAuthAvailable } from "../core/auth";
@@ -56,7 +56,7 @@ export function getSetupReadiness(hasOperationalHistory: boolean): SetupReadines
   const githubSource = getGitHubSourceConfig();
   const sourceAuthReady = githubSource.authAvailable;
   const gitlabSource = getGitLabSourceConfig();
-  const bitbucketSource = getBitbucketServerSourceConfig();
+  const bitbucketSource = getActiveBitbucketSourceConfig();
   const targetAuthReady = isTargetAuthAvailable();
   const capabilityReport = getCapabilityReport();
   const gitlabMigrationReady = ghecSourceReady(capabilityReport, "gitlab");

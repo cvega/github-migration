@@ -20,6 +20,7 @@ type CapabilityReasonCode =
   | "migration-route-unsupported"
   | "source-auth-missing"
   | "gitlab-archive-storage-missing"
+  | "bitbucket-cloud-storage-missing"
   | "bitbucket-sftp-missing"
   | "target-auth-missing"
   | "ghes-execution-invalid";
@@ -168,7 +169,13 @@ export function getMigrationCapability(
     targetProfileId: targetProfile.id,
     targetPlatform: targetProfile.platform,
   };
-  if (!supportsMigrationTarget(sourceProvider, targetProfile.platform)) {
+  if (
+    !supportsMigrationTarget(
+      sourceProvider,
+      targetProfile.platform,
+      getServerSourceProviderAdapter(sourceProvider).grantSourceApiUrl() || undefined,
+    )
+  ) {
     const message = unsupportedRouteMessage(sourceProvider, targetProfile);
     return {
       ...route,

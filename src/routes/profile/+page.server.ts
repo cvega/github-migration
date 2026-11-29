@@ -9,7 +9,7 @@ import {
   countProfileRuns,
   listProfileRunsWithInventoryCounts,
 } from "$lib/server/profile/database/runs";
-import { getBitbucketServerSourceConfig } from "$lib/server/source/bitbucket/config";
+import { getActiveBitbucketSourceConfig } from "$lib/server/source/bitbucket/config";
 import { getGitLabSourceConfig } from "$lib/server/source/gitlab/config";
 import type { PageServerLoad } from "./$types";
 
@@ -40,7 +40,7 @@ export const load: PageServerLoad = ({ url, locals }) => {
       providerAuthAvailable: {
         github: isSourceAuthAvailable(),
         gitlab: getGitLabSourceConfig().authAvailable,
-        "bitbucket-server": getBitbucketServerSourceConfig().authAvailable,
+        "bitbucket-server": getActiveBitbucketSourceConfig().authAvailable,
       },
       bitbucketProjectKeys: config.sources.bitbucket.projectKeys(),
     },

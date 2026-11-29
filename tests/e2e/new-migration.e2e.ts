@@ -14,6 +14,7 @@ for (const mode of ["single", "batch"] as const) {
 		await hydrated;
 		await page.getByText("GitHub", { exact: true }).click();
 		await page.getByRole("button", { name: /GitHub Enterprise Cloud/ }).click();
+		await expect(page.getByText("This route has not been verified end to end.")).toBeVisible();
 		await page.getByRole("button", { name: "Continue", exact: true }).click();
 		if (mode === "batch") {
 			await page.getByRole("button", { name: "Batch", exact: true }).click();
@@ -57,5 +58,24 @@ for (const mode of ["single", "batch"] as const) {
 			{ path, body: { lockSource: true, archiveSource: true } },
 			{ path, body: { lockSource: false, archiveSource: false } },
 		]);
+	});
+}
+
+for (const width of [1280, 390]) {
+	test(`selected route notice fits at ${width}px`, async ({ page }, testInfo) => {
+		await page.setViewportSize({ width, height: 850 });
+		const hydrated = page.waitForRequest((request) => request.url().endsWith("/api/rate-limits"));
+		await page.goto("/migrate/new");
+		await hydrated;
+		const notice = page.getByText("This route has not been verified end to end.");
+		await expect(notice).toHaveCount(0);
+		await page.getByText("GitHub", { exact: true }).click();
+		const target = page.getByRole("button", { name: /GitHub Enterprise Cloud/ });
+		await target.focus();
+		await page.keyboard.press("Enter");
+		await expect(notice).toBeVisible();
+		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+		await notice.scrollIntoViewIfNeeded();
+		await page.screenshot({ path: testInfo.outputPath("route-notice.png") });
 	});
 }

@@ -1,4 +1,4 @@
-import { normalizeEditionApiUrl } from "$lib/source/editions";
+import { matchSourceEdition, normalizeEditionApiUrl } from "$lib/source/editions";
 import { assertPersistableSourceApiUrl, parseSourceApiUrl } from "$lib/source/url";
 import type { SourceProvider } from "$lib/source-provider";
 import { config } from "./config";
@@ -18,6 +18,8 @@ export function normalizeBitbucketServerApiUrl(
   value: string,
   options: { allowInsecureHttp?: boolean } = {},
 ): string {
+  if (matchSourceEdition("bitbucket-server", value)?.id === "bitbucket-cloud")
+    throw new TypeError("Bitbucket Cloud is not a Data Center source");
   return normalizeEditionApiUrl("bitbucket-server", value, options);
 }
 

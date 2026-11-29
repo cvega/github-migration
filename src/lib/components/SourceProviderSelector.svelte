@@ -15,7 +15,29 @@
 		migrationDescription: string;
 	};
 
-	const options = [
+	let {
+		value = $bindable(),
+		onselect,
+		purpose = "profile",
+		accent = "violet",
+		bitbucketCloud = false,
+		availability,
+		collapseSingleReady = false,
+		hideLegend = false,
+		name = "source-provider",
+	}: {
+		value: SourceProvider | "";
+		onselect: (provider: SourceProvider) => void;
+		purpose?: Purpose;
+		accent?: Accent;
+		bitbucketCloud?: boolean;
+		availability?: ProviderAvailability;
+		collapseSingleReady?: boolean;
+		hideLegend?: boolean;
+		name?: string;
+	} = $props();
+
+	const options = $derived([
 		{
 			provider: "github",
 			label: "GitHub",
@@ -34,33 +56,13 @@
 		},
 		{
 			provider: "bitbucket-server",
-			label: "Bitbucket Server",
+			label: bitbucketCloud ? "Bitbucket Cloud" : "Bitbucket Server",
 			icon: "bitbucket-logo",
 			iconClass: "bg-blue-500/10 text-blue-400",
 			profileDescription: "Project profile",
-			migrationDescription: "Projects",
+			migrationDescription: bitbucketCloud ? "Workspace" : "Projects",
 		},
-	] as const satisfies readonly ProviderOption[];
-
-	let {
-		value = $bindable(),
-		onselect,
-		purpose = "profile",
-		accent = "violet",
-		availability,
-		collapseSingleReady = false,
-		hideLegend = false,
-		name = "source-provider",
-	}: {
-		value: SourceProvider | "";
-		onselect: (provider: SourceProvider) => void;
-		purpose?: Purpose;
-		accent?: Accent;
-		availability?: ProviderAvailability;
-		collapseSingleReady?: boolean;
-		hideLegend?: boolean;
-		name?: string;
-	} = $props();
+	] as const satisfies readonly ProviderOption[]);
 
 	let expanded = $state(false);
 	const readyProviders = $derived(
