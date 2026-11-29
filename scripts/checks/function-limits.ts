@@ -1,51 +1,79 @@
 import ts from "typescript";
 
-// These are the completed function extractions. Expand the scope as each deferred refactor lands.
-const scopedFiles = [
-  "src/lib/server/migrate/ghes/import.ts",
-  "src/lib/server/core/http/**/*.ts",
-  "src/lib/server/migrate/manager.ts",
-  "src/lib/server/migrate/database/stats*.ts",
-  "src/lib/server/migrate/identity-input.ts",
-  "src/lib/server/migrate/runs/events.ts",
-  "src/lib/server/migrate/runs/finish.ts",
-  "src/lib/server/migrate/runs/recovery.ts",
-  "src/lib/server/core/request-handler.ts",
-  "src/lib/server/core/credential-scope.ts",
-  "src/lib/server/application/dashboard-instance.ts",
-  "src/lib/server/migrate/migration-record.ts",
-  "src/lib/server/migrate/executors/**/*.ts",
-  "src/lib/server/migrate/exporters/**/*.ts",
-  "src/lib/server/migrate/github/**/*.ts",
-  // Migration page and wizard controllers, and the client stream and form state they use.
-  "src/lib/api-error.ts",
-  "src/lib/confirm-action.svelte.ts",
-  "src/lib/sse.ts",
-  "src/lib/migrate/event-summary.ts",
-  "src/lib/migrate/live.svelte.ts",
-  "src/lib/migrate/migration-form.svelte.ts",
-  "src/lib/migrate/report.ts",
-  "src/routes/migrate/[[]id]/*.ts",
-  "src/routes/migrate/batches/[[]id]/*.ts",
-  "src/routes/migrate/new/*.ts",
-  "src/routes/profile/[[]id]/live.svelte.ts",
-  // Profile collection and analysis, and the provider inventories and metrics they collect.
-  "src/lib/server/profile/runner.ts",
-  "src/lib/server/profile/repository-analysis/analyze-repository.ts",
-  "src/lib/server/profile/analysis/overview.ts",
-  "src/lib/server/source/gitlab/{archive,ci-configuration,inventory,profile,webhooks}.ts",
-  "src/lib/server/source/bitbucket/{archive,inventory}.ts",
-  "src/lib/profile/{migration-plan,repository-analysis}.ts",
-  "src/lib/source/{inventory,observations}.ts",
-  // Validated row reads. Startup recovery joins this list when its function split lands.
-  "src/lib/server/core/db.ts",
-  "src/lib/server/core/retention.ts",
-  "src/lib/server/core/auth/*.ts",
-  "src/lib/server/application/request-body.ts",
-  "src/lib/server/migrate/ghes/mapping.ts",
-  "src/lib/server/migrate/database/{batches,columns,events,identity-mappings,import-jobs,metrics,migrations,remote-write-steps}.ts",
-  "src/lib/server/profile/database/{inventories,namespace,queue,repos,repository-analysis-jobs,repository-analysis-runs,results,runs,schema,target-names}.ts",
+const exceptionIssue = "gh-migrate-dashboard-fwa.2";
+
+// Temporary exceptions, matched by exact file and function name. Each one is removed by the issue
+// it names; a listed function that no longer exceeds the limits fails the check so entries cannot go stale.
+export const exceptions: readonly {
+  file: string;
+  name: string;
+  issue: string;
+}[] = [
+  {
+    file: "src/lib/server/source/bitbucket/cloud-archive.ts",
+    name: "buildCloudArchive",
+    issue: exceptionIssue,
+  },
+  {
+    file: "src/lib/server/source/bitbucket/cloud-inventory.ts",
+    name: "inventory",
+    issue: exceptionIssue,
+  },
+  {
+    file: "src/lib/server/migrate/database/schema.ts",
+    name: "recoverInterruptedMigrations",
+    issue: exceptionIssue,
+  },
+  {
+    file: "src/lib/server/application/identity-mappings/saved.ts",
+    name: "saveMappingInput",
+    issue: exceptionIssue,
+  },
+  {
+    file: "src/lib/server/application/identity-mappings/approval.ts",
+    name: "inviteIdentity",
+    issue: exceptionIssue,
+  },
+  {
+    file: "src/lib/server/application/profiles/reports.ts",
+    name: "readProfileReport",
+    issue: exceptionIssue,
+  },
+  {
+    file: "src/lib/server/core/auth.ts",
+    name: "fetchLiveRateLimits",
+    issue: exceptionIssue,
+  },
+  {
+    file: "src/lib/server/source/gitlab/metrics/ci-variables.collector.ts",
+    name: "readCount",
+    issue: exceptionIssue,
+  },
 ];
+
+// Every production script in src is scanned. Tests, generated files and the styleguide are excluded.
+const sourceGlob = "src/**/*.{ts,svelte}";
+export function isScanned(file: string): boolean {
+  return (
+    !/\.(test|spec)\.ts$/.test(file) &&
+    !/\.generated\.ts$/.test(file) &&
+    !file.startsWith("src/routes/styleguide/")
+  );
+}
+
+// Replace everything outside <script> blocks with blank lines so reported line numbers match the file.
+export function svelteScripts(source: string): string {
+  let out = "";
+  let cursor = 0;
+  for (const match of source.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)) {
+    const bodyStart = match.index + match[0].indexOf(">") + 1;
+    out += source.slice(cursor, bodyStart).replace(/[^\n]/g, "");
+    const body = match[1] ?? "";
+    out += body;
+    cursor = bodyStart + body.length;
+  }
+  return out + source.slice(cursor).replace(/[^\n]/g, "");
+}
 
 const decisions = new Set([
   ts.SyntaxKind.IfStatement,
@@ -62,9 +90,21 @@ const decisions = new Set([
   ts.SyntaxKind.QuestionQuestionToken,
 ]);
 
+export type Violation = {
+  file: string;
+  name: string;
+  line: number;
+  text: string;
+};
+
 export function functionLimits(file: string, source: string): string[] {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
-  const violations: string[] = [];
+  return functionViolations(file, source).map((violation) => violation.text);
+}
+
+export function functionViolations(file: string, source: string): Violation[] {
+  const text = file.endsWith(".svelte") ? svelteScripts(source) : source;
+  const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const violations: Violation[] = [];
   const lineAt = (position: number) => tree.getLineAndCharacterOfPosition(position).line + 1;
 
   function visit(node: ts.Node): number {
@@ -76,9 +116,13 @@ export function functionLimits(file: string, source: string): string[] {
       const first = lineAt(node.getStart(tree));
       const lines = lineAt(node.end - 1) - first + 1;
       if (lines > 60 || branches > 15) {
-        violations.push(
-          `${file}:${first} ${node.name?.getText(tree) ?? "(anonymous)"} (${lines} lines, ${branches} branches)`,
-        );
+        const name = node.name?.getText(tree) ?? "(anonymous)";
+        violations.push({
+          file,
+          name,
+          line: first,
+          text: `${file}:${first} ${name} (${lines} lines, ${branches} branches)`,
+        });
       }
       return 0; // A nested callback owns its decisions.
     }
@@ -89,17 +133,34 @@ export function functionLimits(file: string, source: string): string[] {
   return violations;
 }
 
+export function unexcused(violations: Violation[]): string[] {
+  const used = new Set<number>();
+  const failures = violations
+    .filter((violation) => {
+      const index = exceptions.findIndex(
+        (entry) => entry.file === violation.file && entry.name === violation.name,
+      );
+      if (index < 0) return true;
+      used.add(index);
+      return false;
+    })
+    .map((violation) => violation.text);
+  exceptions.forEach((entry, index) => {
+    if (!used.has(index))
+      failures.push(`${entry.file} ${entry.name}: stale exception (${entry.issue})`);
+  });
+  return failures;
+}
+
 if (import.meta.main) {
-  const violations: string[] = [];
-  for (const pattern of scopedFiles) {
-    for (const file of new Bun.Glob(pattern).scanSync(".")) {
-      if (/\.(test|spec)\.ts$/.test(file)) continue;
-      violations.push(...functionLimits(file, await Bun.file(file).text()));
-    }
+  const violations: Violation[] = [];
+  for (const file of new Bun.Glob(sourceGlob).scanSync(".")) {
+    if (isScanned(file)) violations.push(...functionViolations(file, await Bun.file(file).text()));
   }
-  if (violations.length) {
-    console.error(violations.join("\n"));
+  const failures = unexcused(violations);
+  if (failures.length) {
+    console.error(failures.join("\n"));
     process.exit(1);
   }
-  console.log("Completed function refactors meet the 60-line and 15-branch limits.");
+  console.log("Production functions in src meet the 60-line and 15-branch limits.");
 }

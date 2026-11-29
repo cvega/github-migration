@@ -31,8 +31,10 @@ durable history, and access scope when changing behavior.
 - Validate SQLite rows at the read boundary before using them as domain data.
   Avoid asserting the return type of `.get()` or `.all()`.
 - Run `bun run verify function-limits config-reads boundaries provider-rules deadcode`.
-  The function limits cover the refactored GHES import sequence and shared HTTP
-  primitives. Expand their coverage when the remaining function refactors land.
+  The function limits scan all production TypeScript and Svelte scripts in `src`
+  (not tests, generated files or the styleguide). The only exceptions are the
+  temporary ones listed in `scripts/checks/function-limits.ts`, tracked by
+  gh-migrate-dashboard-fwa.2.
 
 ## Ownership
 
