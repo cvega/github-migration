@@ -29,15 +29,22 @@ const scopedFiles = [
   "src/routes/migrate/batches/[[]id]/*.ts",
   "src/routes/migrate/new/*.ts",
   "src/routes/profile/[[]id]/live.svelte.ts",
-  // Validated row reads. Startup recovery, analysis start, and
-  // inventory saving join this list when their own function splits land.
+  // Profile collection and analysis, and the provider inventories and metrics they collect.
+  "src/lib/server/profile/runner.ts",
+  "src/lib/server/profile/repository-analysis/analyze-repository.ts",
+  "src/lib/server/profile/analysis/overview.ts",
+  "src/lib/server/source/gitlab/{archive,ci-configuration,inventory,profile,webhooks}.ts",
+  "src/lib/server/source/bitbucket/{archive,inventory}.ts",
+  "src/lib/profile/{migration-plan,repository-analysis}.ts",
+  "src/lib/source/{inventory,observations}.ts",
+  // Validated row reads. Startup recovery joins this list when its function split lands.
   "src/lib/server/core/db.ts",
   "src/lib/server/core/retention.ts",
   "src/lib/server/core/auth/*.ts",
   "src/lib/server/application/request-body.ts",
   "src/lib/server/migrate/ghes/mapping.ts",
   "src/lib/server/migrate/database/{batches,columns,events,identity-mappings,import-jobs,metrics,migrations,remote-write-steps}.ts",
-  "src/lib/server/profile/database/{namespace,queue,repos,repository-analysis-jobs,results,runs,schema,target-names}.ts",
+  "src/lib/server/profile/database/{inventories,namespace,queue,repos,repository-analysis-jobs,repository-analysis-runs,results,runs,schema,target-names}.ts",
 ];
 
 const decisions = new Set([

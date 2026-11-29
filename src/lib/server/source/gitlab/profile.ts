@@ -22,25 +22,23 @@ interface GitLabProjectProfile {
   metrics: GitLabProjectMetrics;
 }
 
-export async function collectGitLabProfileEnrichment(
-  client: GitLabClient,
-  inventory: SourceNamespaceInventory,
-  options: {
-    signal?: AbortSignal;
-    nowMs?: number;
-    concurrency?: number;
-    /** Requests this collection may issue, retries and pagination included. */
-    requestBudget?: number;
-    /**
-     * Absolute limit on the client's call counter shared with earlier phases of
-     * the same profile run. Takes precedence over `requestBudget`.
-     */
-    apiCallCeiling?: number;
-  } = {},
-): Promise<GitLabProfileEnrichment> {
-  if (inventory.provider !== "gitlab") {
-    throw new TypeError("GitLab enrichment requires a GitLab inventory");
-  }
+interface GitLabEnrichmentOptions {
+  signal?: AbortSignal;
+  nowMs?: number;
+  concurrency?: number;
+  /** Requests this collection may issue, retries and pagination included. */
+  requestBudget?: number;
+  /**
+   * Absolute limit on the client's call counter shared with earlier phases of
+   * the same profile run. Takes precedence over `requestBudget`.
+   */
+  apiCallCeiling?: number;
+}
+
+function validatedEnrichmentLimits(options: GitLabEnrichmentOptions): {
+  concurrency: number;
+  requestBudget: number;
+} {
   const concurrency = options.concurrency ?? GITLAB_PROFILE_CONCURRENCY;
   if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 16) {
     throw new TypeError("GitLab profile concurrency must be an integer between 1 and 16");
@@ -55,14 +53,22 @@ export async function collectGitLabProfileEnrichment(
   ) {
     throw new RangeError("GitLab API call ceiling must be a non-negative integer");
   }
+  return { concurrency, requestBudget };
+}
 
-  const workers = enrichmentWorkers(options.signal);
+function enrichmentMetricOptions(
+  client: GitLabClient,
+  inventory: SourceNamespaceInventory,
+  options: GitLabEnrichmentOptions,
+  requestBudget: number,
+  signal: AbortSignal,
+): GitLabMetricOptions {
   const startingCalls = client.getApiCalls();
   // The client counts every attempt synchronously before sending it, so this
   // one ceiling cannot be overshot by concurrent workers or retries.
   const apiCallCeiling = options.apiCallCeiling ?? startingCalls + requestBudget;
-  const metricOptions: GitLabMetricOptions = {
-    signal: workers.signal,
+  return {
+    signal,
     nowMs: options.nowMs,
     apiCallCeiling,
     optionalApiCallCeiling:
@@ -72,6 +78,44 @@ export async function collectGitLabProfileEnrichment(
     shared: new Map(),
     groupHookCache: new GitLabGroupHookCache(),
   };
+}
+
+async function collectProjectProfile(
+  client: GitLabClient,
+  project: SourceNamespaceInventory["projects"][number],
+  metricOptions: GitLabMetricOptions,
+  workers: ReturnType<typeof enrichmentWorkers>,
+): Promise<GitLabProjectProfile> {
+  const collected = await workers.join(
+    GITLAB_METRIC_COLLECTORS_IN_ORDER.map(({ collect }) => collect(client, project, metricOptions)),
+  );
+  return {
+    sourceId: project.sourceId,
+    path: project.path,
+    metrics: Object.fromEntries(
+      GITLAB_PROFILE_METRIC_KEYS.map((key, index) => [key, collected[index]]),
+    ) as GitLabProjectMetrics,
+  };
+}
+
+export async function collectGitLabProfileEnrichment(
+  client: GitLabClient,
+  inventory: SourceNamespaceInventory,
+  options: GitLabEnrichmentOptions = {},
+): Promise<GitLabProfileEnrichment> {
+  if (inventory.provider !== "gitlab") {
+    throw new TypeError("GitLab enrichment requires a GitLab inventory");
+  }
+  const { concurrency, requestBudget } = validatedEnrichmentLimits(options);
+  const workers = enrichmentWorkers(options.signal);
+  const metricOptions = enrichmentMetricOptions(
+    client,
+    inventory,
+    options,
+    requestBudget,
+    workers.signal,
+  );
+  // Results keep inventory order even though workers finish projects out of order.
   const projects = new Array<GitLabProjectProfile>(inventory.projects.length);
   let nextProject = 0;
   const worker = async (): Promise<void> => {
@@ -80,18 +124,7 @@ export async function collectGitLabProfileEnrichment(
       const position = nextProject++;
       const project = inventory.projects[position];
       if (!project) return;
-      const collected = await workers.join(
-        GITLAB_METRIC_COLLECTORS_IN_ORDER.map(({ collect }) =>
-          collect(client, project, metricOptions),
-        ),
-      );
-      projects[position] = {
-        sourceId: project.sourceId,
-        path: project.path,
-        metrics: Object.fromEntries(
-          GITLAB_PROFILE_METRIC_KEYS.map((key, index) => [key, collected[index]]),
-        ) as GitLabProjectMetrics,
-      };
+      projects[position] = await collectProjectProfile(client, project, metricOptions, workers);
     }
   };
   await workers.join(

@@ -105,7 +105,7 @@ const sourceProjectInventorySchema = z
   })
   .strict();
 
-const sourceNamespaceInventorySchema = z
+const sourceNamespaceInventoryShape = z
   .object({
     version: z.literal(1),
     provider: z.enum(SOURCE_PROVIDERS),
@@ -114,76 +114,94 @@ const sourceNamespaceInventorySchema = z
     projectCount: numericObservationSchema,
     projects: z.array(sourceProjectInventorySchema).max(MAX_SOURCE_INVENTORY_PROJECTS),
   })
-  .strict()
-  .superRefine((inventory, context) => {
+  .strict();
+
+type ShapedNamespaceInventory = z.output<typeof sourceNamespaceInventoryShape>;
+type SourceProviderAdapter = ReturnType<typeof getSourceProviderAdapter>;
+
+function addInventoryIssue(
+  context: z.RefinementCtx,
+  path: (string | number)[],
+  message: string,
+): void {
+  context.addIssue({ code: "custom", path, message });
+}
+
+/** A count that is known must match the captured projects; an unknown count captures none. */
+function checkInventoryTotals(
+  inventory: ShapedNamespaceInventory,
+  adapter: SourceProviderAdapter,
+  context: z.RefinementCtx,
+): void {
+  if (!adapter.isValidNamespace(inventory.namespace)) {
+    addInventoryIssue(context, ["namespace"], "is not valid for the provider");
+  }
+  if (
+    adapter.inventoryProjectLimit === null ||
+    inventory.projects.length > adapter.inventoryProjectLimit
+  ) {
+    addInventoryIssue(context, ["projects"], "exceeds the provider inventory project limit");
+  }
+  if (
+    inventory.projectCount.kind !== "unavailable" &&
+    inventory.projectCount.value !== inventory.projects.length
+  ) {
+    addInventoryIssue(context, ["projectCount"], "must equal the number of projects");
+  }
+  if (inventory.projectCount.kind === "unavailable" && inventory.projects.length > 0) {
+    addInventoryIssue(context, ["projects"], "must be empty when the project count is unavailable");
+  }
+}
+
+/** Every project must come from the inventory's provider and lie inside its namespace. */
+function checkInventoryProject(
+  project: ShapedNamespaceInventory["projects"][number],
+  index: number,
+  inventory: ShapedNamespaceInventory,
+  adapter: SourceProviderAdapter,
+  context: z.RefinementCtx,
+): void {
+  if (project.provider !== inventory.provider) {
+    addInventoryIssue(
+      context,
+      ["projects", index, "provider"],
+      "must match the inventory provider",
+    );
+  }
+  if (project.providerDetails && project.providerDetails.provider !== project.provider) {
+    addInventoryIssue(
+      context,
+      ["projects", index, "providerDetails", "provider"],
+      "must match the project provider",
+    );
+  }
+  if (!getSourceProviderAdapter(project.provider).isValidProjectPath(project.path)) {
+    addInventoryIssue(
+      context,
+      ["projects", index, "path"],
+      "is not a valid project path for the provider",
+    );
+  }
+  if (!adapter.isProjectInNamespace(project.path, inventory.namespace)) {
+    addInventoryIssue(
+      context,
+      ["projects", index, "path"],
+      "must belong to the inventory namespace",
+    );
+  }
+}
+
+const sourceNamespaceInventorySchema = sourceNamespaceInventoryShape.superRefine(
+  (inventory, context) => {
     const adapter = getSourceProviderAdapter(inventory.provider);
-    if (!adapter.isValidNamespace(inventory.namespace)) {
-      context.addIssue({
-        code: "custom",
-        path: ["namespace"],
-        message: "is not valid for the provider",
-      });
-    }
-    if (
-      adapter.inventoryProjectLimit === null ||
-      inventory.projects.length > adapter.inventoryProjectLimit
-    ) {
-      context.addIssue({
-        code: "custom",
-        path: ["projects"],
-        message: "exceeds the provider inventory project limit",
-      });
-    }
-    if (
-      inventory.projectCount.kind !== "unavailable" &&
-      inventory.projectCount.value !== inventory.projects.length
-    ) {
-      context.addIssue({
-        code: "custom",
-        path: ["projectCount"],
-        message: "must equal the number of projects",
-      });
-    }
-    if (inventory.projectCount.kind === "unavailable" && inventory.projects.length > 0) {
-      context.addIssue({
-        code: "custom",
-        path: ["projects"],
-        message: "must be empty when the project count is unavailable",
-      });
-    }
+    checkInventoryTotals(inventory, adapter, context);
     const checkUniqueProject = createUniqueProjectCheck(context);
     for (const [index, project] of inventory.projects.entries()) {
-      if (project.provider !== inventory.provider) {
-        context.addIssue({
-          code: "custom",
-          path: ["projects", index, "provider"],
-          message: "must match the inventory provider",
-        });
-      }
-      if (project.providerDetails && project.providerDetails.provider !== project.provider) {
-        context.addIssue({
-          code: "custom",
-          path: ["projects", index, "providerDetails", "provider"],
-          message: "must match the project provider",
-        });
-      }
-      if (!getSourceProviderAdapter(project.provider).isValidProjectPath(project.path)) {
-        context.addIssue({
-          code: "custom",
-          path: ["projects", index, "path"],
-          message: "is not a valid project path for the provider",
-        });
-      }
-      if (!adapter.isProjectInNamespace(project.path, inventory.namespace)) {
-        context.addIssue({
-          code: "custom",
-          path: ["projects", index, "path"],
-          message: "must belong to the inventory namespace",
-        });
-      }
+      checkInventoryProject(project, index, inventory, adapter, context);
       checkUniqueProject(project, index);
     }
-  });
+  },
+);
 
 export function parseSourceNamespaceInventory(
   value: unknown,
@@ -211,5 +229,5 @@ export function storedProviderDetails(
 }
 
 export function parseSourceProjectInventory(value: unknown): SourceProjectInventory {
-  return sourceProjectInventorySchema.parse(value) as SourceProjectInventory;
+  return sourceProjectInventorySchema.parse(value);
 }

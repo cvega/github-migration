@@ -88,11 +88,8 @@ function readEnrichment(provider: SourceProvider, value: unknown): ParsedEnrichm
   return read(value);
 }
 
-export function saveProfileInventory(
-  runId: string,
-  inventory: SourceNamespaceInventory,
-  nowMs?: number,
-): void {
+/** An inventory may only be saved to the running profile run it was collected for. */
+function assertInventoryBelongsToRun(runId: string, inventory: SourceNamespaceInventory): void {
   const run = getProfileRun(runId);
   if (!run) throw new Error(`Profile run '${runId}' does not exist`);
   if (run.state !== "running") throw new Error("Inventory can only be saved to a running run");
@@ -105,49 +102,70 @@ export function saveProfileInventory(
   if (run.org !== inventory.namespace) {
     throw new Error("Inventory namespace does not match the profile run");
   }
-  const parsed = parseSourceNamespaceInventory(inventory);
-  const database = getDb();
-  database.transaction(() => {
-    const result = database
-      .prepare(
-        `INSERT INTO profile_source_inventories
-					 (run_id, project_count, summary, fetched_at)
-				 SELECT $run_id, $project_count, $summary, $fetched_at
-				 WHERE EXISTS (
-					 SELECT 1 FROM profile_runs
-					 WHERE profile_runs.id = $id AND profile_runs.state = 'running'
-				 )
-				 ON CONFLICT(run_id) DO UPDATE SET
-					 project_count = excluded.project_count,
-					 summary = excluded.summary,
-					 fetched_at = excluded.fetched_at`,
-      )
-      .run({
-        $run_id: runId,
-        $project_count: JSON.stringify(parsed.projectCount),
-        $summary: serializeSummary(summarizeProfileInventory(parsed)),
-        $fetched_at: new Date(nowMs ?? Date.now()).toISOString(),
-        $id: runId,
-      });
-    if (result.changes === 0) throw new Error("Inventory can only be saved to a running run");
+}
 
-    database.prepare("DELETE FROM profile_source_inventory_projects WHERE run_id = ?").run(runId);
-    const insertProject = database.prepare(
-      `INSERT INTO profile_source_inventory_projects
-				 (run_id, position, source_id, path, payload)
-			 VALUES ($run_id, $position, $source_id, $path, $payload)`,
-    );
-    for (const [position, project] of parsed.projects.entries()) {
-      const providerDetails = storedProviderDetails(project);
-      if (providerDetails !== project.providerDetails) project.providerDetails = providerDetails;
-      insertProject.run({
-        $run_id: runId,
-        $position: position,
-        $source_id: project.sourceId,
-        $path: project.path,
-        $payload: JSON.stringify(project),
-      });
-    }
+/** The write re-checks the run state so a run settled after the pre-check is never overwritten. */
+function upsertInventorySummary(
+  runId: string,
+  parsed: SourceNamespaceInventory,
+  nowMs: number | undefined,
+): void {
+  const result = getDb()
+    .prepare(
+      `INSERT INTO profile_source_inventories
+				 (run_id, project_count, summary, fetched_at)
+			 SELECT $run_id, $project_count, $summary, $fetched_at
+			 WHERE EXISTS (
+				 SELECT 1 FROM profile_runs
+				 WHERE profile_runs.id = $id AND profile_runs.state = 'running'
+			 )
+			 ON CONFLICT(run_id) DO UPDATE SET
+				 project_count = excluded.project_count,
+				 summary = excluded.summary,
+				 fetched_at = excluded.fetched_at`,
+    )
+    .run({
+      $run_id: runId,
+      $project_count: JSON.stringify(parsed.projectCount),
+      $summary: serializeSummary(summarizeProfileInventory(parsed)),
+      $fetched_at: new Date(nowMs ?? Date.now()).toISOString(),
+      $id: runId,
+    });
+  if (result.changes === 0) throw new Error("Inventory can only be saved to a running run");
+}
+
+/** Stores projects in source order and with only their durable provider details. */
+function replaceInventoryProjects(runId: string, parsed: SourceNamespaceInventory): void {
+  const database = getDb();
+  database.prepare("DELETE FROM profile_source_inventory_projects WHERE run_id = ?").run(runId);
+  const insertProject = database.prepare(
+    `INSERT INTO profile_source_inventory_projects
+			 (run_id, position, source_id, path, payload)
+		 VALUES ($run_id, $position, $source_id, $path, $payload)`,
+  );
+  for (const [position, project] of parsed.projects.entries()) {
+    const providerDetails = storedProviderDetails(project);
+    if (providerDetails !== project.providerDetails) project.providerDetails = providerDetails;
+    insertProject.run({
+      $run_id: runId,
+      $position: position,
+      $source_id: project.sourceId,
+      $path: project.path,
+      $payload: JSON.stringify(project),
+    });
+  }
+}
+
+export function saveProfileInventory(
+  runId: string,
+  inventory: SourceNamespaceInventory,
+  nowMs?: number,
+): void {
+  assertInventoryBelongsToRun(runId, inventory);
+  const parsed = parseSourceNamespaceInventory(inventory);
+  getDb().transaction(() => {
+    upsertInventorySummary(runId, parsed, nowMs);
+    replaceInventoryProjects(runId, parsed);
   })();
 }
 

@@ -122,6 +122,117 @@ async function probeLocalFile(
   }
 }
 
+/** The project's settings object, or the observation that ends classification without it. */
+async function readProjectSettings(
+  client: GitLabClient,
+  projectId: string,
+  options: CiMetricOptions,
+): Promise<{ settings: Record<string, unknown> } | { observation: ProfileNumericObservation }> {
+  let settings: unknown;
+  try {
+    ({ data: settings } = await client.get<unknown>(
+      `/projects/${projectId}`,
+      {},
+      { signal: options.signal, apiCallCeiling: options.apiCallCeiling },
+    ));
+  } catch (error) {
+    const observation = accessObservation(error);
+    if (!observation) throw error;
+    return { observation };
+  }
+  if (typeof settings !== "object" || settings === null || Array.isArray(settings)) {
+    return { observation: unavailable("malformed") };
+  }
+  return { settings: settings as Record<string, unknown> };
+}
+
+interface CiSettings {
+  /** A trimmed custom CI path, or null for the default `.gitlab-ci.yml`. */
+  customPath: string | null;
+  /** Null when the caller's role does not expose the setting. */
+  autoDevOps: boolean | null;
+}
+
+/** Settings that decide the metric before any file probe, or the inputs the probe needs. */
+function classifySettings(
+  fields: Record<string, unknown>,
+): CiSettings | { observation: ProfileNumericObservation } {
+  if (fields.builds_access_level === "disabled") {
+    return { observation: exact(0, GITLAB_CI_CONFIGURATION_SCOPES.disabled) };
+  }
+  const configPath = fields.ci_config_path;
+  if (configPath !== undefined && configPath !== null && typeof configPath !== "string") {
+    return { observation: unavailable("malformed") };
+  }
+  // Only Maintainers and Owners see this field; absence is not "disabled".
+  const autoDevOps =
+    typeof fields.auto_devops_enabled === "boolean" ? fields.auto_devops_enabled : null;
+  if (configPath === undefined) {
+    return {
+      observation:
+        autoDevOps === true
+          ? exact(1, GITLAB_CI_CONFIGURATION_SCOPES.autoDevOpsUnreadFile)
+          : unavailable("not-reported"),
+    };
+  }
+  const customPath = configPath?.trim() || null;
+  if (customPath && isExternalReference(customPath)) {
+    return { observation: exact(1, GITLAB_CI_CONFIGURATION_SCOPES.external) };
+  }
+  if (customPath && !isSafeLocalPath(customPath)) return { observation: unavailable("malformed") };
+  return { customPath, autoDevOps };
+}
+
+async function localCiFile(
+  client: GitLabClient,
+  project: CiProject,
+  projectId: string,
+  customPath: string | null,
+  options: CiMetricOptions,
+): Promise<LocalFile> {
+  const emptyRepository =
+    project.providerDetails?.provider === "gitlab" && project.providerDetails.emptyRepository;
+  if (emptyRepository) return "absent";
+  // Without a default branch on a non-empty repository, absence is unprovable.
+  if (!project.defaultBranch) return "not-found-or-hidden";
+  return probeLocalFile(
+    client,
+    projectId,
+    customPath ?? DEFAULT_CI_CONFIG_PATH,
+    project.defaultBranch,
+    options,
+  );
+}
+
+function classifyLocalFile(localFile: LocalFile, settings: CiSettings): ProfileNumericObservation {
+  const { customPath, autoDevOps } = settings;
+  if (localFile === "found") {
+    return exact(
+      1,
+      customPath
+        ? GITLAB_CI_CONFIGURATION_SCOPES.customFound
+        : GITLAB_CI_CONFIGURATION_SCOPES.defaultFound,
+    );
+  }
+  if (localFile === "absent") {
+    if (autoDevOps === true) return exact(1, GITLAB_CI_CONFIGURATION_SCOPES.autoDevOps);
+    if (autoDevOps === false) return exact(0, GITLAB_CI_CONFIGURATION_SCOPES.absent);
+    return unavailable("not-reported");
+  }
+  // The local file was not read, but enabled Auto DevOps still proves CI runs.
+  if (autoDevOps === true) {
+    return localFile === "request-budget"
+      ? {
+          kind: "at-least",
+          value: 1,
+          reason: "request-budget",
+          scope: GITLAB_CI_CONFIGURATION_SCOPES.autoDevOpsUnreadFile,
+        }
+      : exact(1, GITLAB_CI_CONFIGURATION_SCOPES.autoDevOpsUnreadFile);
+  }
+  return unavailable(localFile);
+}
+
 /**
  * Detect CI configuration that needs conversion to GitHub Actions using only
  * same-project metadata: the project settings and a HEAD probe of the local
@@ -134,96 +245,10 @@ export async function collectGitLabCiConfigurationMetric(
 ): Promise<ProfileNumericMetric> {
   const nowMs = options.nowMs ?? Date.now();
   const projectId = encodeURIComponent(project.sourceId);
-  let settings: unknown;
-  try {
-    ({ data: settings } = await client.get<unknown>(
-      `/projects/${projectId}`,
-      {},
-      { signal: options.signal, apiCallCeiling: options.apiCallCeiling },
-    ));
-  } catch (error) {
-    const observation = accessObservation(error);
-    if (!observation) throw error;
-    return metric(observation, nowMs);
-  }
-  if (typeof settings !== "object" || settings === null || Array.isArray(settings)) {
-    return metric(unavailable("malformed"), nowMs);
-  }
-  const fields = settings as Record<string, unknown>;
-
-  if (fields.builds_access_level === "disabled") {
-    return metric(exact(0, GITLAB_CI_CONFIGURATION_SCOPES.disabled), nowMs);
-  }
-
-  const configPath = fields.ci_config_path;
-  if (configPath !== undefined && configPath !== null && typeof configPath !== "string") {
-    return metric(unavailable("malformed"), nowMs);
-  }
-  // Only Maintainers and Owners see this field; absence is not "disabled".
-  const autoDevOps =
-    typeof fields.auto_devops_enabled === "boolean" ? fields.auto_devops_enabled : null;
-  if (configPath === undefined) {
-    return metric(
-      autoDevOps === true
-        ? exact(1, GITLAB_CI_CONFIGURATION_SCOPES.autoDevOpsUnreadFile)
-        : unavailable("not-reported"),
-      nowMs,
-    );
-  }
-
-  const customPath = configPath?.trim() || null;
-  if (customPath && isExternalReference(customPath)) {
-    return metric(exact(1, GITLAB_CI_CONFIGURATION_SCOPES.external), nowMs);
-  }
-  if (customPath && !isSafeLocalPath(customPath)) {
-    return metric(unavailable("malformed"), nowMs);
-  }
-
-  const emptyRepository =
-    project.providerDetails?.provider === "gitlab" && project.providerDetails.emptyRepository;
-  const localFile: LocalFile = emptyRepository
-    ? "absent"
-    : project.defaultBranch
-      ? await probeLocalFile(
-          client,
-          projectId,
-          customPath ?? DEFAULT_CI_CONFIG_PATH,
-          project.defaultBranch,
-          options,
-        )
-      : // Without a default branch on a non-empty repository, absence is unprovable.
-        "not-found-or-hidden";
-
-  if (localFile === "found") {
-    return metric(
-      exact(
-        1,
-        customPath
-          ? GITLAB_CI_CONFIGURATION_SCOPES.customFound
-          : GITLAB_CI_CONFIGURATION_SCOPES.defaultFound,
-      ),
-      nowMs,
-    );
-  }
-  if (localFile === "absent") {
-    if (autoDevOps === true)
-      return metric(exact(1, GITLAB_CI_CONFIGURATION_SCOPES.autoDevOps), nowMs);
-    if (autoDevOps === false) return metric(exact(0, GITLAB_CI_CONFIGURATION_SCOPES.absent), nowMs);
-    return metric(unavailable("not-reported"), nowMs);
-  }
-  // The local file was not read, but enabled Auto DevOps still proves CI runs.
-  if (autoDevOps === true) {
-    return metric(
-      localFile === "request-budget"
-        ? {
-            kind: "at-least",
-            value: 1,
-            reason: "request-budget",
-            scope: GITLAB_CI_CONFIGURATION_SCOPES.autoDevOpsUnreadFile,
-          }
-        : exact(1, GITLAB_CI_CONFIGURATION_SCOPES.autoDevOpsUnreadFile),
-      nowMs,
-    );
-  }
-  return metric(unavailable(localFile), nowMs);
+  const read = await readProjectSettings(client, projectId, options);
+  if ("observation" in read) return metric(read.observation, nowMs);
+  const settings = classifySettings(read.settings);
+  if ("observation" in settings) return metric(settings.observation, nowMs);
+  const localFile = await localCiFile(client, project, projectId, settings.customPath, options);
+  return metric(classifyLocalFile(localFile, settings), nowMs);
 }

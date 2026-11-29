@@ -73,22 +73,20 @@ function defaultDependencies(): ArchiveDependencies {
 
 function safeSize(value: number | string | undefined): number {
   const size = typeof value === "string" ? Number(value) : value;
-  if (!Number.isSafeInteger(size) || (size ?? -1) < 0) {
+  if (size === undefined || !Number.isSafeInteger(size) || size < 0) {
     throw new Error("Bitbucket archive size was invalid");
   }
-  return size as number;
+  return size;
 }
 
-export async function downloadBitbucketArchive(
-  exportId: string,
-  signal?: AbortSignal,
-  dependencies?: ArchiveDependencies,
-): Promise<string> {
-  if (!/^[1-9]\d*$/.test(exportId)) {
-    throw new TypeError("Bitbucket export ID must be a positive integer");
-  }
-  signal?.throwIfAborted();
-  const deps = dependencies ?? defaultDependencies();
+interface ArchivePaths {
+  finalPath: string;
+  partialPath: string;
+  remotePath: string;
+}
+
+/** Local paths use a fresh ID inside ARCHIVE_DIR; only the remote name derives from the export ID. */
+async function archivePaths(exportId: string, deps: ArchiveDependencies): Promise<ArchivePaths> {
   const root = resolve(deps.config.archiveDirectory);
   await mkdir(root, { recursive: true, mode: 0o700 });
   const baseName = `bitbucket-${deps.newId()}.tar`;
@@ -102,41 +100,70 @@ export async function downloadBitbucketArchive(
     "data/migration/export",
     `Bitbucket_export_${exportId}.tar`,
   ).replaceAll("\\", "/");
+  return { finalPath, partialPath, remotePath };
+}
+
+/** Downloads to the partial path and returns the size the server reported before transfer. */
+async function fetchArchive(
+  sftp: SftpArchiveClient,
+  paths: ArchivePaths,
+  deps: ArchiveDependencies,
+  signal: AbortSignal | undefined,
+): Promise<number> {
+  await sftp.connect({
+    host: deps.config.host,
+    port: deps.config.port,
+    username: deps.config.username,
+    privateKey: deps.config.privateKey,
+    hostVerifier: (key: Buffer) => verifySshHostKey(key, deps.config.hostFingerprint),
+  });
+  signal?.throwIfAborted();
+  const remoteSize = safeSize((await sftp.stat(paths.remotePath)).size);
+  if (remoteSize > deps.config.maxArchiveBytes) {
+    throw new RangeError(`Bitbucket archive exceeds the ${deps.config.maxArchiveBytes}-byte limit`);
+  }
+  await sftp.fastGet(paths.remotePath, paths.partialPath);
+  return remoteSize;
+}
+
+/** A truncated transfer or a planted link must never be promoted to the final archive. */
+async function assertCompleteArchive(partialPath: string, remoteSize: number): Promise<void> {
+  const downloaded = await lstat(partialPath);
+  if (!downloaded.isFile() || downloaded.isSymbolicLink()) {
+    throw new Error("Downloaded Bitbucket archive was not a regular file");
+  }
+  if (downloaded.size !== remoteSize) {
+    throw new Error("Downloaded Bitbucket archive size did not match the source");
+  }
+}
+
+export async function downloadBitbucketArchive(
+  exportId: string,
+  signal?: AbortSignal,
+  dependencies?: ArchiveDependencies,
+): Promise<string> {
+  if (!/^[1-9]\d*$/.test(exportId)) {
+    throw new TypeError("Bitbucket export ID must be a positive integer");
+  }
+  signal?.throwIfAborted();
+  const deps = dependencies ?? defaultDependencies();
+  const paths = await archivePaths(exportId, deps);
   const sftp = deps.createClient();
+  // Ending the session interrupts an in-flight transfer when the caller aborts.
   const abort = () => {
     void sftp.end().catch(() => {});
   };
   signal?.addEventListener("abort", abort, { once: true });
 
   try {
-    await sftp.connect({
-      host: deps.config.host,
-      port: deps.config.port,
-      username: deps.config.username,
-      privateKey: deps.config.privateKey,
-      hostVerifier: (key: Buffer) => verifySshHostKey(key, deps.config.hostFingerprint),
-    });
+    const remoteSize = await fetchArchive(sftp, paths, deps, signal);
     signal?.throwIfAborted();
-    const remoteSize = safeSize((await sftp.stat(remotePath)).size);
-    if (remoteSize > deps.config.maxArchiveBytes) {
-      throw new RangeError(
-        `Bitbucket archive exceeds the ${deps.config.maxArchiveBytes}-byte limit`,
-      );
-    }
-    await sftp.fastGet(remotePath, partialPath);
-    signal?.throwIfAborted();
-    const downloaded = await lstat(partialPath);
-    if (!downloaded.isFile() || downloaded.isSymbolicLink()) {
-      throw new Error("Downloaded Bitbucket archive was not a regular file");
-    }
-    if (downloaded.size !== remoteSize) {
-      throw new Error("Downloaded Bitbucket archive size did not match the source");
-    }
-    await rename(partialPath, finalPath);
-    return finalPath;
+    await assertCompleteArchive(paths.partialPath, remoteSize);
+    await rename(paths.partialPath, paths.finalPath);
+    return paths.finalPath;
   } catch (error) {
-    await rm(partialPath, { force: true }).catch(() => {});
-    await rm(finalPath, { force: true }).catch(() => {});
+    await rm(paths.partialPath, { force: true }).catch(() => {});
+    await rm(paths.finalPath, { force: true }).catch(() => {});
     throw error;
   } finally {
     signal?.removeEventListener("abort", abort);

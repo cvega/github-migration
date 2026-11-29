@@ -13,5 +13,5 @@ export const profileNumericMetricSchema = z
   .strict();
 
 export function parseProfileNumericMetric(value: unknown): ProfileNumericMetric {
-  return profileNumericMetricSchema.parse(value) as ProfileNumericMetric;
+  return profileNumericMetricSchema.parse(value);
 }
