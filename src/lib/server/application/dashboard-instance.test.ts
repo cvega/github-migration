@@ -241,3 +241,201 @@ test("a reload keeps the lock and the store when a run does not stop", () => {
     expect(outcome.state).toBe("running");
   });
 });
+
+// Records the lifecycle steps the instance takes, in order, through the real
+// store and lock. Profile draining and migration classification are observed,
+// not replaced, unless a scenario makes one of them fail.
+const LIFECYCLE = `
+  const lockModule = await import("./src/lib/server/core/instance-lock.ts");
+  const dbModule = await import("./src/lib/server/core/db.ts");
+  const profileService = await import("./src/lib/server/profile/service.ts");
+  const migrationSchema = await import("./src/lib/server/migrate/database/schema.ts");
+  const realAcquire = lockModule.acquireInstanceLock;
+  const realClose = dbModule.closeStore;
+  const realInit = dbModule.initStore;
+  const realDrain = profileService.stopActiveProfileRuns;
+  const realRecover = migrationSchema.recoverInterruptedMigrations;
+  spyOn(lockModule, "acquireInstanceLock").mockImplementation((directory) => {
+    seq.push("acquire");
+    const lock = realAcquire(directory);
+    return { path: lock.path, release() { seq.push("unlock"); lock.release(); } };
+  });
+  spyOn(dbModule, "initStore").mockImplementation((...args) => { seq.push("init"); return realInit(...args); });
+  spyOn(dbModule, "closeStore").mockImplementation(() => { seq.push("close"); realClose(); });
+  spyOn(profileService, "stopActiveProfileRuns").mockImplementation(async () => {
+    seq.push("drain");
+    return realDrain();
+  });
+  let failRecovery = false;
+  spyOn(migrationSchema, "recoverInterruptedMigrations").mockImplementation((...args) => {
+    seq.push("recover");
+    if (failRecovery) throw new Error("recovery failed");
+    return realRecover(...args);
+  });
+  const production = { dataDirectory, building: false, dev: false };
+  const signals = () => [process.listenerCount("SIGTERM"), process.listenerCount("SIGINT")];
+`;
+// Startup classifies interrupted migrations twice: once when the migration store
+// opens and again in recoverOrphans before runs resume.
+
+test("characterization: a production signal drains, classifies, closes and unlocks once, then exits", () => {
+  withDirectory((directory) => {
+    const result = runChild(
+      `${LIFECYCLE}
+        await startDashboardInstance(production);
+        const started = [...seq];
+        seq.length = 0;
+        process.on("exit", (code) => console.log("RESULT " + JSON.stringify({ started, seq, code })));
+        process.kill(process.pid, "SIGTERM");
+        process.kill(process.pid, "SIGINT");
+        await Bun.sleep(2000);
+      `,
+      10,
+      directory,
+    );
+    const outcome = resultOf(result);
+    expect(outcome.started).toEqual(["acquire", "init", "recover", "recover"]);
+    expect(outcome.seq).toEqual(["drain", "recover", "close", "unlock"]);
+    expect(outcome.code).toBe(0);
+  });
+});
+
+test("characterization: a failed shutdown recovery still closes and unlocks, then exits 1", () => {
+  withDirectory((directory) => {
+    const result = runChild(
+      `${LIFECYCLE}
+        await startDashboardInstance(production);
+        seq.length = 0;
+        failRecovery = true;
+        process.on("exit", (code) => {
+          console.log("RESULT " + JSON.stringify({ seq, code }));
+          process.exitCode = 0;
+        });
+        process.kill(process.pid, "SIGTERM");
+        await Bun.sleep(2000);
+      `,
+      10,
+      directory,
+    );
+    const outcome = resultOf(result);
+    expect(outcome).toEqual({
+      seq: ["drain", "recover", "close", "unlock"],
+      code: 1,
+    });
+  });
+});
+
+test("characterization: a reload retires the predecessor before the successor takes the lock", () => {
+  withDirectory((directory) => {
+    const outcome = resultOf(
+      runChild(
+        `${LIFECYCLE}
+        await startDashboardInstance(options);
+        seq.length = 0;
+        await startDashboardInstance(options);
+        console.log("RESULT " + JSON.stringify({ seq, signals: signals() }));
+        process.exit(0);
+      `,
+        10,
+        directory,
+      ),
+    );
+    // The predecessor drains profiles but leaves migration classification to the
+    // successor's recovery; only then does the successor acquire the lock.
+    expect(outcome.seq).toEqual([
+      "drain",
+      "close",
+      "unlock",
+      "acquire",
+      "init",
+      "recover",
+      "recover",
+    ]);
+    expect(outcome.signals).toEqual([1, 1]);
+  });
+});
+
+test("characterization: a production start that fails to initialize unlocks and attaches no signals", () => {
+  withDirectory((directory) => {
+    const outcome = resultOf(
+      runChild(
+        `${LIFECYCLE}
+        const { writeFileSync, rmSync } = await import("node:fs");
+        writeFileSync(dataDirectory + "/gh-migrate.db", "not a database");
+        let failure = "";
+        try { await startDashboardInstance(production); } catch (e) { failure = e.message; }
+        const failed = { seq: [...seq], signals: signals() };
+        rmSync(dataDirectory + "/gh-migrate.db");
+        seq.length = 0;
+        await startDashboardInstance(production);
+        console.log("RESULT " + JSON.stringify({ failure, failed, retried: seq, signals: signals() }));
+        process.exit(0);
+      `,
+        10,
+        directory,
+      ),
+    );
+    expect(outcome.failure).not.toBe("");
+    expect(outcome.failed).toEqual({
+      seq: ["acquire", "init", "close", "unlock"],
+      signals: [0, 0],
+    });
+    expect(outcome.retried).toEqual(["acquire", "init", "recover", "recover"]);
+    expect(outcome.signals).toEqual([1, 1]);
+  });
+});
+
+test("characterization: a development start that fails to initialize forgets its teardown", () => {
+  withDirectory((directory) => {
+    const outcome = resultOf(
+      runChild(
+        `${LIFECYCLE}
+        const { writeFileSync, rmSync } = await import("node:fs");
+        writeFileSync(dataDirectory + "/gh-migrate.db", "not a database");
+        let failure = "";
+        try { await startDashboardInstance(options); } catch (e) { failure = e.message; }
+        const failed = { seq: [...seq], signals: signals() };
+        rmSync(dataDirectory + "/gh-migrate.db");
+        seq.length = 0;
+        await startDashboardInstance(options);
+        console.log("RESULT " + JSON.stringify({ failure, failed, retried: seq, signals: signals() }));
+        process.exit(0);
+      `,
+        10,
+        directory,
+      ),
+    );
+    expect(outcome.failure).not.toBe("");
+    expect(outcome.failed).toEqual({
+      seq: ["acquire", "init", "close", "unlock"],
+      signals: [0, 0],
+    });
+    // The failed instance is not retired again: the next start goes straight to the lock.
+    expect(outcome.retried).toEqual(["acquire", "init", "recover", "recover"]);
+    expect(outcome.signals).toEqual([1, 1]);
+  });
+});
+
+test("characterization: a lock held by another process fails the start without touching the store", () => {
+  withDirectory((directory) => {
+    const outcome = resultOf(
+      runChild(
+        `${LIFECYCLE}
+        const held = realAcquire(dataDirectory);
+        let failure = "";
+        try { await startDashboardInstance(options); } catch (e) { failure = e.message; }
+        const failed = [...seq];
+        held.release();
+        await startDashboardInstance(options);
+        console.log("RESULT " + JSON.stringify({ failure, failed, signals: signals() }));
+        process.exit(0);
+      `,
+        10,
+        directory,
+      ),
+    );
+    expect(outcome.failure).toContain("already using data directory");
+    expect(outcome.failed).toEqual(["acquire"]);
+    expect(outcome.signals).toEqual([1, 1]);
+  });
+});

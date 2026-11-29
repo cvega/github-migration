@@ -60,6 +60,8 @@ const CONFIGURED_SOURCE_NAMESPACES: Record<SourceProvider, () => string[]> = {
   "bitbucket-server": () => config.sources.bitbucket.projectKeys(),
 };
 
+const WORKSPACE_OUTSIDE_SCOPE = "Bitbucket Cloud workspace is outside configured scope";
+
 // A Cloud workspace is a credential boundary even for connection-wide profile access.
 function requiredWorkspace(provider: SourceProvider): string | undefined {
   const bindings: Partial<Record<SourceProvider, string>> =
@@ -76,28 +78,74 @@ function isInConfiguredScope(provider: SourceProvider, namespace: string, config
   return configured.some((scope) => isNamespaceInScope(provider, namespace, scope));
 }
 
+function notConfiguredError(subject: string, namespace: string): string {
+  return `${subject} '${namespace}' is not configured for server credentials`;
+}
+
+interface RequestedRepository {
+  path: string;
+  namespace: string;
+}
+
+/** The repository path and its namespace in the provider's own syntax, or null when it does not parse. */
+function parseRepository(
+  provider: SourceProvider,
+  repository: unknown,
+): RequestedRepository | null {
+  if (typeof repository !== "string") return null;
+  try {
+    return {
+      path: repository,
+      namespace: getSourceProjectIdentity(provider, repository).namespace,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Bitbucket Cloud server credentials reach one exact workspace and only valid slugs. */
+function workspaceScopeError(
+  provider: SourceProvider,
+  { path, namespace }: RequestedRepository,
+): string | null {
+  const workspace = requiredWorkspace(provider);
+  if (workspace === undefined) return null;
+  if (namespace !== workspace) return WORKSPACE_OUTSIDE_SCOPE;
+  if (!BITBUCKET_CLOUD_REPO_SLUG.test(path.slice(namespace.length + 1)))
+    return "Invalid Bitbucket Cloud repository slug";
+  return null;
+}
+
+function namespaceScopeError(
+  provider: SourceProvider,
+  namespace: string,
+  configured: string[],
+): string | null {
+  if (!configured.length || isInConfiguredScope(provider, namespace, configured)) return null;
+  const subject = getSourceProviderAdapter(provider).presentation.migrationScopeSubject;
+  return notConfiguredError(subject, namespace);
+}
+
+function repositoryScopeError(
+  provider: SourceProvider,
+  repository: unknown,
+  configured: string[],
+): string | null {
+  const requested = parseRepository(provider, repository);
+  if (!requested) return "Invalid source repository path for server credentials";
+  return (
+    workspaceScopeError(provider, requested) ??
+    namespaceScopeError(provider, requested.namespace, configured)
+  );
+}
+
 /** Server source credentials may reach only repositories in the configured namespaces. */
 function sourceScopeError(provider: SourceProvider, input: CredentialScopeInput): string | null {
   if (input.sourceToken || input.sourceApp) return null;
   const configured = configuredSourceNamespaces(provider);
   for (const repository of sourceRepositories(input)) {
-    let namespace: string;
-    try {
-      if (typeof repository !== "string") throw new TypeError();
-      namespace = getSourceProjectIdentity(provider, repository).namespace;
-    } catch {
-      return "Invalid source repository path for server credentials";
-    }
-    const workspace = requiredWorkspace(provider);
-    if (workspace !== undefined) {
-      if (namespace !== workspace) return "Bitbucket Cloud workspace is outside configured scope";
-      if (!BITBUCKET_CLOUD_REPO_SLUG.test(repository.slice(namespace.length + 1)))
-        return "Invalid Bitbucket Cloud repository slug";
-    }
-    if (configured.length && !isInConfiguredScope(provider, namespace, configured)) {
-      const subject = getSourceProviderAdapter(provider).presentation.migrationScopeSubject;
-      return `${subject} '${namespace}' is not configured for server credentials`;
-    }
+    const error = repositoryScopeError(provider, repository, configured);
+    if (error) return error;
   }
   return null;
 }
@@ -128,13 +176,12 @@ export function validateProfileCredentialScope(
   namespace: string,
 ): string | null {
   const workspace = requiredWorkspace(sourceProvider);
-  if (workspace !== undefined)
-    return namespace === workspace ? null : "Bitbucket Cloud workspace is outside configured scope";
+  if (workspace !== undefined) return namespace === workspace ? null : WORKSPACE_OUTSIDE_SCOPE;
   if (config.sources.profile.connectionScope().includes(sourceProvider)) return null;
   const configured = configuredSourceNamespaces(sourceProvider);
   if (configured.length === 0 || isInConfiguredScope(sourceProvider, namespace, configured)) {
     return null;
   }
   const subject = getSourceProviderAdapter(sourceProvider).presentation.profileScopeSubject;
-  return `${subject} '${namespace}' is not configured for server credentials`;
+  return notConfiguredError(subject, namespace);
 }
