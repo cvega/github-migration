@@ -132,6 +132,72 @@ saved, recovery monitors that import instead.
 The final successful observation supplies persisted resource counts so
 post-migration indexing lag cannot overwrite them with transient zeroes.
 
+### Run lifecycle
+
+Every row in `migrations` moves through the states below. The state column is
+written only through `updateMigrationState` and a few guarded `UPDATE`
+statements in `migrate/database/migrations.ts` and `migrate/database/schema.ts`.
+**Needs review** is the operator-facing name for `reconciliation_required`.
+
+```mermaid
+stateDiagram-v2
+	[*] --> queued: start or restart, no free slot
+	[*] --> pending: start or restart, slot free
+	queued --> pending: drain claims the oldest item
+	queued --> cancelled: cancel before execution
+	queued --> failed: refused, lost or unlaunchable
+	queued --> reconciliation_required: refused with saved remote work
+	pending --> running: first executor step
+	pending --> cancelling: cancel
+	pending --> failed: refused or unlaunchable
+	pending --> reconciliation_required: refused with saved remote work
+	running --> succeeded: complete event or result
+	running --> failed: failure event, result or error
+	running --> cancelling: cancel
+	running --> reconciliation_required: unresolved remote work
+	cancelling --> cancelled: executor confirms
+	cancelling --> reconciliation_required: remote outcome unclear
+	failed --> pending: restart
+	failed --> queued: restart, no free slot
+	cancelled --> pending: restart
+	cancelled --> queued: restart, no free slot
+	reconciliation_required --> failed: confirm restart
+	succeeded --> [*]
+```
+
+`queued` holds no capacity; `pending`, `running` and `cancelling` do. A server
+shutdown or reload retires the run without writing a state, so startup recovery
+decides its fate. Restarting `reconciliation_required` is not possible directly:
+the operator first confirms the remote work is inactive, which moves the row to
+`failed`, and then restarts it.
+
+| Edge | Owning function | File |
+|---|---|---|
+| start → `queued` or `pending` | `start`, using `shouldQueueMigration` | `migrate/manager.ts`, `migrate/runs/queue.ts` |
+| restart → `queued` or `pending` | `restart`, using `resetMigration` (only from `failed` or `cancelled`) | `migrate/manager.ts`, `migrate/database/migrations.ts` |
+| `queued` → `pending` | `drainMigrationQueue`, a transactional claim | `migrate/runs/queue.ts` |
+| `queued` → `cancelled` | `cancel`, using `claimQueuedMigrationCancellation` | `migrate/manager.ts`, `migrate/database/migrations.ts` |
+| `pending`, `running` → `cancelling` | `cancel`, using `claimMigrationCancellation`, then aborts the run | `migrate/manager.ts`, `migrate/database/migrations.ts` |
+| `pending` → `running` | `projectStep` and `projectSnapshot`, from executor events | `migrate/runs/events.ts` |
+| `running` → `succeeded` | `projectCompletion` on a `complete` event, or `storeResult` | `migrate/runs/events.ts`, `migrate/runs/finish.ts` |
+| `running` → `failed` | `projectFailure` on a `failure` event, `storeResult`, or `settleError` with no unresolved remote work | `migrate/runs/events.ts`, `migrate/runs/finish.ts` |
+| `running` → `reconciliation_required` | `settleError` when `hasUnresolvedRemoteWork`, or an executor result that reports it | `migrate/runs/finish.ts`, `migrate/database/migrations.ts` |
+| `cancelling` → `cancelled` | `settleCancellation` when the result is `cancelled` | `migrate/runs/finish.ts` |
+| `cancelling` → `reconciliation_required` | `settleCancellation` for any other result; the event projector does the same for a late `complete` or `failure` | `migrate/runs/finish.ts`, `migrate/runs/events.ts` |
+| `queued`, `pending` → `failed` or `reconciliation_required` at dispatch | `guardDispatch` refusals, recorded by `drainMigrationQueue`, `launchRecoveredPipeline` and `requireRestartableMigration`; `launchClaimedMigration` fails a run that cannot launch | `migrate/runs/dispatch-guard.ts`, `migrate/runs/queue.ts`, `migrate/manager.ts` |
+| recovered run → `reconciliation_required` | `resumeMigration` (no executor, scope error) and `launchRecoveredPipeline` (authorization or TLS policy changed) | `migrate/runs/recovery.ts`, `migrate/manager.ts` |
+| recovered queued run → `failed` | `restoreQueuedMigration` (no executor, lost options, scope error) | `migrate/runs/recovery.ts` |
+| any active state → `failed` or `reconciliation_required` at startup | `recoverInterruptedMigrations`: unsupported or invalid source URL, inconsistent saved destination, contradictory route evidence, and runs that cannot resume | `migrate/database/schema.ts` |
+| unreadable stored row → `failed` or `reconciliation_required` | `readDispatchCandidate` quarantines the attempt | `migrate/database/migrations.ts` |
+| `reconciliation_required` → `failed` | `confirmRestart`, using `markMigrationReviewed`, after the operator types the target name | `migrate/manager.ts`, `migrate/database/migrations.ts` |
+
+A choice between `failed` and `reconciliation_required` in these paths uses one
+rule: saved remote work (a GHEC import ID, a source export ID, a remote-write
+checkpoint, a GHES import job, or a pending cancellation) is
+`reconciliation_required`; otherwise it is `failed`. The shared SQL fragment is
+`UNRESOLVED_REMOTE_WORK_SQL` in `migrate/database/columns.ts`, and
+`migrate/database/remote-write-steps.ts` classifies each pipeline step.
+
 ### GHES imports
 
 Bitbucket Server can target an administrator-configured GHES

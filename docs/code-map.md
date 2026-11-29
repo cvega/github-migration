@@ -21,6 +21,8 @@ constructs an executor.
 | [`migrate/runs/active.ts`](../src/lib/server/migrate/runs/active.ts), [`finish.ts`](../src/lib/server/migrate/runs/finish.ts), [`retirement.ts`](../src/lib/server/migrate/runs/retirement.ts) | Live run registry, settling a finished run, and shutdown or reload aborts that must not cancel remote work |
 | [`migrate/runs/events.ts`](../src/lib/server/migrate/runs/events.ts) | Run events and the event stream |
 
+The [run lifecycle diagram](architecture.md#run-lifecycle) shows every state, each transition's owning function and file, and where a run lands in Needs review.
+
 ## Safety lists
 
 Each list has a completeness test, so a new step, field or route fails a test
