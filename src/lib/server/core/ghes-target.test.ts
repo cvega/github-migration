@@ -171,7 +171,11 @@ describe("GHES target execution configuration", () => {
         "host",
         "EXPORTER_NETWORK must be a Docker network name other than 'host'",
       ],
-      ["EXPORTER_RUNTIME", `bad runtime ${sentinel}`, "EXPORTER_RUNTIME is invalid"],
+      [
+        "EXPORTER_RUNTIME",
+        `bad runtime ${sentinel}`,
+        "EXPORTER_RUNTIME must be a command name or path using only A-Z, a-z, 0-9, '.', '_', '/' or '-'",
+      ],
     ];
     for (const provider of ["gitlab", "bitbucket-server"] as const) {
       for (const [name, value, text] of cases) {

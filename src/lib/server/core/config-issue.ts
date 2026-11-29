@@ -10,7 +10,8 @@ const RULES = {
   port: "must be an integer between 1 and 65535",
   "positive-integer": "must be a positive integer",
   "valid-url": "must be a valid URL",
-  "exporter-runtime": "is invalid",
+  "exporter-runtime":
+    "must be a command name or path using only A-Z, a-z, 0-9, '.', '_', '/' or '-'",
   "docker-size": "must be a positive Docker size such as 512m or 2g",
   cpus: "must be a number between 0.1 and 64",
   "pids-limit": "must be an integer between 16 and 4096",
