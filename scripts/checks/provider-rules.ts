@@ -18,10 +18,10 @@ import { sourceProviderOfModule } from "./boundary-policy";
 const PROVIDER = String.raw`["'\`](?:github|gitlab|bitbucket-server)["'\`]`;
 
 const PROVIDER_COMPARISONS: ReadonlyArray<[RegExp, string]> = [
-  [new RegExp(String.raw`[!=]==?\s*${PROVIDER}`), "compares with a provider name"],
-  [new RegExp(String.raw`${PROVIDER}\s*[!=]==?`), "compares with a provider name"],
-  [new RegExp(String.raw`\bcase\s+${PROVIDER}\s*:`), "switches on a provider name"],
-  [new RegExp(String.raw`\[\s*${PROVIDER}[^\]]*\]\s*\.includes\(`), "lists provider names"],
+  [new RegExp(String.raw`[!=]==?\s*${PROVIDER}`, "g"), "compares with a provider name"],
+  [new RegExp(String.raw`${PROVIDER}\s*[!=]==?`, "g"), "compares with a provider name"],
+  [new RegExp(String.raw`\bcase\s+${PROVIDER}\s*:`, "g"), "switches on a provider name"],
+  [new RegExp(String.raw`\[\s*${PROVIDER}[^\]]*\]\s*\.includes\(`, "g"), "lists provider names"],
 ];
 
 const SERVER_PREFIX = "src/lib/server/";
@@ -35,12 +35,16 @@ export function isProviderModule(file: string): boolean {
 }
 
 export function providerComparisons(source: string): Array<{ line: number; reason: string }> {
-  const found: Array<{ line: number; reason: string }> = [];
-  source.split("\n").forEach((text, index) => {
-    const match = PROVIDER_COMPARISONS.find(([pattern]) => pattern.test(text));
-    if (match) found.push({ line: index + 1, reason: match[1] });
-  });
-  return found;
+  const reasonsByLine = new Map<number, string>();
+  for (const [pattern, reason] of PROVIDER_COMPARISONS) {
+    for (const match of source.matchAll(pattern)) {
+      const line = source.slice(0, match.index).split("\n").length;
+      if (!reasonsByLine.has(line)) reasonsByLine.set(line, reason);
+    }
+  }
+  return Array.from(reasonsByLine, ([line, reason]) => ({ line, reason })).sort(
+    (a, b) => a.line - b.line,
+  );
 }
 
 if (import.meta.main) {

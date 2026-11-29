@@ -9,8 +9,27 @@ describe("provider rule check", () => {
     ['{#if controller.sourceProvider === "github"}', "compares with a provider name"],
     ['    case "bitbucket-server":', "switches on a provider name"],
     ['if (["gitlab", "bitbucket-server"].includes(provider)) {}', "lists provider names"],
+    ['if (provider ===\n  "gitlab") return;', "compares with a provider name"],
+    ["if (run.sourceProvider !=\r\n  'github') return;", "compares with a provider name"],
+    ['if ("bitbucket-server"\n  !== provider) return;', "compares with a provider name"],
+    ['case\n  "gitlab":', "switches on a provider name"],
+    ['if ([\n  "gitlab",\n  "bitbucket-server",\n].includes(provider)) {}', "lists provider names"],
   ])("flags %s", (source, reason) => {
     expect(providerComparisons(`// fixture\n${source}`)).toEqual([{ line: 2, reason }]);
+  });
+
+  test("reports one finding per matching line in source order", () => {
+    const source = [
+      'case "gitlab":',
+      '  if (provider === "github" || backup === "github") return;',
+      "  if (provider ===",
+      '    "bitbucket-server") return;',
+    ].join("\n");
+    expect(providerComparisons(source)).toEqual([
+      { line: 1, reason: "switches on a provider name" },
+      { line: 2, reason: "compares with a provider name" },
+      { line: 3, reason: "compares with a provider name" },
+    ]);
   });
 
   test("ignores provider names used as keys, values and types", () => {
