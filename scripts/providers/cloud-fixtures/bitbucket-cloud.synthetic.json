@@ -1,0 +1,146 @@
+{
+  "schema": "cloud-provider-fixture/v1",
+  "provider": "bitbucket-cloud",
+  "origin": "https://api.bitbucket.org",
+  "synthetic": true,
+  "routeVerification": "none",
+  "exchanges": [
+    {
+      "endpoint": "workspace-repositories",
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/workspace-1",
+        "query": {
+          "pagelen": "1"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "page": 1,
+          "pagelen": 1,
+          "size": 2,
+          "next": "https://api.bitbucket.org/2.0/repositories/workspace-1?page=2&pagelen=1",
+          "values": [
+            {
+              "type": "repository",
+              "uuid": "{00000000-0000-4000-8000-000000000001}",
+              "slug": "repository-1",
+              "full_name": "repository-full-name-1",
+              "scm": "git",
+              "is_private": true,
+              "size": 98765,
+              "has_issues": false,
+              "has_wiki": false,
+              "fork_policy": "no_public_forks",
+              "mainbranch": {
+                "type": "branch",
+                "name": "main"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "endpoint": "workspace-repositories",
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/workspace-1",
+        "query": {
+          "page": "2",
+          "pagelen": "1"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "page": 2,
+          "pagelen": 1,
+          "size": 2,
+          "previous": "https://api.bitbucket.org/2.0/repositories/workspace-1?page=1&pagelen=1",
+          "values": [
+            {
+              "type": "repository",
+              "uuid": "{00000000-0000-4000-8000-000000000002}",
+              "slug": "repository-2",
+              "full_name": "repository-full-name-2",
+              "scm": "git",
+              "is_private": true,
+              "size": 98765,
+              "has_issues": false,
+              "has_wiki": false,
+              "fork_policy": "no_public_forks",
+              "mainbranch": {
+                "type": "branch",
+                "name": "branch-1"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "endpoint": "repository",
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/workspace-1/repository-1",
+        "query": {}
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "type": "repository",
+          "uuid": "{00000000-0000-4000-8000-000000000001}",
+          "slug": "repository-1",
+          "full_name": "repository-full-name-1",
+          "scm": "git",
+          "is_private": true,
+          "size": 98765,
+          "has_issues": false,
+          "has_wiki": false,
+          "fork_policy": "no_public_forks",
+          "mainbranch": {
+            "type": "branch",
+            "name": "main"
+          }
+        }
+      }
+    },
+    {
+      "endpoint": "repository-branches",
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/workspace-1/repository-1/refs/branches",
+        "query": {
+          "pagelen": "1"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "pagelen": 1,
+          "next": "https://api.bitbucket.org/2.0/repositories/workspace-1/repository-1/refs/branches?pagelen=1&cursor=cursor-1",
+          "values": [
+            {
+              "type": "branch",
+              "name": "main"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
