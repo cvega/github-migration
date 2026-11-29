@@ -1,7 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { GITLAB_PROFILE_METRIC_KEYS } from "$lib/source/gitlab-metrics";
 import type { SourceNamespaceInventory } from "$lib/source/types";
-import { GitLabApiError, GitLabClient } from "./client";
+import { GitLabApiError, GitLabClient, GitLabPaginationError } from "./client";
 import { DEFAULT_GITLAB_PROFILE_REQUEST_BUDGET } from "./config";
 import { collectGitLabApprovalRuleMetric } from "./metrics/approval-rules.collector";
 import { collectGitLabBranchMetric, GITLAB_BRANCHES_SCOPE } from "./metrics/branches.collector";
@@ -1171,6 +1171,34 @@ describe("GitLab profile request budget", () => {
       });
     },
   );
+
+  test("explains a rejected commit-sequence response without provider detail", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      let calls = 0;
+      const client = {
+        get: async () => {
+          calls += 1;
+          if (calls === 1) return { data: { commit: { id: "abc123" } }, headers: new Headers() };
+          throw new GitLabPaginationError("GitLab API returned malformed pagination evidence");
+        },
+      } as unknown as GitLabClient;
+
+      await expect(
+        collectGitLabCommitMetric(client, { sourceId: "private-project", defaultBranch: "main" }),
+      ).resolves.toMatchObject({
+        endpointFamily: "repository-commit-sequence",
+        observation: { kind: "unavailable", reason: "malformed", scope: GITLAB_COMMITS_SCOPE },
+      });
+      expect(warn.mock.calls).toEqual([
+        [
+          "[gitlab] repository-commit-sequence count unavailable: GitLab API returned malformed pagination evidence",
+        ],
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
 
   test("marks the commit count unavailable when the head lookup itself is out of budget", async () => {
     const { client, calls } = clientWithResponses([]);

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { OBSERVATION_UNAVAILABLE_REASONS } from "$lib/source/types";
 import {
   MAX_SOURCE_INVENTORY_PROJECTS,
   parseSourceNamespaceInventory,
@@ -82,6 +83,30 @@ describe("parseSourceNamespaceInventory", () => {
         projectCount: { kind: "unavailable", reason: "forbidden" },
       }),
     ).toThrow();
+  });
+
+  test.each(OBSERVATION_UNAVAILABLE_REASONS)(
+    "accepts every raw inventory unavailable reason (%s)",
+    (reason) => {
+      const value = inventory();
+      const [project] = value.projects;
+      if (!project) throw new Error("fixture project missing");
+      project.wikiSizeBytes = { kind: "unavailable", reason };
+      project.providerDetails = {
+        provider: "gitlab",
+        commitCount: { kind: "unavailable", reason },
+      };
+      expect(parseSourceNamespaceInventory(value)).toEqual(value);
+    },
+  );
+
+  test("rejects an unknown raw inventory unavailable reason", () => {
+    const value = inventory();
+    const project = {
+      ...value.projects[0],
+      wikiSizeBytes: { kind: "unavailable", reason: "made-up" },
+    };
+    expect(() => parseSourceNamespaceInventory({ ...value, projects: [project] })).toThrow();
   });
 
   test("rejects provider/path mismatches and duplicate identities", () => {

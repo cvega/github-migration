@@ -190,8 +190,12 @@ function readPaginationEvidence(
   const links = readPaginationLinks(headers.get("Link") ?? "", page, emptyFirstPage);
   if (!links) return null;
 
-  // GitLab can describe an empty collection as zero pages or one empty page.
+  // GitLab can describe an empty collection as zero pages or one empty page,
+  // but one response must use a single form for every page-count signal.
   if (emptyFirstPage && !links.hasNext) {
+    if (totalPages !== null && links.lastPage !== null && totalPages <= 1 && links.lastPage <= 1) {
+      if (totalPages !== links.lastPage) return null;
+    }
     if (totalPages === 1) totalPages = 0;
     if (links.lastPage === 1) links.lastPage = 0;
   }

@@ -415,6 +415,9 @@ describe("GitLabClient", () => {
     { data: [], headers: { "X-Total": "0", Link: '<?page=2>; rel="next"' } },
     { data: [], headers: { "X-Total": "0", Link: '<?page=0>; rel="prev last"' } },
     { data: [], headers: { Link: '<?page=0>; rel="last"' } },
+    // The two observed empty forms (zero pages, one empty page) must not be mixed.
+    { data: [], headers: { "X-Total": "0", "X-Total-Pages": "0", Link: '<?page=1>; rel="last"' } },
+    { data: [], headers: { "X-Total": "0", "X-Total-Pages": "1", Link: '<?page=0>; rel="last"' } },
   ])("rejects contradictory empty-collection evidence (%j)", async ({ data, headers }) => {
     const { fetch } = mockFetch([jsonResponse(data, { headers }), jsonResponse(data, { headers })]);
     const client = new GitLabClient({ baseUrl: "https://gitlab.com", token: "token", fetch });
@@ -426,6 +429,23 @@ describe("GitLabClient", () => {
     await expect(client.paginate("/projects/1/repository/tags")).rejects.toBeInstanceOf(
       GitLabApiError,
     );
+  });
+
+  test.each<Record<string, string>>([
+    { "X-Total": "0", "X-Total-Pages": "0", Link: '<?page=0>; rel="last"' },
+    { "X-Total": "0", "X-Total-Pages": "1", Link: '<?page=1>; rel="last"' },
+    { "X-Total": "0", "X-Total-Pages": "0" },
+    { "X-Total": "0", Link: '<?page=1>; rel="last"' },
+  ])("accepts each observed empty-collection form (%j)", async (headers) => {
+    const { fetch } = mockFetch([jsonResponse([], { headers }), jsonResponse([], { headers })]);
+    const client = new GitLabClient({ baseUrl: "https://gitlab.com", token: "token", fetch });
+
+    expect(await client.count("/projects/1/repository/tags")).toEqual({
+      kind: "exact",
+      value: 0,
+      basis: "reported",
+    });
+    expect(await client.paginate("/projects/1/repository/tags")).toEqual([]);
   });
 
   test("accepts a reconciled zero total and page count", async () => {
