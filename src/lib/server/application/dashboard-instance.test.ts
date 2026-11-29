@@ -16,7 +16,8 @@ const PRELUDE = `
   configureMigrationSourceRuntime(createMigrationSourceRuntime());
   configureOperatorJobPolicy();
   const { getRegisteredMigrationExecutor } = await import("./src/lib/server/migrate/executors/registry.ts");
-  const { insertMigration, getMigration } = await import("./src/lib/server/migrate/database/migrations.ts");
+  const { getMigration } = await import("./src/lib/server/migrate/database/migrations.ts");
+  const { insertSavedMigration: insertMigration } = await import("./src/lib/server/migrate/database/saved-destination.fixture.ts");
   const { getGhesImportJobByMigrationId, insertGhesImportJob } = await import("./src/lib/server/migrate/database/import-jobs.ts");
   const { getEvents } = await import("./src/lib/server/migrate/database/events.ts");
   const { recoverOrphans, start } = await import("./src/lib/server/migrate/manager.ts");

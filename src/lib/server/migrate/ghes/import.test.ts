@@ -5,12 +5,8 @@ import { closeStore, initStore } from "$lib/server/core/db";
 import { getEvents, insertEvent } from "../database/events";
 import { approveIdentityMapping, listIdentityMappings } from "../database/identity-mappings";
 import { getGhesImportJobByMigrationId, insertGhesImportJob } from "../database/import-jobs";
-import {
-  getMigration,
-  insertMigration,
-  isGhesSlotHeld,
-  updateMigrationState,
-} from "../database/migrations";
+import { getMigration, isGhesSlotHeld, updateMigrationState } from "../database/migrations";
+import { insertSavedMigration as insertMigration } from "../database/saved-destination.fixture";
 import { migrateStore } from "../database/schema";
 import { ExporterOwnershipError, type ExporterWorker, exporterFailures } from "../exporters/worker";
 import { confirmRestart } from "../manager";

@@ -71,6 +71,7 @@ import {
 } from "./runs/queue";
 import { recoverMigrationRuns } from "./runs/recovery";
 import { auditSourceTlsOverride } from "./runs/source-tls-audit";
+import { savedDestinationInconsistency } from "./saved-destination";
 import {
   determineAuthModeFromRequest,
   migrationTlsPolicyError,
@@ -381,6 +382,9 @@ export function restart(
     throw new MigrationRestartConflict(MANUAL_IMPORT_REVIEW);
   if (hasContradictoryRouteEvidence(migrationId))
     throw new MigrationRestartConflict(CONTRADICTORY_ROUTE_EVIDENCE_REASON);
+  // A run failed for its saved destination keeps its remote IDs; never reset them by restart.
+  const destinationError = existing.requestOptions && savedDestinationInconsistency(existing);
+  if (destinationError) throw new MigrationRestartConflict(destinationError);
   // Restart keeps the admitted destination; a missing or changed profile is never substituted.
   const target = getMigrationTargetProfile(existing.targetProfileId);
   if (target?.platform !== existing.targetPlatform || target.apiUrl !== existing.targetApiUrl)

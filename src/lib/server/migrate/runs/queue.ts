@@ -15,6 +15,7 @@ import {
   updateMigrationState,
 } from "../database/migrations";
 import { getActiveMigrationCount } from "../database/stats";
+import { savedDestinationInconsistency } from "../saved-destination";
 import { activeMigrationRuns } from "./active";
 import { broadcastMigrationEvent, closeMigrationEventStream, insertLifecycleStep } from "./events";
 
@@ -118,6 +119,15 @@ export function drainMigrationQueue(launchPipeline: PipelineLauncher): void {
       continue;
     }
     const request = activeMigrationRuns.takeQueued(claimed.id);
+    const destinationError = savedDestinationInconsistency(claimed.migration);
+    if (destinationError) {
+      // Only the outcome is recorded; saved options and checkpoints stay for review.
+      updateMigrationState(claimed.id, "failed", {
+        failureReason: destinationError,
+        completedAt: new Date().toISOString(),
+      });
+      continue;
+    }
     if (!request) {
       console.error(`[manager] No queued request for migration ${claimed.id} - marking failed`);
       updateMigrationState(claimed.id, "failed", {

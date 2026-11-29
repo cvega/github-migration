@@ -7,11 +7,11 @@ import { getGhesImportJobByMigrationId, insertGhesImportJob } from "../database/
 import {
   getMigration,
   getNextQueuedMigration,
-  insertMigration,
   isBatchAdmissionBlocked,
   isGhesSlotHeld,
   updateMigrationState,
 } from "../database/migrations";
+import { insertSavedMigration as insertMigration } from "../database/saved-destination.fixture";
 import { migrateStore, recoverInterruptedMigrations } from "../database/schema";
 import { getRegisteredMigrationExecutor } from "../executors/registry";
 import type { GhesImportJobPhase } from "../ghes/job";

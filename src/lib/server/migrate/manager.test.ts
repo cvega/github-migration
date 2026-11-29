@@ -3,7 +3,8 @@ import type { Migration } from "$lib/migrate/types";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { getEvents } from "./database/events";
-import { getMigration, insertMigration } from "./database/migrations";
+import { getMigration } from "./database/migrations";
+import { insertSavedMigration as insertMigration } from "./database/saved-destination.fixture";
 import { migrateStore } from "./database/schema";
 import { getRegisteredMigrationExecutor } from "./executors/registry";
 import {

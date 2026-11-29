@@ -17,6 +17,7 @@ import {
 import { config } from "$lib/server/core/config";
 import type { DomainStore, DurableTableContract } from "$lib/server/core/db";
 import { isSourceProvider, matchSourceEdition, SOURCE_PROVIDERS } from "$lib/source-provider";
+import { savedDestinationInconsistency } from "../saved-destination";
 import {
   CONTRADICTORY_ROUTE_EVIDENCE_REASON,
   CONTRADICTORY_ROUTE_EVIDENCE_SQL,
@@ -149,6 +150,45 @@ const MIGRATE_DDL = `
  * Bitbucket's export ID. A `source_export` step without that marker is an
  * ambiguous provider write and therefore requires reconciliation.
  */
+/**
+ * Fail every queued or recoverable env-auth run whose saved destination is missing or
+ * contradicts its admitted target, before any source or target access. Only the
+ * outcome is recorded; saved options, remote IDs and checkpoints stay as they are.
+ */
+function failInconsistentSavedDestinations(db: Database, now: string): void {
+  const runs = db
+    .query<
+      {
+        id: string;
+        state: string;
+        target_profile_id: string;
+        target_org: string;
+        target_repo: string;
+        request_options: string | null;
+      },
+      []
+    >(
+      `SELECT id, state, target_profile_id, target_org, target_repo, request_options
+       FROM migrations
+       WHERE state IN ('queued', ${migrationStatesSql(EXECUTING_MIGRATION_STATES)})
+         AND auth_mode IN ('env-app', 'env-pat') AND id NOT LIKE 'seed-%'`,
+    )
+    .all();
+  const fail = db.prepare(
+    `UPDATE migrations SET state = 'failed', failure_reason = ?, completed_at = ?
+     WHERE id = ? AND state = ?`,
+  );
+  for (const run of runs) {
+    const cause = savedDestinationInconsistency({
+      targetProfileId: run.target_profile_id,
+      targetOrg: run.target_org,
+      targetRepo: run.target_repo,
+      requestOptions: run.request_options,
+    });
+    if (cause) fail.run(cause, now, run.id, run.state);
+  }
+}
+
 export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.now()): void {
   const now = new Date(nowMs).toISOString();
   // Inspect admitted URLs before credentials or normal recovery can consume checkpoints.
@@ -177,6 +217,7 @@ export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.
     const reason = support ? support.reason : "Persisted source API URL is invalid";
     stop.run(reason, now, connection.source_provider, connection.source_api_url);
   }
+  failInconsistentSavedDestinations(db, now);
   // Before any queue or resume path can start fresh work from a contradictory row.
   db.prepare(
     `UPDATE migrations SET state = 'reconciliation_required', failure_reason = ?, completed_at = ?

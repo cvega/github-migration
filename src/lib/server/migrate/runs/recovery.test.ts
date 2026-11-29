@@ -8,12 +8,8 @@ import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { getEvents } from "../database/events";
 import { getGhesImportJob } from "../database/import-jobs";
-import {
-  getMigration,
-  getRecoverableMigrations,
-  insertMigration,
-  isGhesSlotHeld,
-} from "../database/migrations";
+import { getMigration, getRecoverableMigrations, isGhesSlotHeld } from "../database/migrations";
+import { insertSavedMigration as insertMigration } from "../database/saved-destination.fixture";
 import { migrateStore } from "../database/schema";
 import { confirmRestart, restart } from "../manager";
 import { activeMigrationRuns } from "./active";
@@ -215,8 +211,15 @@ describe("migration recovery", () => {
         githubMigrationId: "remote-id",
         requestOptions: JSON.stringify({ sourceRepo: "source/q", targetProfileId: "ghes" }),
       },
+      "failed",
+      "Saved destination is inconsistent: targetProfileId differs from the admitted destination",
     ],
-    ["a queued GitHub row with a saved import ID", { githubMigrationId: "remote-id" }],
+    [
+      "a queued GitHub row with a saved import ID",
+      { githubMigrationId: "remote-id" },
+      "reconciliation_required",
+      expect.stringContaining("inconsistent"),
+    ],
     [
       "a queued GitLab row whose saved options name another destination",
       {
@@ -224,8 +227,10 @@ describe("migration recovery", () => {
         sourceApiUrl: "https://gitlab.example.invalid/api/v4",
         requestOptions: JSON.stringify({ sourceRepo: "source/q", targetProfileId: "ghes" }),
       },
+      "failed",
+      "Saved destination is inconsistent: targetProfileId differs from the admitted destination",
     ],
-  ] as const)("quarantines %s without launching it", (_name, fields) => {
+  ] as const)("holds %s without launching it", (_name, fields, state, failureReason) => {
     insertMigration({ ...migration("q", "queued"), ...fields });
     const launched: string[] = [];
     recoverMigrationRuns({
@@ -239,10 +244,10 @@ describe("migration recovery", () => {
     expect(launched).toEqual([]);
     expect(activeMigrationRuns.takeQueued("q")).toBeUndefined();
     expect(getMigration("q")).toMatchObject({
-      state: "reconciliation_required",
+      state,
       targetProfileId: "ghec",
       githubMigrationId: "githubMigrationId" in fields ? "remote-id" : null,
-      failureReason: expect.stringContaining("inconsistent"),
+      failureReason,
     });
   });
 
@@ -453,7 +458,7 @@ describe("migration recovery", () => {
     });
     expect(getMigration(record.id)).toMatchObject({
       state: "failed",
-      failureReason: "Queued migration request options lost (internal error)",
+      failureReason: "Saved destination is inconsistent: requestOptions is invalid",
     });
   });
 });
