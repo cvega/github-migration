@@ -26,7 +26,7 @@ key, with source URL classification selecting archive behavior.
 
 | Route | Current status | Source adapter and executor | Evidence and gap |
 | --- | --- | --- | --- |
-| `ghec → ghec` | Supported for GitHub.com sources and targets | `github` → [`github-api`](../src/lib/server/migrate/executors/github-to-ghec.ts), using the direct cloud migration path | [Offline cloud executor and browser coverage](#github-evidence). No live GitHub.com-to-GitHub.com migration contract. GHE.com source classification exists, but compatibility with this GitHub.com target is unverified. |
+| `ghec → ghec` | Supported for GitHub.com sources and targets | `github` → [`github-api`](../src/lib/server/migrate/executors/github-to-ghec.ts), using the direct cloud migration path | [Offline cloud executor, synthetic contract and browser coverage](#github-evidence). No recorded or live GitHub.com-to-GitHub.com migration contract. GHE.com source classification exists, but compatibility with this GitHub.com target is unverified. |
 | `ghes → ghec` | Supported for eligible GHES sources | `github` → [`github-api`](../src/lib/server/migrate/executors/github-to-ghec.ts), using GHES Git and metadata archives | [Offline GHES export and recovery coverage](#github-evidence). No live GHES export-to-GHEC import contract to verify archive transport and migrated data. |
 | `bb → ghes` | Unsupported | No Bitbucket Cloud adapter or executor | No route-specific test. The Data Center exporter coverage uses the self-hosted API. Cloud workspace authentication, discovery and archive generation for GHES import are gaps. |
 | `bb → ghec` | Unsupported | No Bitbucket Cloud adapter or executor | No route-specific test. The Data Center native export and shared-home SFTP flow provides no Cloud coverage. Cloud workspace authentication, discovery and a compatible GHEC import path are gaps. |
@@ -62,6 +62,26 @@ dashboard workflow or rendering. [Provider contract verification](provider-contr
   checks destination and source-handling choices. The
   [source adapter tests](../src/lib/source-provider.test.ts) cover GHE.com hostname
   classification only as part of the URL behavior.
+- **Cloud synthetic contract.** The [cloud contract tests](../src/lib/server/migrate/executors/github-to-ghec-cloud-contract.test.ts)
+  run the executor, importer submission, monitor, checkpoint persistence,
+  recovery classification and settlement against an in-memory store. Only the
+  GHEC GraphQL transport, the REST existence and count lookups and the poll
+  delay are substituted. They assert one source registration and one
+  submission with no archive URLs and no GHES version check. They also assert
+  that the import ID is stored before monitoring, that an acknowledged import
+  is monitored by that ID without resubmission, and that
+  `ghec_starting` without an ID requires reconciliation while earlier cloud
+  checkpoints fail without a remote write. Recovery keeps the approved nonsecret
+  options and admitted identity and does not retry source archival. Migrated-data
+  evidence is the stored source and target counts: a failed or unobservable
+  import records no target counts, and counts that cannot be read stay unknown,
+  not zero. One test characterizes a GHE.com source taking the cloud path; it
+  records current behavior and does not establish support.
+- **Recording gap.** Every provider response in those tests is synthetic,
+  written to the shape of the documented GraphQL schema. The repository has no
+  sanitized recording of a GitHub.com or GHEC exchange, so none is claimed.
+  Replacing the doubles with recordings, comparing source and target counts
+  against a disposable target, and the GHE.com source contract remain open.
 - **GHES source offline.** [Archive tests](../src/lib/server/migrate/github/exports.test.ts)
   check the toolkit's GHES 3.15 minimum, separate Git and metadata requests,
   polling, and direct archive passthrough origin checks. The
