@@ -9,6 +9,9 @@ const scopedFiles = [
   "src/lib/server/migrate/runs/events.ts",
   "src/lib/server/migrate/runs/finish.ts",
   "src/lib/server/migrate/runs/recovery.ts",
+  "src/lib/server/core/request-handler.ts",
+  "src/lib/server/core/credential-scope.ts",
+  "src/lib/server/application/dashboard-instance.ts",
 ];
 
 const decisions = new Set([

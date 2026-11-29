@@ -1,4 +1,4 @@
-import { redirect } from "@sveltejs/kit";
+import { type RequestEvent, redirect } from "@sveltejs/kit";
 import type { Handle } from "@sveltejs/kit/hooks";
 import type { AuthPrincipal } from "$lib/server/core/auth/model";
 
@@ -93,100 +93,129 @@ function appendVary(response: Response, field: string): void {
   }
 }
 
+/** Session-exempt requests: the public paths and metrics scrapes, which carry their own token. */
+function isSessionExempt(event: RequestEvent): boolean {
+  const isMetricsScrape =
+    event.url.pathname === METRICS_PATH &&
+    (event.request.method === "GET" || event.request.method === "HEAD");
+  return PUBLIC_PATHS.has(event.url.pathname) || isMetricsScrape;
+}
+
+function jsonError(status: number, error: string): Response {
+  return applySecurityHeaders(
+    new Response(JSON.stringify({ error }), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    }),
+  );
+}
+
+/** API clients get a JSON error; pages are redirected to where the user can resolve it. */
+function refuseRequest(
+  event: RequestEvent,
+  status: number,
+  error: string,
+  location: string,
+): Response {
+  if (event.url.pathname.startsWith("/api/")) return jsonError(status, error);
+  redirect(302, location);
+}
+
+/** Returns a response that ends the request, or null to continue to the next step. */
+type RequestStep = (event: RequestEvent) => Response | null;
+
+function authenticate(config: RequestHandlerConfig): RequestStep {
+  return (event) => {
+    const sessionCookie = event.cookies.get(config.sessionCookie);
+    const principal = sessionCookie ? config.resolveSession(sessionCookie) : null;
+    if (principal) {
+      event.locals.user = principal.user;
+      event.locals.sessionTokenHash = principal.sessionTokenHash;
+      return null;
+    }
+    return isSessionExempt(event) ? null : refuseRequest(event, 401, "Unauthorized", "/login");
+  };
+}
+
+function requirePasswordChange(event: RequestEvent): Response | null {
+  if (
+    !event.locals.user?.mustChangePassword ||
+    event.url.pathname === PASSWORD_CHANGE_PATH ||
+    isSessionExempt(event)
+  ) {
+    return null;
+  }
+  return refuseRequest(event, 403, "Password change required", PASSWORD_CHANGE_PATH);
+}
+
+// Runs whether or not authentication is enabled: an unauthenticated instance
+// still must not accept API writes driven by another site.
+function rejectCrossOriginWrites(event: RequestEvent): Response | null {
+  const requestOrigin = event.request.headers.get("origin");
+  if (
+    event.url.pathname.startsWith("/api/") &&
+    UNSAFE_METHODS.has(event.request.method) &&
+    requestOrigin !== null &&
+    requestOrigin !== event.url.origin
+  ) {
+    return jsonError(403, "Cross-origin API requests are forbidden");
+  }
+  return null;
+}
+
+// Operators reach only the listed shared routes, the public routes and the
+// password page; any other route answers 404 before it resolves.
+function enforceOperatorRoutes(event: RequestEvent): Response | null {
+  if (event.locals.user?.role !== "operator") return null;
+  const route = event.route.id ?? "";
+  const allowed = ["GET", "HEAD"].includes(event.request.method)
+    ? operatorReads.has(route)
+    : operatorWrites.has(`${event.request.method} ${route}`);
+  if (PUBLIC_PATHS.has(route) || route === PASSWORD_CHANGE_PATH || allowed) return null;
+  return applySecurityHeaders(new Response("Not found", { status: 404 }));
+}
+
+/** Gzips HTML and JSON when the client accepts it; SSE and encoded bodies pass through. */
+function compress(request: Request, response: Response): Response {
+  const contentType = response.headers.get("content-type") || "";
+  if (!contentType.includes("text/html") && !contentType.includes("application/json")) {
+    return response;
+  }
+  appendVary(response, "Accept-Encoding");
+  const acceptEncoding = request.headers.get("accept-encoding") || "";
+  if (
+    acceptedEncodingQuality(acceptEncoding, "gzip") <= 0 ||
+    response.headers.has("content-encoding") ||
+    !response.body
+  ) {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  headers.set("content-encoding", "gzip");
+  headers.delete("content-length");
+  return new Response(response.body.pipeThrough(new CompressionStream("gzip")), {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 export function createRequestHandler(config: RequestHandlerConfig): Handle {
+  // Order matters: identity first, then the password gate, then checks that
+  // read the established identity. Each step may end the request.
+  const steps: RequestStep[] = [
+    ...(config.authEnabled ? [authenticate(config), requirePasswordChange] : []),
+    rejectCrossOriginWrites,
+    enforceOperatorRoutes,
+  ];
   return async ({ event, resolve }) => {
     event.locals.authEnabled = config.authEnabled;
-
-    if (config.authEnabled) {
-      const isMetricsScrape =
-        event.url.pathname === METRICS_PATH &&
-        (event.request.method === "GET" || event.request.method === "HEAD");
-      const sessionCookie = event.cookies.get(config.sessionCookie);
-      const principal = sessionCookie ? config.resolveSession(sessionCookie) : null;
-      if (principal) {
-        event.locals.user = principal.user;
-        event.locals.sessionTokenHash = principal.sessionTokenHash;
-      }
-
-      if (!principal && !PUBLIC_PATHS.has(event.url.pathname) && !isMetricsScrape) {
-        if (event.url.pathname.startsWith("/api/")) {
-          return applySecurityHeaders(
-            new Response(JSON.stringify({ error: "Unauthorized" }), {
-              status: 401,
-              headers: { "Content-Type": "application/json" },
-            }),
-          );
-        }
-        redirect(302, "/login");
-      }
-
-      if (
-        principal?.user.mustChangePassword &&
-        event.url.pathname !== PASSWORD_CHANGE_PATH &&
-        !PUBLIC_PATHS.has(event.url.pathname) &&
-        !isMetricsScrape
-      ) {
-        if (event.url.pathname.startsWith("/api/")) {
-          return applySecurityHeaders(
-            new Response(JSON.stringify({ error: "Password change required" }), {
-              status: 403,
-              headers: { "Content-Type": "application/json" },
-            }),
-          );
-        }
-        redirect(302, PASSWORD_CHANGE_PATH);
-      }
+    for (const step of steps) {
+      const refusal = step(event);
+      if (refusal) return refusal;
     }
-
-    const requestOrigin = event.request.headers.get("origin");
-    if (
-      event.url.pathname.startsWith("/api/") &&
-      UNSAFE_METHODS.has(event.request.method) &&
-      requestOrigin !== null &&
-      requestOrigin !== event.url.origin
-    ) {
-      return applySecurityHeaders(
-        new Response(JSON.stringify({ error: "Cross-origin API requests are forbidden" }), {
-          status: 403,
-          headers: { "Content-Type": "application/json" },
-        }),
-      );
-    }
-
-    if (event.locals.user?.role === "operator") {
-      const route = event.route.id ?? "";
-      const allowed = ["GET", "HEAD"].includes(event.request.method)
-        ? operatorReads.has(route)
-        : operatorWrites.has(`${event.request.method} ${route}`);
-      if (!PUBLIC_PATHS.has(route) && route !== PASSWORD_CHANGE_PATH && !allowed)
-        return applySecurityHeaders(new Response("Not found", { status: 404 }));
-    }
-
     const response = applySecurityHeaders(await resolve(event));
     if (event.locals.user) response.headers.set("cache-control", "private, no-store");
-    const contentType = response.headers.get("content-type") || "";
-    const acceptEncoding = event.request.headers.get("accept-encoding") || "";
-    const isCompressible =
-      contentType.includes("text/html") || contentType.includes("application/json");
-
-    if (isCompressible) appendVary(response, "Accept-Encoding");
-
-    if (
-      isCompressible &&
-      acceptedEncodingQuality(acceptEncoding, "gzip") > 0 &&
-      !response.headers.has("content-encoding") &&
-      response.body
-    ) {
-      const headers = new Headers(response.headers);
-      headers.set("content-encoding", "gzip");
-      headers.delete("content-length");
-      return new Response(response.body.pipeThrough(new CompressionStream("gzip")), {
-        status: response.status,
-        statusText: response.statusText,
-        headers,
-      });
-    }
-
-    return response;
+    return compress(event.request, response);
   };
 }
