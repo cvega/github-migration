@@ -17,10 +17,20 @@ import {
   migrationStatesSql,
 } from "$lib/migration-state";
 import { config } from "$lib/server/core/config";
-import { type DomainStore, type DurableTableContract, queryAll } from "$lib/server/core/db";
+import {
+  type DomainStore,
+  type DurableTableContract,
+  queryAll,
+  storedValue,
+} from "$lib/server/core/db";
 import { deleteRetainedRecords, retentionWindow } from "$lib/server/core/retention";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
-import { isSourceProvider, matchSourceEdition, SOURCE_PROVIDERS } from "$lib/source-provider";
+import {
+  isSourceProvider,
+  matchSourceEdition,
+  SOURCE_PROVIDERS,
+  type SourceProvider,
+} from "$lib/source-provider";
 import { resolveSavedDestination } from "../saved-destination";
 import {
   CONTRADICTORY_ROUTE_EVIDENCE_REASON,
@@ -145,25 +155,44 @@ const MIGRATE_DDL = `
   CREATE INDEX IF NOT EXISTS idx_migrations_owner ON migrations(owner_user_id, started_at DESC) WHERE owner_user_id IS NOT NULL;
 `;
 
-// Recovery reads only NOT NULL TEXT columns (plus nullable request options), so
-// these schemas mirror the DDL and admit every row the dashboard can write.
+// Startup recovery must judge each row on its own and keep opening the store, so
+// these scans admit any SQLite value. A value that is not text is then read as one
+// no admitted destination or supported source can hold, which fails or quarantines
+// only that row, and the original value is bound back unchanged to match it.
 const savedDestinationRowSchema = z
   .object({
-    id: z.string(),
-    state: z.string(),
-    target_profile_id: z.string(),
-    target_platform: z.string(),
-    target_api_url: z.string(),
-    target_org: z.string(),
-    target_repo: z.string(),
-    source_repo: z.string(),
-    request_options: z.string().nullable(),
+    id: storedValue,
+    state: storedValue,
+    target_profile_id: storedValue,
+    target_platform: storedValue,
+    target_api_url: storedValue,
+    target_org: storedValue,
+    target_repo: storedValue,
+    source_repo: storedValue,
+    request_options: storedValue,
   })
   .describe("migration saved destination");
 
+type SavedDestinationRow = z.output<typeof savedDestinationRowSchema>;
+
 const activeConnectionRowSchema = z
-  .object({ source_provider: z.string(), source_api_url: z.string(), target_platform: z.string() })
+  .object({
+    source_provider: storedValue,
+    source_api_url: storedValue,
+    target_platform: storedValue,
+  })
   .describe("active migration connection");
+
+/** Distinct per column, so two unreadable columns never compare equal to each other. */
+function destinationText(row: SavedDestinationRow, column: keyof SavedDestinationRow): string {
+  const value = row[column];
+  return typeof value === "string" ? value : `\u0000unreadable ${column}`;
+}
+
+/** Saved options that are not text are as unreadable as malformed JSON. */
+function savedOptionsText(value: SavedDestinationRow["request_options"]): string | null {
+  return typeof value === "string" || value === null ? value : "";
+}
 
 const retainedIdSchema = z.object({ id: z.string() }).describe("retained migration");
 
@@ -198,13 +227,13 @@ function failInconsistentSavedDestinations(db: Database, now: string): void {
   );
   for (const run of runs) {
     const { cause } = resolveSavedDestination({
-      targetProfileId: run.target_profile_id,
-      targetPlatform: run.target_platform as Migration["targetPlatform"],
-      targetApiUrl: run.target_api_url,
-      targetOrg: run.target_org,
-      targetRepo: run.target_repo,
-      sourceRepo: run.source_repo,
-      requestOptions: run.request_options,
+      targetProfileId: destinationText(run, "target_profile_id"),
+      targetPlatform: destinationText(run, "target_platform") as Migration["targetPlatform"],
+      targetApiUrl: destinationText(run, "target_api_url"),
+      targetOrg: destinationText(run, "target_org"),
+      targetRepo: destinationText(run, "target_repo"),
+      sourceRepo: destinationText(run, "source_repo"),
+      requestOptions: savedOptionsText(run.request_options),
     });
     if (cause) fail.run(cause, now, run.id, run.state);
   }
@@ -217,6 +246,11 @@ function activeConnections(db: Database, active: string) {
     ),
     activeConnectionRowSchema,
   );
+}
+
+/** A stored URL that is not text matches no edition, so it is reported as invalid. */
+function storedSourceEdition(provider: SourceProvider, url: unknown) {
+  return typeof url === "string" ? matchSourceEdition(provider, url) : null;
 }
 
 export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.now()): void {
@@ -235,7 +269,7 @@ export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.
   );
   for (const connection of connections) {
     if (!isSourceProvider(connection.source_provider)) continue;
-    const edition = matchSourceEdition(connection.source_provider, connection.source_api_url);
+    const edition = storedSourceEdition(connection.source_provider, connection.source_api_url);
     const unsupportedCloud =
       edition?.id === "bitbucket-cloud" && connection.source_api_url !== BITBUCKET_CLOUD_API_URL;
     if (edition?.support.status === "supported" && !unsupportedCloud) continue;
