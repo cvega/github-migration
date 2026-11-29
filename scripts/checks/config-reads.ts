@@ -15,12 +15,16 @@ const ENVIRONMENT_READS: ReadonlyArray<[RegExp, string]> = [
   [/\bprocess\s*(?:\.\s*env\b|\[\s*["'`]env["'`]\s*\])/, "reads process.env"],
   [/\bBun\s*\.\s*env\b/, "reads Bun.env"],
   [/\bimport\.meta\.env\b/, "reads import.meta.env"],
+  [/\bfrom\s*["']\$env\//, "imports a SvelteKit $env module"],
+];
+
+/** Patterns whose braces may span lines, so they run over the whole source. */
+const MULTILINE_ENVIRONMENT_READS: ReadonlyArray<[RegExp, string]> = [
   [
-    /\bimport\s*\{[^}]*\benv\b[^}]*\}\s*from\s*["'](?:node:)?process["']/,
+    /\bimport\s*\{[^}]*\benv\b[^}]*\}\s*from\s*["'](?:node:)?process["']/g,
     "imports env from process",
   ],
-  [/\{[^}]*\benv\b[^}]*\}\s*=\s*(?:globalThis\s*\.\s*)?process\b/, "destructures process.env"],
-  [/\bfrom\s*["']\$env\//, "imports a SvelteKit $env module"],
+  [/\{[^}]*\benv\b[^}]*\}\s*=\s*(?:globalThis\s*\.\s*)?process\b/g, "destructures process.env"],
 ];
 
 export function isExempt(file: string): boolean {
@@ -38,7 +42,14 @@ export function environmentReads(source: string): Array<{ line: number; reason: 
       if (pattern.test(text)) reads.push({ line: index + 1, reason });
     }
   });
-  return reads;
+  for (const [pattern, reason] of MULTILINE_ENVIRONMENT_READS) {
+    for (const match of source.matchAll(pattern)) {
+      // Report the line of the `env` binding, not the start of the statement.
+      const offset = match.index + match[0].search(/\benv\b/);
+      reads.push({ line: source.slice(0, offset).split("\n").length, reason });
+    }
+  }
+  return reads.sort((a, b) => a.line - b.line);
 }
 
 if (import.meta.main) {
