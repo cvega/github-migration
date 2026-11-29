@@ -106,12 +106,13 @@ export async function executeArchiveToGhec(options: ArchiveToGhecOptions): Promi
     options.clients.targetGraphql,
     options.migration.targetOrg,
   );
+  options.signal?.throwIfAborted();
+  dependencies.updateCheckpoint(options.migration.id, "ghec_starting");
   const migrationSourceId = await (
     options.createMigrationSource ?? dependencies.createMigrationSource
   )(options.clients.targetGraphql, organizationId);
 
   options.signal?.throwIfAborted();
-  dependencies.updateCheckpoint(options.migration.id, "ghec_starting");
   options.markRemoteStartMayHaveSucceeded?.(true);
   const githubMigrationId = await dependencies.startMigration(options.clients.targetGraphql, {
     migrationSourceId,

@@ -38,6 +38,7 @@ import {
   MIGRATION_COLS as STORED_COLS,
   UNRESOLVED_REMOTE_WORK_SQL,
 } from "./columns";
+import { REMOTE_WRITE_STEP_SQL } from "./remote-write-steps";
 
 export const MIGRATION_COLS = `${STORED_COLS}, owner_user_id`;
 
@@ -672,12 +673,32 @@ export function ghesQueueBlockers(
     .map((row) => row.id);
 }
 
+/** Fresh attempts cannot consume prior remote work. An explicit GHES restart
+ * retains the appliance job for the executor's phase-specific continuation. */
+export function hasUnexpectedDispatchCheckpoint(id: string, entry: "queue" | "recovery"): boolean {
+  if (entry === "recovery")
+    return !!getDb()
+      .query(
+        `SELECT 1 FROM migrations WHERE id = ? AND ${UNRESOLVED_REMOTE_WORK_SQL} AND NOT ${RECOVERABLE_CHECKPOINT_SQL}`,
+      )
+      .get(id);
+  return !!getDb()
+    .query(`SELECT 1 FROM migrations WHERE id = ? AND (
+    github_migration_id IS NOT NULL OR source_export_id IS NOT NULL OR ${REMOTE_WRITE_STEP_SQL}
+    OR (EXISTS (SELECT 1 FROM ghes_import_jobs WHERE migration_id = migrations.id)
+      AND (target_platform != 'ghes' OR NOT EXISTS (
+        SELECT 1 FROM events WHERE migration_id = migrations.id AND event_type = 'restart'
+      ))))`)
+    .get(id);
+}
+
 /** Whether a migration holds a saved remote ID or checkpoint that a fresh start would discard. */
 export function hasSavedRemoteWork(id: string): boolean {
   return (
     getDb()
       .query(`SELECT 1 FROM migrations WHERE id = ? AND (github_migration_id IS NOT NULL
         OR source_export_id IS NOT NULL
+        OR (${REMOTE_WRITE_STEP_SQL} AND NOT ${HAS_INACTIVE_CONFIRMATION})
         OR EXISTS (SELECT 1 FROM ghes_import_jobs WHERE migration_id = migrations.id))`)
       .get(id) !== null
   );

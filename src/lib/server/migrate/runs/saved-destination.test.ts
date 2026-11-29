@@ -229,7 +229,7 @@ function expectOnlyOutcome(before: Record<string, unknown>, id: string, failureR
   const after = row(id);
   expect(after).toEqual({
     ...kept,
-    state: "failed",
+    state: "reconciliation_required",
     failure_reason: failureReason,
     completed_at: expect.any(String),
   });
@@ -348,6 +348,7 @@ test("the dispatch guard continues with the resolved destination or refuses", ()
     expect(guardDispatch({ ...record, targetApiUrl: OTHER_VALUE.targetApiUrl }, entry)).toEqual({
       migration: null,
       executor: null,
+      state: "failed",
       refusal: cause("target_api_url column", "differs from the admitted destination"),
     });
   }
