@@ -26,11 +26,17 @@ bun test --no-env-file scripts/providers/cloud-fixtures
 - IDs become sequential numbers. Names, paths and cursors become aliases such
   as `project-path-1`. UUIDs become synthetic UUIDs. Only the branch names
   `main`, `master`, `develop` and `trunk` are kept.
+- Path parameters must match a per-provider pattern that rejects `.` and `..`
+  segments, empty segments and percent-encoded characters. A credential is
+  attached only after the request URL is confirmed as the exact canonical URL
+  for the planned endpoint and scope.
 - Requests use `GET` and `redirect: "manual"`. The recorder refuses any 3xx
   response, followed redirect, response from another origin, or pagination
   link outside the provider origin and endpoint. It follows `next` links only
   within the same endpoint and scope, and only when the link has allowlisted
   query parameters. It follows at most ten pages.
+- `content-type` is kept only when it is `application/json`, without
+  parameters. Other media types, including vendor subtypes, are dropped.
 - Error responses keep their status. Their bodies are discarded unread.
 - Before serializing a fixture, the recorder fails if it finds a credential,
   an account email, or a recorded name, path or UUID.

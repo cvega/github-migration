@@ -219,6 +219,76 @@ describe("transport safety", () => {
     expect(seen).toHaveLength(0);
   });
 
+  test("refuses path parameters that would normalize to another endpoint before sending", async () => {
+    const seen: Request[] = [];
+    const transport = syntheticTransport("bitbucket-cloud", seen);
+    for (const params of [
+      { workspace: "w", repository: ".." },
+      { workspace: "..", repository: "r" },
+      { workspace: "w", repository: "." },
+      { workspace: "w", repository: "%2e%2e" },
+      { workspace: "w/x", repository: "r" },
+      { workspace: "w", repository: "r?x=1" },
+    ]) {
+      const error = await recordingError(
+        recordFixture({ ...base, transport, requests: [{ endpoint: "repository", params }] }),
+      );
+      expect(error.message).toBe("repository: path parameter is not allowed");
+    }
+    for (const project of ["..", "g/../h", "g/./h", "g//h", "/g", "g/"]) {
+      await recordingError(
+        recordFixture({
+          policy: GITLAB_COM_POLICY,
+          authorization: `Bearer ${SYNTHETIC_GITLAB_TOKEN}`,
+          transport,
+          requests: [{ endpoint: "project", params: { project } }],
+        }),
+      );
+    }
+    expect(seen).toHaveLength(0);
+  });
+
+  test("does not follow or record next links whose path is not canonical", async () => {
+    const seen: Request[] = [];
+    const transport: Transport = async (request) => {
+      seen.push(request);
+      return new Response(
+        JSON.stringify({
+          next: `${BITBUCKET_CLOUD_POLICY.origin}/2.0/repositories/w%2Fx?page=2`,
+          values: [],
+        }),
+      );
+    };
+    await recordingError(
+      recordFixture({
+        ...base,
+        transport,
+        maxPages: 3,
+        requests: [{ endpoint: "workspace-repositories", params: { workspace: "w" } }],
+      }),
+    );
+    expect(seen).toHaveLength(1);
+  });
+
+  test("emits only fixed allowed content types", async () => {
+    const record = (contentType: string) =>
+      recordFixture({
+        ...base,
+        transport: respond({}, { headers: { "Content-Type": contentType } }),
+      }).then((fixture) => fixture.exchanges[0]?.response.headers);
+    expect(await record("application/json; charset=utf-8")).toEqual({
+      "content-type": "application/json",
+    });
+    for (const contentType of [
+      "application/vnd.acme-secret-project+json",
+      "application/x-payments-api",
+      "text/html",
+      "application/json-patch+json",
+    ]) {
+      expect(await record(contentType)).toEqual({});
+    }
+  });
+
   test("refuses pagination links that leave the provider origin", async () => {
     const error = await recordingError(
       recordFixture({

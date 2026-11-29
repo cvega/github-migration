@@ -28,8 +28,19 @@ export type QueryRule =
   | { kind: "boolean" }
   | { kind: "enum"; values: readonly string[] };
 
-/** A literal segment, or a parameter aliased by name (or by `ids` when numeric). */
-export type PathSegment = string | { param: string; namespace: string; ids?: string };
+/**
+ * A literal segment, or a parameter aliased by name (or by `ids` when numeric).
+ * `pattern` must reject `.`/`..` segments and any value URL normalization could
+ * turn into another endpoint.
+ */
+export type PathSegment =
+  | string
+  | { param: string; namespace: string; pattern: RegExp; ids?: string };
+
+/** GitLab numeric ID or full path; no empty, dot-leading or percent-encoded segments. */
+const GITLAB_PATH = /^(?:\d+|[A-Za-z0-9_][A-Za-z0-9_.+-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.+-]*)*)$/;
+/** Bitbucket Cloud workspace or repository slug. */
+const BITBUCKET_SLUG = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 
 export interface EndpointSpec {
   key: string;
@@ -99,12 +110,18 @@ const GITLAB_PROJECT: FieldRule = {
   },
 };
 
-const GITLAB_GROUP_PARAM = { param: "group", namespace: "group-path", ids: "group" } as const;
+const GITLAB_GROUP_PARAM = {
+  param: "group",
+  namespace: "group-path",
+  pattern: GITLAB_PATH,
+  ids: "group",
+};
 const GITLAB_PROJECT_PARAM = {
   param: "project",
   namespace: "project-path",
+  pattern: GITLAB_PATH,
   ids: "project",
-} as const;
+};
 
 const ACCESS_LEVELS: FieldRule = {
   kind: "array",
@@ -182,8 +199,16 @@ const BITBUCKET_PAGE_QUERY = {
   pagelen: { kind: "count", max: 100 },
 } as const satisfies Record<string, QueryRule>;
 
-const BITBUCKET_WORKSPACE_PARAM = { param: "workspace", namespace: "workspace" } as const;
-const BITBUCKET_REPOSITORY_PARAM = { param: "repository", namespace: "repository" } as const;
+const BITBUCKET_WORKSPACE_PARAM = {
+  param: "workspace",
+  namespace: "workspace",
+  pattern: BITBUCKET_SLUG,
+};
+const BITBUCKET_REPOSITORY_PARAM = {
+  param: "repository",
+  namespace: "repository",
+  pattern: BITBUCKET_SLUG,
+};
 const BITBUCKET_BRANCH: FieldRule = {
   kind: "object",
   fields: { type: { kind: "enum", values: ["branch", "named_branch"] }, name: BRANCH },

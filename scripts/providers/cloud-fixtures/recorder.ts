@@ -108,7 +108,13 @@ interface EndpointMatch {
   params: Record<string, string>;
 }
 
+/**
+ * Matches a URL to an endpoint only when it is canonical: same origin, no
+ * credentials or fragment, every parameter passes its pattern, and rebuilding
+ * the path from the parameters reproduces the URL's path exactly.
+ */
 function matchEndpoint(policy: ProviderPolicy, url: URL): EndpointMatch | undefined {
+  if (!isSafeUrl(url, policy)) return undefined;
   const raw = url.pathname.split("/").slice(1);
   let segments: string[];
   try {
@@ -116,17 +122,18 @@ function matchEndpoint(policy: ProviderPolicy, url: URL): EndpointMatch | undefi
   } catch {
     return undefined;
   }
+  const pathname = url.pathname.replace(/%[0-9a-f]{2}/gi, (hex) => hex.toUpperCase());
   for (const spec of policy.endpoints) {
     if (spec.path.length !== segments.length) continue;
     const params: Record<string, string> = {};
     const matched = spec.path.every((segment, index) => {
       const value = segments[index] ?? "";
       if (typeof segment === "string") return segment === value;
-      if (!value) return false;
+      if (!segment.pattern.test(value)) return false;
       params[segment.param] = value;
       return true;
     });
-    if (matched) return { spec, params };
+    if (matched && buildPath(spec, params) === pathname) return { spec, params };
   }
   return undefined;
 }
@@ -136,7 +143,9 @@ function buildPath(spec: EndpointSpec, params: Record<string, string>): string {
     .map((segment) => {
       if (typeof segment === "string") return segment;
       const value = params[segment.param];
-      if (!value) throw new FixtureRecordingError(`${spec.key}: missing ${segment.param}`);
+      if (!value || !segment.pattern.test(value)) {
+        throw new FixtureRecordingError(`${spec.key}: path parameter is not allowed`);
+      }
       return encodeURIComponent(value);
     })
     .join("/")}`;
@@ -202,7 +211,7 @@ interface SanitizeContext {
  */
 function sanitizeLink(raw: string, context: SanitizeContext): string {
   const url = URL.parse(raw);
-  const match = url && isSafeUrl(url, context.policy) ? matchEndpoint(context.policy, url) : null;
+  const match = url ? matchEndpoint(context.policy, url) : undefined;
   if (!url || !match) {
     throw new FixtureRecordingError(`${context.endpoint}: pagination link is outside the policy`);
   }
@@ -273,8 +282,9 @@ function sanitizeHeaders(
     const value = headers.get(name);
     if (value === null) continue;
     if (name === "content-type") {
+      // Vendor or private media subtypes can name a project; emit only fixed values.
       const media = value.split(";")[0]?.trim().toLowerCase() ?? "";
-      if (/^[a-z]+\/[a-z0-9.+-]+$/.test(media)) result[name] = media;
+      if (ALLOWED_CONTENT_TYPES.has(media)) result[name] = media;
     } else if (name === "link") {
       const links = parseLinkHeader(value).map(
         ({ url, rel }) => `<${sanitizeLink(url, context)}>; rel="${rel}"`,
@@ -286,6 +296,8 @@ function sanitizeHeaders(
   }
   return result;
 }
+
+const ALLOWED_CONTENT_TYPES = new Set(["application/json"]);
 
 const LINK_RELATIONS = new Set(["next", "prev", "first", "last"]);
 
@@ -381,7 +393,7 @@ export async function recordFixture(options: RecordOptions): Promise<CloudFixtur
       visited.add(url.href);
       const context: SanitizeContext = { policy, sanitizer, endpoint: spec.key };
       const query = allowedQuery(spec, url.searchParams);
-      const response = await send(options, spec, url);
+      const response = await send(options, spec, planned.params, url);
       const body = await readBody(response, spec, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES);
       exchanges.push({
         endpoint: spec.key,
@@ -416,7 +428,21 @@ export async function recordFixture(options: RecordOptions): Promise<CloudFixtur
   return fixture;
 }
 
-async function send(options: RecordOptions, spec: EndpointSpec, url: URL): Promise<Response> {
+async function send(
+  options: RecordOptions,
+  spec: EndpointSpec,
+  params: Record<string, string>,
+  url: URL,
+): Promise<Response> {
+  // The credential is attached only to the exact canonical URL for the planned endpoint.
+  const match = matchEndpoint(options.policy, url);
+  if (
+    match?.spec !== spec ||
+    Object.keys(match.params).length !== Object.keys(params).length ||
+    Object.entries(params).some(([key, value]) => match.params[key] !== value)
+  ) {
+    throw new FixtureRecordingError(`${spec.key}: request is not the canonical endpoint`);
+  }
   let response: Response;
   try {
     response = await options.transport(
@@ -471,7 +497,7 @@ function followable(
 ): URL | undefined {
   if (!raw) return undefined;
   const url = URL.parse(raw);
-  if (!url || !isSafeUrl(url, policy) || visited.has(url.href)) return undefined;
+  if (!url || visited.has(url.href)) return undefined;
   const match = matchEndpoint(policy, url);
   if (match?.spec !== spec) return undefined;
   if (Object.entries(params).some(([key, value]) => match.params[key] !== value)) return undefined;
