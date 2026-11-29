@@ -5,6 +5,7 @@ const scopedFiles = [
   "src/lib/server/migrate/ghes/import.ts",
   "src/lib/server/core/http/**/*.ts",
   "src/lib/server/migrate/manager.ts",
+  "src/lib/server/migrate/database/stats*.ts",
   "src/lib/server/migrate/identity-input.ts",
   "src/lib/server/migrate/runs/events.ts",
   "src/lib/server/migrate/runs/finish.ts",
@@ -28,7 +29,7 @@ const scopedFiles = [
   "src/routes/migrate/batches/[[]id]/*.ts",
   "src/routes/migrate/new/*.ts",
   "src/routes/profile/[[]id]/live.svelte.ts",
-  // Validated row reads. Migration statistics, startup recovery, analysis start, and
+  // Validated row reads. Startup recovery, analysis start, and
   // inventory saving join this list when their own function splits land.
   "src/lib/server/core/db.ts",
   "src/lib/server/core/retention.ts",
