@@ -1,0 +1,1065 @@
+// Characterization of the GHES import sequence: which durable phase guards each
+// remote call, where each checkpoint resumes, how server retirement differs from
+// operator cancellation, and which uncertain writes require reconciliation.
+// Every remote collaborator is an in-process fake; nothing reaches a provider.
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Migration } from "$lib/migrate/types";
+import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import { KnownFailure } from "$lib/server/core/known-failure";
+import { approveIdentityMapping } from "../database/identity-mappings";
+import {
+  deleteGhesImportJob,
+  getGhesImportJobByMigrationId,
+  insertGhesImportJob,
+} from "../database/import-jobs";
+import { insertMigration } from "../database/migrations";
+import { migrateStore } from "../database/schema";
+import { ExporterOwnershipError, type ExporterWorker } from "../exporters/worker";
+import { MigrationRetired } from "../runs/retirement";
+import {
+  type ExporterGhesSourceAdapter,
+  type GhesImportClient,
+  GhesImportDiagnostic,
+  resumeExporterGhesMigration,
+  runExporterGhesMigration,
+} from "./import";
+import type { GhesImportJob, GhesImportJobPhase } from "./job";
+
+const GUID = "migration-guid-123";
+const SHA = "a".repeat(64);
+const EMPTY = { stdout: "", stderr: "" };
+
+let scratch: string;
+
+function migration(id: string): Migration {
+  return {
+    id,
+    batchId: null,
+    githubMigrationId: null,
+    sourceProvider: "gitlab",
+    sourceApiUrl: "https://gitlab.example/api/v4",
+    targetProfileId: "ghes",
+    targetPlatform: "ghes",
+    targetApiUrl: "https://ghes.example/api/v3",
+    sourceOrg: "group",
+    sourceRepo: "project",
+    targetOrg: "target",
+    targetRepo: "project",
+    state: "running",
+    failureReason: null,
+    migrationLogUrl: null,
+    warningsCount: 0,
+    sourceCounts: null,
+    targetCounts: null,
+    sourceSizeKb: null,
+    startedAt: new Date().toISOString(),
+    completedAt: null,
+    elapsedSeconds: null,
+    authMode: "env-pat",
+    requestOptions: "{}",
+  };
+}
+
+interface Harness {
+  record: Migration;
+  calls: string[];
+  source: ExporterGhesSourceAdapter;
+  worker: ExporterWorker;
+  ssh: GhesImportClient;
+  archivePath: string;
+  run(signal?: AbortSignal): Promise<Migration>;
+  resume(signal?: AbortSignal): Promise<Migration>;
+}
+
+/**
+ * Records every collaborator call as `name@phase`, where phase is the durable
+ * import-job phase at the moment of the call, so tests can assert that each
+ * checkpoint was written before the remote step it protects.
+ */
+function harness(id: string): Harness {
+  const record = migration(id);
+  insertMigration(record);
+  const calls: string[] = [];
+  const archivePath = join(scratch, `${id}.tar.gz`);
+  writeFileSync(archivePath, "fixture");
+  const at = () => {
+    const job = getGhesImportJobByMigrationId(record.id);
+    return job ? job.phase : "none";
+  };
+  const log = (name: string) => calls.push(`${name}@${at()}`);
+  const worker: ExporterWorker = {
+    submit: async () => {
+      log("worker.submit");
+      return { jobId: "new-export" };
+    },
+    inspect: async (jobId) => {
+      log(`worker.inspect ${jobId}`);
+      return { jobId, state: "succeeded", archive: { path: archivePath, sha256: SHA } };
+    },
+    cancel: async (jobId) => {
+      log(`worker.cancel ${jobId}`);
+    },
+    cleanup: async (jobId) => {
+      log(`worker.cleanup ${jobId}`);
+    },
+  };
+  const ssh: GhesImportClient = {
+    connect: async () => {
+      log("ssh.connect");
+    },
+    disconnect: () => {
+      log("ssh.disconnect");
+    },
+    remoteArchivePath: () => "/remote/archive.tar.gz",
+    uploadArchive: async () => {
+      log("ssh.upload");
+      return "/remote/archive.tar.gz";
+    },
+    prepare: async () => {
+      log(`ssh.prepare guid=${getGhesImportJobByMigrationId(record.id)?.ghesImportId}`);
+      return GUID;
+    },
+    conflicts: async () => {
+      log("ssh.conflicts");
+      return EMPTY;
+    },
+    mappingRecords: async () => {
+      log("ssh.mappingRecords");
+      return EMPTY;
+    },
+    map: async () => {
+      log("ssh.map");
+      return EMPTY;
+    },
+    import: async () => {
+      log("ssh.import");
+      return EMPTY;
+    },
+    auditFailures: async () => {
+      log("ssh.auditFailures");
+      return EMPTY;
+    },
+    unlock: async () => {
+      log("ssh.unlock");
+      return EMPTY;
+    },
+    removeArchive: async () => {
+      log("ssh.removeArchive");
+      return EMPTY;
+    },
+  };
+  const source: ExporterGhesSourceAdapter = {
+    provider: "gitlab",
+    displayName: "GitLab",
+    getConfig: () =>
+      ({
+        profile: { apiUrl: "https://ghes.example/api/v3", webUrl: "https://ghes.example" },
+      }) as never,
+    assertSource: () => {},
+    createWorker: () => worker,
+    createSshClient: () => ssh,
+    verifyTargetUser: async (_config, login) => {
+      log(`source.verify ${login}`);
+    },
+    fetchTargetCounts: async () => ({
+      commits: 0,
+      branches: 0,
+      tags: 0,
+      issues: 0,
+      pullRequests: 0,
+      releases: 0,
+    }),
+    sourceWasLocked: async () => {
+      log("source.sourceWasLocked");
+      return true;
+    },
+    wait: async () => {},
+  };
+  return {
+    record,
+    calls,
+    source,
+    worker,
+    ssh,
+    archivePath,
+    run: (signal) =>
+      runExporterGhesMigration(
+        { id: record.id, sourceProvider: record.sourceProvider, emit: () => {}, signal },
+        source,
+      ),
+    resume: (signal) => resumeExporterGhesMigration(record, () => {}, signal, source),
+  };
+}
+
+/** Adds an unlock that records its calls, for a source that was not locked before export. */
+function withSourceUnlock(h: Harness, fail = false): void {
+  h.source.sourceWasLocked = async () => {
+    h.calls.push("source.sourceWasLocked");
+    return false;
+  };
+  h.source.unlockSource = async () => {
+    h.calls.push("source.unlock");
+    if (fail) throw new Error("inert-private-detail");
+  };
+}
+
+function seedJob(h: Harness, phase: GhesImportJobPhase, overrides: Partial<GhesImportJob> = {}) {
+  const now = new Date().toISOString();
+  insertGhesImportJob({
+    id: "saved-job",
+    migrationId: h.record.id,
+    phase,
+    exporterJobId: "old-export",
+    archivePath: h.archivePath,
+    archiveSha256: SHA,
+    ghesImportId: null,
+    sourceWasArchived: true,
+    failureReason: null,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  });
+}
+
+function job(h: Harness) {
+  return getGhesImportJobByMigrationId(h.record.id);
+}
+
+function pipelineStep(h: Harness): unknown {
+  return (
+    getDb().prepare("SELECT pipeline_step FROM migrations WHERE id = ?").get(h.record.id) as {
+      pipeline_step: unknown;
+    }
+  ).pipeline_step;
+}
+
+const AFTER_ARCHIVE_READY = [
+  "ssh.connect@archive_ready",
+  "ssh.upload@transferring",
+  `ssh.prepare guid=null@preparing`,
+  "ssh.conflicts@preparing",
+  "ssh.mappingRecords@preparing",
+  "ssh.import@importing",
+  "ssh.auditFailures@auditing",
+  "ssh.unlock@unlocking",
+  "ssh.removeArchive@succeeded",
+  "ssh.disconnect@succeeded",
+];
+
+beforeEach(() => {
+  initStore(":memory:", [migrateStore]);
+  scratch = mkdtempSync(join(tmpdir(), "ghes-import-phases-"));
+});
+afterEach(() => {
+  closeStore();
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+describe("GHES import phase transitions", () => {
+  test("writes each checkpoint before the remote step it guards", async () => {
+    const h = harness("fresh");
+    approveIdentityMapping({
+      targetApiUrl: h.record.targetApiUrl,
+      targetOrg: h.record.targetOrg,
+      sourceKind: "ghe-migrator:gitlab",
+      sourceIdentity: "https://gitlab.example/users/alice",
+      targetLogin: "octocat",
+    });
+    let mapped = false;
+    h.ssh.conflicts = async () => {
+      h.calls.push(`ssh.conflicts@${job(h)?.phase}`);
+      return {
+        stdout: mapped
+          ? "model_name,source_url,target_url,recommended_action\n"
+          : "model_name,source_url,target_url,recommended_action\nuser,https://gitlab.example/users/alice,,rename\n",
+        stderr: "",
+      };
+    };
+    h.ssh.map = async () => {
+      h.calls.push(`ssh.map@${job(h)?.phase}`);
+      mapped = true;
+      return EMPTY;
+    };
+
+    const result = await h.run();
+
+    expect(result).toMatchObject({ state: "succeeded", failureReason: null });
+    expect(h.calls).toEqual([
+      "source.sourceWasLocked@none",
+      "worker.submit@exporting",
+      "worker.inspect new-export@exporting",
+      "worker.cleanup new-export@archive_ready",
+      "ssh.connect@archive_ready",
+      "ssh.upload@transferring",
+      "ssh.prepare guid=null@preparing",
+      "ssh.conflicts@preparing",
+      "ssh.mappingRecords@preparing",
+      "source.verify octocat@preparing",
+      "ssh.map@mapping",
+      "ssh.conflicts@mapping",
+      "ssh.import@importing",
+      "ssh.auditFailures@auditing",
+      "ssh.unlock@unlocking",
+      "ssh.removeArchive@succeeded",
+      "ssh.disconnect@succeeded",
+    ]);
+    expect(job(h)).toMatchObject({
+      phase: "succeeded",
+      exporterJobId: "new-export",
+      ghesImportId: GUID,
+      archiveSha256: SHA,
+      failureReason: null,
+    });
+    expect(pipelineStep(h)).toBe("source_export");
+    expect(existsSync(h.archivePath)).toBe(false);
+  });
+
+  test("records the GUID only after prepare returns it", async () => {
+    const h = harness("guid");
+    const seen: (string | null | undefined)[] = [];
+    h.ssh.conflicts = async () => {
+      seen.push(job(h)?.ghesImportId);
+      return EMPTY;
+    };
+    await h.run();
+    expect(h.calls).toContain("ssh.prepare guid=null@preparing");
+    expect(seen).toEqual([GUID]);
+  });
+});
+
+describe("GHES import recovery from each checkpoint", () => {
+  test.each<{
+    phase: GhesImportJobPhase;
+    guid: string | null;
+    state: Migration["state"];
+    calls: string[];
+    finalPhase: GhesImportJobPhase;
+    reason?: string;
+  }>([
+    {
+      phase: "pending",
+      guid: null,
+      state: "succeeded",
+      finalPhase: "succeeded",
+      calls: [
+        "worker.cleanup old-export@pending",
+        "worker.submit@exporting",
+        "worker.inspect new-export@exporting",
+        "worker.cleanup new-export@archive_ready",
+        ...AFTER_ARCHIVE_READY,
+      ],
+    },
+    {
+      phase: "exporting",
+      guid: null,
+      state: "succeeded",
+      finalPhase: "succeeded",
+      calls: [
+        "worker.inspect old-export@exporting",
+        "worker.cleanup old-export@archive_ready",
+        ...AFTER_ARCHIVE_READY,
+      ],
+    },
+    {
+      phase: "archive_ready",
+      guid: null,
+      state: "succeeded",
+      finalPhase: "succeeded",
+      calls: AFTER_ARCHIVE_READY,
+    },
+    {
+      phase: "transferring",
+      guid: null,
+      state: "succeeded",
+      finalPhase: "succeeded",
+      calls: ["ssh.connect@transferring", ...AFTER_ARCHIVE_READY.slice(1)],
+    },
+    {
+      phase: "preparing",
+      guid: null,
+      state: "reconciliation_required",
+      finalPhase: "preparing",
+      calls: [],
+      reason: "GHES import reached preparing. The ghe-migrator prepare outcome was not recorded",
+    },
+    {
+      phase: "preparing",
+      guid: GUID,
+      state: "succeeded",
+      finalPhase: "succeeded",
+      calls: [
+        "ssh.connect@preparing",
+        "ssh.conflicts@preparing",
+        "ssh.mappingRecords@preparing",
+        ...AFTER_ARCHIVE_READY.slice(5),
+      ],
+    },
+    {
+      phase: "mapping",
+      guid: GUID,
+      state: "reconciliation_required",
+      finalPhase: "mapping",
+      calls: [],
+      reason: `GHES import ${GUID} reached mapping. Unresolved checkpoint for ambiguous ghe-migrator mapping operation`,
+    },
+    {
+      phase: "importing",
+      guid: GUID,
+      state: "reconciliation_required",
+      finalPhase: "importing",
+      calls: [],
+      reason: `GHES import ${GUID} reached importing. Unresolved checkpoint for ambiguous ghe-migrator importing operation`,
+    },
+    {
+      phase: "auditing",
+      guid: GUID,
+      state: "succeeded",
+      finalPhase: "succeeded",
+      calls: ["ssh.connect@auditing", ...AFTER_ARCHIVE_READY.slice(6)],
+    },
+    {
+      phase: "unlocking",
+      guid: GUID,
+      state: "succeeded",
+      finalPhase: "succeeded",
+      calls: ["ssh.connect@unlocking", ...AFTER_ARCHIVE_READY.slice(7)],
+    },
+    {
+      phase: "succeeded",
+      guid: GUID,
+      state: "succeeded",
+      finalPhase: "succeeded",
+      calls: [],
+    },
+  ])(
+    "resumes a $phase checkpoint (GUID $guid)",
+    async ({ phase, guid, state, calls, finalPhase, reason }) => {
+      const h = harness(`resume-${phase}`);
+      seedJob(h, phase, {
+        ghesImportId: guid,
+        ...(phase === "pending" || phase === "exporting"
+          ? { archivePath: null, archiveSha256: null }
+          : {}),
+      });
+
+      const result = await h.resume();
+
+      expect(result.state).toBe(state);
+      if (reason) expect(result.failureReason).toBe(reason);
+      else expect(result.failureReason).toBeNull();
+      expect(h.calls).toEqual(calls);
+      expect(job(h)).toMatchObject({
+        phase: finalPhase,
+        ghesImportId: guid ?? (state === "succeeded" ? GUID : null),
+        failureReason: reason ?? null,
+      });
+      if (phase === "pending") expect(job(h)?.id).not.toBe("saved-job");
+      else expect(job(h)?.id).toBe("saved-job");
+    },
+  );
+
+  test("finishes only the interrupted source unlock for a succeeded checkpoint", async () => {
+    const h = harness("resume-succeeded-unlock");
+    withSourceUnlock(h);
+    seedJob(h, "succeeded", { ghesImportId: GUID, sourceWasArchived: false });
+
+    const result = await h.resume();
+
+    expect(result.state).toBe("succeeded");
+    expect(h.calls).toEqual(["source.unlock"]);
+    expect(job(h)?.phase).toBe("succeeded");
+  });
+
+  test.each(["failed", "cancelled", "reconciliation_required"] as const)(
+    "does not restart a %s checkpoint without a GUID during recovery",
+    async (phase) => {
+      const h = harness(`resume-terminal-${phase}`);
+      seedJob(h, phase, { failureReason: "earlier" });
+
+      const result = await h.resume();
+
+      expect(result).toMatchObject({
+        state: "reconciliation_required",
+        failureReason: `GHES import reached ${phase}. GHES Migration GUID is missing`,
+      });
+      expect(h.calls).toEqual([`ssh.connect@${phase}`, "ssh.disconnect@reconciliation_required"]);
+      expect(job(h)).toMatchObject({ id: "saved-job", phase: "reconciliation_required" });
+    },
+  );
+
+  test("requires reconciliation for an exporting checkpoint without a container", async () => {
+    const h = harness("resume-no-container");
+    seedJob(h, "exporting", { exporterJobId: null, archivePath: null, archiveSha256: null });
+
+    const result = await h.resume();
+
+    expect(result).toMatchObject({
+      state: "reconciliation_required",
+      failureReason: "GHES import reached exporting. Exporter container identifier is missing",
+    });
+    expect(h.calls).toEqual([]);
+    expect(job(h)?.phase).toBe("reconciliation_required");
+  });
+
+  test("fails an archive checkpoint whose archive path is missing", async () => {
+    const h = harness("resume-no-archive");
+    seedJob(h, "archive_ready", { archivePath: null });
+
+    const result = await h.resume();
+
+    expect(result).toMatchObject({
+      state: "failed",
+      failureReason: "GHES import reached archive_ready. Operation failed",
+    });
+    expect(h.calls).toEqual([]);
+    expect(job(h)?.phase).toBe("failed");
+  });
+});
+
+describe("GHES import explicit restart from a checkpoint", () => {
+  test.each(["failed", "cancelled", "reconciliation_required"] as const)(
+    "discards a %s checkpoint without a GUID and exports again",
+    async (phase) => {
+      const h = harness(`restart-${phase}`);
+      seedJob(h, phase, { failureReason: "earlier" });
+      h.worker.inspect = async (jobId) => {
+        h.calls.push(`worker.inspect ${jobId}@${job(h)?.phase}`);
+        return {
+          jobId,
+          state: "succeeded",
+          archive: { path: join(scratch, "second.tar.gz"), sha256: SHA },
+        };
+      };
+
+      const result = await h.run();
+
+      expect(result.state).toBe("succeeded");
+      expect(h.calls.slice(0, 4)).toEqual([
+        `worker.cleanup old-export@${phase}`,
+        "worker.submit@exporting",
+        "worker.inspect new-export@exporting",
+        "worker.cleanup new-export@archive_ready",
+      ]);
+      expect(existsSync(h.archivePath)).toBe(false);
+      expect(job(h)?.id).not.toBe("saved-job");
+      expect(job(h)?.phase).toBe("succeeded");
+    },
+  );
+
+  test("reuses the prior source lock observation when it discards a checkpoint", async () => {
+    const h = harness("restart-lock");
+    withSourceUnlock(h);
+    seedJob(h, "failed", { sourceWasArchived: true });
+    let lockedRequest: boolean | undefined;
+    h.worker.submit = async (request) => {
+      lockedRequest = request.lockSource;
+      return { jobId: "new-export" };
+    };
+
+    expect((await h.run()).state).toBe("succeeded");
+    expect(h.calls).not.toContain("source.sourceWasLocked");
+    expect(h.calls).not.toContain("source.unlock");
+    expect(lockedRequest).toBe(false);
+  });
+
+  test("re-reads conflicts for a mapping checkpoint with a GUID, then imports once", async () => {
+    const h = harness("restart-mapping");
+    seedJob(h, "mapping", { ghesImportId: GUID });
+
+    const result = await h.run();
+
+    expect(result.state).toBe("succeeded");
+    expect(h.calls).toEqual([
+      "ssh.connect@preparing",
+      "ssh.conflicts@preparing",
+      "ssh.mappingRecords@preparing",
+      ...AFTER_ARCHIVE_READY.slice(5),
+    ]);
+  });
+
+  test.each<[GhesImportJobPhase, string | null, string]>([
+    ["importing", GUID, "Unresolved checkpoint for ambiguous ghe-migrator importing operation"],
+    ["preparing", null, "The ghe-migrator prepare outcome was not recorded"],
+  ])("still requires reconciliation for %s (GUID %s)", async (phase, guid, reason) => {
+    const h = harness(`restart-${phase}`);
+    seedJob(h, phase, { ghesImportId: guid });
+
+    const result = await h.run();
+
+    expect(result.state).toBe("reconciliation_required");
+    expect(result.failureReason).toContain(reason);
+    expect(h.calls).toEqual([]);
+    expect(job(h)?.phase).toBe(phase);
+  });
+
+  test.each(["failed", "cancelled", "reconciliation_required"] as const)(
+    "keeps a %s checkpoint with a GUID for manual inspection",
+    async (phase) => {
+      const h = harness(`restart-legacy-${phase}`);
+      seedJob(h, phase, { ghesImportId: GUID });
+
+      const result = await h.run();
+
+      expect(result).toMatchObject({
+        state: "reconciliation_required",
+        failureReason: `GHES import ${GUID} reached ${phase}. Legacy GHES job ${GUID} has no reliable import phase; inspect the GUID on GHES. Do not submit another import.`,
+      });
+      expect(h.calls).toEqual([]);
+      expect(job(h)).toMatchObject({ id: "saved-job", phase });
+    },
+  );
+});
+
+describe("GHES import retirement versus cancellation", () => {
+  type Stage = "exporting" | "transferring" | "after-import";
+  function interrupt(h: Harness, stage: Stage, controller: AbortController, reason?: unknown) {
+    if (stage === "exporting") {
+      h.worker.inspect = async (jobId) => {
+        h.calls.push(`worker.inspect ${jobId}@${job(h)?.phase}`);
+        return { jobId, state: "running" };
+      };
+      h.source.wait = async (_ms, signal) => {
+        controller.abort(reason);
+        signal?.throwIfAborted();
+      };
+    } else if (stage === "transferring") {
+      h.ssh.uploadArchive = async () => {
+        h.calls.push(`ssh.upload@${job(h)?.phase}`);
+        controller.abort(reason);
+        throw controller.signal.reason;
+      };
+    } else {
+      h.ssh.import = async () => {
+        h.calls.push(`ssh.import@${job(h)?.phase}`);
+        controller.abort(reason);
+        return EMPTY;
+      };
+    }
+  }
+
+  test.each<[Stage, GhesImportJobPhase, string]>([
+    ["exporting", "exporting", "worker.inspect new-export@exporting"],
+    ["transferring", "transferring", "ssh.upload@transferring"],
+    ["after-import", "auditing", "ssh.import@importing"],
+  ])(
+    "retirement at %s leaves the checkpoint, exporter and source lock untouched",
+    async (stage, phase, interruptedCall) => {
+      const h = harness(`retire-${stage}`);
+      withSourceUnlock(h);
+      const controller = new AbortController();
+      interrupt(h, stage, controller, new MigrationRetired());
+
+      const result = await h.run(controller.signal);
+
+      expect(result).toMatchObject({
+        state: "reconciliation_required",
+        failureReason:
+          "Server stopped while the migration was running; recovery resumes from the saved checkpoint",
+      });
+      expect(h.calls).toContain(interruptedCall);
+      expect(
+        h.calls.filter((call) => /worker\.cancel|source\.unlock|cleanup new/.test(call)),
+      ).toEqual(stage === "exporting" ? [] : ["worker.cleanup new-export@archive_ready"]);
+      expect(job(h)).toMatchObject({
+        phase,
+        exporterJobId: "new-export",
+        failureReason: null,
+      });
+    },
+  );
+
+  test.each<[Stage, Migration["state"], GhesImportJobPhase, string, string[]]>([
+    [
+      "exporting",
+      "cancelled",
+      "cancelled",
+      "GHES import reached exporting. Operation aborted",
+      ["worker.cancel new-export@exporting", "source.unlock"],
+    ],
+    [
+      "transferring",
+      "cancelled",
+      "cancelled",
+      "GHES import reached transferring. Operation aborted",
+      ["worker.cleanup new-export@archive_ready", "source.unlock"],
+    ],
+    [
+      "after-import",
+      "reconciliation_required",
+      "auditing",
+      `GHES import ${GUID} reached auditing; check audit and unlock for that GUID before continuing.`,
+      ["worker.cleanup new-export@archive_ready"],
+    ],
+  ])(
+    "operator cancellation at %s settles %s",
+    async (stage, state, phase, failureReason, sideEffects) => {
+      const h = harness(`cancel-${stage}`);
+      withSourceUnlock(h);
+      const controller = new AbortController();
+      interrupt(h, stage, controller);
+
+      const result = await h.run(controller.signal);
+
+      expect(result).toMatchObject({ state, failureReason });
+      expect(
+        h.calls.filter((call) => /worker\.cancel|source\.unlock|cleanup new/.test(call)),
+      ).toEqual(sideEffects);
+      expect(job(h)).toMatchObject({ phase, failureReason });
+    },
+  );
+
+  test("an exporter that reports cancellation by itself fails the run", async () => {
+    const h = harness("exporter-cancelled");
+    h.worker.inspect = async (jobId) => ({
+      jobId,
+      state: "cancelled",
+      failureReason: "Exporter job cancelled",
+    });
+
+    const result = await h.run();
+
+    expect(result).toMatchObject({
+      state: "failed",
+      failureReason: "GHES import reached cancelled. Operation failed",
+    });
+    expect(job(h)).toMatchObject({ phase: "failed", failureReason: result.failureReason });
+  });
+});
+
+describe("GHES import uncertain writes and reconciliation", () => {
+  test.each<{
+    step: keyof GhesImportClient;
+    state: Migration["state"];
+    phase: GhesImportJobPhase;
+    reason: string;
+  }>([
+    {
+      step: "connect",
+      state: "failed",
+      phase: "failed",
+      reason: "GHES import reached archive_ready. Operation failed",
+    },
+    {
+      step: "uploadArchive",
+      state: "failed",
+      phase: "failed",
+      reason: "GHES import reached transferring. Operation failed",
+    },
+    {
+      step: "prepare",
+      state: "reconciliation_required",
+      phase: "preparing",
+      reason: "GHES import reached preparing. Operation failed",
+    },
+    {
+      step: "conflicts",
+      state: "failed",
+      phase: "preparing",
+      reason: `GHES import ${GUID} reached preparing. Operation failed`,
+    },
+    {
+      step: "mappingRecords",
+      state: "failed",
+      phase: "preparing",
+      reason: `GHES import ${GUID} reached preparing. Operation failed`,
+    },
+    {
+      step: "import",
+      state: "reconciliation_required",
+      phase: "importing",
+      reason: `GHES import ${GUID} reached importing. Operation failed`,
+    },
+    {
+      step: "auditFailures",
+      state: "reconciliation_required",
+      phase: "auditing",
+      reason: `GHES import ${GUID} reached auditing; check audit and unlock for that GUID before continuing.`,
+    },
+    {
+      step: "unlock",
+      state: "reconciliation_required",
+      phase: "unlocking",
+      reason: `GHES import ${GUID} reached unlocking; check audit and unlock for that GUID before continuing.`,
+    },
+  ])("a lost $step response settles $state at $phase", async ({ step, state, phase, reason }) => {
+    const h = harness(`lost-${step}`);
+    Object.assign(h.ssh, {
+      [step]: async () => {
+        throw new Error("inert-private-detail");
+      },
+    });
+
+    const result = await h.run();
+
+    expect(result).toMatchObject({ state, failureReason: reason });
+    expect(job(h)).toMatchObject({ phase, failureReason: reason });
+    expect(JSON.stringify(job(h))).not.toContain("inert-private-detail");
+  });
+
+  test("a lost mapping write is kept for reconciliation and never replayed by recovery", async () => {
+    const h = harness("lost-map");
+    approveIdentityMapping({
+      targetApiUrl: h.record.targetApiUrl,
+      targetOrg: h.record.targetOrg,
+      sourceKind: "ghe-migrator:gitlab:team",
+      sourceIdentity: "https://gitlab.example/groups/admin",
+      targetLogin: "admin",
+    });
+    h.ssh.conflicts = async () => ({
+      stdout:
+        "model_name,source_url,target_url,recommended_action\nteam,https://gitlab.example/groups/admin,https://ghes.example/orgs/target/teams/admin,merge\n",
+      stderr: "",
+    });
+    let maps = 0;
+    h.ssh.map = async () => {
+      maps++;
+      throw new Error("inert-private-detail");
+    };
+
+    const first = await h.run();
+    expect(first).toMatchObject({
+      state: "reconciliation_required",
+      failureReason: `GHES import ${GUID} reached mapping. Operation failed`,
+    });
+    expect(job(h)).toMatchObject({ phase: "mapping", ghesImportId: GUID });
+
+    const recovered = await h.resume();
+    expect(recovered.state).toBe("reconciliation_required");
+    expect(recovered.failureReason).toContain("ambiguous ghe-migrator mapping");
+    expect(maps).toBe(1);
+  });
+
+  test("a lost import response is never submitted again", async () => {
+    const h = harness("lost-import-replay");
+    let imports = 0;
+    h.ssh.import = async () => {
+      imports++;
+      throw new Error("inert-private-detail");
+    };
+
+    for (const attempt of [() => h.run(), () => h.resume(), () => h.run()]) {
+      expect((await attempt()).state).toBe("reconciliation_required");
+      expect(job(h)).toMatchObject({ phase: "importing", ghesImportId: GUID });
+    }
+    expect(imports).toBe(1);
+  });
+
+  test("an audit that reports failed records requires reconciliation at auditing", async () => {
+    const h = harness("audit-failures");
+    h.ssh.auditFailures = async () => ({
+      stdout:
+        "model_name,source_url,target_url,state\nuser,https://a,https://b,failed\nteam,https://c,https://d,failed\n",
+      stderr: "",
+    });
+
+    const result = await h.run();
+
+    expect(result).toMatchObject({
+      state: "reconciliation_required",
+      failureReason: `GHES import ${GUID} reached auditing; check audit and unlock for that GUID before continuing.`,
+    });
+    expect(h.calls).not.toContain("ssh.unlock@unlocking");
+    expect(job(h)?.phase).toBe("auditing");
+  });
+
+  test("an unconfirmed remote archive removal does not undo success", async () => {
+    const h = harness("remove-archive");
+    h.ssh.removeArchive = async () => {
+      throw new Error("inert-private-detail");
+    };
+    expect((await h.run()).state).toBe("succeeded");
+    expect(job(h)?.phase).toBe("succeeded");
+  });
+
+  test("an exporter ownership failure at submission requires reconciliation", async () => {
+    const h = harness("ownership");
+    h.worker.submit = async () => {
+      throw new ExporterOwnershipError();
+    };
+
+    const result = await h.run();
+
+    expect(result).toMatchObject({
+      state: "reconciliation_required",
+      failureReason:
+        "GHES import reached exporting. Exporter container ownership could not be confirmed",
+    });
+    expect(job(h)?.phase).toBe("reconciliation_required");
+  });
+
+  test("a changed target URL requires reconciliation before any remote call", async () => {
+    const h = harness("target-changed");
+    seedJob(h, "exporting", { archivePath: null, archiveSha256: null });
+    h.source.getConfig = () =>
+      ({ profile: { apiUrl: "https://other.example/api/v3", webUrl: "" } }) as never;
+
+    const result = await h.resume();
+
+    expect(result).toMatchObject({
+      state: "reconciliation_required",
+      failureReason:
+        "GHES import reached exporting. Configured GHES target URL changed after submission",
+    });
+    expect(h.calls).toEqual([]);
+    expect(job(h)).toMatchObject({ phase: "reconciliation_required", exporterJobId: "old-export" });
+  });
+
+  test("a source adapter diagnostic fails before any job exists", async () => {
+    const h = harness("source-changed");
+    h.source.assertSource = () => {
+      throw new GhesImportDiagnostic("Configured GitLab source URL changed after submission");
+    };
+
+    const result = await h.run();
+
+    expect(result).toMatchObject({
+      state: "failed",
+      failureReason:
+        "GHES import reached initialization. Configured GitLab source URL changed after submission",
+    });
+    expect(h.calls).toEqual([]);
+    expect(job(h)).toBeNull();
+  });
+
+  test("unlocks the source after a failed export", async () => {
+    const h = harness("unlock-after-failure");
+    withSourceUnlock(h);
+    h.worker.inspect = async (jobId) => ({
+      jobId,
+      state: "failed",
+      failureReason: "Exporter container exited unsuccessfully",
+    });
+
+    const result = await h.run();
+
+    expect(result).toMatchObject({
+      state: "failed",
+      failureReason: "GitLab export failed: Exporter container exited unsuccessfully",
+    });
+    expect(h.calls.filter((call) => call.startsWith("source."))).toEqual([
+      "source.sourceWasLocked",
+      "source.unlock",
+    ]);
+  });
+
+  test("an unconfirmed source unlock after a failure requires reconciliation", async () => {
+    const h = harness("unlock-unconfirmed");
+    withSourceUnlock(h, true);
+    h.ssh.uploadArchive = async () => {
+      throw new Error("inert-private-detail");
+    };
+
+    const result = await h.run();
+
+    expect(result).toMatchObject({
+      state: "reconciliation_required",
+      failureReason: "GitLab source unlock requires reconciliation",
+    });
+    expect(job(h)).toMatchObject({
+      phase: "reconciliation_required",
+      failureReason: "GitLab source unlock requires reconciliation",
+    });
+  });
+
+  test("an unconfirmed source unlock after import keeps the GUID phase", async () => {
+    const h = harness("unlock-unconfirmed-guid");
+    withSourceUnlock(h, true);
+
+    const result = await h.run();
+
+    expect(result).toMatchObject({
+      state: "reconciliation_required",
+      failureReason: `GitLab source unlock requires reconciliation for GHES import ${GUID} (succeeded)`,
+    });
+    expect(job(h)).toMatchObject({ phase: "succeeded", ghesImportId: GUID });
+  });
+});
+
+describe("GHES import failure causes", () => {
+  test("names a known cause instead of a generic failure", async () => {
+    const h = harness("known-cause");
+    h.ssh.connect = async () => {
+      throw KnownFailure.providerStatus("GitHub Enterprise Server", 503);
+    };
+
+    const result = await h.run();
+
+    const failureReason =
+      "GHES import reached archive_ready: GitHub Enterprise Server responded with HTTP 503";
+    expect(result).toMatchObject({ state: "failed", failureReason });
+    expect(job(h)).toMatchObject({ phase: "failed", failureReason });
+  });
+
+  test("keeps an unclassified failure generic", async () => {
+    const h = harness("unknown-cause");
+    h.ssh.connect = async () => {
+      throw Object.assign(new Error("Authorization: Bearer inert-placeholder"), { code: "X" });
+    };
+
+    const result = await h.run();
+
+    expect(result.failureReason).toBe("GHES import reached archive_ready. Operation failed");
+  });
+
+  test.each(["prepare", "import", "auditFailures"] as const)(
+    "settles a checkpoint that disappears after %s as an unclassified failure",
+    async (step) => {
+      const h = harness(`vanished-${step}`);
+      withSourceUnlock(h);
+      const original = h.ssh[step];
+      Object.assign(h.ssh, {
+        [step]: async (...args: unknown[]) => {
+          const value = await (original as (...a: unknown[]) => Promise<unknown>)(...args);
+          deleteGhesImportJob(job(h)?.id ?? "");
+          return value;
+        },
+      });
+
+      const result = await h.run();
+
+      expect(result).toMatchObject({
+        state: "failed",
+        failureReason: "GHES import reached initialization. Operation failed (TypeError)",
+      });
+      expect(job(h)).toBeNull();
+      expect(h.calls.at(-1)).toBe("source.unlock");
+    },
+  );
+});
+
+describe("GHES import entry guards", () => {
+  test("run rejects a mismatched provider, a missing ID and a non-GHES migration", async () => {
+    const h = harness("guards");
+    await expect(
+      runExporterGhesMigration(
+        { id: h.record.id, sourceProvider: "bitbucket-server", emit: () => {} },
+        h.source,
+      ),
+    ).rejects.toThrow("GitLab GHES executor requires sourceProvider 'gitlab'");
+    await expect(
+      runExporterGhesMigration({ sourceProvider: "gitlab", emit: () => {} }, h.source),
+    ).rejects.toThrow("GitLab GHES executor requires a persisted migration ID");
+    await expect(
+      runExporterGhesMigration(
+        { id: "absent", sourceProvider: "gitlab", emit: () => {} },
+        h.source,
+      ),
+    ).rejects.toThrow("Persisted GitLab GHES migration was not found");
+    expect(h.calls).toEqual([]);
+  });
+
+  test("resume rejects a migration from another route", () => {
+    const h = harness("resume-guard");
+    expect(() =>
+      resumeExporterGhesMigration(
+        { ...h.record, targetPlatform: "ghec" },
+        () => {},
+        undefined,
+        h.source,
+      ),
+    ).toThrow("Only GitLab-to-GHES migrations can use this recovery path");
+  });
+});
