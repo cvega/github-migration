@@ -39,73 +39,79 @@ function defaults(
   };
 }
 
+function recoveryError(
+  migration: Migration,
+  request: CreateMigrationRequest,
+  dependencies: MigrationRecoveryDependencies,
+): string | null {
+  const scopeError = dependencies.validateScope(request);
+  if (scopeError) return scopeError;
+  const tlsError = migrationTlsPolicyError(request);
+  if (tlsError) auditSourceTlsOverride(migration, "recovery", "denied", undefined);
+  return tlsError;
+}
+
+function resumeMigration(migration: Migration, dependencies: MigrationRecoveryDependencies) {
+  if (!dependencies.hasExecutor(migration)) {
+    updateMigrationState(migration.id, "reconciliation_required", {
+      failureReason:
+        "No executor is available for this route. Confirm the remote migration is inactive before completing review.",
+      completedAt: new Date().toISOString(),
+    });
+    return;
+  }
+  const request = requestForMigration(
+    migration,
+    safeParsePersistedRequestOptions(migration.requestOptions) ?? {},
+  );
+  const scopeError = recoveryError(migration, request, dependencies);
+  if (scopeError) {
+    updateMigrationState(migration.id, "reconciliation_required", {
+      failureReason: scopeError,
+      completedAt: new Date().toISOString(),
+    });
+    return;
+  }
+  dependencies.launchRecoveredPipeline(migration);
+}
+
+function restoreQueuedMigration(migration: Migration, dependencies: MigrationRecoveryDependencies) {
+  if (!dependencies.hasExecutor(migration)) {
+    updateMigrationState(migration.id, "failed", {
+      failureReason: `${migration.sourceProvider} migration execution is not supported`,
+      completedAt: new Date().toISOString(),
+    });
+    return;
+  }
+  const options = safeParsePersistedRequestOptions(migration.requestOptions);
+  if (!options) {
+    updateMigrationState(migration.id, "failed", {
+      failureReason: "Queued migration request options lost (internal error)",
+      completedAt: new Date().toISOString(),
+    });
+    return;
+  }
+  const request = requestForMigration(migration, options);
+  const scopeError = recoveryError(migration, request, dependencies);
+  if (scopeError) {
+    updateMigrationState(migration.id, "failed", {
+      failureReason: scopeError,
+      completedAt: new Date().toISOString(),
+    });
+    return;
+  }
+  activeMigrationRuns.enqueue(migration.id, request);
+}
+
 export function recoverMigrationRuns(
   overrides: Pick<MigrationRecoveryDependencies, "launchRecoveredPipeline" | "drainQueue"> &
     Partial<Pick<MigrationRecoveryDependencies, "hasExecutor" | "validateScope">>,
 ): void {
   const dependencies = { ...defaults(overrides), ...overrides };
-  function recoveryError(migration: Migration, request: CreateMigrationRequest): string | null {
-    const scopeError = dependencies.validateScope(request);
-    if (scopeError) return scopeError;
-    const tlsError = migrationTlsPolicyError(request);
-    if (tlsError) auditSourceTlsOverride(migration, "recovery", "denied", undefined);
-    return tlsError;
-  }
-
   recoverInterruptedMigrations(getDb());
 
-  for (const migration of getRecoverableMigrations()) {
-    if (!dependencies.hasExecutor(migration)) {
-      updateMigrationState(migration.id, "reconciliation_required", {
-        failureReason:
-          "No executor is available for this route. Confirm the remote migration is inactive before completing review.",
-        completedAt: new Date().toISOString(),
-      });
-      continue;
-    }
-    const request = requestForMigration(
-      migration,
-      safeParsePersistedRequestOptions(migration.requestOptions) ?? {},
-    );
-    const scopeError = recoveryError(migration, request);
-    if (scopeError) {
-      updateMigrationState(migration.id, "reconciliation_required", {
-        failureReason: scopeError,
-        completedAt: new Date().toISOString(),
-      });
-      continue;
-    }
-    dependencies.launchRecoveredPipeline(migration);
-  }
-
-  for (const migration of getQueuedEnvMigrations()) {
-    if (!dependencies.hasExecutor(migration)) {
-      updateMigrationState(migration.id, "failed", {
-        failureReason: `${migration.sourceProvider} migration execution is not supported`,
-        completedAt: new Date().toISOString(),
-      });
-      continue;
-    }
-    const options = safeParsePersistedRequestOptions(migration.requestOptions);
-    if (!options) {
-      updateMigrationState(migration.id, "failed", {
-        failureReason: "Queued migration request options lost (internal error)",
-        completedAt: new Date().toISOString(),
-      });
-      continue;
-    }
-    const request = requestForMigration(migration, options);
-    const scopeError = recoveryError(migration, request);
-    if (scopeError) {
-      updateMigrationState(migration.id, "failed", {
-        failureReason: scopeError,
-        completedAt: new Date().toISOString(),
-      });
-      continue;
-    }
-    activeMigrationRuns.enqueue(migration.id, request);
-  }
-
+  for (const migration of getRecoverableMigrations()) resumeMigration(migration, dependencies);
+  for (const migration of getQueuedEnvMigrations()) restoreQueuedMigration(migration, dependencies);
   recordExistingGhesQueueHold();
   dependencies.drainQueue();
 }

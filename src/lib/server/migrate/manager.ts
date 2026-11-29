@@ -380,12 +380,7 @@ function restartRequest(
   return requestForMigration(existing, { ...stored, ...credentials });
 }
 
-export function restart(
-  migrationId: string,
-  credentials: RestartMigrationRequest,
-  actorUserId?: string | null,
-): Migration {
-  requireAdmission();
+function requireRestartableMigration(migrationId: string) {
   const existing = getMigration(migrationId);
   if (!existing) throw new Error("Migration not found");
   if (
@@ -423,6 +418,16 @@ export function restart(
       });
     throw new MigrationRestartConflict(guarded.refusal);
   }
+  return { existing, previousState: existing.state } as const;
+}
+
+export function restart(
+  migrationId: string,
+  credentials: RestartMigrationRequest,
+  actorUserId?: string | null,
+): Migration {
+  requireAdmission();
+  const { existing, previousState } = requireRestartableMigration(migrationId);
   const request =
     existing.ownerUserId !== undefined
       ? ownedRequest(existing)
@@ -430,7 +435,7 @@ export function restart(
   requireCredentialScope(request);
   const payload = {
     message: `Migration restarted (previously ${existing.state})`,
-    previousState: existing.state,
+    previousState,
   };
   const event: MigrationEvent = {
     migrationId,

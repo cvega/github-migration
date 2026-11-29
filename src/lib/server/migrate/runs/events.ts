@@ -1,4 +1,4 @@
-import type { Counts, MigrationEvent, MigrationState } from "$lib/migrate/types";
+import type { Counts, MigrationEvent, MigrationState, Snapshot } from "$lib/migrate/types";
 import { isTerminalMigrationState } from "$lib/migration-state";
 import { getDb } from "$lib/server/core/db";
 import { insertEvent } from "../database/events";
@@ -97,6 +97,90 @@ export function closeMigrationEventStream(migrationId: string, state: MigrationS
   migrationSubscribers.delete(migrationId);
 }
 
+type Payload<T extends MigrationEvent["eventType"]> = Extract<
+  MigrationEvent,
+  { eventType: T }
+>["payload"];
+
+function targetCounts(snapshot: Snapshot): Counts {
+  const { commits, branches, tags, issues, pullRequests, releases } = snapshot;
+  return { commits, branches, tags, issues, pullRequests, releases };
+}
+
+function projectCompletion(id: string, payload: Payload<"complete">): void {
+  const snapshot = payload.progress.current;
+  updateMigrationState(id, "succeeded", {
+    completedAt: new Date().toISOString(),
+    elapsedSeconds: payload.elapsed,
+    sourceCounts: payload.sourceCounts ?? undefined,
+    warningsCount: snapshot.warningsCount,
+    migrationLogUrl: snapshot.migrationLogUrl || undefined,
+    targetCounts: snapshot.countsAuthoritative ? targetCounts(snapshot) : null,
+  });
+}
+
+function projectFailure(id: string, payload: Payload<"failure">): void {
+  updateMigrationState(id, "failed", {
+    failureReason:
+      payload.detail?.failureReason ||
+      payload.error ||
+      "Migration executor reported failure without a reason",
+    completedAt: new Date().toISOString(),
+  });
+}
+
+function projectStep(
+  id: string,
+  state: MigrationState | undefined,
+  payload: Payload<"step">,
+): void {
+  if (state === "cancelling") return;
+  const next = state === "pending" ? "running" : (state ?? "running");
+  if (next !== state || payload.counts)
+    updateMigrationState(id, next, payload.counts ? { sourceCounts: payload.counts } : {});
+}
+
+function projectSnapshot(
+  id: string,
+  state: MigrationState | undefined,
+  payload: Payload<"snapshot">,
+): void {
+  if (state && (state === "cancelling" || isTerminalMigrationState(state))) return;
+  const snapshot = payload.progress.current;
+  const extra: Parameters<typeof updateMigrationState>[2] = {};
+  if (snapshot.warningsCount > 0) extra.warningsCount = snapshot.warningsCount;
+  if (snapshot.migrationLogUrl) extra.migrationLogUrl = snapshot.migrationLogUrl;
+  if (snapshot.countsAuthoritative) extra.targetCounts = targetCounts(snapshot);
+  if (payload.sourceCounts) extra.sourceCounts = payload.sourceCounts;
+  updateMigrationState(id, "running", extra);
+}
+
+function persistEvent(id: string, event: MigrationEvent): void {
+  event.id = insertEvent(event);
+  const state = getMigration(id)?.state;
+  if (state === "cancelling" && (event.eventType === "complete" || event.eventType === "failure")) {
+    updateMigrationState(id, "reconciliation_required", {
+      failureReason: "Migration settled remotely while cancellation was pending",
+      completedAt: new Date().toISOString(),
+    });
+    return;
+  }
+  switch (event.eventType) {
+    case "complete":
+      projectCompletion(id, event.payload);
+      break;
+    case "failure":
+      projectFailure(id, event.payload);
+      break;
+    case "step":
+      projectStep(id, state, event.payload);
+      break;
+    case "snapshot":
+      projectSnapshot(id, state, event.payload);
+      break;
+  }
+}
+
 export function createMigrationEventHandler(
   id: string,
   runToken: symbol,
@@ -117,84 +201,7 @@ export function createMigrationEventHandler(
       return;
     }
 
-    getDb().transaction(() => {
-      event.id = insertEvent(event);
-      const persisted = getMigration(id);
-      if (
-        persisted?.state === "cancelling" &&
-        (event.eventType === "complete" || event.eventType === "failure")
-      ) {
-        updateMigrationState(id, "reconciliation_required", {
-          failureReason: "Migration settled remotely while cancellation was pending",
-          completedAt: new Date().toISOString(),
-        });
-        return;
-      }
-
-      if (event.eventType === "complete") {
-        const snapshot = event.payload.progress.current;
-        const extra: Parameters<typeof updateMigrationState>[2] = {
-          completedAt: new Date().toISOString(),
-          elapsedSeconds: event.payload.elapsed,
-          sourceCounts: event.payload.sourceCounts ?? undefined,
-          warningsCount: snapshot.warningsCount,
-          migrationLogUrl: snapshot.migrationLogUrl || undefined,
-          targetCounts: null,
-        };
-        if (snapshot.countsAuthoritative) {
-          extra.targetCounts = {
-            commits: snapshot.commits,
-            branches: snapshot.branches,
-            tags: snapshot.tags,
-            issues: snapshot.issues,
-            pullRequests: snapshot.pullRequests,
-            releases: snapshot.releases,
-          };
-        }
-        updateMigrationState(id, "succeeded", extra);
-      } else if (event.eventType === "failure") {
-        updateMigrationState(id, "failed", {
-          failureReason:
-            event.payload.detail?.failureReason || event.payload.error || "Unknown error",
-          completedAt: new Date().toISOString(),
-        });
-      } else if (event.eventType === "step") {
-        const migration = getMigration(id);
-        if (migration?.state === "cancelling") return;
-        const newState =
-          migration?.state === "pending" ? "running" : (migration?.state ?? "running");
-        const extra: Parameters<typeof updateMigrationState>[2] = {};
-        if (event.payload.counts) extra.sourceCounts = event.payload.counts;
-        if (newState !== migration?.state || Object.keys(extra).length > 0) {
-          updateMigrationState(id, newState as MigrationState, extra);
-        }
-      } else if (event.eventType === "snapshot") {
-        const migration = getMigration(id);
-        if (
-          !migration ||
-          (migration.state !== "cancelling" && !isTerminalMigrationState(migration.state))
-        ) {
-          const snapshot = event.payload.progress.current;
-          const extra: Parameters<typeof updateMigrationState>[2] = {};
-          if (snapshot.warningsCount > 0) extra.warningsCount = snapshot.warningsCount;
-          if (snapshot.migrationLogUrl) extra.migrationLogUrl = snapshot.migrationLogUrl;
-          if (snapshot.countsAuthoritative) {
-            const targetCounts: Counts = {
-              commits: snapshot.commits,
-              branches: snapshot.branches,
-              tags: snapshot.tags,
-              issues: snapshot.issues,
-              pullRequests: snapshot.pullRequests,
-              releases: snapshot.releases,
-            };
-            extra.targetCounts = targetCounts;
-          }
-          if (event.payload.sourceCounts) extra.sourceCounts = event.payload.sourceCounts;
-          updateMigrationState(id, "running", extra);
-        }
-      }
-    })();
-
+    getDb().transaction(() => persistEvent(id, event))();
     broadcastMigrationEvent(id, event);
   };
 }

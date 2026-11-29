@@ -196,3 +196,95 @@ test("terminal stream closure does not close global subscribers", () => {
     unsubscribeGlobal();
   }
 });
+
+test("records informational events without changing state and projects snapshots before failure", () => {
+  const id = "projections";
+  insertMigration(migration(id));
+  const registration = activeMigrationRuns.claim(id);
+  if (!registration) throw new Error("run was not claimed");
+  const emit = createMigrationEventHandler(id, registration.token);
+  const base = {
+    migrationId: id,
+    createdAt: "2026-08-18T12:05:00.000Z",
+    phase: null,
+  };
+  const message = "Migration activity";
+  const counts = {
+    commits: 10,
+    branches: 1,
+    tags: 1,
+    issues: 2,
+    pullRequests: 3,
+    releases: 1,
+  };
+  try {
+    emit({ ...base, eventType: "banner", payload: { message } });
+    emit({
+      ...base,
+      eventType: "phase_change",
+      payload: { from: "QUEUED", to: "SUCCEEDED" },
+    });
+    emit({ ...base, eventType: "milestone", payload: { message } });
+    emit({
+      ...base,
+      eventType: "restart",
+      payload: { message, previousState: "failed" },
+    });
+    expect(getEvents(id).map((event) => event.eventType)).toEqual([
+      "banner",
+      "phase_change",
+      "milestone",
+      "restart",
+    ]);
+    expect(getMigration(id)?.state).toBe("pending");
+    emit({
+      ...base,
+      eventType: "snapshot",
+      payload: {
+        sourceCounts: counts,
+        progress: {
+          current: {
+            timestamp: base.createdAt,
+            migrationState: "QUEUED",
+            failureReason: "",
+            migrationLogUrl: "",
+            warningsCount: 2,
+            repoExists: true,
+            countsAuthoritative: true,
+            repoSize: 0,
+            ...counts,
+            phase: "QUEUED",
+            elapsed: 1,
+          },
+          previous: null,
+          deltaCommits: 0,
+          deltaBranches: 0,
+          deltaTags: 0,
+          deltaIssues: 0,
+          deltaPRs: 0,
+          deltaReleases: 0,
+          deltaSize: 0,
+          commitsPerMin: 0,
+          issuesPerMin: 0,
+        },
+      },
+    });
+    expect(getMigration(id)).toMatchObject({
+      state: "running",
+      targetCounts: counts,
+      sourceCounts: counts,
+      warningsCount: 2,
+    });
+    emit({
+      ...base,
+      eventType: "failure",
+      payload: { error: "Remote import failed" },
+    });
+    expect(getMigration(id)).toMatchObject({
+      state: "failed",
+      failureReason: "Remote import failed",
+    });
+  } finally {
+    activeMigrationRuns.finish(id, registration.token);
+  }
+});

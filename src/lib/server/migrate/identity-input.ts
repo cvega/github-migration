@@ -55,6 +55,32 @@ export function isIdentitySourceKind(value: string): value is IdentitySourceKind
   return IDENTITY_SOURCE_KINDS.some((kind) => kind === value);
 }
 
+function validateGhesIdentity(kind: IdentitySourceKind, sourceIdentity: string): void {
+  let url: URL;
+  try {
+    url = new URL(sourceIdentity);
+  } catch {
+    throw new Error("GHES source identities must be exact source user URLs.");
+  }
+  if (
+    !["http:", "https:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    (!kind.endsWith(":team") && (url.search || url.hash)) ||
+    (kind.endsWith(":team") &&
+      url.search &&
+      !(
+        kind === "ghe-migrator:bitbucket-server:team" &&
+        url.pathname.endsWith("/admin/groups/view") &&
+        [...url.searchParams.keys()].every((key) => key === "name")
+      ))
+  ) {
+    throw new Error(
+      "GHES source identities must be HTTP(S) user URLs without credentials, query, or fragment.",
+    );
+  }
+}
+
 export function validateIdentityInput(
   kind: IdentitySourceKind,
   input: IdentityInput,
@@ -69,29 +95,7 @@ export function validateIdentityInput(
     throw new Error("Source identity is empty, too long, or contains control characters.");
   }
   if (kind.startsWith("ghe-migrator:")) {
-    let url: URL;
-    try {
-      url = new URL(sourceIdentity);
-    } catch {
-      throw new Error("GHES source identities must be exact source user URLs.");
-    }
-    if (
-      !["http:", "https:"].includes(url.protocol) ||
-      url.username ||
-      url.password ||
-      (!kind.endsWith(":team") && (url.search || url.hash)) ||
-      (kind.endsWith(":team") &&
-        url.search &&
-        !(
-          kind === "ghe-migrator:bitbucket-server:team" &&
-          url.pathname.endsWith("/admin/groups/view") &&
-          [...url.searchParams.keys()].every((key) => key === "name")
-        ))
-    ) {
-      throw new Error(
-        "GHES source identities must be HTTP(S) user URLs without credentials, query, or fragment.",
-      );
-    }
+    validateGhesIdentity(kind, sourceIdentity);
   } else if (kind === "mannequin-id" && !/^[a-zA-Z0-9_=-]{1,200}$/.test(sourceIdentity)) {
     throw new Error("Enter a valid mannequin node ID.");
   } else if (
