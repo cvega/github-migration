@@ -11,6 +11,18 @@ export const OBSERVATION_UNAVAILABLE_REASONS = [
   "request-budget",
 ] as const;
 
+/** A `NumericObservation` without the profile basis/scope detail. */
+export const numericObservationSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("exact"), value: z.number().int().nonnegative() }).strict(),
+  z.object({ kind: z.literal("at-least"), value: z.number().int().nonnegative() }).strict(),
+  z
+    .object({
+      kind: z.literal("unavailable"),
+      reason: z.enum(OBSERVATION_UNAVAILABLE_REASONS),
+    })
+    .strict(),
+]);
+
 /**
  * Dependency-free so metric declarations can store an observation without
  * importing the profile types that depend on the metric registry.

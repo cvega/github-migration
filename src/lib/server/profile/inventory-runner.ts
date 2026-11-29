@@ -55,44 +55,11 @@ export async function runGitLabInventoryProfile<Client extends InventoryProfileC
   deps?: GitLabInventoryRunnerDeps<Client>,
 ): Promise<ProfileRun> {
   if (!deps) throw new Error("GitLab inventory runner dependencies are required");
-  const initialCalls = client.getApiCalls();
-  if (!input.runAlreadyCreated)
-    createProfileRun({
-      id: input.id,
-      sourceProvider: "gitlab",
-      sourceApiUrl: client.apiUrl,
-      org: input.namespace,
-    });
-  try {
-    input.signal?.throwIfAborted();
-    const inventory = await deps.discover(client, input.namespace, {
-      onProgress,
-      signal: input.signal,
-    });
-    input.signal?.throwIfAborted();
-    if (inventory.provider !== "gitlab")
-      throw new TypeError("GitLab discovery returned an inventory for a different provider");
-    const enrichment =
-      inventory.projectCount.kind !== "unavailable" && deps.enrich
-        ? await deps.enrich(client, inventory, { signal: input.signal })
-        : undefined;
-    input.signal?.throwIfAborted();
-    settleProfileInventoryRun(
-      input.id,
-      inventory,
-      client.getApiCalls() - initialCalls,
-      undefined,
-      enrichment,
-    );
-  } catch (error) {
-    const reason = deps.isApiError?.(error)
-      ? safeErrorReason(error, "GitLab inventory request failed")
-      : error instanceof TypeError || (error instanceof Error && error.name === "ZodError")
-        ? "GitLab inventory response was invalid"
-        : "GitLab inventory profiling failed";
-    failProfileInventoryRun(input.id, reason, client.getApiCalls() - initialCalls);
-  }
-  return result(input.id);
+  return runInventoryProfile(client, input, onProgress, deps, {
+    sourceProvider: "gitlab",
+    discoveryName: "GitLab",
+    inventoryName: "GitLab",
+  });
 }
 
 export async function runBitbucketInventoryProfile<Client extends InventoryProfileClient>(
@@ -102,11 +69,33 @@ export async function runBitbucketInventoryProfile<Client extends InventoryProfi
   deps?: BitbucketInventoryRunnerDeps<Client>,
 ): Promise<ProfileRun> {
   if (!deps) throw new Error("Bitbucket inventory runner dependencies are required");
+  return runInventoryProfile(client, input, onProgress, deps, {
+    sourceProvider: "bitbucket-server",
+    discoveryName: "Bitbucket",
+    inventoryName: "Bitbucket Server",
+  });
+}
+
+interface InventoryProvider {
+  sourceProvider: "gitlab" | "bitbucket-server";
+  /** Name used in the wrong-provider discovery error. */
+  discoveryName: string;
+  /** Name used in the persisted failure reasons. */
+  inventoryName: string;
+}
+
+async function runInventoryProfile<Client extends InventoryProfileClient>(
+  client: Client,
+  input: InventoryProfileInput,
+  onProgress: ((progress: SourceInventoryProgress) => void) | undefined,
+  deps: InventoryRunnerDeps<Client>,
+  provider: InventoryProvider,
+): Promise<ProfileRun> {
   const initialCalls = client.getApiCalls();
   if (!input.runAlreadyCreated)
     createProfileRun({
       id: input.id,
-      sourceProvider: "bitbucket-server",
+      sourceProvider: provider.sourceProvider,
       sourceApiUrl: client.apiUrl,
       org: input.namespace,
     });
@@ -117,8 +106,10 @@ export async function runBitbucketInventoryProfile<Client extends InventoryProfi
       signal: input.signal,
     });
     input.signal?.throwIfAborted();
-    if (inventory.provider !== "bitbucket-server")
-      throw new TypeError("Bitbucket discovery returned an inventory for a different provider");
+    if (inventory.provider !== provider.sourceProvider)
+      throw new TypeError(
+        `${provider.discoveryName} discovery returned an inventory for a different provider`,
+      );
     const enrichment =
       inventory.projectCount.kind !== "unavailable" && deps.enrich
         ? await deps.enrich(client, inventory, { signal: input.signal })
@@ -132,11 +123,12 @@ export async function runBitbucketInventoryProfile<Client extends InventoryProfi
       enrichment,
     );
   } catch (error) {
+    const name = provider.inventoryName;
     const reason = deps.isApiError?.(error)
-      ? safeErrorReason(error, "Bitbucket Server inventory request failed")
+      ? safeErrorReason(error, `${name} inventory request failed`)
       : error instanceof TypeError || (error instanceof Error && error.name === "ZodError")
-        ? "Bitbucket Server inventory response was invalid"
-        : "Bitbucket Server inventory profiling failed";
+        ? `${name} inventory response was invalid`
+        : `${name} inventory profiling failed`;
     failProfileInventoryRun(input.id, reason, client.getApiCalls() - initialCalls);
   }
   return result(input.id);

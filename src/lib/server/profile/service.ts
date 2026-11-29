@@ -184,43 +184,34 @@ export function startGitLabProfile<Client extends InventoryProfileClient>(
   namespace: string,
   deps: GitLabProfileServiceDeps<Client>,
 ): ProfileRun {
-  assertProfileAdmission();
-  const client = deps.buildSourceClient();
-  const initial = client.getApiCalls();
-  const id = deps.newId();
-  let run: ProfileRun;
-  try {
-    run = createProfileRun({
-      id,
-      sourceProvider: "gitlab",
-      sourceApiUrl: client.apiUrl,
-      org: namespace,
-      enforceCapacity: true,
-    });
-  } catch (error) {
-    if (error instanceof ProfileRunCapacityError) throw new GitLabProfileCapacityError();
-    throw error;
-  }
-  const controller = new AbortController();
-  const getApiCalls = () => client.getApiCalls() - initial;
-  executeProfile(
-    id,
-    controller,
-    getApiCalls,
-    () =>
-      deps.run(
-        client,
-        { id, namespace, runAlreadyCreated: true, signal: controller.signal },
-        (progress) => publishProfileEvent(id, { type: "inventory-progress", ...progress }),
-      ),
-    () => crash(id, "GitLab inventory profiling failed", getApiCalls),
-  );
-  return run;
+  return startInventoryProfile(namespace, deps, {
+    sourceProvider: "gitlab",
+    capacityError: () => new GitLabProfileCapacityError(),
+    crashMessage: "GitLab inventory profiling failed",
+  });
 }
 
 export function startBitbucketServerProfile<Client extends InventoryProfileClient>(
   namespace: string,
   deps: BitbucketProfileServiceDeps<Client>,
+): ProfileRun {
+  return startInventoryProfile(namespace, deps, {
+    sourceProvider: "bitbucket-server",
+    capacityError: () => new BitbucketProfileCapacityError(),
+    crashMessage: "Bitbucket Server inventory profiling failed",
+  });
+}
+
+interface InventoryProfileProvider {
+  sourceProvider: "gitlab" | "bitbucket-server";
+  capacityError(): Error;
+  crashMessage: string;
+}
+
+function startInventoryProfile<Client extends InventoryProfileClient>(
+  namespace: string,
+  deps: InventoryProfileServiceDeps<Client>,
+  provider: InventoryProfileProvider,
 ): ProfileRun {
   assertProfileAdmission();
   const client = deps.buildSourceClient();
@@ -230,13 +221,13 @@ export function startBitbucketServerProfile<Client extends InventoryProfileClien
   try {
     run = createProfileRun({
       id,
-      sourceProvider: "bitbucket-server",
+      sourceProvider: provider.sourceProvider,
       sourceApiUrl: client.apiUrl,
       org: namespace,
       enforceCapacity: true,
     });
   } catch (error) {
-    if (error instanceof ProfileRunCapacityError) throw new BitbucketProfileCapacityError();
+    if (error instanceof ProfileRunCapacityError) throw provider.capacityError();
     throw error;
   }
   const controller = new AbortController();
@@ -251,7 +242,7 @@ export function startBitbucketServerProfile<Client extends InventoryProfileClien
         { id, namespace, runAlreadyCreated: true, signal: controller.signal },
         (progress) => publishProfileEvent(id, { type: "inventory-progress", ...progress }),
       ),
-    () => crash(id, "Bitbucket Server inventory profiling failed", getApiCalls),
+    () => crash(id, provider.crashMessage, getApiCalls),
   );
   return run;
 }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ProfileInventoryMetricKey, ProfileInventorySummary } from "$lib/profile/types";
 import { GITLAB_PROFILE_METRIC_KEYS } from "$lib/source/gitlab-metrics";
 import {
   type GitLabApprovalPolicy,
@@ -10,17 +11,15 @@ import {
 } from "$lib/source/gitlab-metrics/members.metric";
 import {
   GITLAB_WEBHOOK_EVENT_CATEGORIES,
-  type GitLabWebhookEventCategory,
   gitLabWebhookEventCategoriesSchema,
 } from "$lib/source/gitlab-webhooks";
-import {
-  type BitbucketProfileEnrichment,
-  type GitLabProfileEnrichment,
-  type NumericObservation,
-  OBSERVATION_UNAVAILABLE_REASONS,
-  type ProfileNumericMetric,
-  type SourceNamespaceInventory,
-  type SourceProjectInventory,
+import { numericObservationSchema } from "$lib/source/numeric-observation";
+import type {
+  BitbucketProfileEnrichment,
+  GitLabProfileEnrichment,
+  NumericObservation,
+  ProfileNumericMetric,
+  SourceNamespaceInventory,
 } from "$lib/source/types";
 
 const BITBUCKET_PROFILE_METRIC_KEYS = [
@@ -34,41 +33,10 @@ const BITBUCKET_PROFILE_METRIC_KEYS = [
 /** Most membership scopes serialized into a summary; the rest are counted, not listed. */
 export const MAX_SUMMARY_MEMBERSHIP_SCOPES = 100;
 
-export interface ProfileInventorySummary {
-  approvalPolicy?: GitLabApprovalPolicy;
-  membershipScopes?: GitLabMembershipScope[];
-  /** Scopes collected but not listed in `membershipScopes`; their counts are not shown. */
-  membershipScopesOmitted?: number;
-  pullMirrorProjects?: NumericObservation;
-  containerRegistryTags?: NumericObservation;
-  deployKeyAccess?: { readOnly: NumericObservation; pushCapable: NumericObservation };
-  webhookEvents?: Record<"projectWebhooks" | "groupWebhooks", GitLabWebhookEventCategory[]>;
-  projectCount: NumericObservation;
-  projectsCaptured: number;
-  visibility: Record<SourceProjectInventory["visibility"], number>;
-  archivedProjects: number;
-  projectsWithoutDefaultBranch: number;
-  storage: {
-    repositorySizeBytes: NumericObservation;
-    storageSizeBytes: NumericObservation;
-    lfsObjectsSizeBytes: NumericObservation;
-    packagesSizeBytes: NumericObservation;
-    wikiSizeBytes: NumericObservation;
-    uploadsSizeBytes: NumericObservation;
-    jobArtifactsSizeBytes: NumericObservation;
-    pipelineArtifactsSizeBytes: NumericObservation;
-    snippetsSizeBytes: NumericObservation;
-    containerRegistrySizeBytes: NumericObservation;
-  };
-  metrics?: Partial<Record<ProfileInventoryMetricKey, NumericObservation>>;
-}
-
 const PROFILE_INVENTORY_METRIC_KEYS = [
   ...GITLAB_PROFILE_METRIC_KEYS,
   ...BITBUCKET_PROFILE_METRIC_KEYS,
 ] as const;
-
-type ProfileInventoryMetricKey = (typeof PROFILE_INVENTORY_METRIC_KEYS)[number];
 
 const STORAGE_KEYS = [
   "repositorySizeBytes",
@@ -82,17 +50,6 @@ const STORAGE_KEYS = [
   "snippetsSizeBytes",
   "containerRegistrySizeBytes",
 ] as const;
-
-const numericObservationSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("exact"), value: z.number().int().nonnegative() }).strict(),
-  z.object({ kind: z.literal("at-least"), value: z.number().int().nonnegative() }).strict(),
-  z
-    .object({
-      kind: z.literal("unavailable"),
-      reason: z.enum(OBSERVATION_UNAVAILABLE_REASONS),
-    })
-    .strict(),
-]);
 
 const profileInventorySummarySchema = z
   .object({
