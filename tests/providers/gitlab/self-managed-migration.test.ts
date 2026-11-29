@@ -148,19 +148,18 @@ function setupMigration(
   const submissions: StartMigrationOptions[] = [];
   const monitoredIds: string[] = [];
   const uploaded: Array<{ name: string; bytes: Uint8Array<ArrayBuffer> }> = [];
-  const unexpectedTargetRequests: string[] = [];
-  async function refuseNetwork(input: RequestInfo | URL): Promise<Response> {
-    unexpectedTargetRequests.push(input.toString());
-    throw new Error("Provider network is disabled");
-  }
-  const globalFetch = spyOn(globalThis, "fetch").mockImplementation(refuseNetwork);
+  const providerNetwork = spyOn(globalThis, "fetch").mockRejectedValue(
+    new Error("Provider network is disabled"),
+  );
 
   // These callbacks observe the local orchestration boundary, not the GHEC wire contract.
   const restoreSource = __setGitLabToGhecDependenciesForTests({
     getSourceClient: () => source,
     resolveTargetAuth: () => targetAuth,
     createClients: () => {
-      const target = createSingleClient(targetAuth, targetProfile.apiUrl, { fetch: refuseNetwork });
+      const target = createSingleClient(targetAuth, targetProfile.apiUrl, {
+        fetch: providerNetwork,
+      });
       return {
         target,
         targetGraphql: target.graphql,
@@ -217,13 +216,13 @@ function setupMigration(
     submissions,
     monitoredIds,
     uploaded,
-    unexpectedTargetRequests,
+    providerNetwork,
     run: () => executor.run({ ...plan, emit: insertEvent }),
     resume: (migration: Migration) => executor.resume(migration, insertEvent),
     [Symbol.dispose]() {
       restoreTarget();
       restoreSource();
-      globalFetch.mockRestore();
+      providerNetwork.mockRestore();
     },
   };
 }
@@ -290,7 +289,7 @@ for (const tier of selfManagedTiers) {
       }),
     ]);
     expect(migration.submissions[0]?.sourceToken).not.toBe(sourceToken);
-    expect(migration.unexpectedTargetRequests).toEqual([]);
+    expect(migration.providerNetwork).not.toHaveBeenCalled();
 
     expect(migration.uploaded).toEqual([
       { name: `GitLab_export_${migration.row.id}.tar.gz`, bytes: archive },
@@ -361,7 +360,7 @@ for (const tier of selfManagedTiers) {
       );
       expect(migration.submissions).toHaveLength(sourceLost ? 0 : 1);
       expect(migration.monitoredIds).toEqual([]);
-      expect(migration.unexpectedTargetRequests).toEqual([]);
+      expect(migration.providerNetwork).not.toHaveBeenCalled();
     });
   }
 }
