@@ -89,15 +89,23 @@ export const confirmRestartSchema = z.object({
   confirmation: boundedString().min(1, "confirmation is required"),
 });
 
+/** Destination fields as admission accepts them; dispatch re-reads saved options with these. */
+const destinationFields = {
+  targetProfileId: targetProfileId.optional(),
+  targetOrg: boundedString().min(1, "targetOrg is required"),
+  targetRepo: boundedString().optional(),
+};
+
+/** Saved options carry every destination field a real start serializes, so none may be absent. */
+export const savedDestinationSchema = z.object(destinationFields).required();
+
 export const createMigrationSchema = z
   .object({
     ...optionFields,
     sourceProvider: z.enum(SOURCE_PROVIDERS).optional(),
     sourceApiUrl: boundedString().optional(),
-    targetProfileId: targetProfileId.optional(),
     sourceRepo: repository,
-    targetOrg: boundedString().min(1, "targetOrg is required"),
-    targetRepo: boundedString().optional(),
+    ...destinationFields,
     gitArchivePath: boundedString().optional(),
     metadataArchivePath: boundedString().optional(),
   })

@@ -47,20 +47,25 @@ function path(migration: Migration): string {
   return `${migration.sourceOrg}/${migration.sourceRepo}`;
 }
 function adapter(): ExporterGhesSourceAdapter {
-  const client = dependencies.getSourceClient();
+  // Resolved on first use so an unconfigured source settles through the checkpoint rules.
+  let resolved: GitLabGhesSourceClient | undefined;
+  const client = () => {
+    resolved ??= dependencies.getSourceClient();
+    return resolved;
+  };
   return {
     provider: "gitlab",
     displayName: "GitLab",
     getConfig: dependencies.getConfig,
     assertSource(migration) {
-      if (client.apiUrl !== migration.sourceApiUrl)
+      if (client().apiUrl !== migration.sourceApiUrl)
         throw new GhesImportDiagnostic("Configured GitLab source URL changed after submission");
     },
     createWorker: (config) =>
       dependencies.createWorker(config as ReturnType<typeof getGhesTargetExecutionConfig>),
     createSshClient: dependencies.createSshClient,
-    sourceWasLocked: (migration, signal) => client.isProjectArchived(path(migration), signal),
-    unlockSource: (migration) => client.unarchiveProject(path(migration)),
+    sourceWasLocked: (migration, signal) => client().isProjectArchived(path(migration), signal),
+    unlockSource: (migration) => client().unarchiveProject(path(migration)),
     wait: dependencies.wait,
   };
 }

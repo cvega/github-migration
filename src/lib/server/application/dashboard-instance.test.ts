@@ -16,7 +16,8 @@ const PRELUDE = `
   configureMigrationSourceRuntime(createMigrationSourceRuntime());
   configureOperatorJobPolicy();
   const { getRegisteredMigrationExecutor } = await import("./src/lib/server/migrate/executors/registry.ts");
-  const { insertMigration, getMigration } = await import("./src/lib/server/migrate/database/migrations.ts");
+  const { getMigration } = await import("./src/lib/server/migrate/database/migrations.ts");
+  const { insertSavedMigration: insertMigration } = await import("./src/lib/server/migrate/database/saved-destination.fixture.ts");
   const { getGhesImportJobByMigrationId, insertGhesImportJob } = await import("./src/lib/server/migrate/database/import-jobs.ts");
   const { getEvents } = await import("./src/lib/server/migrate/database/events.ts");
   const { recoverOrphans, start } = await import("./src/lib/server/migrate/manager.ts");
@@ -125,6 +126,7 @@ test("a reload hands an active Bitbucket-to-GHES exporter to recovery without st
     const outcome = resultOf(
       runChild(
         `
+        process.env.GHES_TARGET_API_URL = "https://ghes.example";
         const { __setBitbucketToGhesDependenciesForTests } = await import("./src/lib/server/migrate/executors/bitbucket-to-ghes.ts");
         __setBitbucketToGhesDependenciesForTests({
           getConfig: () => ({ profile: { apiUrl: "https://ghes.example/api/v3", webUrl: "https://ghes.example" } }),

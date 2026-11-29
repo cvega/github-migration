@@ -1,5 +1,4 @@
 import { json } from "@sveltejs/kit";
-import { GITLAB_GHES_PAUSE_REASON, isPausedPersistedRoute } from "$lib/migration-target";
 import {
   parseValidatedBody,
   validateAuthAvailable,
@@ -29,15 +28,6 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
   }
   requireAdminIfAuthEnabled(locals);
   const existing = get(params.id);
-  if (existing && isPausedPersistedRoute(existing)) {
-    recordOperatorAuditEvent(locals, {
-      action: "migration.restart_blocked",
-      resourceType: "migration",
-      resourceId: existing.id,
-      metadata: { reason: "route-paused" },
-    });
-    return json({ error: GITLAB_GHES_PAUSE_REASON }, { status: 409 });
-  }
   const parsed = await parseValidatedBody(request, (data) =>
     validateBody(restartMigrationSchema, data),
   );
@@ -58,9 +48,6 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
       return json({ error: error.message }, { status: 409 });
     if (error instanceof Error && error.message === "Migration not found") {
       return json({ error: "Migration not found" }, { status: 404 });
-    }
-    if (error instanceof Error && error.message === GITLAB_GHES_PAUSE_REASON) {
-      return json({ error: GITLAB_GHES_PAUSE_REASON }, { status: 409 });
     }
     console.error(`[api] Failed to restart migration ${params.id}:`, safeErrorReason(error));
     return json({ error: publicFailureMessage(error, "Internal server error") }, { status: 500 });

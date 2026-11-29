@@ -333,7 +333,9 @@ function persistedRecord(id: string): Migration {
     requestOptions: JSON.stringify({
       sourceApiUrl: GHES_API,
       sourceRepo: "acme/widget",
+      targetProfileId: "ghec",
       targetOrg: "cloud",
+      targetRepo: "widget",
       noSslVerify: false,
     }),
   };

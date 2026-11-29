@@ -10,10 +10,8 @@ import type { RequestHandler } from "./$types";
 
 export const POST: RequestHandler = async ({ locals, request }) => {
   requireAdminIfAuthEnabled(locals);
-  const parsed = await parseAuthenticatedBody(
-    request,
-    (data) => validateBody(createMigrationSchema, data),
-    { locals, resourceType: "migration" },
+  const parsed = await parseAuthenticatedBody(request, (data) =>
+    validateBody(createMigrationSchema, data),
   );
   if ("errorResponse" in parsed) return parsed.errorResponse;
   try {

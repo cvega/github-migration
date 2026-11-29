@@ -51,7 +51,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     if (error) return json({ error }, { status: 400 });
     body = { ...body, sourceProvider: run.sourceProvider, sourceApiUrl: run.sourceApiUrl };
   }
-  const authError = validateAuthAvailable(body, { locals, resourceType: "batch" });
+  const authError = validateAuthAvailable(body);
   if (authError) return json({ error: authError }, { status: 400 });
   try {
     const batch = startBatch(body, undefined, locals?.user?.id ?? null);

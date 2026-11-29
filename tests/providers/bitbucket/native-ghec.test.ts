@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { insertSavedMigration as insertMigration } from "$lib/server/migrate/database/saved-destination.fixture";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -14,7 +15,6 @@ import { getEvents, insertEvent } from "$lib/server/migrate/database/events";
 import {
   getMigration,
   getResumableSourceExportId,
-  insertMigration,
 } from "$lib/server/migrate/database/migrations";
 import { migrateStore } from "$lib/server/migrate/database/schema";
 import {

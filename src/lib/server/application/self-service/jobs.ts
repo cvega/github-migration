@@ -29,8 +29,7 @@ function ownedExecutionGrant(userId: string, job: Migration): Grant | null {
     !target ||
     target.apiUrl !== job.targetApiUrl ||
     target.platform !== job.targetPlatform ||
-    job.sourceRepo !== job.targetRepo ||
-    job.routeExecutionPaused
+    job.sourceRepo !== job.targetRepo
   )
     return null;
   return lookupCurrentRepository(grant, job.sourceRepo)?.path ===

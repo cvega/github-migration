@@ -228,7 +228,7 @@ describe("migration capability report", () => {
     );
     expect(capabilities.map(({ sourceProvider, status }) => [sourceProvider, status])).toEqual([
       ["github", "unsupported"],
-      ["gitlab", "unsupported"],
+      ["gitlab", "blocked"],
       ["bitbucket-server", "ready"],
     ]);
     expect(getMigrationCapability("github", "ghes")).toEqual({
@@ -284,16 +284,35 @@ describe("migration capability report", () => {
     expect(JSON.stringify(reason)).not.toContain("synthetic");
   });
 
-  test("keeps GitLab-to-GHES paused regardless of GHES configuration", () => {
-    configureBitbucketGhes();
-    expect(getMigrationCapability("gitlab", "ghes").reasons).toEqual([
-      {
-        code: "migration-route-unsupported",
-        message: "GitLab-to-GHES migration execution is paused",
-        environment: [],
-      },
-    ]);
-  });
+  test.each(["https://gitlab.com", "https://gitlab.example.invalid"])(
+    "reports GitLab-to-GHES from %s ready only with the GitLab exporter settings",
+    (url) => {
+      configureBitbucketGhes();
+      process.env.GITLAB_SOURCE_API_URL = url;
+      process.env.GITLAB_SOURCE_PAT = "synthetic-gitlab-token";
+      const blocked = getMigrationCapability("gitlab", "ghes");
+      expect(blocked.status).toBe("blocked");
+      expect(blocked.reasons.flatMap(({ environment }) => environment)).toEqual([
+        "GL_EXPORTER_IMAGE",
+        "GITLAB_SOURCE_USERNAME",
+      ]);
+      expect(JSON.stringify(blocked)).not.toContain("synthetic");
+
+      process.env.GITLAB_SOURCE_USERNAME = "migration-user";
+      process.env.GL_EXPORTER_IMAGE = "gh-migrate/gl-exporter:synthetic";
+      expect(getMigrationCapability("gitlab", "ghes")).toMatchObject({
+        status: "ready",
+        reasons: [],
+      });
+      // The GHEC route does not need the exporter or the GHES appliance.
+      delete process.env.GL_EXPORTER_IMAGE;
+      delete process.env.GHES_TARGET_SSH_PRIVATE_KEY;
+      expect(getMigrationCapability("gitlab", "ghec")).toMatchObject({
+        status: "blocked",
+        reasons: [{ code: "target-auth-missing" }],
+      });
+    },
+  );
 
   test("reports migration capabilities with obsolete environment settings present", () => {
     process.env.GL_EXPORTER_RUNTIME = "podman";

@@ -8,7 +8,6 @@ import { ALL_MIGRATION_STATES } from "$lib/migration-state";
 import { getDb } from "$lib/server/core/db";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import { BATCH_AGG_COLS, rowToBatchListItem } from "$lib/server/migrate/database/batches";
-import { PAUSED_GITLAB_ROUTE_SQL } from "$lib/server/migrate/database/columns";
 import { likePattern, rowsToMigrations } from "$lib/server/migrate/database/migrations";
 import { listGrants } from "./grants";
 
@@ -22,7 +21,7 @@ const visible = `WITH visible AS (
     target_profile_id, target_platform, target_api_url, target_org, target_repo,
     state, started_at, completed_at, elapsed_seconds, source_size_kb, warnings_count,
     source_counts, target_counts
-  FROM migrations WHERE NOT ${PAUSED_GITLAB_ROUTE_SQL} AND EXISTS (
+  FROM migrations WHERE EXISTS (
     SELECT 1 FROM json_each($routes) AS route
     WHERE source_provider = route.value ->> '$.sourceProvider'
       AND source_api_url = route.value ->> '$.sourceApiUrl'

@@ -8,18 +8,20 @@
  * startup. The query functions themselves live in `./store`.
  */
 import type { Database } from "bun:sqlite";
+import type { Migration } from "$lib/migrate/types";
 import {
   ACTIVE_MIGRATION_STATES,
   EXECUTING_MIGRATION_STATES,
   FINISHED_MIGRATION_STATES,
   migrationStatesSql,
 } from "$lib/migration-state";
-import { GITLAB_GHES_PAUSE_REASON } from "$lib/migration-target";
 import { config } from "$lib/server/core/config";
 import type { DomainStore, DurableTableContract } from "$lib/server/core/db";
 import { isSourceProvider, matchSourceEdition, SOURCE_PROVIDERS } from "$lib/source-provider";
+import { resolveSavedDestination } from "../saved-destination";
 import {
-  PAUSED_GITLAB_ROUTE_SQL,
+  CONTRADICTORY_ROUTE_EVIDENCE_REASON,
+  CONTRADICTORY_ROUTE_EVIDENCE_SQL,
   RECOVERABLE_CHECKPOINT_SQL,
   UNRESOLVED_REMOTE_WORK_SQL,
 } from "./columns";
@@ -149,14 +151,59 @@ const MIGRATE_DDL = `
  * Bitbucket's export ID. A `source_export` step without that marker is an
  * ambiguous provider write and therefore requires reconciliation.
  */
+/**
+ * Fail every queued or recoverable env-auth run whose saved destination is missing or
+ * contradicts its admitted target, before any source or target access. Only the
+ * outcome is recorded; saved options, remote IDs and checkpoints stay as they are.
+ */
+function failInconsistentSavedDestinations(db: Database, now: string): void {
+  const runs = db
+    .query<
+      {
+        id: string;
+        state: string;
+        target_profile_id: string;
+        target_platform: string;
+        target_api_url: string;
+        target_org: string;
+        target_repo: string;
+        source_repo: string;
+        request_options: string | null;
+      },
+      []
+    >(
+      `SELECT id, state, target_profile_id, target_platform, target_api_url, target_org,
+         target_repo, source_repo, request_options
+       FROM migrations
+       WHERE state IN ('queued', ${migrationStatesSql(EXECUTING_MIGRATION_STATES)})
+         AND auth_mode IN ('env-app', 'env-pat') AND id NOT LIKE 'seed-%'`,
+    )
+    .all();
+  const fail = db.prepare(
+    `UPDATE migrations SET state = 'failed', failure_reason = ?, completed_at = ?
+     WHERE id = ? AND state = ?`,
+  );
+  for (const run of runs) {
+    const { cause } = resolveSavedDestination({
+      targetProfileId: run.target_profile_id,
+      targetPlatform: run.target_platform as Migration["targetPlatform"],
+      targetApiUrl: run.target_api_url,
+      targetOrg: run.target_org,
+      targetRepo: run.target_repo,
+      sourceRepo: run.source_repo,
+      requestOptions: run.request_options,
+    });
+    if (cause) fail.run(cause, now, run.id, run.state);
+  }
+}
+
 export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.now()): void {
   const now = new Date(nowMs).toISOString();
   // Inspect admitted URLs before credentials or normal recovery can consume checkpoints.
   const active = `state IN (${migrationStatesSql(ACTIVE_MIGRATION_STATES)}) AND id NOT LIKE 'seed-%'`;
   const connections = db
-    .query<{ source_provider: string; source_api_url: string; paused: number }, []>(
-      `SELECT DISTINCT source_provider, source_api_url, ${PAUSED_GITLAB_ROUTE_SQL} AS paused
-     FROM migrations WHERE ${active}`,
+    .query<{ source_provider: string; source_api_url: string }, []>(
+      `SELECT DISTINCT source_provider, source_api_url FROM migrations WHERE ${active}`,
     )
     .all();
   const stop = db.prepare(
@@ -166,8 +213,7 @@ export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.
        AND NOT EXISTS (SELECT 1 FROM ghes_import_jobs WHERE migration_id = migrations.id)
        THEN 'failed' ELSE 'reconciliation_required' END,
        failure_reason = ?, completed_at = ?
-     WHERE ${active} AND source_provider = ? AND source_api_url = ?
-       AND ${PAUSED_GITLAB_ROUTE_SQL} = ?`,
+     WHERE ${active} AND source_provider = ? AND source_api_url = ?`,
   );
   for (const connection of connections) {
     if (!isSourceProvider(connection.source_provider)) continue;
@@ -175,14 +221,16 @@ export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.
       connection.source_provider,
       connection.source_api_url,
     )?.support;
-    if (!connection.paused && support?.status === "supported") continue;
-    const reason = connection.paused
-      ? GITLAB_GHES_PAUSE_REASON
-      : support && support.status !== "supported"
-        ? support.reason
-        : "Persisted source API URL is invalid";
-    stop.run(reason, now, connection.source_provider, connection.source_api_url, connection.paused);
+    if (support?.status === "supported") continue;
+    const reason = support ? support.reason : "Persisted source API URL is invalid";
+    stop.run(reason, now, connection.source_provider, connection.source_api_url);
   }
+  failInconsistentSavedDestinations(db, now);
+  // Before any queue or resume path can start fresh work from a contradictory row.
+  db.prepare(
+    `UPDATE migrations SET state = 'reconciliation_required', failure_reason = ?, completed_at = ?
+     WHERE ${active} AND ${CONTRADICTORY_ROUTE_EVIDENCE_SQL}`,
+  ).run(CONTRADICTORY_ROUTE_EVIDENCE_REASON, now);
   const providerBindings: Record<string, string> = { $now: now };
   const providerPlaceholders = SOURCE_PROVIDERS.map((provider, index) => {
     const name = `$provider_${index}`;

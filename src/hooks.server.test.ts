@@ -124,7 +124,7 @@ test("production shutdown leaves a running migration untouched and ignores repea
     mock.module("$app/env", () => ({ building: false, dev: true }));
     await import("./src/hooks.server.ts");
     const { getRegisteredMigrationExecutor } = await import("./src/lib/server/migrate/executors/registry.ts");
-    const { insertMigration } = await import("./src/lib/server/migrate/database/migrations.ts");
+    const { insertSavedMigration: insertMigration } = await import("./src/lib/server/migrate/database/saved-destination.fixture.ts");
     const { recoverOrphans } = await import("./src/lib/server/migrate/manager.ts");
     const record = {
       id: "running", batchId: null, githubMigrationId: "saved-id", sourceProvider: "github",

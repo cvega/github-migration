@@ -181,7 +181,8 @@ describe("migration startup recovery", () => {
         `INSERT INTO migrations
            (id, github_migration_id, source_export_id, source_provider, source_api_url, source_org, source_repo,
             target_org, target_repo, state, started_at, pipeline_step, auth_mode, request_options)
-          VALUES (?, ?, ?, ?, ?, 'acme', ?, 'acme-cloud', ?, ?, ?, ?, ?, '{}')`,
+          VALUES (?, ?, ?, ?, ?, 'acme', ?, 'acme-cloud', ?, ?, ?, ?, ?,
+            json_object('targetProfileId', 'ghec', 'targetOrg', 'acme-cloud', 'targetRepo', ?))`,
       ).run(
         id,
         input.githubMigrationId ?? null,
@@ -194,6 +195,7 @@ describe("migration startup recovery", () => {
         new Date(nowMs - 60_000).toISOString(),
         input.pipelineStep ?? null,
         input.authMode ?? null,
+        id,
       );
     };
 

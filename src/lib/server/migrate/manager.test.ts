@@ -3,12 +3,14 @@ import type { Migration } from "$lib/migrate/types";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { getEvents } from "./database/events";
-import { getMigration, insertMigration } from "./database/migrations";
+import { getMigration } from "./database/migrations";
+import { insertSavedMigration as insertMigration } from "./database/saved-destination.fixture";
 import { migrateStore } from "./database/schema";
 import { getRegisteredMigrationExecutor } from "./executors/registry";
 import {
   cancel,
   confirmRestart,
+  getRestartableBatchCount,
   MAX_CONCURRENT_MIGRATIONS,
   recoverOrphans,
   reopenMigrationAdmission,
@@ -221,10 +223,10 @@ describe("migration manager", () => {
     ["ghec", "enterprise", "https://api.github.com"],
     ["ghec", "ghec", "https://enterprise.example/api/v3"],
   ] as const)(
-    "blocks restarts before resetting conflicting GitLab route %s/%s/%s",
+    "blocks restarts before resetting a GitLab route whose saved target is %s/%s/%s",
     (targetPlatform, targetProfileId, targetApiUrl) => {
       const record: Migration = {
-        ...migration("paused", "failed"),
+        ...migration("changed-target", "failed"),
         sourceProvider: "gitlab",
         targetPlatform,
         targetProfileId,
@@ -232,31 +234,54 @@ describe("migration manager", () => {
         batchId: "batch",
       };
       insertMigration(record);
-      expect(() => restart(record.id, {})).toThrow("paused");
-      expect(restartBatch("batch", {})).toMatchObject({
+      const changed = `The saved ${targetPlatform.toUpperCase()} target is missing or changed`;
+      expect(() => restart(record.id, { targetRepoVisibility: "private" })).toThrow(changed);
+      expect(restartBatch("batch", { targetRepoVisibility: "private" })).toMatchObject({
         restarted: 0,
-        errors: [{ id: record.id, error: expect.stringContaining("paused") }],
+        errors: [{ id: record.id, error: expect.stringContaining(changed) }],
       });
       expect(getMigration(record.id)?.state).toBe("failed");
       expect(getEvents(record.id)).toEqual([]);
     },
   );
 
-  test("rejects direct and batch starts for a custom GitLab GHES profile", () => {
+  test("admits direct and batch GitLab starts to a custom GHES profile with its identity", async () => {
     const env = { ...process.env };
+    const executor = getRegisteredMigrationExecutor({
+      sourceProvider: "gitlab",
+      sourceApiUrl: "https://gitlab.example.invalid/api/v4",
+      targetPlatform: "ghes",
+    });
+    using run = spyOn(executor, "run").mockImplementation(async ({ id }) => ({
+      ...getMigration(id!)!,
+      state: "succeeded",
+    }));
     try {
       process.env.GHES_TARGET_ID = "enterprise";
       process.env.GHES_TARGET_API_URL = "https://enterprise.example";
       const request = {
         sourceProvider: "gitlab",
+        sourceApiUrl: "https://gitlab.example.invalid",
         sourceRepo: "org/repo",
         targetOrg: "dest",
         targetProfileId: "enterprise",
       } as const;
-      expect(() => start(request)).toThrow("cannot target GHES");
-      expect(() => startBatch({ ...request, repos: [request.sourceRepo] })).toThrow(
-        "cannot target GHES",
-      );
+      const direct = start(request);
+      const batch = startBatch({ ...request, repos: ["org/other"] });
+      expect(batch.migrations).toHaveLength(1);
+      for (const migration of [direct, ...batch.migrations]) {
+        expect(migration).toMatchObject({
+          sourceProvider: "gitlab",
+          sourceApiUrl: "https://gitlab.example.invalid/api/v4",
+          targetProfileId: "enterprise",
+          targetPlatform: "ghes",
+          targetApiUrl: "https://enterprise.example/api/v3",
+        });
+      }
+      // GHES work is serialized: the batch member waits for the direct start.
+      expect(batch.migrations[0]?.state).toBe("queued");
+      await Bun.sleep(0);
+      expect(run.mock.calls[0]?.[0]).toMatchObject({ id: direct.id, sourceProvider: "gitlab" });
     } finally {
       for (const key of ["GHES_TARGET_ID", "GHES_TARGET_API_URL"]) {
         if (env[key] === undefined) delete process.env[key];
@@ -264,15 +289,29 @@ describe("migration manager", () => {
       }
     }
   });
-  test("a legacy GHES request cannot become restartable by confirming cloud-default columns", () => {
+  test.each([
+    ["saved options name another destination", { targetProfileId: "retired-enterprise" }, false],
+    ["a cloud row holds an appliance checkpoint", {}, true],
+  ] as const)("refuses to restart or batch-restart a row whose %s", (_case, options, ghesJob) => {
     const record: Migration = {
-      ...migration("legacy", "reconciliation_required"),
+      ...migration("contradictory", "failed"),
       sourceProvider: "gitlab",
-      requestOptions: JSON.stringify({ targetProfileId: "retired-enterprise" }),
+      batchId: "contradictory-batch",
+      requestOptions: JSON.stringify({ targetRepoVisibility: "private", ...options }),
     };
     insertMigration(record);
-    expect(() => confirmRestart(record.id, "target/legacy")).toThrow("paused");
-    expect(getMigration(record.id)?.state).toBe("reconciliation_required");
+    if (ghesJob)
+      getDb()
+        .prepare(`INSERT INTO ghes_import_jobs (id, migration_id, phase, ghes_import_id, created_at, updated_at)
+          VALUES ('job', 'contradictory', 'failed', 'saved-guid', '', '')`)
+        .run();
+    expect(() => restart(record.id, {})).toThrow("inconsistent");
+    expect(restartBatch("contradictory-batch", {})).toMatchObject({
+      restarted: 0,
+      errors: [{ id: record.id, error: expect.stringContaining("inconsistent") }],
+    });
+    expect(getRestartableBatchCount("contradictory-batch")).toBe(0);
+    expect(getMigration(record.id)).toMatchObject({ state: "failed" });
     expect(getEvents(record.id)).toEqual([]);
   });
   test("queues work beyond capacity and cancels it without launching", () => {

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { CreateMigrationRequest, Migration, MigrationState } from "$lib/migrate/types";
-import { GITLAB_GHES_PAUSE_REASON } from "$lib/migration-target";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { getRestartableBatchCount } from "../database/batches";
 import { getEvents, insertEvent } from "../database/events";
@@ -8,11 +7,11 @@ import { getGhesImportJobByMigrationId, insertGhesImportJob } from "../database/
 import {
   getMigration,
   getNextQueuedMigration,
-  insertMigration,
   isBatchAdmissionBlocked,
   isGhesSlotHeld,
   updateMigrationState,
 } from "../database/migrations";
+import { insertSavedMigration as insertMigration } from "../database/saved-destination.fixture";
 import { migrateStore, recoverInterruptedMigrations } from "../database/schema";
 import { getRegisteredMigrationExecutor } from "../executors/registry";
 import type { GhesImportJobPhase } from "../ghes/job";
@@ -397,23 +396,19 @@ describe("migration queue", () => {
     },
   );
 
-  test.each(["explicit GHES", "legacy cloud defaults"])(
-    "releases a paused import after attestation with %s",
-    async (target) => {
-      const paused: Migration = {
-        ...(target === "explicit GHES"
-          ? enterprise("01", null, "running")
-          : migration("01", "running")),
+  test.each(["https://gitlab.com/api/v4", "https://gitlab.example.invalid/api/v4"])(
+    "releases the appliance hold of a GitLab import at %s without discarding its GUID",
+    async (sourceApiUrl) => {
+      const blocker: Migration = {
+        ...enterprise("01", null, "running"),
         sourceProvider: "gitlab",
+        sourceApiUrl,
       };
-      insertMigration(paused);
-      seedJob(
-        paused,
-        target === "explicit GHES" ? "importing" : "preparing",
-        target === "explicit GHES" ? "saved-guid" : null,
-      );
-      const checkpoint = getGhesImportJobByMigrationId(paused.id);
+      insertMigration(blocker);
+      seedJob(blocker, "importing", "saved-guid");
+      const checkpoint = getGhesImportJobByMigrationId(blocker.id);
       recoverInterruptedMigrations(getDb());
+      expect(getMigration(blocker.id)?.state).toBe("reconciliation_required");
       const next = enterprise("02", "next", "queued");
       insertMigration(next);
       activeMigrationRuns.enqueue(next.id, request("acme/02"));
@@ -424,23 +419,15 @@ describe("migration queue", () => {
       }));
       try {
         expect(shouldQueueMigration(next)).toBe(true);
-        expect(() => confirmRestart(paused.id, "acme-cloud/wrong")).toThrow("exactly match");
+        expect(() => confirmRestart(blocker.id, "acme-cloud/wrong")).toThrow("exactly match");
         expect(shouldQueueMigration(next)).toBe(true);
-        expect(confirmRestart(paused.id, "acme-cloud/01")).toMatchObject({
-          state: "failed",
-          routeExecutionPaused: true,
-          failureReason: GITLAB_GHES_PAUSE_REASON,
-        });
-        expect(() => restart(paused.id, {})).toThrow(GITLAB_GHES_PAUSE_REASON);
-        expect(getGhesImportJobByMigrationId(paused.id)).toEqual(checkpoint);
-        expect(getEvents(paused.id).at(-1)?.payload).toMatchObject({
-          message: expect.stringContaining("remains paused"),
-        });
+        expect(confirmRestart(blocker.id, "acme-cloud/01")).toMatchObject({ state: "failed" });
+        // The import may have been applied, so the GUID stays and no new import is offered.
+        expect(() => restart(blocker.id, {})).toThrow("import outcome");
+        expect(getGhesImportJobByMigrationId(blocker.id)).toEqual(checkpoint);
         await Bun.sleep(0);
         expect(run).toHaveBeenCalledTimes(1);
         expect(getMigration(next.id)?.state).toBe("succeeded");
-        recoverInterruptedMigrations(getDb());
-        expect(shouldQueueMigration(next)).toBe(false);
       } finally {
         activeMigrationRuns.dropQueued(next.id);
       }
@@ -651,16 +638,15 @@ describe("migration queue", () => {
 });
 
 describe("batch admission serialization", () => {
-  test("only a Bitbucket-to-GHES batch waits on a failed sibling", () => {
+  test("only an exporter-backed GHES batch waits on a failed sibling", () => {
     const failed = enterprise("01", "batch", "failed");
     const queued = enterprise("02", "batch", "queued");
     insertMigration(failed);
     insertMigration(queued);
     expect(isBatchAdmissionBlocked(queued)).toBe(true);
     expect(isBatchAdmissionBlocked({ ...queued, batchId: null })).toBe(false);
-    for (const sourceProvider of ["github", "gitlab"] as const) {
-      expect(isBatchAdmissionBlocked({ ...queued, sourceProvider })).toBe(false);
-    }
+    expect(isBatchAdmissionBlocked({ ...queued, sourceProvider: "gitlab" })).toBe(true);
+    expect(isBatchAdmissionBlocked({ ...queued, sourceProvider: "github" })).toBe(false);
     expect(isBatchAdmissionBlocked({ ...queued, targetPlatform: "ghec" })).toBe(false);
   });
 });

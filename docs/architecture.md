@@ -80,7 +80,7 @@ target infrastructure, not calls into another source provider.
 | GitHub | GitHub Enterprise Cloud | `github-api` |
 | GitHub | GitHub Enterprise Server | Not supported |
 | GitLab | GitHub Enterprise Cloud | `gitlab-native` |
-| GitLab | GitHub Enterprise Server | Not supported |
+| GitLab | GitHub Enterprise Server | `gitlab-ghes` |
 | Bitbucket Server | GitHub Enterprise Cloud | `bitbucket-server-native` |
 | Bitbucket Server | GitHub Enterprise Server | `bitbucket-server-ghes` |
 <!-- END GENERATED: support-matrix -->
@@ -271,8 +271,9 @@ Provider-specific constraints also apply:
 
 - GitHub sources can target GHEC only.
 - GitLab-to-GHEC exports are bounded by archive-size and download-timeout settings.
-  GitLab-to-GHES execution is paused. Recovery fails unstarted queued jobs and
-  retains jobs with uncertain remote outcomes for operator review without resuming them.
+  GitLab-to-GHES uses the configured gl-exporter image and the shared GHES
+  import checkpoints, so recovery resumes only a saved exporter or GUID and
+  retains uncertain appliance steps for operator review.
 - Bitbucket Server and Data Center discovery enforces the supported server
 	version. Native GHEC exports require pinned SFTP access to shared home, while
 	GHES migrations require the configured external exporter.

@@ -19,11 +19,10 @@ export { SOURCE_PROVIDERS, type SourceProvider } from "$lib/source/types";
 
 type SourcePlatformIcon = "mark-github" | "gitlab-logo" | "bitbucket-logo";
 
-/** Execution of this route is paused although its exporter code is retained. */
-export const GITLAB_GHES_PAUSE_REASON = "GitLab-to-GHES migration execution is paused";
 export type MigrationExecutor =
   | "github-api"
   | "gitlab-native"
+  | "gitlab-ghes"
   | "bitbucket-server-ghes"
   | "bitbucket-server-native";
 
@@ -50,13 +49,9 @@ interface SourceProfileFeatures {
   activityReport: boolean;
 }
 
-/**
- * How a migration to GitHub Enterprise Server is carried out for this source.
- * `paused` routes keep their exporter code but must never be dispatched.
- */
+/** How a migration to GitHub Enterprise Server is carried out for this source. */
 type GhesRoute =
   | { status: "unsupported" }
-  | { status: "paused"; reason: string; mappingsUpfront: boolean }
   | {
       status: "supported";
       executor: MigrationExecutor;
@@ -322,7 +317,13 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
         selfHosted: { label: "GitLab", icon: "gitlab-logo" },
       },
     },
-    ghes: { status: "paused", reason: GITLAB_GHES_PAUSE_REASON, mappingsUpfront: false },
+    ghes: {
+      status: "supported",
+      executor: "gitlab-ghes",
+      mappingsUpfront: false,
+      serializesBatches: true,
+      archiveWriteFailure: "GitLab exporter could not write the migration archive",
+    },
     publicApiUrl: null,
     scopeIncludesDescendants: true,
     githubPlatform: () => null,

@@ -313,10 +313,11 @@ describe("migration statistics", () => {
 });
 
 describe("provider rules in migration statistics", () => {
-  test("only a Bitbucket-to-GHES archive write failure is relabeled", () => {
+  test("only exporter-backed GHES archive write failures are relabeled", () => {
     const failure = "Permission denied @ rb_sysopen - /workspace/x.tar.gz (Errno::EACCES)";
     const routes = [
       ["gitlab-ghes", "gitlab", "https://gitlab.example.com/api/v4", "ghes"],
+      ["gitlab-ghec", "gitlab", "https://gitlab.example.com/api/v4", "ghec"],
       ["bitbucket-ghec", "bitbucket-server", "https://bitbucket.example.com/rest/api/1.0", "ghec"],
     ] as const;
     for (const [id, sourceProvider, sourceApiUrl, targetPlatform] of routes) {
@@ -328,6 +329,7 @@ describe("provider rules in migration statistics", () => {
     }
     expect(getMigrationStats().failuresByReason.map((row) => [row.reason, row.count])).toEqual([
       [failure, 2],
+      ["GitLab exporter could not write the migration archive", 1],
     ]);
   });
 

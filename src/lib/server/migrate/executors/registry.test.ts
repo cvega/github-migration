@@ -4,12 +4,14 @@ import { resumeBitbucketToGhecMigration, runBitbucketToGhecMigration } from "./b
 import { resumeBitbucketToGhesMigration, runBitbucketToGhesMigration } from "./bitbucket-to-ghes";
 import { resumeGitHubToGhecMigration, runGitHubToGhecMigration } from "./github-to-ghec";
 import { resumeGitLabToGhecMigration, runGitLabToGhecMigration } from "./gitlab-to-ghec";
+import { resumeGitLabToGhesMigration, runGitLabToGhesMigration } from "./gitlab-to-ghes";
 import { getExecutorForMigration, getRegisteredMigrationExecutor } from "./registry";
 
 describe("migration executor registry", () => {
   test.each([
     ["github", "ghec", runGitHubToGhecMigration, resumeGitHubToGhecMigration],
     ["gitlab", "ghec", runGitLabToGhecMigration, resumeGitLabToGhecMigration],
+    ["gitlab", "ghes", runGitLabToGhesMigration, resumeGitLabToGhesMigration],
     ["bitbucket-server", "ghec", runBitbucketToGhecMigration, resumeBitbucketToGhecMigration],
     ["bitbucket-server", "ghes", runBitbucketToGhesMigration, resumeBitbucketToGhesMigration],
   ] as const)(
@@ -36,9 +38,24 @@ describe("migration executor registry", () => {
     expect(getRegisteredMigrationExecutor({}).resume).toBe(resumeGitHubToGhecMigration);
   });
 
-  test.each(["github", "gitlab"] as const)("rejects %s to GHES", (sourceProvider) => {
+  test("rejects github to GHES", () => {
     expect(() =>
-      getRegisteredMigrationExecutor({ sourceProvider, targetPlatform: "ghes" }),
+      getRegisteredMigrationExecutor({ sourceProvider: "github", targetPlatform: "ghes" }),
     ).toThrow();
   });
+
+  test.each(["https://gitlab.com/api/v4", "https://gitlab.example.invalid/api/v4"])(
+    "selects the GitLab executor for %s by target platform",
+    (sourceApiUrl) => {
+      for (const [targetPlatform, run] of [
+        ["ghes", runGitLabToGhesMigration],
+        ["ghec", runGitLabToGhecMigration],
+      ] as const) {
+        expect(
+          getRegisteredMigrationExecutor({ sourceProvider: "gitlab", sourceApiUrl, targetPlatform })
+            .run,
+        ).toBe(run);
+      }
+    },
+  );
 });

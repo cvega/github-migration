@@ -8,12 +8,8 @@ import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { getEvents } from "../database/events";
 import { getGhesImportJob } from "../database/import-jobs";
-import {
-  getMigration,
-  getRecoverableMigrations,
-  insertMigration,
-  isGhesSlotHeld,
-} from "../database/migrations";
+import { getMigration, getRecoverableMigrations, isGhesSlotHeld } from "../database/migrations";
+import { insertSavedMigration as insertMigration } from "../database/saved-destination.fixture";
 import { migrateStore } from "../database/schema";
 import { confirmRestart, restart } from "../manager";
 import { activeMigrationRuns } from "./active";
@@ -51,8 +47,19 @@ function migration(id: string, state: Migration["state"]): Migration {
   };
 }
 
-beforeEach(() => initStore(":memory:", [migrateStore, authStore]));
-afterEach(closeStore);
+const GHES_KEYS = ["GHES_TARGET_ID", "GHES_TARGET_API_URL"] as const;
+const priorGhes = new Map<string, string | undefined>();
+beforeEach(() => {
+  for (const key of GHES_KEYS) priorGhes.set(key, process.env[key]);
+  initStore(":memory:", [migrateStore, authStore]);
+});
+afterEach(() => {
+  closeStore();
+  for (const [key, value] of priorGhes) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
 
 describe("migration recovery", () => {
   test("settles unreadable recovery candidates and preserves their checkpoints", () => {
@@ -206,58 +213,167 @@ describe("migration recovery", () => {
       getDb().query("SELECT state, source_export_id FROM migrations WHERE id='export'").get(),
     ).toEqual({ state: "reconciliation_required", source_export_id: "saved" });
   });
-  test("preserves the checkpoint of a queued job on a paused route", () => {
-    insertMigration({
-      ...migration("checkpoint", "queued"),
-      sourceProvider: "gitlab",
-      targetProfileId: "enterprise",
-      githubMigrationId: "remote-id",
-    });
+  test.each([
+    [
+      "a GitLab.com queued row with an appliance profile in its options and a saved import ID",
+      {
+        sourceProvider: "gitlab",
+        sourceApiUrl: "https://gitlab.com/api/v4",
+        githubMigrationId: "remote-id",
+        requestOptions: JSON.stringify({ sourceRepo: "source/q", targetProfileId: "ghes" }),
+      },
+      "failed",
+      "Saved destination is inconsistent: targetProfileId option names no configured destination",
+    ],
+    [
+      "a queued GitHub row with a saved import ID",
+      { githubMigrationId: "remote-id" },
+      "reconciliation_required",
+      expect.stringContaining("inconsistent"),
+    ],
+    [
+      "a queued GitLab row whose saved options name another destination",
+      {
+        sourceProvider: "gitlab",
+        sourceApiUrl: "https://gitlab.example.invalid/api/v4",
+        requestOptions: JSON.stringify({ sourceRepo: "source/q", targetProfileId: "ghes" }),
+      },
+      "failed",
+      "Saved destination is inconsistent: targetProfileId option names no configured destination",
+    ],
+  ] as const)("holds %s without launching it", (_name, fields, state, failureReason) => {
+    insertMigration({ ...migration("q", "queued"), ...fields });
+    const launched: string[] = [];
     recoverMigrationRuns({
-      launchRecoveredPipeline: () => {
-        throw new Error("unexpected launch");
+      launchRecoveredPipeline: (recovered) => {
+        launched.push(recovered.id);
+        return true;
       },
       drainQueue: () => {},
+      validateScope: () => null,
     });
-    expect(getMigration("checkpoint")).toMatchObject({
-      state: "reconciliation_required",
-      githubMigrationId: "remote-id",
+    expect(launched).toEqual([]);
+    expect(activeMigrationRuns.takeQueued("q")).toBeUndefined();
+    expect(getMigration("q")).toMatchObject({
+      state,
+      targetProfileId: "ghec",
+      githubMigrationId: "githubMigrationId" in fields ? "remote-id" : null,
+      failureReason,
     });
   });
 
-  test("fails unstarted paused work but preserves uncertain GHES jobs for review", () => {
-    for (const state of ["queued", "running", "cancelling"] as const) {
-      insertMigration({
-        ...migration(state, state),
-        sourceProvider: "gitlab",
-        targetProfileId: "enterprise",
-      });
-    }
+  test("quarantines a cloud-target row that carries a GHES appliance checkpoint", () => {
+    insertMigration({ ...migration("cloud", "running"), sourceProvider: "gitlab" });
     getDb()
-      .prepare(`INSERT INTO ghes_import_jobs (id, migration_id, phase, created_at, updated_at)
-      VALUES ('job', 'running', 'exporting', '', '')`)
+      .prepare(`INSERT INTO ghes_import_jobs
+        (id, migration_id, phase, exporter_job_id, created_at, updated_at)
+        VALUES ('job', 'cloud', 'exporting', 'saved-export', '', '')`)
       .run();
+    const launched: string[] = [];
     recoverMigrationRuns({
-      launchRecoveredPipeline: () => {
-        throw new Error("must not resume");
+      launchRecoveredPipeline: (recovered) => {
+        launched.push(recovered.id);
+        return true;
       },
       drainQueue: () => {},
+      validateScope: () => null,
     });
-    expect(activeMigrationRuns.takeQueued("queued")).toBeUndefined();
-    expect(getMigration("queued")).toMatchObject({
-      state: "failed",
-      failureReason: expect.stringContaining("paused"),
+    expect(launched).toEqual([]);
+    expect(getMigration("cloud")).toMatchObject({
+      state: "reconciliation_required",
+      githubMigrationId: "remote-id",
     });
-    for (const id of ["running", "cancelling"]) {
-      expect(getMigration(id)).toMatchObject({
-        state: "reconciliation_required",
-        failureReason: expect.stringContaining("paused"),
-      });
-    }
-    expect(getDb().query("SELECT phase FROM ghes_import_jobs WHERE id = 'job'").get()).toEqual({
-      phase: "exporting",
-    });
+    expect(getGhesImportJob("job")).toMatchObject({ phase: "exporting" });
   });
+
+  test("fails checkpointed work whose saved target is missing or changed and keeps its ID", () => {
+    insertMigration({ ...migration("missing-target", "running"), targetProfileId: "retired" });
+    insertMigration({
+      ...migration("moved-target", "running"),
+      targetApiUrl: "https://elsewhere.example/api/v3",
+    });
+    const launched: string[] = [];
+    recoverMigrationRuns({
+      launchRecoveredPipeline: (recovered) => {
+        launched.push(recovered.id);
+        return true;
+      },
+      drainQueue: () => {},
+      validateScope: () => null,
+    });
+    expect(launched).toEqual([]);
+    for (const id of ["missing-target", "moved-target"])
+      expect(getMigration(id)).toMatchObject({
+        state: "failed",
+        githubMigrationId: "remote-id",
+        failureReason:
+          id === "missing-target"
+            ? "Saved destination is inconsistent: targetProfileId option names no configured destination"
+            : "Saved destination is inconsistent: target_api_url column differs from the admitted destination",
+      });
+  });
+
+  test("still enqueues an ordinary consistent queued row", () => {
+    insertMigration({
+      ...migration("plain", "queued"),
+      requestOptions: JSON.stringify({ sourceRepo: "source/plain", targetProfileId: "ghec" }),
+    });
+    recoverMigrationRuns({
+      launchRecoveredPipeline: () => true,
+      drainQueue: () => {},
+      validateScope: () => null,
+    });
+    expect(activeMigrationRuns.takeQueued("plain")).toBeDefined();
+    expect(getMigration("plain")?.state).toBe("queued");
+  });
+
+  test.each(["https://gitlab.com/api/v4", "https://gitlab.example.invalid/api/v4"])(
+    "recovers GitLab-to-GHES work from %s only through its saved checkpoint",
+    (sourceApiUrl) => {
+      const priorTarget = process.env.GHES_TARGET_API_URL;
+      process.env.GHES_TARGET_API_URL = "https://ghes.example";
+      const ghes = (id: string, state: Migration["state"]): Migration => ({
+        ...migration(id, state),
+        githubMigrationId: null,
+        sourceProvider: "gitlab",
+        sourceApiUrl,
+        targetProfileId: "ghes",
+        targetPlatform: "ghes",
+        targetApiUrl: "https://ghes.example/api/v3",
+      });
+      for (const state of ["queued", "running", "cancelling"] as const) {
+        insertMigration(ghes(state, state));
+      }
+      insertMigration(ghes("exporting", "running"));
+      getDb()
+        .prepare(`INSERT INTO ghes_import_jobs
+        (id, migration_id, phase, exporter_job_id, created_at, updated_at)
+        VALUES ('job', 'exporting', 'exporting', 'gh-migrate-gl-exporting', '', '')`)
+        .run();
+      const launched: string[] = [];
+      recoverMigrationRuns({
+        launchRecoveredPipeline: (recovered) => {
+          launched.push(recovered.id);
+          return true;
+        },
+        drainQueue: () => {},
+        validateScope: () => null,
+      });
+      // Only the saved exporter checkpoint resumes; it is never replaced by a new export.
+      expect(launched).toEqual(["exporting"]);
+      expect(getGhesImportJob("job")).toMatchObject({
+        phase: "exporting",
+        exporterJobId: "gh-migrate-gl-exporting",
+      });
+      expect(activeMigrationRuns.takeQueued("queued")).toBeDefined();
+      expect(getMigration("queued")?.state).toBe("queued");
+      expect(getMigration("running")?.state).toBe("failed");
+      expect(getMigration("cancelling")?.state).toBe("reconciliation_required");
+      if (priorTarget === undefined) delete process.env.GHES_TARGET_API_URL;
+      else process.env.GHES_TARGET_API_URL = priorTarget;
+    },
+  );
+
   test("requires review for checkpointed work when the executor is unavailable", () => {
     insertMigration(migration("active", "running"));
     insertMigration(migration("queued", "queued"));
@@ -284,6 +400,8 @@ describe("migration recovery", () => {
     "confirms an unsupported route in %s without discarding checkpoints or enabling restart",
     (phase) => {
       const id = "legacy";
+      process.env.GHES_TARGET_ID = "enterprise";
+      process.env.GHES_TARGET_API_URL = "https://ghes.example";
       insertMigration({
         ...migration(id, "running"),
         targetProfileId: "enterprise",
@@ -356,7 +474,7 @@ describe("migration recovery", () => {
     });
     expect(getMigration(record.id)).toMatchObject({
       state: "failed",
-      failureReason: "Queued migration request options lost (internal error)",
+      failureReason: "Saved destination is inconsistent: requestOptions is invalid",
     });
   });
 });

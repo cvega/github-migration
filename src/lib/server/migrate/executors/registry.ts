@@ -1,11 +1,11 @@
 import type { CreateMigrationRequest, Migration } from "$lib/migrate/types";
-import { GITLAB_GHES_PAUSE_REASON, isPausedPersistedRoute } from "$lib/migration-target";
 import { getMigrationExecutor, type MigrationExecutor } from "$lib/source-provider";
 import type { MigrationEventEmitter } from "../github/monitor";
 import { resumeBitbucketToGhecMigration, runBitbucketToGhecMigration } from "./bitbucket-to-ghec";
 import { resumeBitbucketToGhesMigration, runBitbucketToGhesMigration } from "./bitbucket-to-ghes";
 import { resumeGitHubToGhecMigration, runGitHubToGhecMigration } from "./github-to-ghec";
 import { resumeGitLabToGhecMigration, runGitLabToGhecMigration } from "./gitlab-to-ghec";
+import { resumeGitLabToGhesMigration, runGitLabToGhesMigration } from "./gitlab-to-ghes";
 
 interface MigrationExecutionOptions extends CreateMigrationRequest {
   id?: string;
@@ -13,7 +13,7 @@ interface MigrationExecutionOptions extends CreateMigrationRequest {
   emit: MigrationEventEmitter;
 }
 
-interface RegisteredMigrationExecutor {
+export interface RegisteredMigrationExecutor {
   run(options: MigrationExecutionOptions): Promise<Migration>;
   resume(
     migration: Migration,
@@ -30,6 +30,10 @@ const executors = {
   "gitlab-native": {
     run: runGitLabToGhecMigration,
     resume: resumeGitLabToGhecMigration,
+  },
+  "gitlab-ghes": {
+    run: runGitLabToGhesMigration,
+    resume: resumeGitLabToGhesMigration,
   },
   "bitbucket-server-native": {
     run: runBitbucketToGhecMigration,
@@ -59,7 +63,6 @@ export function getRegisteredMigrationExecutor(
 }
 
 export function getExecutorForMigration(migration: Migration): RegisteredMigrationExecutor {
-  if (isPausedPersistedRoute(migration)) throw new TypeError(GITLAB_GHES_PAUSE_REASON);
   return getRegisteredMigrationExecutor({
     sourceProvider: migration.sourceProvider,
     targetPlatform: migration.targetPlatform,

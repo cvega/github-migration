@@ -58,8 +58,13 @@ export interface MigrationSourceRuntime {
 
 let runtime: MigrationSourceRuntime | undefined;
 
-export function configureMigrationSourceRuntime(configuredRuntime: MigrationSourceRuntime): void {
+/** Install the runtime; returns the one it replaced so a caller can restore it. */
+export function configureMigrationSourceRuntime(
+  configuredRuntime: MigrationSourceRuntime,
+): MigrationSourceRuntime | undefined {
+  const previous = runtime;
   runtime = configuredRuntime;
+  return previous;
 }
 
 function getRuntime(): MigrationSourceRuntime {

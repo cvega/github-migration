@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 describe("migration collection endpoint", () => {
-  test("audits denied GitLab-to-GHES submissions without persisting jobs or credentials", async () => {
+  test("rejects unready GitLab-to-GHES submissions without persisting jobs, audits or credentials", async () => {
     const previous = process.env.GHES_TARGET_API_URL;
     process.env.GHES_TARGET_API_URL = "https://enterprise.example";
     try {
@@ -42,16 +42,13 @@ describe("migration collection endpoint", () => {
           }),
         } as never);
         expect(response.status).toBe(400);
-        expect((await response.json()).error).toContain("paused");
+        expect((await response.json()).error).toBe(
+          "GHES target credentials must be configured on the server",
+        );
       }
-      const events = getDb()
-        .query("SELECT action, metadata FROM audit_events ORDER BY id")
-        .all() as { action: string; metadata: string }[];
-      expect(events.map(({ action }) => action)).toEqual([
-        "migration.start_blocked",
-        "batch.start_blocked",
-      ]);
-      expect(JSON.stringify(events)).not.toContain("not-for-audit");
+      expect(getDb().query("SELECT COUNT(*) AS count FROM audit_events").get()).toEqual({
+        count: 0,
+      });
       expect(getDb().query("SELECT COUNT(*) AS count FROM migrations").get()).toEqual({ count: 0 });
     } finally {
       if (previous === undefined) delete process.env.GHES_TARGET_API_URL;
