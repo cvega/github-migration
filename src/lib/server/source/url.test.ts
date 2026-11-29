@@ -5,6 +5,7 @@ import {
   normalizeGitLabApiUrl,
   parseConfiguredSourceInventory,
 } from "$lib/server/core/source-url";
+import type { SourceNamespaceInventory } from "$lib/source/inventory";
 import { assertPersistableSourceApiUrl, parseSourceApiUrl } from "$lib/source/url";
 import type { SourceProvider } from "$lib/source-provider";
 
@@ -161,7 +162,7 @@ describe("migration source URL admission", () => {
   test("applies the migration URL rules when parsing configured inventory", () => {
     process.env.BITBUCKET_SERVER_URL = configuredUrl;
     process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP = "true";
-    const inventory = {
+    const inventory: SourceNamespaceInventory = {
       version: 1,
       provider: "bitbucket-server",
       sourceApiUrl: configuredUrl,
