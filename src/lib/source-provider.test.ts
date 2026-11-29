@@ -8,12 +8,37 @@ import {
   getSourceProviderAdapter,
   isNamespaceInScope,
   isSourceProvider,
+  matchSourceEdition,
   SOURCE_PROVIDERS,
   sourceBaseUrl,
   sourceProjectUrl,
 } from "./source-provider";
 
 describe("source provider adapters", () => {
+  test.each([
+    ["github", "https://api.github.com", "github-com", ""],
+    ["github", "https://api.acme.ghe.com", "ghe-com", ""],
+    ["github", "https://git.example", "ghes", "/api/v3"],
+    ["gitlab", "https://gitlab.com", "gitlab-com", "/api/v4"],
+    ["gitlab", "https://gitlab.example/group", "gitlab-self-managed", "/api/v4"],
+    ["bitbucket-server", "https://bitbucket.org.example", "bitbucket-dc", "/rest/api/1.0"],
+  ] as const)("matches and normalizes %s at %s", (provider, raw, id, suffix) => {
+    const edition = matchSourceEdition(provider, raw);
+    expect(edition?.id).toBe(id);
+    expect(edition?.normalizeApiUrl(raw)).toBe(raw + suffix);
+    expect(edition?.normalizeApiUrl(raw + suffix)).toBe(raw + suffix);
+  });
+  test("recognizes Bitbucket Cloud without enabling the Data Center API", () => {
+    for (const raw of ["https://api.bitbucket.org/2.0", "https://BITBUCKET.ORG./"]) {
+      const edition = matchSourceEdition("bitbucket-server", raw);
+      expect(edition?.id).toBe("bitbucket-cloud");
+      for (const target of ["ghec", "ghes"] as const)
+        expect(getMigrationExecutor("bitbucket-server", target, raw)).toBeNull();
+      expect(edition?.support.status).toBe("unsupported");
+      expect(() => edition?.normalizeApiUrl(raw)).toThrow("not supported");
+    }
+    expect(matchSourceEdition("gitlab", "https://secret@gitlab.com")).toBeNull();
+  });
   test("recognizes only supported explicit providers", () => {
     expect(isSourceProvider("github")).toBe(true);
     expect(isSourceProvider("gitlab")).toBe(true);

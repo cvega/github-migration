@@ -435,7 +435,12 @@ export function confirmRestart(migrationId: string, confirmation: string): Migra
   if (!existing) throw new Error("Migration not found");
   const paused = isPausedPersistedRoute(existing);
   const executable =
-    !paused && supportsMigrationTarget(existing.sourceProvider, existing.targetPlatform);
+    !paused &&
+    supportsMigrationTarget(
+      existing.sourceProvider,
+      existing.targetPlatform,
+      existing.sourceApiUrl,
+    );
   const expected = `${existing.targetOrg}/${existing.targetRepo}`;
   if (confirmation !== expected)
     throw new MigrationRestartConflict(`Confirmation must exactly match "${expected}"`);

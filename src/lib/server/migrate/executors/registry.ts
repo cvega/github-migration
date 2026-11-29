@@ -42,12 +42,16 @@ const executors = {
 } satisfies Record<MigrationExecutor, RegisteredMigrationExecutor>;
 
 export function getRegisteredMigrationExecutor(
-  request: Pick<CreateMigrationRequest, "sourceProvider"> & {
+  request: Pick<CreateMigrationRequest, "sourceProvider" | "sourceApiUrl"> & {
     targetPlatform?: Migration["targetPlatform"];
   },
 ): RegisteredMigrationExecutor {
   const sourceProvider = request.sourceProvider ?? "github";
-  const executorId = getMigrationExecutor(sourceProvider, request.targetPlatform ?? "ghec");
+  const executorId = getMigrationExecutor(
+    sourceProvider,
+    request.targetPlatform,
+    request.sourceApiUrl,
+  );
   if (!executorId) {
     throw new TypeError(`${sourceProvider} cannot migrate to ${request.targetPlatform ?? "ghec"}`);
   }
@@ -59,5 +63,6 @@ export function getExecutorForMigration(migration: Migration): RegisteredMigrati
   return getRegisteredMigrationExecutor({
     sourceProvider: migration.sourceProvider,
     targetPlatform: migration.targetPlatform,
+    sourceApiUrl: migration.sourceApiUrl,
   });
 }

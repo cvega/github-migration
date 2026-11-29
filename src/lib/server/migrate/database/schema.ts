@@ -17,7 +17,7 @@ import {
 import { GITLAB_GHES_PAUSE_REASON } from "$lib/migration-target";
 import { config } from "$lib/server/core/config";
 import type { DomainStore, DurableTableContract } from "$lib/server/core/db";
-import { SOURCE_PROVIDERS } from "$lib/source-provider";
+import { isSourceProvider, matchSourceEdition, SOURCE_PROVIDERS } from "$lib/source-provider";
 import {
   PAUSED_GITLAB_ROUTE_SQL,
   RECOVERABLE_CHECKPOINT_SQL,
@@ -151,17 +151,38 @@ const MIGRATE_DDL = `
  */
 export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.now()): void {
   const now = new Date(nowMs).toISOString();
-  // Classify paused work before normal recovery or retention can consume its checkpoints.
-  db.prepare(
+  // Inspect admitted URLs before credentials or normal recovery can consume checkpoints.
+  const active = `state IN (${migrationStatesSql(ACTIVE_MIGRATION_STATES)}) AND id NOT LIKE 'seed-%'`;
+  const connections = db
+    .query<{ source_provider: string; source_api_url: string; paused: number }, []>(
+      `SELECT DISTINCT source_provider, source_api_url, ${PAUSED_GITLAB_ROUTE_SQL} AS paused
+     FROM migrations WHERE ${active}`,
+    )
+    .all();
+  const stop = db.prepare(
     `UPDATE migrations
      SET state = CASE WHEN state = 'queued' AND github_migration_id IS NULL
        AND source_export_id IS NULL AND pipeline_step IS NULL
        AND NOT EXISTS (SELECT 1 FROM ghes_import_jobs WHERE migration_id = migrations.id)
        THEN 'failed' ELSE 'reconciliation_required' END,
        failure_reason = ?, completed_at = ?
-     WHERE state IN (${migrationStatesSql(ACTIVE_MIGRATION_STATES)})
-       AND id NOT LIKE 'seed-%' AND ${PAUSED_GITLAB_ROUTE_SQL}`,
-  ).run(GITLAB_GHES_PAUSE_REASON, now);
+     WHERE ${active} AND source_provider = ? AND source_api_url = ?
+       AND ${PAUSED_GITLAB_ROUTE_SQL} = ?`,
+  );
+  for (const connection of connections) {
+    if (!isSourceProvider(connection.source_provider)) continue;
+    const support = matchSourceEdition(
+      connection.source_provider,
+      connection.source_api_url,
+    )?.support;
+    if (!connection.paused && support?.status === "supported") continue;
+    const reason = connection.paused
+      ? GITLAB_GHES_PAUSE_REASON
+      : support && support.status !== "supported"
+        ? support.reason
+        : "Persisted source API URL is invalid";
+    stop.run(reason, now, connection.source_provider, connection.source_api_url, connection.paused);
+  }
   const providerBindings: Record<string, string> = { $now: now };
   const providerPlaceholders = SOURCE_PROVIDERS.map((provider, index) => {
     const name = `$provider_${index}`;

@@ -30,7 +30,11 @@ function defaults(
   return {
     ...dependencies,
     hasExecutor: (migration) =>
-      getMigrationExecutor(migration.sourceProvider, migration.targetPlatform) !== null,
+      getMigrationExecutor(
+        migration.sourceProvider,
+        migration.targetPlatform,
+        migration.sourceApiUrl,
+      ) !== null,
     validateScope: validatePersistedServerCredentialScope,
   };
 }
