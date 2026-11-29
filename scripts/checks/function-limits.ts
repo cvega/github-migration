@@ -12,10 +12,6 @@ export const exceptions: readonly Exception[] = [
     name: "inventory",
   },
   {
-    file: "src/lib/server/migrate/database/schema.ts",
-    name: "recoverInterruptedMigrations",
-  },
-  {
     file: "src/lib/server/application/identity-mappings/saved.ts",
     name: "saveMappingInput",
   },
