@@ -11,6 +11,8 @@ import { throttling } from "@octokit/plugin-throttling";
 import { Octokit } from "@octokit/rest";
 import type { AuthInput, Counts } from "$lib/migrate/types";
 import { getGitHubSourcePlatform } from "$lib/source-provider";
+import { parseLinkRelations } from "./http/link-header";
+import { MAX_TIMER_DELAY_MS } from "./http/options";
 import { sleep } from "./polling";
 import { parseSourceApiUrl } from "./source-url";
 
@@ -232,6 +234,57 @@ export function createSingleClient(
   return buildSide(auth, normalizeGitHubApiUrl(baseUrl), makeThrottleOptions(), request).client;
 }
 
+/** Keep the plugin's concurrency limits, but own retry timers so shutdown can cancel them. */
+const PROFILE_THROTTLE: ThrottleOptions = {
+  onRateLimit: () => false,
+  onSecondaryRateLimit: () => false,
+};
+
+/** Refuse to dispatch for a cancelled run, and bind each request to its operation's deadline. */
+function runBoundFetch(
+  runSignal: AbortSignal,
+  active: AsyncLocalStorage<AbortSignal>,
+  transport: GitHubFetch,
+): GitHubFetch {
+  return async (url, init) => {
+    runSignal.throwIfAborted();
+    const signal = init?.signal ?? active.getStore() ?? runSignal;
+    signal.throwIfAborted();
+    return transport(url, { ...init, signal });
+  };
+}
+
+/** A promise that rejects with the signal's reason as soon as it aborts, and a way to stop listening. */
+function rejectOnAbort(signal: AbortSignal): { interrupted: Promise<never>; dispose: () => void } {
+  let onAbort!: () => void;
+  const interrupted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  return { interrupted, dispose: () => signal.removeEventListener("abort", onAbort) };
+}
+
+/** Send until success or a non-retryable failure, waiting on a timer the signal can cancel. */
+async function sendWithProfileRetries<T>(
+  send: (signal: AbortSignal) => Promise<T>,
+  signal: AbortSignal,
+  wait: typeof sleep,
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      const response = await send(signal);
+      signal.throwIfAborted();
+      return response;
+    } catch (error) {
+      signal.throwIfAborted();
+      const delay = profileRetryDelay(error, attempt);
+      if (delay === null) throw error;
+      await wait(Math.min(delay, MAX_TIMER_DELAY_MS), signal);
+    }
+  }
+}
+
 /** Bind the deadline to the whole Octokit operation, including auth, throttling and body reads. */
 export function createProfileClient(
   auth: AuthInput,
@@ -245,23 +298,12 @@ export function createProfileClient(
 ): GitHubClient & { drainProfileRequests(): Promise<void> } {
   const active = new AsyncLocalStorage<AbortSignal>();
   const pending = new Set<Promise<unknown>>();
-  const transport = options.fetch ?? globalThis.fetch;
+  const transport = runBoundFetch(runSignal, active, options.fetch ?? globalThis.fetch);
   const client = buildSide(
     auth,
     normalizeGitHubApiUrl(baseUrl),
-    {
-      // Keep the plugin's concurrency limits, but own retry timers so shutdown can cancel them.
-      onRateLimit: () => false,
-      onSecondaryRateLimit: () => false,
-    },
-    {
-      fetch: async (url, init) => {
-        runSignal.throwIfAborted();
-        const signal = init?.signal ?? active.getStore() ?? runSignal;
-        signal.throwIfAborted();
-        return transport(url, { ...init, signal });
-      },
-    },
+    PROFILE_THROTTLE,
+    { fetch: transport },
     false,
   ).client;
 
@@ -271,35 +313,23 @@ export function createProfileClient(
       options.deadline?.() ?? AbortSignal.timeout(30_000),
     ]);
     signal.throwIfAborted();
-    let onAbort!: () => void;
-    const interrupted = new Promise<never>((_, reject) => {
-      onAbort = () => reject(signal.reason);
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
-    const perform = async () => {
-      for (let attempt = 1; ; attempt++) {
-        signal.throwIfAborted();
-        try {
-          const response = await request({ ...params, request: { ...params.request, signal } });
-          signal.throwIfAborted();
-          return response;
-        } catch (error) {
-          signal.throwIfAborted();
-          const delay = profileRetryDelay(error, attempt);
-          if (delay === null) throw error;
-          await (options.wait ?? sleep)(Math.min(delay, 2_147_483_647), signal);
-        }
-      }
-    };
+    const { interrupted, dispose } = rejectOnAbort(signal);
     // The caller can time out before the underlying request or response body settles.
-    const operation = active.run(signal, perform);
+    const operation = active.run(signal, () =>
+      sendWithProfileRetries(
+        async (attemptSignal) =>
+          request({ ...params, request: { ...params.request, signal: attemptSignal } }),
+        signal,
+        options.wait ?? sleep,
+      ),
+    );
     pending.add(operation);
     const remove = () => pending.delete(operation);
     void operation.then(remove, remove);
     try {
       return await Promise.race([interrupted, operation]);
     } finally {
-      signal.removeEventListener("abort", onAbort);
+      dispose();
     }
   });
   return Object.assign(client, {
@@ -401,33 +431,26 @@ export async function countByPagination(
 }
 
 function countFromPageLinks(items: number, header: string, baseUrl: string): number | null {
-  // Consume complete link values so commas inside targets and quoted parameters stay intact.
-  const link =
-    /\s*<([^<>]+)>((?:\s*;\s*[\w-]+(?:\s*=\s*(?:"(?:[^"\\]|\\.)*"|[^\s;,"]+))?)*)\s*(,|$)/gy;
+  const entries = parseLinkRelations(header);
+  if (!entries) return null;
   const next: string[] = [];
   const last: string[] = [];
   let hasFirst = false;
-  while (link.lastIndex < header.length) {
-    const entry = link.exec(header);
-    if (!entry || (entry[3] === "," && link.lastIndex === header.length)) return null;
-    const [, target, parameters] = entry;
-    if (!target || parameters === undefined) return null;
-    for (const parameter of parameters.matchAll(
-      /;\s*([\w-]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;,"]+)))?/g,
-    )) {
-      if (parameter[1]?.toLowerCase() !== "rel") continue;
-      const relations = (parameter[2] ?? parameter[3] ?? "").trim().toLowerCase().split(/\s+/);
-      if (relations.includes("prev") || relations.includes("previous")) return null;
-      if (relations.includes("first")) hasFirst = true;
-      if (relations.includes("next")) next.push(target);
-      if (relations.includes("last")) last.push(target);
-    }
+  for (const { target, relations } of entries) {
+    if (relations.includes("prev") || relations.includes("previous")) return null;
+    if (relations.includes("first")) hasFirst = true;
+    if (relations.includes("next")) next.push(target);
+    if (relations.includes("last")) last.push(target);
   }
   if (!hasFirst && !next.length && !last.length) return items;
   if (items !== 1 || next.length !== 1 || last.length !== 1) return null;
+  return lastPageOfSameCollection(next[0]!, last[0]!, baseUrl);
+}
 
-  const nextPage = paginationLinkPage(next[0]!, baseUrl);
-  const lastPage = paginationLinkPage(last[0]!, baseUrl);
+/** The last page number, provided `next` is page 2 of the very collection `last` ends. */
+function lastPageOfSameCollection(next: string, last: string, baseUrl: string): number | null {
+  const nextPage = paginationLinkPage(next, baseUrl);
+  const lastPage = paginationLinkPage(last, baseUrl);
   if (
     nextPage?.page !== 2 ||
     !lastPage ||
