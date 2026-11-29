@@ -24,6 +24,15 @@ those files to override the root file. Edit the root `.env` for persistent
 settings or set a variable in the shell for one launch, for example
 `ARCHIVE_DIR=/tmp/dev-archives bun run dev`. The shell value takes precedence.
 
+Vite does not load or watch dotenv files (`envDir: false`), so editing `.env`
+does not restart the development server and new values are not applied to a
+running one. Stop `bun run dev` and start it again after changing `.env`.
+If Vite restarts the server in the same process for another reason, such as
+editing `vite.config.ts`, the previous server instance first clears its timers
+and signal listeners, drains work as on shutdown, closes its database and
+releases the data-directory lock. A different process is still refused while
+the lock is held.
+
 SvelteKit configuration lives in `vite.config.ts`. The existing `$lib` import
 convention is retained through an explicit alias; `tsconfig.json` extends
 SvelteKit's generated `$app/tsconfig`.

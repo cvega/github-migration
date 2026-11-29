@@ -10,6 +10,10 @@ import { resolveSession, SESSION_COOKIE } from "$lib/server/core/auth/sessions";
 import { initializeAuthentication } from "$lib/server/core/auth/startup";
 import { pruneAuthRecords } from "$lib/server/core/auth/throttle";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import {
+  registerInstanceTeardown,
+  retirePreviousInstance,
+} from "$lib/server/core/instance-handoff";
 import { acquireInstanceLock } from "$lib/server/core/instance-lock";
 import { createRequestHandler } from "$lib/server/core/request-handler";
 import { safeErrorReason } from "$lib/server/core/safe-error";
@@ -23,6 +27,10 @@ import { DOMAIN_STORES } from "$lib/server/schemas";
 const dataDirectory = env.DATA_DIR || "./data";
 configureMigrationSourceRuntime(createMigrationSourceRuntime());
 configureOperatorJobPolicy();
+// A development-server restart re-runs this module in the same process; release
+// the previous evaluation's timers, listeners and lock first. Another process
+// still cannot acquire the lock, so cross-process exclusion is unchanged.
+await retirePreviousInstance();
 const instanceLock = acquireInstanceLock(dataDirectory);
 let authEnabled = false;
 let profileDispatch: ReturnType<typeof setInterval> | undefined;
@@ -67,26 +75,46 @@ try {
   throw error;
 }
 
-let shuttingDown = false;
+let retiring: Promise<0 | 1> | undefined;
+function retireInstance(): Promise<0 | 1> {
+  retiring ??= (async () => {
+    clearInterval(profileDispatch);
+    process.off("SIGTERM", onSigterm);
+    process.off("SIGINT", onSigint);
+    let exitCode: 0 | 1 = 1;
+    try {
+      exitCode = await settleDashboardShutdown(stopActiveProfileRuns, () =>
+        recoverInterruptedMigrations(getDb()),
+      );
+    } finally {
+      closeStore();
+      instanceLock.release();
+    }
+    return exitCode;
+  })();
+  return retiring;
+}
+
 async function shutdown(signal: string): Promise<void> {
-  if (shuttingDown) return;
-  shuttingDown = true;
+  if (retiring) return;
   console.log(`[hooks] ${signal} received - shutting down`);
-  clearInterval(profileDispatch);
   let exitCode = 1;
   try {
-    exitCode = await settleDashboardShutdown(stopActiveProfileRuns, () =>
-      recoverInterruptedMigrations(getDb()),
-    );
+    exitCode = await retireInstance();
   } finally {
-    closeStore();
-    instanceLock.release();
     process.exit(exitCode);
   }
 }
 
-process.on("SIGTERM", () => void shutdown("SIGTERM"));
-process.on("SIGINT", () => void shutdown("SIGINT"));
+const onSigterm = () => void shutdown("SIGTERM");
+const onSigint = () => void shutdown("SIGINT");
+process.on("SIGTERM", onSigterm);
+process.on("SIGINT", onSigint);
+
+const retireForReload = registerInstanceTeardown(async () => {
+  await retireInstance();
+});
+import.meta.hot?.dispose(retireForReload);
 
 export const handle = createRequestHandler({
   authEnabled,
