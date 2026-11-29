@@ -61,85 +61,123 @@ function snapshotToCounts(snapshot: Snapshot): Counts {
   };
 }
 
+/** What the monitor has observed so far across polls of one import. */
+interface MonitorProgress {
+  startTime: number;
+  sourceCounts: Counts | null;
+  previous: Snapshot | null;
+  lastPhase: Phase | null;
+  terminalPhase: Phase;
+  finalCounts: Counts | null;
+}
+
+const MAX_CONSECUTIVE_POLL_ERRORS = 10;
+
 export async function monitorRepositoryMigration(config: MonitorConfig): Promise<MonitorResult> {
   const interval = config.pollInterval ?? 60_000;
-  const startTime = Date.now();
-  let previous: Snapshot | null = null;
-  let lastPhase: Phase | null = null;
-  let terminalPhase: Phase = "UNKNOWN";
-  let finalCounts: Counts | null = null;
-  const sourceCounts = config.sourceCounts ?? null;
-
-  const poll = async (): Promise<boolean> => {
-    const snapshot = await takeSnapshot(config, startTime, sourceCounts);
-    const progress = computeProgress(snapshot, previous);
-    if (lastPhase && snapshot.phase !== lastPhase) {
-      config.emit({
-        migrationId: config.migrationId,
-        eventType: "phase_change",
-        phase: snapshot.phase,
-        payload: { from: lastPhase, to: snapshot.phase },
-        createdAt: new Date().toISOString(),
-      });
-    }
-    lastPhase = snapshot.phase;
-
-    if (snapshot.phase === "SUCCEEDED") {
-      config.emit({
-        migrationId: config.migrationId,
-        eventType: "complete",
-        phase: "SUCCEEDED",
-        payload: { progress, sourceCounts, elapsed: (Date.now() - startTime) / 1_000 },
-        createdAt: new Date().toISOString(),
-      });
-      previous = snapshot;
-      terminalPhase = "SUCCEEDED";
-      finalCounts = snapshot.countsAuthoritative ? snapshotToCounts(snapshot) : null;
-      return true;
-    }
-    if (snapshot.phase === "FAILED") {
-      const detail = await fetchFailureDetail(config, snapshot, startTime);
-      config.emit({
-        migrationId: config.migrationId,
-        eventType: "failure",
-        phase: "FAILED",
-        payload: { progress, detail },
-        createdAt: new Date().toISOString(),
-      });
-      previous = snapshot;
-      terminalPhase = "FAILED";
-      return true;
-    }
-    config.emit({
-      migrationId: config.migrationId,
-      eventType: "snapshot",
-      phase: snapshot.phase,
-      payload: { progress, sourceCounts },
-      createdAt: new Date().toISOString(),
-    });
-    previous = snapshot;
-    return false;
+  const progress: MonitorProgress = {
+    startTime: Date.now(),
+    sourceCounts: config.sourceCounts ?? null,
+    previous: null,
+    lastPhase: null,
+    terminalPhase: "UNKNOWN",
+    finalCounts: null,
   };
-
-  const maxConsecutiveErrors = 10;
   try {
     await pollWithRetry({
-      poll,
+      poll: () => pollMigrationOnce(config, progress),
       wait: () => dependencies.wait(interval, config.signal),
       shouldStop: () => config.signal?.aborted ?? false,
-      maxConsecutiveErrors,
+      maxConsecutiveErrors: MAX_CONSECUTIVE_POLL_ERRORS,
       onError: (_error, consecutiveErrors) => {
         console.warn(
-          `Monitor poll error (${consecutiveErrors}/${maxConsecutiveErrors}) - will retry`,
+          `Monitor poll error (${consecutiveErrors}/${MAX_CONSECUTIVE_POLL_ERRORS}) - will retry`,
         );
       },
     });
   } catch {
     throw new Error(
-      `Monitor: ${maxConsecutiveErrors} consecutive poll failures; check the target migration ID`,
+      `Monitor: ${MAX_CONSECUTIVE_POLL_ERRORS} consecutive poll failures; check the target migration ID`,
     );
   }
-  return { phase: terminalPhase, finalCounts };
+  return { phase: progress.terminalPhase, finalCounts: progress.finalCounts };
+}
+
+/** Takes one snapshot, emits its events and reports whether the import reached a terminal phase. */
+async function pollMigrationOnce(
+  config: MonitorConfig,
+  progress: MonitorProgress,
+): Promise<boolean> {
+  const snapshot = await takeSnapshot(config, progress.startTime, progress.sourceCounts);
+  const delta = computeProgress(snapshot, progress.previous);
+  if (progress.lastPhase && snapshot.phase !== progress.lastPhase) {
+    config.emit({
+      migrationId: config.migrationId,
+      eventType: "phase_change",
+      phase: snapshot.phase,
+      payload: { from: progress.lastPhase, to: snapshot.phase },
+      createdAt: new Date().toISOString(),
+    });
+  }
+  progress.lastPhase = snapshot.phase;
+  if (snapshot.phase === "SUCCEEDED") {
+    settleSucceeded(config, progress, snapshot, delta);
+    return true;
+  }
+  if (snapshot.phase === "FAILED") {
+    await settleFailed(config, progress, snapshot, delta);
+    return true;
+  }
+  config.emit({
+    migrationId: config.migrationId,
+    eventType: "snapshot",
+    phase: snapshot.phase,
+    payload: { progress: delta, sourceCounts: progress.sourceCounts },
+    createdAt: new Date().toISOString(),
+  });
+  progress.previous = snapshot;
+  return false;
+}
+
+function settleSucceeded(
+  config: MonitorConfig,
+  progress: MonitorProgress,
+  snapshot: Snapshot,
+  delta: Progress,
+): void {
+  config.emit({
+    migrationId: config.migrationId,
+    eventType: "complete",
+    phase: "SUCCEEDED",
+    payload: {
+      progress: delta,
+      sourceCounts: progress.sourceCounts,
+      elapsed: (Date.now() - progress.startTime) / 1_000,
+    },
+    createdAt: new Date().toISOString(),
+  });
+  progress.previous = snapshot;
+  progress.terminalPhase = "SUCCEEDED";
+  // Counts from a failed lookup are placeholders, never a measured result.
+  progress.finalCounts = snapshot.countsAuthoritative ? snapshotToCounts(snapshot) : null;
+}
+
+async function settleFailed(
+  config: MonitorConfig,
+  progress: MonitorProgress,
+  snapshot: Snapshot,
+  delta: Progress,
+): Promise<void> {
+  const detail = await fetchFailureDetail(config, snapshot, progress.startTime);
+  config.emit({
+    migrationId: config.migrationId,
+    eventType: "failure",
+    phase: "FAILED",
+    payload: { progress: delta, detail },
+    createdAt: new Date().toISOString(),
+  });
+  progress.previous = snapshot;
+  progress.terminalPhase = "FAILED";
 }
 
 async function takeSnapshot(
