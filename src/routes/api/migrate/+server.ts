@@ -3,7 +3,7 @@ import { parsePaginationParams } from "$lib/migrate/types";
 import { parseAuthenticatedBody } from "$lib/server/application/migration-policy";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
-import { safeErrorReason } from "$lib/server/core/safe-error";
+import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
 import { listPaginated, searchPaginated, start } from "$lib/server/migrate/manager";
 import { createMigrationSchema, validateBody } from "$lib/server/migrate/schemas";
 import type { RequestHandler } from "./$types";
@@ -26,7 +26,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     return json(migration, { status: 201 });
   } catch (error) {
     console.error("[api] POST /api/migrate failed:", safeErrorReason(error));
-    return json({ error: "Internal server error" }, { status: 500 });
+    return json({ error: publicFailureMessage(error, "Internal server error") }, { status: 500 });
   }
 };
 

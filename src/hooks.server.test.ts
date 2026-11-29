@@ -191,3 +191,48 @@ test("production shutdown leaves a running migration untouched and ignores repea
     rmSync(dataDirectory, { recursive: true, force: true });
   }
 });
+
+test("unexpected errors reach the client only as a reference and never log provider text", () => {
+  const dataDirectory = mkdtempSync(join(tmpdir(), "gh-migrate-hook-error-"));
+  try {
+    const script = `
+      import { mock } from "bun:test";
+      mock.module("$app/env", () => ({ building: false, dev: true }));
+      const { handleError } = await import("./src/hooks.server.ts");
+      const event = { request: { method: "POST" }, url: new URL("http://local/api/migrate") };
+      const unexpected = await handleError({
+        error: new Error("provider said ghp_inertFixture0123456789abcdefghijkl"),
+        event,
+        kind: "unknown",
+      });
+      const expected = await handleError({ error: new Error("x"), event, kind: "request" });
+      const { KnownFailure } = await import("./src/lib/server/core/known-failure.ts");
+      const known = await handleError({
+        error: KnownFailure.filesystemMissing("ARCHIVE_DIR"),
+        event,
+        kind: "unknown",
+      });
+      console.log("RESULT " + JSON.stringify({ unexpected, expected: expected ?? null, known }));
+      process.exit(0);
+    `;
+    const result = runHookScript(script, {
+      DATA_DIR: dataDirectory,
+      GH_MIGRATE_ALLOW_UNAUTHENTICATED: "true",
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    const stdout = result.stdout.toString();
+    const outcome = JSON.parse(stdout.slice(stdout.indexOf("RESULT ") + 7));
+    expect(outcome.expected).toBeNull();
+    expect(outcome.unexpected.message).toMatch(/^Internal error \(ref: [0-9a-f]{8}\)$/);
+    expect(outcome.unexpected.code).toBe(outcome.unexpected.message.slice(-9, -1));
+    expect(outcome.known.message).toMatch(
+      /^The path configured in ARCHIVE_DIR does not exist \(ref: [0-9a-f]{8}\)$/,
+    );
+    const log = result.stderr.toString();
+    expect(log).toMatch(/\[error [0-9a-f]{8}\] POST \/api\/migrate Error\n/);
+    expect(log).not.toContain("ghp_inert");
+    expect(stdout).not.toContain("ghp_inert");
+  } finally {
+    rmSync(dataDirectory, { recursive: true, force: true });
+  }
+});

@@ -29,14 +29,24 @@ export interface ConfigIssue {
 const VARIABLE_NAME = /^[A-Z][A-Z0-9_]*$/;
 const UNATTRIBUTED_ISSUE: ConfigIssue = { variable: null, text: "Configuration is invalid" };
 
+/** Reject anything that is not an environment variable name, without echoing it. */
+export function assertSettingName(variable: string): void {
+  if (!VARIABLE_NAME.test(variable)) {
+    throw new TypeError("A configuration issue requires an environment variable name");
+  }
+}
+
+/** Name a setting problem with a fixed rule; the configured value is never part of it. */
+export function configIssueText(variable: string, rule: ConfigRule): string {
+  assertSettingName(variable);
+  return `${variable} ${RULES[rule]}`;
+}
+
 export class ConfigIssueError extends TypeError {
   readonly issue: ConfigIssue;
 
   constructor(variable: string, rule: ConfigRule) {
-    if (!VARIABLE_NAME.test(variable)) {
-      throw new TypeError("A configuration issue requires an environment variable name");
-    }
-    const text = `${variable} ${RULES[rule]}`;
+    const text = configIssueText(variable, rule);
     super(text);
     this.name = "ConfigIssueError";
     this.issue = { variable, text };

@@ -5,6 +5,7 @@ import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
 import { ConfigIssueError } from "$lib/server/core/config-issue";
 import { validateProfileCredentialScope } from "$lib/server/core/credential-scope";
+import { KnownFailure } from "$lib/server/core/known-failure";
 import { safeErrorReason } from "$lib/server/core/safe-error";
 import {
   countProfileRuns,
@@ -70,6 +71,10 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     if (error instanceof ConfigIssueError) {
       // Names the variable and rule only; the configured value is never included.
       return json({ error: error.issue.text }, { status: 400 });
+    }
+    if (error instanceof KnownFailure) {
+      // Before the pattern match below, whose "configured" test would mislabel this as missing credentials.
+      return json({ error: error.message }, { status: 500 });
     }
     if (
       error instanceof GitLabSourceConfigurationError ||
