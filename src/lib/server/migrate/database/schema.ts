@@ -220,9 +220,7 @@ export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.
     if (!isSourceProvider(connection.source_provider)) continue;
     const edition = matchSourceEdition(connection.source_provider, connection.source_api_url);
     const unsupportedCloud =
-      edition?.id === "bitbucket-cloud" &&
-      (connection.source_api_url !== BITBUCKET_CLOUD_API_URL ||
-        connection.target_platform !== "ghec");
+      edition?.id === "bitbucket-cloud" && connection.source_api_url !== BITBUCKET_CLOUD_API_URL;
     if (edition?.support.status === "supported" && !unsupportedCloud) continue;
     const reason = unsupportedCloud
       ? "Unsupported Bitbucket Cloud route"

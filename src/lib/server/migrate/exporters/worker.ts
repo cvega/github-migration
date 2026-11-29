@@ -91,7 +91,7 @@ export async function submitExporterArchive(
   migration: Migration,
   worker: ExporterWorker,
   signal?: AbortSignal,
-  sourceWasArchived = false,
+  sourceWasArchived: boolean | null = false,
 ): Promise<GhesImportJob> {
   assertExporterMigration(migration);
   const now = new Date().toISOString();
@@ -115,7 +115,7 @@ export async function submitExporterArchive(
     sourceApiUrl: migration.sourceApiUrl,
     sourceOrg: migration.sourceOrg,
     sourceRepo: migration.sourceRepo,
-    lockSource: !sourceWasArchived,
+    lockSource: sourceWasArchived === false,
   };
   const expectedJobId = worker.identify?.(request);
   if (expectedJobId) assertJobId(expectedJobId);

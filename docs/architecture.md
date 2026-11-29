@@ -84,7 +84,7 @@ target infrastructure, not calls into another source provider.
 | Bitbucket Server | GitHub Enterprise Cloud | `bitbucket-server-native` |
 | Bitbucket Server | GitHub Enterprise Server | `bitbucket-server-ghes` |
 | Bitbucket Cloud | GitHub Enterprise Cloud | `bitbucket-cloud-archive` |
-| Bitbucket Cloud | GitHub Enterprise Server | Not supported |
+| Bitbucket Cloud | GitHub Enterprise Server | `bitbucket-cloud-ghes` |
 <!-- END GENERATED: support-matrix -->
 
 <!-- BEGIN GENERATED: migration-lifecycle -->

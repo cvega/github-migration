@@ -176,6 +176,12 @@ const routes = [
   ["bitbucket-server", BITBUCKET_CLOUD_API_URL, "ghec", nativeGhec],
   ["gitlab", gitlabHosted, "ghes", ["source_export", ...GHES_IMPORT_JOB_PHASES]],
   ["gitlab", gitlabServer, "ghes", ["source_export", ...GHES_IMPORT_JOB_PHASES]],
+  [
+    "bitbucket-server",
+    BITBUCKET_CLOUD_API_URL,
+    "ghes",
+    ["source_export", ...GHES_IMPORT_JOB_PHASES],
+  ],
   ["bitbucket-server", bitbucket, "ghes", ["source_export", ...GHES_IMPORT_JOB_PHASES]],
 ] as const;
 

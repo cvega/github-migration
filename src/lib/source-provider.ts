@@ -25,6 +25,7 @@ export type MigrationExecutor =
   | "gitlab-native"
   | "gitlab-ghes"
   | "bitbucket-server-ghes"
+  | "bitbucket-cloud-ghes"
   | "bitbucket-cloud-archive"
   | "bitbucket-server-native";
 
@@ -460,9 +461,8 @@ export function getMigrationExecutor(
   )
     return null;
   if (provider === "bitbucket-server" && sourceApiUrl && adapter.isCloudSourceUrl(sourceApiUrl)) {
-    return targetPlatform === "ghec" && sourceApiUrl === BITBUCKET_CLOUD_API_URL
-      ? "bitbucket-cloud-archive"
-      : null;
+    if (sourceApiUrl !== BITBUCKET_CLOUD_API_URL) return null;
+    return targetPlatform === "ghes" ? "bitbucket-cloud-ghes" : "bitbucket-cloud-archive";
   }
   if (targetPlatform === "ghes") {
     const route = adapter.ghes;
