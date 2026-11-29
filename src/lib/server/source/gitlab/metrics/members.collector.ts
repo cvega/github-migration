@@ -51,9 +51,10 @@ async function countMembers(
       },
     )) {
       if (pagesRead >= GITLAB_MEMBER_PAGE_LIMIT) {
-        // The client only requests this page when the list continued; its
-        // members are not counted, so the total stays a lower bound.
-        capped = true;
+        // The client only requests this page when the list continued. An empty
+        // probe (headerless full final page) proves the list ended; a nonempty
+        // one is uncounted, so the total stays a lower bound.
+        if (page.length > 0) capped = true;
         break;
       }
       pagesRead += 1;
