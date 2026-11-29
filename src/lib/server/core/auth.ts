@@ -303,74 +303,76 @@ export function getCachedLiveRateLimits(): {
   return _rateLimitCache?.data ?? { source: null, target: null };
 }
 
-export async function fetchLiveRateLimits(): Promise<{
-  source: RateLimitInfo | null;
-  target: RateLimitInfo | null;
-}> {
-  // Return cached result if fresh.
-  if (_rateLimitCache && rateLimitDependencies.now() < _rateLimitCache.expiresAt) {
-    return _rateLimitCache.data;
-  }
+type LiveRateLimits = { source: RateLimitInfo | null; target: RateLimitInfo | null };
 
-  let sourceAuth: AuthInput | null = null;
-  let targetAuth: AuthInput | null = null;
-
-  // Try env-based auth for each side.
+/** Env credentials for one side, or null when that side has none configured. */
+function envAuthOrNull(resolve: () => AuthInput): AuthInput | null {
   try {
-    sourceAuth = resolveSourceAuth();
+    return resolve();
   } catch {
-    /* no env credentials */
+    return null;
   }
-  try {
-    targetAuth = resolveTargetAuth();
-  } catch {
-    /* no env credentials */
-  }
+}
 
-  if (!sourceAuth && !targetAuth) return { source: null, target: null };
+/** Request one side's rate limit; a failed request leaves that side unrecorded. */
+function requestRateLimit(
+  auth: AuthInput,
+  baseUrl: string,
+  record: (rate: RateLimitInfo) => void,
+): Promise<void> {
+  return rateLimitDependencies
+    .getRateLimit(rateLimitDependencies.createSingleClient(auth, baseUrl))
+    .then(record)
+    .catch(() => {});
+}
 
-  const results: {
-    source: RateLimitInfo | null;
-    target: RateLimitInfo | null;
-  } = {
-    source: null,
-    target: null,
-  };
-
+/**
+ * Request both sides concurrently. A client that cannot be built stops the
+ * remaining requests; whatever was recorded is still returned, never thrown.
+ */
+async function requestLiveRateLimits(
+  sourceAuth: AuthInput | null,
+  targetAuth: AuthInput | null,
+): Promise<LiveRateLimits> {
+  const results: LiveRateLimits = { source: null, target: null };
   try {
     const fetches: Promise<void>[] = [];
     if (sourceAuth) {
       const sourceBaseUrl = config.sources.github.apiUrl() || config.sources.github.defaultApiUrl;
       fetches.push(
-        rateLimitDependencies
-          .getRateLimit(rateLimitDependencies.createSingleClient(sourceAuth, sourceBaseUrl))
-          .then((r) => {
-            results.source = r;
-          })
-          .catch(() => {}),
+        requestRateLimit(sourceAuth, sourceBaseUrl, (rate) => {
+          results.source = rate;
+        }),
       );
     }
     if (targetAuth) {
       fetches.push(
-        rateLimitDependencies
-          .getRateLimit(
-            rateLimitDependencies.createSingleClient(targetAuth, "https://api.github.com"),
-          )
-          .then((r) => {
-            results.target = r;
-          })
-          .catch(() => {}),
+        requestRateLimit(targetAuth, "https://api.github.com", (rate) => {
+          results.target = rate;
+        }),
       );
     }
     await Promise.all(fetches);
   } catch {
     // Non-fatal — return whatever we have
   }
+  return results;
+}
 
+export async function fetchLiveRateLimits(): Promise<LiveRateLimits> {
+  // Return cached result if fresh.
+  if (_rateLimitCache && rateLimitDependencies.now() < _rateLimitCache.expiresAt) {
+    return _rateLimitCache.data;
+  }
+  const sourceAuth = envAuthOrNull(() => resolveSourceAuth());
+  const targetAuth = envAuthOrNull(() => resolveTargetAuth());
+  // Missing credentials are not cached, so a side configured later is checked at once.
+  if (!sourceAuth && !targetAuth) return { source: null, target: null };
+
+  const results = await requestLiveRateLimits(sourceAuth, targetAuth);
   _rateLimitCache = {
     data: results,
     expiresAt: rateLimitDependencies.now() + RATE_LIMIT_CACHE_TTL_MS,
   };
-
   return results;
 }

@@ -24,10 +24,6 @@ export const exceptions: readonly Exception[] = [
     name: "readProfileReport",
   },
   {
-    file: "src/lib/server/core/auth.ts",
-    name: "fetchLiveRateLimits",
-  },
-  {
     file: "src/lib/server/source/gitlab/metrics/ci-variables.collector.ts",
     name: "readCount",
   },
