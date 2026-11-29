@@ -121,10 +121,13 @@ Rules:
 2. Edition selection is by URL match only and happens at configuration and
    admission time. A URL that matches no supported edition is rejected with a
    value-free message, never silently treated as self-hosted.
-3. Capability selection is the intersection of the adapter capabilities, the
-   edition `support`, and the route status from the matrix. A missing edition
-   capability is `unsupported`, not a measured zero (observations stay exact,
-   lower-bound or unavailable).
+3. *Existing:* capabilities are per provider, and `getMigrationExecutor` combines
+   them with the target's GHES route status. *Proposal:* an edition may only
+   narrow what its provider adapter allows, so an operation is available when
+   the adapter capability, the edition `support` and the route status from the
+   matrix all permit it. A capability an edition lacks makes the operation
+   unavailable; it never turns missing provider data into a measured zero
+   (observations stay exact, lower-bound or unavailable).
 4. No edition adds a `SourceProvider` value. `SOURCE_PROVIDERS`, durable
    `source_provider` values and the `provider-rules` gate are unchanged.
 5. Provider adapters never import each other; shared edition types live in
@@ -137,8 +140,12 @@ and `ghes` editions. GHE.com is a distinct edition because its API host has no
 `/api/v3` suffix and the importer supports it only as a source for a different
 GHE.com enterprise, which the route matrix must state.
 
-**GitLab.** Split `gitlab-com` from `gitlab-self-managed`. GitLab.com needs a
-configured enterprise group (already a form field, optional today). Capability
+**GitLab.** Split `gitlab-com` from `gitlab-self-managed`. Today the only
+GitLab.com-specific behavior is the whole-enterprise profile field, labeled
+"Enterprise group (required on GitLab.com)" while the form does not enforce it
+(`enterpriseField.required` is false); the label is guidance, not validation.
+Whether GitLab.com should enforce it is a proposal for the edition slice, not
+existing behavior. Capability
 differences such as Premium-only endpoints already degrade to
 `not-reported` in profiling; editions do not replace that per-request
 classification.
@@ -197,10 +204,24 @@ saved nonsecret options. Request-scoped credentials do not survive a restart,
 so GitHub App credentials are preferred for crash-recoverable work. GitLab to
 GHES is paused and recovery fails its unstarted queued jobs.
 
-*Proposal:* editions add no recovery state. Recovery revalidates the stored
-`sourceApiUrl` against a supported edition, and a job whose edition has since
-become `unsupported` or `paused` fails before any credential is read. This
-reuses the existing paused-route behavior rather than adding a new path.
+*Proposal:* editions add no recovery state, checkpoint or write path.
+Recovery revalidates the stored `sourceApiUrl` against the current edition
+`support` and route status, using the same classification as today's paused
+route (see [Architecture](../architecture.md#concurrency-and-recovery)):
+
+- A job provably unstarted (queued, with no remote write attempted and no
+  checkpoint) may fail terminally with a value-free reason, before any
+  credential is read.
+- A job with a saved checkpoint, a saved GHEC import ID, a native export ID,
+  or any write whose outcome is unknown is not failed. It keeps its
+  checkpoints and enters or stays in `reconciliation_required`, so an operator
+  inspects source and target first. A saved GHEC import ID resumes monitoring,
+  never submission.
+- An edition or route becoming `unsupported` or `paused` never causes
+  automatic resubmission, and never discards a checkpoint. Whether
+  already-started work may still be monitored or reconciled while its route is
+  paused is a decision for the implementation issue; the default is to
+  preserve the checkpoint and require operator review.
 
 ## Paused and unsupported paths
 
@@ -234,5 +255,26 @@ metadata changes.
 - Minimum supported GitLab and GHES versions for the dashboard (the importer
   states GHES 3.4.1+ and Bitbucket 5.14+ as importer limits, not dashboard
   limits).
+
+### Maintained-version qualification
+
+Importer minimums are floors, not support statements. A self-hosted edition
+should be qualified against versions its vendor still maintains, checked at
+the time a slice is built because these lists change:
+
+- GHES: GitHub supports the four most recent feature releases; a release
+  stops being supported when discontinued. See
+  [GHES releases](https://docs.github.com/en/enterprise-server@3.22/admin/all-releases).
+- GitLab: bug fixes go to the current stable release and security fixes to the
+  previous two monthly releases as well. See
+  [GitLab release and maintenance policy](https://docs.gitlab.com/policy/maintenance/).
+- Bitbucket Data Center: Atlassian publishes per-version end-of-support
+  dates; the pages consulted disagreed on the latest version, so verify
+  against the live
+  [Atlassian End of Support Policy](https://confluence.atlassian.com/support/atlassian-support-end-of-life-policy-201851003.html)
+  and [Bitbucket end of support announcements](https://confluence.atlassian.com/bitbucketserver/end-of-support-announcements-776640855.html).
+
+`minimumVersion` on an edition is therefore a tested floor recorded with the
+evidence used, not a claim that every maintained release was exercised.
 - Whether Bitbucket Cloud's workspace model can share the `namespace/repository`
   identity contract.
