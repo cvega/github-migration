@@ -17,7 +17,12 @@ exposing it to other devices, set `GH_MIGRATE_ALLOW_UNAUTHENTICATED=false` and a
 bootstrap password as described in [Configuration](configuration.md#run-bun-run-dev-against-local-source-containers).
 Server code uses `bun:sqlite`, so run all scripts and tests with
 Bun. `bun run dev` explicitly loads the root `.env` into the development server
-when the file exists; it is optional.
+when the file exists; it is optional. The inner Bun command selects that file
+instead of automatically layering `.env.local` and `.env.development`. The
+outer `bun run` can still pass inherited settings to it, so do not rely on
+those files to override the root file. Edit the root `.env` for persistent
+settings or set a variable in the shell for one launch, for example
+`ARCHIVE_DIR=/tmp/dev-archives bun run dev`. The shell value takes precedence.
 
 SvelteKit configuration lives in `vite.config.ts`. The existing `$lib` import
 convention is retained through an explicit alias; `tsconfig.json` extends

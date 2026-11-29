@@ -74,7 +74,7 @@ for an externally reachable source. Keep the private source directory or tarball
 shell scripts and `-f` arguments before your next Compose command. Prefix each
 provider override with `deploy/bitbucket/` or `deploy/gitlab/`. If you used the
 shared `compose.exporter.yml`, use [deploy/compose.exporter.yml](../deploy/compose.exporter.yml)
-to keep the original service names, profiles and image tags. For example, an
+to keep the original service names and profiles. For example, an
 existing local Bitbucket deployment using that shared override becomes:
 
 ```dotenv
@@ -82,8 +82,20 @@ COMPOSE_FILE=docker-compose.yml:deploy/compose.exporter.yml:deploy/bitbucket/com
 ```
 
 Keep the same Compose project name and volumes. Run `docker compose config --quiet`
-to validate the new paths without starting anything. A path change alone does
-not require rebuilding images or restarting a running deployment.
+to validate the new paths without starting anything. Check the image tag separately:
+
+- **Bitbucket:** The shared override now defaults to `gh-migrate/bitbucket-exporter:1.13.0`,
+  not `gh-migrate/bbs-exporter:1.13.0-validation`. To keep using an existing image,
+  set `BBS_EXPORTER_IMAGE` to its tag. For new builds, use the
+  [build helper](configuration.md#build-from-a-private-release-path), which selects
+  the toolkit's Bitbucket Dockerfile. The shared override's `bbs-exporter-image`
+  service instead uses the release context's own `Dockerfile`. Building both with
+  the default tag can replace the helper-built image with a different build.
+- **GitLab:** The shared override builds `gh-migrate/gl-exporter:1.7.17`; the
+  provider override and helper default to `gh-migrate/gitlab-exporter:1.7.17`.
+  Both use the toolkit's GitLab Dockerfile. Set `GL_EXPORTER_IMAGE` explicitly
+  to use the same tag across builds and deployment. Neither tag enables the
+  paused GitLab-to-GHES route.
 
 ## Authentication And Network
 

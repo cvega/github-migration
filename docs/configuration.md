@@ -197,7 +197,7 @@ exporter containers.
 | Variable | Purpose |
 |---|---|
 | `ARCHIVE_DIR` | Absolute archive directory visible to the dashboard process; Compose mounts the shared archive volume at `/archives` |
-| `EXPORTER_RUNTIME` | Container runtime command for source exporters |
+| `EXPORTER_RUNTIME` | Container runtime executable name or path (default `docker`). Use only ASCII letters, digits, dot, underscore, slash or hyphen; do not include arguments. |
 | `GHES_SSH_COMMAND_TIMEOUT_MS` | Local deadline for each GHES SSH command or SCP transfer. Defaults to six hours. Accepts 1–2147483647 milliseconds. |
 | `GHES_EXPORT_TIMEOUT_MS` | Maximum time to wait for a local exporter, measured from durable job creation across restarts. Accepts 1–2147483647 milliseconds and defaults to 21600000 (6 hours) when unset or invalid. |
 | `EXPORTER_NETWORK` | Container network mode or network name |
@@ -258,8 +258,9 @@ Bitbucket worker network unchanged when rehearsing GitLab separately.
 
 ### Run `bun run dev` against local source containers
 
-Outside Compose, `bun run dev` reads only the root `.env`, so values that
-`docker-compose.yml` and its overrides supply are absent. The steps below apply
+Outside Compose, `bun run dev` uses the root `.env` and inherited environment
+variables (see [local overrides](development.md#setup)); it does not apply
+settings from `docker-compose.yml` or its overrides. The steps below apply
 to a development host running a local Bitbucket or GitLab source stack; they
 change no production setting. Of these local routes, only **Bitbucket → GHES**
 starts exporter containers. GitLab sources target GHEC through the GitLab export
