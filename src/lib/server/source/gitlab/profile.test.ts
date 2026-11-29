@@ -17,12 +17,13 @@ import { collectGitLabReleaseMetric, GITLAB_RELEASES_SCOPE } from "./metrics/rel
 import { collectGitLabTagMetric, GITLAB_TAGS_SCOPE } from "./metrics/tags.collector";
 import { collectGitLabProfileEnrichment } from "./profile";
 
-function clientWithResponses(responses: Response[]) {
+function clientWithResponses(responses: Response[], maxRetries = 0) {
   const calls: URL[] = [];
   const client = new GitLabClient({
     baseUrl: "https://gitlab.example.com",
     token: "secret-token",
-    maxRetries: 0,
+    maxRetries,
+    sleep: async () => {},
     fetch: async (input) => {
       calls.push(new URL(input.toString()));
       const response = responses.shift();
@@ -885,6 +886,7 @@ describe("GitLab repository mirror inventory", () => {
   });
 
   test.each([
+    [400, "not-reported"],
     [401, "forbidden"],
     [403, "forbidden"],
     [404, "not-reported"],
@@ -913,20 +915,23 @@ describe("GitLab repository mirror inventory", () => {
     },
   );
 
-  test("does not mistake unlicensed pull mirroring for observed absence or a disabled mirror", async () => {
-    const { mirrors } = await profileWithMirrors({
-      "1/remote_mirrors": jsonResponse([]),
-      "1/mirror/pull": Response.json(
-        { message: "Pull mirroring requires Premium" },
-        { status: 403 },
-      ),
-      "2/remote_mirrors": jsonResponse([]),
-      "2/mirror/pull": jsonResponse({ enabled: false }),
-    });
+  test.each([
+    [400, "not-reported"],
+    [403, "forbidden"],
+  ] as const)(
+    "keeps an unlicensed pull mirror unavailable after HTTP %i",
+    async (status, reason) => {
+      const { mirrors } = await profileWithMirrors({
+        "1/remote_mirrors": jsonResponse([]),
+        "1/mirror/pull": Response.json({ message: "Pull mirroring requires Premium" }, { status }),
+        "2/remote_mirrors": jsonResponse([]),
+        "2/mirror/pull": jsonResponse({ enabled: false }),
+      });
 
-    expect(mirrors[0]?.pullMirror).toEqual({ kind: "unavailable", reason: "forbidden" });
-    expect(mirrors[1]?.pullMirror).toEqual({ kind: "disabled" });
-  });
+      expect(mirrors[0]?.pullMirror).toEqual({ kind: "unavailable", reason });
+      expect(mirrors[1]?.pullMirror).toEqual({ kind: "disabled" });
+    },
+  );
 
   test("counts enabled push mirrors across pages without going over the shared budget for pull", async () => {
     const { client, calls } = clientWithResponses([
@@ -990,9 +995,35 @@ describe("GitLab repository mirror inventory", () => {
     });
   });
 
+  test("retains the lower bound from a validated page when a later push page is malformed", async () => {
+    const { client, calls } = clientWithResponses([
+      jsonResponse(
+        [
+          { id: 8, enabled: true },
+          { id: 9, enabled: false },
+        ],
+        { "X-Next-Page": "2" },
+      ),
+      jsonResponse([{ id: 10, enabled: true }, { id: 11 }]),
+      jsonResponse({ enabled: true }),
+    ]);
+
+    await expect(mirrorsCollector.collect(client, project)).resolves.toMatchObject({
+      observation: { kind: "at-least", value: 1, reason: "pagination-uncertain" },
+      hasDisabledPushMirrors: true,
+      pullMirror: { kind: "enabled" },
+    });
+    expect(calls.map((url) => [url.pathname, url.searchParams.get("page")])).toEqual([
+      ["/api/v4/projects/platform%2Fproject/remote_mirrors", "1"],
+      ["/api/v4/projects/platform%2Fproject/remote_mirrors", "2"],
+      ["/api/v4/projects/platform%2Fproject/mirror/pull", null],
+    ]);
+    expect(client.getApiCalls()).toBe(3);
+  });
+
   test("does not treat duplicate push entries or a missing pull state as measured absence", async () => {
     const { client } = clientWithResponses([
-      jsonResponse([{ id: 8, enabled: false }], { "X-Next-Page": "2" }),
+      jsonResponse([{ id: 8, enabled: true }], { "X-Next-Page": "2" }),
       jsonResponse([{ id: 8, enabled: false }]),
       jsonResponse({}),
     ]);
@@ -1005,8 +1036,17 @@ describe("GitLab repository mirror inventory", () => {
   });
 
   test("propagates an unexpected mirror endpoint failure after the client's retries", async () => {
-    const { client } = clientWithResponses([jsonResponse([]), new Response(null, { status: 503 })]);
+    const { client, calls } = clientWithResponses(
+      [jsonResponse([]), new Response(null, { status: 503 }), new Response(null, { status: 503 })],
+      1,
+    );
     await expect(mirrorsCollector.collect(client, project)).rejects.toMatchObject({ status: 503 });
+    expect(calls.map((url) => url.pathname)).toEqual([
+      "/api/v4/projects/platform%2Fproject/remote_mirrors",
+      "/api/v4/projects/platform%2Fproject/mirror/pull",
+      "/api/v4/projects/platform%2Fproject/mirror/pull",
+    ]);
+    expect(client.getApiCalls()).toBe(3);
   });
 });
 

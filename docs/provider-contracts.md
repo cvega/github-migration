@@ -138,12 +138,15 @@ Repository mirror evidence comes from paginating `GET /projects/:id/remote_mirro
 and reading `GET /projects/:id/mirror/pull` for the same selected projects. The
 profile counts enabled push mirrors and records whether any returned push mirror
 was disabled. It records pull state independently: enabled, explicitly disabled,
-not mirrored (the pull GET's HTTP 400), or unavailable. The 400 means GitLab
-reported no active pull mirror, not that no saved configuration exists. HTTP
-401/403 is `forbidden` and 404 is `not-reported`, never an observed absence;
-pull mirroring requires Premium or Ultimate and can be unavailable even when push
+not mirrored, or unavailable. A pull GET returning HTTP 400 with GitLab's
+`The project is not mirrored` message reports no active pull mirror. A saved
+configuration may still exist. Other mirror HTTP 400 responses and HTTP 404 are
+`not-reported`; HTTP 401/403 is `forbidden`.
+Pull mirroring requires Premium or Ultimate and can be unavailable even when push
 mirrors are readable. The shared request budget includes both reads and all push
-pages and retries. Incomplete push counts with evidence stay lower bounds.
+pages and retries. An incomplete push count can retain a lower bound from
+validated pages. Contradictory pagination or duplicate mirror IDs invalidate
+the count.
 Only counts and state are retained, never mirror IDs, URLs, authentication fields,
 or provider error text. The profile reports enabled push mirrors and the number
 of projects with enabled pull mirroring separately; required mirrors must be

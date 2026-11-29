@@ -73,6 +73,13 @@ export class GitLabApiError extends Error {
   }
 }
 
+export class GitLabPullMirrorAbsentError extends GitLabApiError {
+  constructor() {
+    super(400, "GitLab reported no active pull mirror");
+    this.name = "GitLabPullMirrorAbsentError";
+  }
+}
+
 export class GitLabRequestBudgetError extends GitLabApiError {
   constructor() {
     super(0, "GitLab API request budget exhausted");
@@ -694,7 +701,22 @@ export class GitLabClient {
         continue;
       }
       if (!response.ok) {
-        await response.body?.cancel().catch(() => {});
+        if (
+          method === "GET" &&
+          response.status === 400 &&
+          /^\/projects\/[^/]+\/mirror\/pull$/.test(path)
+        ) {
+          // Inspect only the bounded error envelope for this endpoint.
+          const error = await readBoundedJson<{ message?: unknown }>(
+            response,
+            Math.min(this.#maxResponseBytes, 4096),
+          ).catch(() => null);
+          if (error?.message === "The project is not mirrored") {
+            throw new GitLabPullMirrorAbsentError();
+          }
+        } else {
+          await response.body?.cancel().catch(() => {});
+        }
         throw new GitLabApiError(
           response.status,
           `GitLab API request failed with HTTP ${response.status}`,

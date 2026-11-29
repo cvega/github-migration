@@ -385,6 +385,14 @@ describe("summarizeGitLabEnrichment", () => {
         ]),
       ),
     );
+    const forbiddenIssues = gitLabMetricFixtures({
+      issues: {
+        ...fixtures.issues,
+        observation: { kind: "unavailable", reason: "forbidden", scope: "visible project issues" },
+      },
+    });
+    expect(summarize(forbiddenIssues).metrics?.issues).toEqual(missing);
+
     // One project still measured: its count is a lower bound, not the total.
     const partial = summarize(fixtures);
     const lowerBound = { kind: "at-least", value: 0 } as const;

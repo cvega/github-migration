@@ -292,8 +292,15 @@ describe("GitLab CI/CD variable counts", () => {
   });
 
   test("never retains or logs names or values, even from a response that sends them", async () => {
-    const { client } = fixture([headers(1), headers(1), status(403)]);
+    const responses = [headers(1), headers(1), status(403)];
+    // Cancellation disturbs the stream just like a read. Stub it so bodyUsed detects reads.
+    const cancellations = responses.map((response) =>
+      spyOn(response.body!, "cancel").mockResolvedValue(undefined),
+    );
+    const { client } = fixture([...responses]);
     const metric = await collect(client);
+    for (const response of responses) expect(response.bodyUsed).toBe(false);
+    for (const cancel of cancellations) expect(cancel).toHaveBeenCalledTimes(1);
     const output = JSON.stringify(metric);
     expect(output).not.toMatch(/canary|CANARY|secret/);
     for (const spy of log) expect(spy).not.toHaveBeenCalled();
