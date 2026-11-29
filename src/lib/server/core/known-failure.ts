@@ -1,0 +1,133 @@
+import { assertSettingName, type ConfigRule, configIssueText } from "./config-issue";
+import type { SettingName } from "./setting-names";
+
+/**
+ * A failure whose cause the application already understands. Its message is
+ * written by our code and is safe to show to an operator, so `safeErrorReason`
+ * surfaces it where it would otherwise hide every other error's text.
+ *
+ * Only the factories can make one: the constructor needs a module-private token
+ * and every instance is recorded in a registry. Public sinks ask the registry
+ * (`isKnownFailure`, `knownFailureMessage`) instead of trusting `instanceof` or
+ * the writable `message` of whatever object they were handed, and instances are
+ * frozen. The factories accept only supported setting names, closed provider
+ * labels and integers, and there is no `cause`, so provider text cannot enter.
+ */
+export type KnownFailureCode =
+  | "setting-missing"
+  | "setting-invalid"
+  | "permission"
+  | "provider-status"
+  | "filesystem-missing"
+  | "docker-unavailable"
+  | "exporter-exited";
+
+/** Closed set so a caller cannot pass provider-supplied text as a provider name. */
+const PROVIDER_LABELS = [
+  "GitHub",
+  "GitLab",
+  "Bitbucket Server",
+  "GitHub Enterprise Server",
+] as const;
+export type KnownFailureProvider = (typeof PROVIDER_LABELS)[number];
+
+function requireInteger(value: unknown, min: number, max: number, what: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+    throw new TypeError(`${what} must be an integer between ${min} and ${max}`);
+  }
+  return value;
+}
+
+const CONSTRUCTION_TOKEN = Symbol("KnownFailure");
+const MESSAGES = new WeakMap<object, string>();
+
+export class KnownFailure extends Error {
+  readonly code: KnownFailureCode;
+
+  private constructor(token: symbol, code: KnownFailureCode, message: string) {
+    if (token !== CONSTRUCTION_TOKEN) {
+      throw new TypeError("A KnownFailure is created only by its factories");
+    }
+    super(message);
+    this.name = "KnownFailure";
+    this.code = code;
+    MESSAGES.set(this, message);
+    Object.freeze(this);
+  }
+
+  static settingMissing(variable: SettingName): KnownFailure {
+    return new KnownFailure(
+      CONSTRUCTION_TOKEN,
+      "setting-missing",
+      configIssueText(variable, "required"),
+    );
+  }
+
+  static settingInvalid(variable: SettingName, rule: ConfigRule): KnownFailure {
+    return new KnownFailure(CONSTRUCTION_TOKEN, "setting-invalid", configIssueText(variable, rule));
+  }
+
+  /** The credential or path named by `variable` does not allow the operation. */
+  static permission(variable: SettingName): KnownFailure {
+    assertSettingName(variable);
+    return new KnownFailure(
+      CONSTRUCTION_TOKEN,
+      "permission",
+      `Permission denied for the resource configured in ${variable}`,
+    );
+  }
+
+  static providerStatus(provider: KnownFailureProvider, status: number): KnownFailure {
+    if (!PROVIDER_LABELS.includes(provider)) throw new TypeError("Unknown provider label");
+    const checked = requireInteger(status, 100, 599, "An HTTP status");
+    return new KnownFailure(
+      CONSTRUCTION_TOKEN,
+      "provider-status",
+      `${provider} responded with HTTP ${checked}`,
+    );
+  }
+
+  static filesystemMissing(variable: SettingName): KnownFailure {
+    assertSettingName(variable);
+    return new KnownFailure(
+      CONSTRUCTION_TOKEN,
+      "filesystem-missing",
+      `The path configured in ${variable} does not exist`,
+    );
+  }
+
+  static dockerUnavailable(): KnownFailure {
+    return new KnownFailure(
+      CONSTRUCTION_TOKEN,
+      "docker-unavailable",
+      "Docker is not available to the dashboard process",
+    );
+  }
+
+  /** `null` when the process ended without an exit code, for example after a signal. */
+  static exporterExited(exitCode: number | null): KnownFailure {
+    if (exitCode === null) {
+      return new KnownFailure(
+        CONSTRUCTION_TOKEN,
+        "exporter-exited",
+        "The exporter exited unexpectedly",
+      );
+    }
+    const checked = requireInteger(exitCode, 0, 255, "An exit code");
+    return new KnownFailure(
+      CONSTRUCTION_TOKEN,
+      "exporter-exited",
+      `The exporter exited with code ${checked}`,
+    );
+  }
+}
+
+/** True only for instances the factories made; look-alikes and subclasses are not. */
+export function isKnownFailure(error: unknown): error is KnownFailure {
+  return typeof error === "object" && error !== null && MESSAGES.has(error);
+}
+
+/** The message our code wrote, read from the registry rather than the writable property. */
+export function knownFailureMessage(error: unknown): string | null {
+  return (typeof error === "object" && error !== null && MESSAGES.get(error)) || null;
+}

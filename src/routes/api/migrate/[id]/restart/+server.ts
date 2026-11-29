@@ -8,7 +8,7 @@ import { parseJsonBody } from "$lib/server/application/request-body";
 import { restartOwnJob } from "$lib/server/application/self-service/jobs";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
-import { safeErrorReason } from "$lib/server/core/safe-error";
+import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
 import { get, MigrationRestartConflict, restart } from "$lib/server/migrate/manager";
 import { restartMigrationSchema, validateBody } from "$lib/server/migrate/schemas";
 import { restartValidationInput } from "$lib/server/migrate/validate";
@@ -63,6 +63,6 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
       return json({ error: GITLAB_GHES_PAUSE_REASON }, { status: 409 });
     }
     console.error(`[api] Failed to restart migration ${params.id}:`, safeErrorReason(error));
-    return json({ error: "Internal server error" }, { status: 500 });
+    return json({ error: publicFailureMessage(error, "Internal server error") }, { status: 500 });
   }
 };

@@ -3,8 +3,9 @@ import { profileStarters } from "$lib/server/application/adapters/profile-starte
 import { parseJsonBody } from "$lib/server/application/request-body";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
-import { ConfigIssueError } from "$lib/server/core/config-issue";
+import { configIssueOf } from "$lib/server/core/config-issue";
 import { validateProfileCredentialScope } from "$lib/server/core/credential-scope";
+import { knownFailureMessage } from "$lib/server/core/known-failure";
 import { safeErrorReason } from "$lib/server/core/safe-error";
 import {
   countProfileRuns,
@@ -67,9 +68,15 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     ) {
       return json({ error: error.message }, { status: 429, headers: { "retry-after": "30" } });
     }
-    if (error instanceof ConfigIssueError) {
+    const configIssue = configIssueOf(error);
+    if (configIssue) {
       // Names the variable and rule only; the configured value is never included.
-      return json({ error: error.issue.text }, { status: 400 });
+      return json({ error: configIssue.text }, { status: 400 });
+    }
+    const knownMessage = knownFailureMessage(error);
+    if (knownMessage) {
+      // Before the pattern match below, whose "configured" test would mislabel this as missing credentials.
+      return json({ error: knownMessage }, { status: 500 });
     }
     if (
       error instanceof GitLabSourceConfigurationError ||

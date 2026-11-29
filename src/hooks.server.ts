@@ -6,7 +6,7 @@ import { startDashboardInstance } from "$lib/server/application/dashboard-instan
 import { configureOperatorJobPolicy } from "$lib/server/application/self-service/jobs";
 import { resolveSession, SESSION_COOKIE } from "$lib/server/core/auth/sessions";
 import { createRequestHandler } from "$lib/server/core/request-handler";
-import { safeErrorReason } from "$lib/server/core/safe-error";
+import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
 import { configureMigrationSourceRuntime } from "$lib/server/migrate/ports/source-runtime";
 
 configureMigrationSourceRuntime(createMigrationSourceRuntime());
@@ -32,5 +32,5 @@ export const handleError: HandleServerError = async ({ error, event, kind }) => 
     `[error ${id}] ${event.request.method} ${event.url.pathname}`,
     safeErrorReason(error),
   );
-  return { message: `Internal error (ref: ${id})`, code: id };
+  return { message: `${publicFailureMessage(error, "Internal error")} (ref: ${id})`, code: id };
 };

@@ -1,3 +1,5 @@
+import { isSettingName, type SettingName } from "./setting-names";
+
 /**
  * Operator-facing configuration problems. An issue names an environment
  * variable and a fixed rule from this module; it never carries the configured
@@ -26,21 +28,43 @@ export interface ConfigIssue {
   text: string;
 }
 
-const VARIABLE_NAME = /^[A-Z][A-Z0-9_]*$/;
-const UNATTRIBUTED_ISSUE: ConfigIssue = { variable: null, text: "Configuration is invalid" };
+// Provenance: only issues made by ConfigIssueError's constructor are trusted,
+// so a look-alike object or a rewritten property never reaches a public message.
+const ISSUES = new WeakMap<object, ConfigIssue>();
+const UNATTRIBUTED_ISSUE: ConfigIssue = Object.freeze({
+  variable: null,
+  text: "Configuration is invalid",
+});
+
+/** Reject anything that is not a supported setting name, without echoing it. */
+export function assertSettingName(variable: string): asserts variable is SettingName {
+  if (!isSettingName(variable)) {
+    throw new TypeError("A configuration issue requires a supported environment variable name");
+  }
+}
+
+/** Name a setting problem with a fixed rule; the configured value is never part of it. */
+export function configIssueText(variable: SettingName, rule: ConfigRule): string {
+  assertSettingName(variable);
+  return `${variable} ${RULES[rule]}`;
+}
 
 export class ConfigIssueError extends TypeError {
   readonly issue: ConfigIssue;
 
-  constructor(variable: string, rule: ConfigRule) {
-    if (!VARIABLE_NAME.test(variable)) {
-      throw new TypeError("A configuration issue requires an environment variable name");
-    }
-    const text = `${variable} ${RULES[rule]}`;
+  constructor(variable: SettingName, rule: ConfigRule) {
+    const text = configIssueText(variable, rule);
     super(text);
     this.name = "ConfigIssueError";
-    this.issue = { variable, text };
+    this.issue = Object.freeze({ variable, text });
+    ISSUES.set(this, this.issue);
+    Object.freeze(this);
   }
+}
+
+/** The issue of an error this module made, or null for anything else, including look-alikes. */
+export function configIssueOf(error: unknown): ConfigIssue | null {
+  return (typeof error === "object" && error !== null && ISSUES.get(error)) || null;
 }
 
 /** Run independent checks and keep one safe issue for each that fails. */
@@ -51,7 +75,7 @@ export function collectConfigIssues(checks: ReadonlyArray<() => unknown>): Confi
       check();
     } catch (error) {
       // Other errors may quote configured values (for example malformed URLs).
-      issues.push(error instanceof ConfigIssueError ? error.issue : UNATTRIBUTED_ISSUE);
+      issues.push(configIssueOf(error) ?? UNATTRIBUTED_ISSUE);
     }
   }
   return issues;
@@ -59,7 +83,7 @@ export function collectConfigIssues(checks: ReadonlyArray<() => unknown>): Confi
 
 /** Read an optional positive-integer setting; blank means the fallback. */
 export function readPositiveIntegerSetting(
-  variable: string,
+  variable: SettingName,
   value: string | undefined,
   fallback: number,
 ): number {

@@ -1,5 +1,6 @@
 import { env } from "node:process";
 import { ConfigIssueError } from "./config-issue";
+import type { SettingName } from "./setting-names";
 
 export interface ExporterSandboxPolicy {
   network: string;
@@ -9,7 +10,7 @@ export interface ExporterSandboxPolicy {
   tmpfsSize: string;
 }
 
-function dockerSize(name: string, value: string | undefined, fallback: string): string {
+function dockerSize(name: SettingName, value: string | undefined, fallback: string): string {
   const normalized = value?.trim().toLowerCase() || fallback;
   if (!/^[1-9]\d*(?:[kmgt]i?b?|b)?$/.test(normalized)) {
     throw new ConfigIssueError(name, "docker-size");

@@ -7,6 +7,7 @@ import {
   exporterSandboxChecks,
   getExporterSandboxPolicy,
 } from "./exporter-sandbox";
+import type { SettingName } from "./setting-names";
 import { getMigrationTargetProfile } from "./targets";
 
 export interface GhesTargetConnectionConfig {
@@ -39,7 +40,7 @@ export interface BitbucketGhesTargetExecutionConfig extends GhesExporterConfig {
   bitbucketPassword: string;
 }
 
-function required(name: string, value: string | undefined): string {
+function required(name: SettingName, value: string | undefined): string {
   const trimmed = value?.trim();
   if (!trimmed) throw new ConfigIssueError(name, "required");
   return trimmed;
