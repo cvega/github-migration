@@ -113,3 +113,106 @@ describe("profile credential scope per provider", () => {
     expect(validateProfileCredentialScope("github", "other")).toBeNull();
   });
 });
+
+describe("characterization: migration credential scope rules", () => {
+  const CLOUD_KEYS = ["BITBUCKET_SOURCE_EDITION", "BITBUCKET_CLOUD_WORKSPACE"];
+  let cloudSaved: Record<string, string | undefined>;
+  beforeEach(() => {
+    cloudSaved = Object.fromEntries(CLOUD_KEYS.map((key) => [key, process.env[key]]));
+  });
+  afterEach(() => {
+    for (const [key, value] of Object.entries(cloudSaved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  function useBitbucketCloud() {
+    process.env.BITBUCKET_SOURCE_EDITION = "cloud";
+    process.env.BITBUCKET_CLOUD_WORKSPACE = "acme-ws";
+  }
+
+  test("checks every repository from sourceRepo, repos and items and reports the first outside scope", () => {
+    expect(
+      validateCredentialScope({
+        sourceRepo: "acme/one",
+        repos: ["acme/two", "first/out"],
+        items: [{ sourceRepo: "second/out" }, null, { other: true }],
+      }),
+    ).toBe("Source organization 'first' is not configured for server credentials");
+    expect(
+      validateCredentialScope({
+        items: [{ other: true }, { sourceRepo: "second/out" }],
+      }),
+    ).toBe("Source organization 'second' is not configured for server credentials");
+    expect(validateCredentialScope({ repos: "other/not-a-list" })).toBeNull();
+  });
+
+  test("a request source app also skips the source namespace scope", () => {
+    expect(validateCredentialScope({ sourceRepo: "other/a", sourceApp: { id: 1 } })).toBeNull();
+  });
+
+  test("an unconfigured source scope allows any repository", () => {
+    delete process.env.GH_SOURCE_ORG;
+    expect(validateCredentialScope({ sourceRepo: "anyone/widget" })).toBeNull();
+  });
+
+  test("server target credentials reach only configured target organizations", () => {
+    process.env.GH_TARGET_ORG = "dest";
+    expect(validateCredentialScope({ sourceRepo: "acme/a", targetOrg: "other" })).toBe(
+      "Target organization 'other' is not configured for server credentials",
+    );
+    expect(validateCredentialScope({ sourceRepo: "acme/a", targetOrg: "DEST" })).toBeNull();
+    expect(
+      validateCredentialScope({
+        sourceRepo: "acme/a",
+        targetOrg: "other",
+        targetToken: "t",
+      }),
+    ).toBeNull();
+    expect(
+      validateCredentialScope({
+        sourceRepo: "acme/a",
+        targetOrg: "other",
+        targetApp: { id: 1 },
+      }),
+    ).toBeNull();
+    expect(validateCredentialScope({ sourceRepo: "acme/a", targetOrg: 7 })).toBeNull();
+    delete process.env.GH_TARGET_ORG;
+    expect(validateCredentialScope({ sourceRepo: "acme/a", targetOrg: "other" })).toBeNull();
+  });
+
+  test("a source scope error takes precedence over a target scope error", () => {
+    process.env.GH_TARGET_ORG = "dest";
+    expect(validateCredentialScope({ sourceRepo: "other/a", targetOrg: "other" })).toBe(
+      "Source organization 'other' is not configured for server credentials",
+    );
+  });
+
+  test("Bitbucket Cloud binds server credentials to the exact workspace and a valid slug", () => {
+    useBitbucketCloud();
+    const scope = (sourceRepo: string) =>
+      validateCredentialScope({
+        sourceProvider: "bitbucket-server",
+        sourceRepo,
+      });
+    expect(scope("acme-ws/good-repo")).toBeNull();
+    expect(scope("other/good-repo")).toBe("Bitbucket Cloud workspace is outside configured scope");
+    expect(scope("ACME-WS/good-repo")).toBe(
+      "Bitbucket Cloud workspace is outside configured scope",
+    );
+    expect(scope("acme-ws/Bad-Slug")).toBe("Invalid Bitbucket Cloud repository slug");
+  });
+
+  test("Bitbucket Cloud binds profiles to the workspace even with connection-wide profiling", () => {
+    useBitbucketCloud();
+    process.env.PROFILE_CONNECTION_SCOPE = "bitbucket-server";
+    expect(validateProfileCredentialScope("bitbucket-server", "acme-ws")).toBeNull();
+    expect(validateProfileCredentialScope("bitbucket-server", "other")).toBe(
+      "Bitbucket Cloud workspace is outside configured scope",
+    );
+    expect(validateProfileCredentialScope("github", "other")).toBe(
+      "Source organization 'other' is not configured for server credentials",
+    );
+  });
+});

@@ -266,3 +266,266 @@ describe("request authentication hook", () => {
     expect(response.headers.get("vary")).toBe("Accept-Encoding");
   });
 });
+
+describe("characterization: request policy order and response shaping", () => {
+  function eventFor(
+    path: string,
+    options: {
+      cookie?: string;
+      method?: string;
+      origin?: string;
+      routeId?: string | null;
+      acceptEncoding?: string;
+      response?: () => Response;
+    } = {},
+  ) {
+    let resolveCalls = 0;
+    const locals = {} as App.Locals;
+    const request = new Request(`http://localhost${path}`, {
+      method: options.method,
+      headers: {
+        ...(options.origin ? { origin: options.origin } : {}),
+        ...(options.acceptEncoding ? { "accept-encoding": options.acceptEncoding } : {}),
+      },
+    });
+    const url = new URL(request.url);
+    const event = {
+      route: {
+        id: options.routeId === undefined ? url.pathname : options.routeId,
+      },
+      url,
+      request,
+      locals,
+      cookies: { get: () => options.cookie },
+    } as unknown as HandleInput["event"];
+    const resolve = (async () => {
+      resolveCalls += 1;
+      return (
+        options.response?.() ?? new Response("ok", { headers: { "content-type": "text/html" } })
+      );
+    }) as HandleInput["resolve"];
+    return { input: { event, resolve }, locals, resolved: () => resolveCalls };
+  }
+
+  function handlerFor(user: Partial<AuthPrincipal["user"]>, authEnabled = true): Handle {
+    return createRequestHandler({
+      authEnabled,
+      sessionCookie: "session",
+      resolveSession: (token) =>
+        token === "valid"
+          ? {
+              user: {
+                id: "user-1",
+                username: "someone",
+                displayName: null,
+                role: "admin",
+                isActive: true,
+                mustChangePassword: false,
+                ...user,
+              },
+              sessionTokenHash: "hash",
+            }
+          : null,
+    });
+  }
+
+  async function expectJsonError(response: Response, status: number, error: string) {
+    expect(response.status).toBe(status);
+    expect(response.headers.get("content-type")).toBe("application/json");
+    expect(response.headers.get("x-frame-options")).toBe("DENY");
+    expect(response.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
+    expect(response.headers.get("permissions-policy")).toBe(
+      "camera=(), microphone=(), geolocation=()",
+    );
+    expect(await response.json()).toEqual({ error });
+  }
+
+  test("authentication runs before the cross-origin check", async () => {
+    const fixture = eventFor("/api/migrate", {
+      method: "POST",
+      origin: "https://evil.example",
+    });
+    await expectJsonError(await handlerFor({})(fixture.input), 401, "Unauthorized");
+    expect(fixture.resolved()).toBe(0);
+  });
+
+  test("a required password change runs before the cross-origin check", async () => {
+    const fixture = eventFor("/api/migrate", {
+      cookie: "valid",
+      method: "POST",
+      origin: "https://evil.example",
+    });
+    const response = await handlerFor({ mustChangePassword: true })(fixture.input);
+    await expectJsonError(response, 403, "Password change required");
+  });
+
+  test("a required password change still allows public paths and metrics scrapes", async () => {
+    for (const [path, method] of [
+      ["/logout", "GET"],
+      ["/api/health", "GET"],
+      ["/api/metrics", "HEAD"],
+    ] as const) {
+      const fixture = eventFor(path, { cookie: "valid", method });
+      const response = await handlerFor({ mustChangePassword: true })(fixture.input);
+      expect(response.status).toBe(200);
+      expect(fixture.resolved()).toBe(1);
+    }
+  });
+
+  test("the cross-origin check runs before the operator route allowlist", async () => {
+    const fixture = eventFor("/api/rate-limits", {
+      cookie: "valid",
+      method: "POST",
+      origin: "https://evil.example",
+    });
+    const response = await handlerFor({ role: "operator" })(fixture.input);
+    await expectJsonError(response, 403, "Cross-origin API requests are forbidden");
+  });
+
+  test("the cross-origin check applies when authentication is disabled", async () => {
+    const fixture = eventFor("/api/migrate", {
+      method: "DELETE",
+      origin: "https://evil.example",
+    });
+    const response = await handlerFor({}, false)(fixture.input);
+    await expectJsonError(response, 403, "Cross-origin API requests are forbidden");
+    expect(fixture.locals.user).toBeUndefined();
+    expect(response.headers.get("cache-control")).toBeNull();
+  });
+
+  test("safe methods and non-API paths are not subject to the cross-origin check", async () => {
+    for (const [path, method] of [
+      ["/api/migrate", "GET"],
+      ["/migrate", "POST"],
+    ] as const) {
+      const fixture = eventFor(path, {
+        cookie: "valid",
+        method,
+        origin: "https://evil.example",
+      });
+      expect((await handlerFor({})(fixture.input)).status).toBe(200);
+    }
+  });
+
+  test("operators may use listed writes, public routes and the password page only", async () => {
+    const operator = handlerFor({ role: "operator" });
+    for (const [routeId, method] of [
+      ["/api/profile/[id]", "POST"],
+      ["/api/migrate/[id]", "DELETE"],
+      ["/api/migrate/[id]/restart", "POST"],
+      ["/login", "POST"],
+      ["/account/password", "POST"],
+      ["/migrate/[id]", "HEAD"],
+    ] as const) {
+      const fixture = eventFor("/any", { cookie: "valid", method, routeId });
+      expect((await operator(fixture.input)).status).toBe(200);
+    }
+    for (const [routeId, method] of [
+      ["/api/migrate/[id]", "POST"],
+      ["/api/profile/[id]", "DELETE"],
+      [null, "GET"],
+    ] as const) {
+      const fixture = eventFor("/any", { cookie: "valid", method, routeId });
+      const response = await operator(fixture.input);
+      expect(response.status).toBe(404);
+      expect(await response.text()).toBe("Not found");
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(fixture.resolved()).toBe(0);
+    }
+  });
+
+  test("admins are not limited by the operator route allowlist", async () => {
+    const fixture = eventFor("/admin/users", { cookie: "valid" });
+    expect((await handlerFor({})(fixture.input)).status).toBe(200);
+  });
+
+  test("anonymous responses are not marked private", async () => {
+    const fixture = eventFor("/login");
+    const response = await handlerFor({})(fixture.input);
+    expect(response.headers.get("cache-control")).toBeNull();
+    expect(fixture.locals.user).toBeUndefined();
+  });
+
+  test("compression keeps status, drops content-length and appends to an existing Vary", async () => {
+    const fixture = eventFor("/login", {
+      acceptEncoding: "gzip",
+      response: () =>
+        new Response('{"ok":true}', {
+          status: 201,
+          statusText: "Created",
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            "content-length": "11",
+            vary: "Cookie",
+          },
+        }),
+    });
+    const response = await handlerFor({})(fixture.input);
+    expect(response.status).toBe(201);
+    expect(response.statusText).toBe("Created");
+    expect(response.headers.get("content-encoding")).toBe("gzip");
+    expect(response.headers.get("content-length")).toBeNull();
+    expect(response.headers.get("vary")).toBe("Cookie, Accept-Encoding");
+    expect(response.headers.get("x-frame-options")).toBe("DENY");
+  });
+
+  test("Vary is not duplicated or widened beyond a wildcard", async () => {
+    for (const [vary, expected] of [
+      ["accept-encoding", "accept-encoding"],
+      ["Cookie, Accept-Encoding", "Cookie, Accept-Encoding"],
+      ["*", "*"],
+    ] as const) {
+      const fixture = eventFor("/login", {
+        acceptEncoding: "identity",
+        response: () => new Response("x", { headers: { "content-type": "text/html", vary } }),
+      });
+      expect((await handlerFor({})(fixture.input)).headers.get("vary")).toBe(expected);
+    }
+  });
+
+  test("leaves encoded, bodiless, unlisted-type and SSE responses uncompressed", async () => {
+    const cases: [() => Response, string | null][] = [
+      [
+        () =>
+          new Response("x", {
+            headers: { "content-type": "text/html", "content-encoding": "br" },
+          }),
+        "Accept-Encoding",
+      ],
+      [
+        () =>
+          new Response(null, {
+            status: 204,
+            headers: { "content-type": "text/html" },
+          }),
+        "Accept-Encoding",
+      ],
+      [() => new Response("x", { headers: { "content-type": "text/plain" } }), null],
+      [
+        () =>
+          new Response("x", {
+            headers: { "content-type": "text/event-stream" },
+          }),
+        null,
+      ],
+    ];
+    for (const [response, vary] of cases) {
+      const fixture = eventFor("/login", { acceptEncoding: "gzip", response });
+      const result = await handlerFor({})(fixture.input);
+      expect(result.headers.get("content-encoding")).not.toBe("gzip");
+      expect(result.headers.get("vary")).toBe(vary);
+    }
+  });
+
+  test("out-of-range or invalid gzip quality values reject gzip", async () => {
+    for (const acceptEncoding of ["gzip;q=2", "gzip;q=abc", "gzip;q=-1", "*;q=0"]) {
+      const fixture = eventFor("/login", { acceptEncoding });
+      const response = await handlerFor({})(fixture.input);
+      expect(response.headers.get("content-encoding")).toBeNull();
+    }
+    const explicitWins = eventFor("/login", {
+      acceptEncoding: "*;q=0, gzip;q=0.1",
+    });
+    expect((await handlerFor({})(explicitWins.input)).headers.get("content-encoding")).toBe("gzip");
+  });
+});
