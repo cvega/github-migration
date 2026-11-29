@@ -360,6 +360,43 @@ describe("profile source inventories", () => {
     ).toThrow("Inventory source API URL does not match the profile run");
   });
 
+  test("rejects saving to a missing, settled, or other-provider run", () => {
+    expect(() => saveProfileInventory("missing", inventory())).toThrow(
+      "Profile run 'missing' does not exist",
+    );
+    createRun();
+    expect(() =>
+      saveProfileInventory("run", inventory({ provider: "bitbucket-server", projects: [] })),
+    ).toThrow("Inventory provider does not match the profile run");
+    completeProfileRun("run");
+    expect(() => saveProfileInventory("run", inventory())).toThrow(
+      "Inventory can only be saved to a running run",
+    );
+    expect(getProfileInventory("run")).toBeNull();
+  });
+
+  test("replaces previously saved projects and the fetch time when saved again", () => {
+    createRun();
+    saveProfileInventory("run", inventory(), 1);
+    const [project] = inventory().projects;
+    if (!project) throw new Error("fixture project missing");
+    const replacement = inventory({
+      projectCount: { kind: "exact", value: 2 },
+      projects: [
+        { ...project, sourceId: "2", path: "platform/web", name: "web" },
+        { ...project, sourceId: "3", path: "platform/docs", name: "docs" },
+      ],
+    });
+    saveProfileInventory("run", replacement, 5);
+    expect(getProfileInventory("run")).toEqual(replacement);
+    expect(
+      getDb()
+        .prepare("SELECT fetched_at AS fetchedAt FROM profile_source_inventories WHERE run_id = ?")
+        .get("run"),
+    ).toEqual({ fetchedAt: new Date(5).toISOString() });
+    expect(getProfileInventorySummary("run")).toMatchObject({ projectsCaptured: 2 });
+  });
+
   test("atomically settles available inventories with API cost", () => {
     createRun();
     settleProfileInventoryRun("run", inventory(), 17, 2);
