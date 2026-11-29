@@ -55,21 +55,29 @@ test("excludes tests, generated files and the styleguide only", () => {
 });
 
 test("exceptions match exact file and function", () => {
-  expect(exceptions).toHaveLength(8);
+  const entries = [
+    { file: "src/lib/a.ts", name: "first" },
+    { file: "src/lib/b.ts", name: "second" },
+  ];
   const violation = (file: string, name: string) => ({
     file,
     name,
     line: 1,
     text: `${file}:1 ${name}`,
   });
-  const first = exceptions[0]!;
-  const listed = exceptions.map((e) => violation(e.file, e.name));
-  expect(unexcused(listed)).toEqual([]);
+  const listed = entries.map((e) => violation(e.file, e.name));
+  expect(unexcused(listed, entries)).toEqual([]);
   // Same function in another file, or another function in a listed file, is not excused.
-  const other = [violation("src/other.ts", first.name), violation(first.file, "other")];
-  expect(unexcused([...listed, ...other])).toEqual(other.map((v) => v.text));
+  const other = [violation("src/other.ts", "first"), violation("src/lib/a.ts", "other")];
+  expect(unexcused([...listed, ...other], entries)).toEqual(other.map((v) => v.text));
   // An entry that no longer violates is reported as stale.
-  expect(unexcused(listed.slice(1))).toEqual([expect.stringContaining("stale exception")]);
+  expect(unexcused(listed.slice(1), entries)).toEqual(["src/lib/a.ts first: stale exception"]);
+});
+
+test("every listed exception is checked by default", () => {
+  const listed = exceptions.map((e) => ({ file: e.file, name: e.name, line: 1, text: "" }));
+  expect(unexcused(listed)).toEqual([]);
+  expect(unexcused([]).length).toBe(exceptions.length);
 });
 
 test("detects violations outside the former scope", () => {
