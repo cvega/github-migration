@@ -197,6 +197,94 @@ describe("migration live state", () => {
     expect(eventSources.at(-1)?.closed).toBe(true);
     expect(stream.connected).toBe(false);
   });
+
+  test("restarts replay from the beginning after an unreadable cursor-stale frame", () => {
+    const requests: string[] = [];
+    globalThis.fetch = mock(async (input: string | URL | Request) => {
+      requests.push(input.toString());
+      return Response.json([]);
+    }) as unknown as typeof fetch;
+    const migrationStream = createMigrationEventSource("migration-1", 30);
+    const globalStream = createGlobalEventSource();
+    const [migrationSource, globalSource] = eventSources;
+
+    migrationSource?.listeners.get("cursor-stale")?.(
+      new MessageEvent("cursor-stale", { data: "{not json" }),
+    );
+    globalSource?.emitMessage(event("step", 40));
+    globalSource?.listeners.get("cursor-stale")?.(
+      new MessageEvent("cursor-stale", { data: "{not json" }),
+    );
+    expect(requests).toEqual([]);
+
+    migrationSource?.onerror?.();
+    globalSource?.onerror?.();
+    migrationStream.destroy();
+    globalStream.destroy();
+  });
+
+  test("reports a stale global stream after retries run out and reconnects later", async () => {
+    const originalSetTimeout = globalThis.setTimeout;
+    const originalClearTimeout = globalThis.clearTimeout;
+    const timers = new Map<number, () => void>();
+    let nextTimer = 0;
+    globalThis.setTimeout = ((callback: () => void) => {
+      nextTimer += 1;
+      timers.set(nextTimer, callback);
+      return nextTimer;
+    }) as unknown as typeof setTimeout;
+    globalThis.clearTimeout = ((id: number) => {
+      timers.delete(id);
+    }) as unknown as typeof clearTimeout;
+    const refreshes: string[] = [];
+    globalThis.fetch = mock(async (input: string | URL | Request) => {
+      refreshes.push(input.toString());
+      return Response.json([migration("running")]);
+    }) as unknown as typeof fetch;
+    try {
+      const stream = createGlobalEventSource();
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        eventSources.at(-1)?.onerror?.();
+        const [id, callback] = [...timers][0]!;
+        timers.delete(id);
+        callback();
+      }
+      expect(stream.stale).toBe(false);
+      eventSources.at(-1)?.onerror?.();
+      expect(stream.stale).toBe(true);
+      expect(refreshes).toEqual(["/api/migrate"]);
+      expect(timers.size).toBe(1);
+
+      eventSources.at(-1)?.onerror?.();
+      expect(timers.size).toBe(1);
+      const [reconnectId, reconnect] = [...timers][0]!;
+      timers.delete(reconnectId);
+      const before = eventSources.length;
+      reconnect();
+      expect(eventSources.length).toBe(before + 1);
+      eventSources.at(-1)?.onopen?.();
+      expect(stream.stale).toBe(false);
+      expect(stream.connected).toBe(true);
+
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        eventSources.at(-1)?.onerror?.();
+        const [id, callback] = [...timers][0]!;
+        timers.delete(id);
+        callback();
+      }
+      eventSources.at(-1)?.onerror?.();
+      expect(timers.size).toBe(1);
+      stream.retry();
+      expect(timers.size).toBe(0);
+      eventSources.at(-1)?.onerror?.();
+      stream.destroy();
+      expect(timers.size).toBe(0);
+      await Promise.resolve();
+    } finally {
+      globalThis.setTimeout = originalSetTimeout;
+      globalThis.clearTimeout = originalClearTimeout;
+    }
+  });
 });
 
 afterAll(() => {
