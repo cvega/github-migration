@@ -265,6 +265,46 @@ describe("GitLab scoped membership bounds", () => {
     expect(calls).toHaveLength(limit + 3);
   });
 
+  test("keeps five full headerless pages followed by an empty probe exact", async () => {
+    const limit = GITLAB_MEMBER_PAGE_LIMIT;
+    const headerless = (page: number) =>
+      json(Array.from({ length: 100 }, (_, i) => ({ id: (page - 1) * 100 + i + 1 })));
+    const { client, calls } = fixture([
+      ...Array.from({ length: limit }, (_, index) => headerless(index + 1)),
+      json([]),
+      json([]),
+      json([]),
+      json([]),
+    ]);
+    const metric = await collectGitLabMembers(client, project, { ...options, shared: new Map() });
+    expect(metric.scopes[0]?.direct.observation).toMatchObject({
+      kind: "exact",
+      value: limit * 100,
+      basis: "enumerated",
+    });
+    // The empty terminal probe is the single request past the page limit.
+    expect(calls).toHaveLength(limit + 1 + 3);
+  });
+
+  test("keeps a nonempty headerless probe past the page limit a lower bound", async () => {
+    const limit = GITLAB_MEMBER_PAGE_LIMIT;
+    const headerless = (page: number) =>
+      json(Array.from({ length: 100 }, (_, i) => ({ id: (page - 1) * 100 + i + 1 })));
+    const { client, calls } = fixture([
+      ...Array.from({ length: limit + 1 }, (_, index) => headerless(index + 1)),
+      json([]),
+      json([]),
+      json([]),
+    ]);
+    const metric = await collectGitLabMembers(client, project, { ...options, shared: new Map() });
+    expect(metric.scopes[0]?.direct.observation).toMatchObject({
+      kind: "at-least",
+      value: limit * 100,
+      reason: "page-cap",
+    });
+    expect(calls).toHaveLength(limit + 1 + 3);
+  });
+
   test("never spends past the optional ceiling reserved below the shared budget", async () => {
     const { client, calls } = fixture([
       json([{ id: 1 }], { "X-Next-Page": "2" }),
