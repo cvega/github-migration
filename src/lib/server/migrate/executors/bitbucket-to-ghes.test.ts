@@ -1,10 +1,23 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { EventEmitter } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parse } from "csv-parse/sync";
 import type { Migration } from "$lib/migrate/types";
+import { config } from "$lib/server/core/config";
 import { closeStore, initStore } from "$lib/server/core/db";
+import type { BitbucketGhesTargetExecutionConfig } from "$lib/server/core/ghes-target";
+import { approveIdentityMapping } from "../database/identity-mappings";
+import { getGhesImportJobByMigrationId } from "../database/import-jobs";
 import { insertMigration } from "../database/migrations";
 import { migrateStore } from "../database/schema";
+import { BitbucketExporterWorker } from "../exporters/bitbucket";
+import { GhesSshClient } from "../ghes/ssh";
+import { targetCountDependencies } from "../target-counts";
 import {
   __setBitbucketToGhesDependenciesForTests,
+  resumeBitbucketToGhesMigration,
   runBitbucketToGhesMigration,
 } from "./bitbucket-to-ghes";
 
@@ -79,3 +92,247 @@ test("fails before export when the configured Bitbucket source changed", async (
   expect(result.failureReason).toContain("Configured Bitbucket source changed");
   expect(workerCreated).toBe(false);
 });
+
+// Synthetic Data Center archive and appliance replies. Exercise the actual exporter
+// command builder, archive reader, SCP writer and ghe-migrator SSH client offline.
+test.each(["import", "audit"] as const)(
+  "recovers safely after losing the %s reply",
+  async (lost) => {
+    const record = migration();
+    record.targetRepo = "renamed-service";
+    insertMigration(record);
+    const dir = await mkdtemp(join(tmpdir(), "bbdc-ghes-"));
+    const sourceOrg = "https://bitbucket.example/projects/PLATFORM";
+    const sourceRepo = `${sourceOrg}/repos/service`;
+    const sourceTeam = `${sourceOrg}/groups/maintainers`;
+    approveIdentityMapping({
+      targetApiUrl: record.targetApiUrl,
+      targetOrg: record.targetOrg,
+      sourceKind: "ghe-migrator:bitbucket-server:team",
+      sourceIdentity: sourceTeam,
+      targetLogin: "service-owners",
+    });
+    const archive = Bun.gzipSync(
+      await new Bun.Archive({
+        "organizations_1.json": JSON.stringify([{ url: sourceOrg }]),
+        "repositories_1.json": JSON.stringify([{ url: sourceRepo }]),
+        "teams_1.json": JSON.stringify([{ url: sourceTeam }, { url: `${sourceOrg}/groups/other` }]),
+      }).bytes(),
+    );
+    const settings: BitbucketGhesTargetExecutionConfig = {
+      profile: {
+        id: "ghes",
+        platform: "ghes",
+        apiUrl: record.targetApiUrl,
+        webUrl: "https://ghes.example",
+        displayName: "fixture",
+        organizations: ["target"],
+      },
+      siteAdminUsername: "fixture",
+      siteAdminToken: "",
+      sshHost: "ghes.example",
+      sshPort: 122,
+      sshUsername: "admin",
+      sshPrivateKey: "",
+      sshHostFingerprint: "",
+      remoteDirectory: "/remote",
+      bitbucketUsername: "fixture",
+      bitbucketPassword: "",
+      exporterRuntime: "docker",
+      exporterImage: "fixture",
+      exporterArchiveVolume: "archives",
+      archiveDirectory: dir,
+      sandbox: {
+        cpus: 1,
+        memory: "1g",
+        network: "none",
+        pidsLimit: 32,
+        tmpfsSize: "32m",
+      },
+    };
+    const jobName = "gh-migrate-bbs-bitbucket-ghes";
+    const file = `${jobName}.tar.gz`;
+    const remote = `'/remote/${file}'`;
+    const guid = "synthetic-guid-123";
+    const checkpoint = () => getGhesImportJobByMigrationId(record.id);
+    const trace: string[] = [];
+    const mark = (operation: string) => trace.push(`${operation}@${checkpoint()?.phase}`);
+    const worker = new BitbucketExporterWorker(settings);
+    worker.dependencies.run = async (args, _signal, env) => {
+      const operation = args[1]!;
+      mark(operation);
+      let stdout = "";
+      if (operation === "create") {
+        expect(checkpoint()?.exporterJobId).toBe(jobName);
+        expect(env?.BITBUCKET_SERVER_URL).toBe("https://bitbucket.example");
+        expect(args.slice(args.indexOf("bbs-exporter"))).toEqual([
+          "bbs-exporter",
+          "--repository",
+          "PLATFORM/service",
+          "--except",
+          "releases",
+          "--out-file",
+          `/workspace/${file}`,
+          "--no-progress-bar",
+          "--no-color",
+        ]);
+        stdout = "a".repeat(64);
+      } else if (operation === "start") {
+        await Bun.write(join(dir, file), archive);
+      } else if (operation === "inspect") {
+        stdout = JSON.stringify({
+          id: "a".repeat(64),
+          owner: record.id,
+          Status: "exited",
+          Running: false,
+          ExitCode: 0,
+        });
+      }
+      return { stdout, stderr: "", exitCode: 0 };
+    };
+    const chunks: Buffer[] = [];
+    let header = "";
+    let mapping = "";
+    let dropped = false;
+    const connection = Object.assign(new EventEmitter(), {
+      connect() {
+        queueMicrotask(() => connection.emit("ready"));
+      },
+      end() {},
+      exec(command: string, callback: (error: null, channel: EventEmitter) => void) {
+        if (command === `scp -t ${remote}`) {
+          mark("scp");
+          const channel = Object.assign(new EventEmitter(), {
+            write(chunk: string | Buffer) {
+              if (typeof chunk === "string") header = chunk;
+              else chunks.push(chunk);
+              if (typeof chunk === "string" || chunk.length === 1)
+                channel.emit("data", Buffer.from([0]));
+              return true;
+            },
+            end() {},
+          });
+          callback(null, channel);
+          channel.once("newListener", () =>
+            queueMicrotask(() => channel.emit("data", Buffer.from([0]))),
+          );
+          return;
+        }
+        const channel = Object.assign(new EventEmitter(), {
+          stderr: new EventEmitter(),
+          end(input?: string) {
+            mark(command);
+            if (input) mapping = input;
+            if (!dropped && command.startsWith(`ghe-migrator ${lost} `)) {
+              dropped = true;
+              channel.emit("close");
+              return;
+            }
+            if (command.startsWith("ghe-migrator prepare "))
+              channel.emit("data", Buffer.from(`Migration GUID: ${guid}`));
+            channel.emit("exit", 0);
+            channel.emit("close");
+          },
+        });
+        callback(null, channel);
+      },
+    });
+    // Stub the final target read as well, even when the developer has a configured target.
+    const profileId = spyOn(config.targets.ghes, "id").mockReturnValue("ghes");
+    const api = spyOn(config.targets.ghes, "apiUrl").mockReturnValue(record.targetApiUrl);
+    const auth = spyOn(config.targets.ghes, "configuredAdminToken").mockReturnValue("fixture");
+    const counts = {
+      commits: 5,
+      branches: 2,
+      tags: 1,
+      pullRequests: 1,
+      issues: 0,
+      releases: 0,
+    };
+    const readCounts = spyOn(targetCountDependencies, "getRepoCounts").mockResolvedValue(counts);
+    try {
+      restore = __setBitbucketToGhesDependenciesForTests({
+        getConfig: () => settings,
+        getSourceConfig: () => ({
+          apiUrl: record.sourceApiUrl,
+          authAvailable: true,
+        }),
+        createWorker: () => worker,
+        createSshClient: () => new GhesSshClient(settings, connection as never, 1000),
+      });
+      const first = await runBitbucketToGhesMigration({
+        id: record.id,
+        sourceProvider: record.sourceProvider,
+        emit: () => {},
+      });
+      expect(first.state).toBe("reconciliation_required");
+      expect(checkpoint()).toMatchObject({
+        phase: lost === "import" ? "importing" : "auditing",
+        ghesImportId: guid,
+        archiveSha256: new Bun.CryptoHasher("sha256").update(archive).digest("hex"),
+      });
+      const audit =
+        "ghe-migrator audit -s failed_import,failed_map,failed_rename,failed_merge -g " +
+        guid +
+        "@auditing";
+      expect(trace).toEqual([
+        "create@exporting",
+        "start@exporting",
+        "inspect@exporting",
+        "inspect@archive_ready",
+        "rm@archive_ready",
+        "scp@transferring",
+        `ghe-migrator prepare ${remote}@preparing`,
+        `ghe-migrator map -i /dev/stdin -g ${guid}@mapping`,
+        `ghe-migrator conflicts -g ${guid}@mapping`,
+        `ghe-migrator import ${remote} -g ${guid} -u 'fixture' -p ''@importing`,
+        ...(lost === "audit" ? [audit] : []),
+      ]);
+      expect(header).toBe(`C0644 ${archive.length} ${file}\n`);
+      expect(Buffer.concat(chunks)).toEqual(Buffer.concat([archive, Buffer.from([0])]));
+      expect(parse(mapping, { columns: true })).toEqual([
+        {
+          model_name: "organization",
+          source_url: sourceOrg,
+          target_url: "https://ghes.example/target",
+          recommended_action: "map",
+        },
+        {
+          model_name: "repository",
+          source_url: sourceRepo,
+          target_url: "https://ghes.example/target/renamed-service",
+          recommended_action: "rename",
+        },
+        {
+          model_name: "team",
+          source_url: sourceTeam,
+          target_url: "https://ghes.example/orgs/target/teams/service-owners",
+          recommended_action: "merge",
+        },
+      ]);
+      trace.length = 0;
+      const resumed = await resumeBitbucketToGhesMigration(record, () => {});
+      if (lost === "import") {
+        expect(resumed.state).toBe("reconciliation_required");
+        expect(checkpoint()?.phase).toBe("importing");
+        expect(trace).toEqual([]);
+        expect(readCounts).not.toHaveBeenCalled();
+      } else {
+        expect(trace).toEqual([
+          audit,
+          `ghe-migrator unlock -g ${guid}@unlocking`,
+          `rm -f -- ${remote}@succeeded`,
+        ]);
+        expect(resumed.state).toBe("succeeded");
+        expect(readCounts.mock.calls[0]?.slice(2)).toEqual(["target", "renamed-service"]);
+        expect(resumed.targetCounts).toEqual(counts);
+      }
+    } finally {
+      readCounts.mockRestore();
+      auth.mockRestore();
+      api.mockRestore();
+      profileId.mockRestore();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
