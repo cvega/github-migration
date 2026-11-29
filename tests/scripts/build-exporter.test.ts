@@ -6,6 +6,20 @@ import { join } from "node:path";
 const helper = new URL("../../scripts/packaging/build-exporter.py", import.meta.url).pathname;
 let root: string;
 
+test("shared and provider Bitbucket services build the same image from the same recipe", async () => {
+  const service = async (path: string, name: string) => {
+    const config = Bun.YAML.parse(await Bun.file(new URL(path, import.meta.url)).text()) as {
+      services: Record<string, { image: string; build: { context: string; dockerfile?: string } }>;
+    };
+    const selected = config.services[name];
+    expect(selected).toBeDefined();
+    return { image: selected?.image, build: selected?.build };
+  };
+  expect(await service("../../deploy/compose.exporter.yml", "bbs-exporter-image")).toEqual(
+    await service("../../deploy/bitbucket/compose.bitbucket-exporter.yml", "bitbucket-exporter"),
+  );
+});
+
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "exporter-input-"));
   writeFileSync(

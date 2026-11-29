@@ -89,8 +89,14 @@ to validate the new paths without starting anything. Check the image tag separat
   set `BBS_EXPORTER_IMAGE` to its tag. For new builds, use the
   [build helper](configuration.md#build-from-a-private-release-path), which selects
   the toolkit's Bitbucket Dockerfile. The shared override's `bbs-exporter-image`
-  service instead uses the release context's own `Dockerfile`. Building both with
-  the default tag can replace the helper-built image with a different build.
+  and provider override's `bitbucket-exporter` now select that same Dockerfile
+  and default image tag. Both Compose services use
+  `BBS_EXPORTER_BUILD_CONTEXT` (default `../bbs-exporter-1.13.0`) for the release
+  directory; the helper uses a temporary context containing only approved build
+  inputs from the supplied directory or tarball. The shared override previously
+  used the release context's own `Dockerfile`; a matching tag does not prove an
+  existing image used the toolkit recipe. Rebuild and verify the image before
+  relying on it. Explicit image and build-context overrides remain supported.
 - **GitLab:** The shared override builds `gh-migrate/gl-exporter:1.7.17`; the
   provider override and helper default to `gh-migrate/gitlab-exporter:1.7.17`.
   Both use the toolkit's GitLab Dockerfile. Set `GL_EXPORTER_IMAGE` explicitly
