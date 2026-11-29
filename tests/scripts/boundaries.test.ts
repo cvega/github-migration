@@ -85,3 +85,32 @@ describe("server architecture boundaries", () => {
     expect(checkSourceProviderBoundary(from, to)).toBeNull();
   });
 });
+
+test("server routes allow domain types but reject static and dynamic domain values", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "route-boundaries-"));
+  try {
+    const routes = join(cwd, "src/routes");
+    mkdirSync(routes, { recursive: true });
+    const file = join(routes, "+server.ts");
+    const check = () =>
+      Bun.spawnSync(
+        [process.execPath, join(import.meta.dir, "../../scripts/checks/boundaries.ts")],
+        { cwd },
+      );
+    writeFileSync(
+      file,
+      'import type { Row } from "$lib/server/migrate/database/jobs";\nexport { loadJobs } from "$lib/server/application/jobs";',
+    );
+    expect(check().exitCode).toBe(0);
+    writeFileSync(
+      file,
+      'export { loadJobs } from "../lib/server/migrate/jobs";\nexport const load = () => import("$lib/server/profile/jobs");',
+    );
+    const run = check();
+    expect(run.exitCode).toBe(1);
+    expect(run.stderr.toString()).toContain("src/routes/+server.ts:1");
+    expect(run.stderr.toString()).toContain("src/routes/+server.ts:2");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

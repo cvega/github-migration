@@ -1,4 +1,3 @@
-import { json } from "@sveltejs/kit";
 import { getFormDefaults, isCredentialOverrideAllowed } from "$lib/server/core/auth";
 import { config } from "$lib/server/core/config";
 import {
@@ -16,6 +15,7 @@ import {
 } from "$lib/source-provider";
 import { getServerSourceProviderAdapter } from "./adapters/source-providers";
 import { getMigrationCapability } from "./capabilities";
+import { type OperationResult, operationResult } from "./operation-result";
 import { parseJsonBody } from "./request-body";
 
 function allowedRequestSourceApiUrls(): Set<string> {
@@ -45,14 +45,14 @@ type BodyValidator<T> = (
 export async function parseValidatedBody<T>(
   request: Request,
   validate: BodyValidator<T>,
-): Promise<{ body: T } | { errorResponse: Response }> {
+): Promise<{ body: T } | { failure: OperationResult<{ error: string }> }> {
   const parsed = await parseJsonBody(request);
   if ("error" in parsed) {
-    return { errorResponse: json({ error: parsed.error }, { status: parsed.status }) };
+    return { failure: operationResult({ error: parsed.error }, { status: parsed.status }) };
   }
   const result = validate(parsed.data);
   if (!result.ok) {
-    return { errorResponse: json({ error: result.error }, { status: 400 }) };
+    return { failure: operationResult({ error: result.error }, { status: 400 }) };
   }
   return { body: result.value };
 }
@@ -60,12 +60,12 @@ export async function parseValidatedBody<T>(
 export async function parseAuthenticatedBody<T extends AuthCredentials>(
   request: Request,
   validate: BodyValidator<T>,
-): Promise<{ body: T } | { errorResponse: Response }> {
+): Promise<{ body: T } | { failure: OperationResult<{ error: string }> }> {
   const parsed = await parseValidatedBody(request, validate);
-  if ("errorResponse" in parsed) return parsed;
+  if ("failure" in parsed) return parsed;
   const admission = checkMigrationAdmission(parsed.body);
   if (!admission.admitted) {
-    return { errorResponse: json({ error: admission.message }, { status: 400 }) };
+    return { failure: operationResult({ error: admission.message }, { status: 400 }) };
   }
   return parsed;
 }

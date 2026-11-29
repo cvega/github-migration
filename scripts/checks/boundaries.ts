@@ -104,6 +104,23 @@ for await (const file of new Glob("src/lib/server/**/*.ts").scan(".")) {
   });
 }
 
+// Bun's TS scanner includes value re-exports and dynamic imports and erases type-only imports.
+const routeScanner = new Bun.Transpiler({ loader: "ts" });
+for await (const file of new Glob("src/routes/**/*.ts").scan(".")) {
+  if (!file.endsWith(".server.ts") && !file.endsWith("/+server.ts")) continue;
+  const source = await Bun.file(file).text();
+  for (const { path: spec } of routeScanner.scan(source).imports) {
+    const layer = targetLayer(serverImportPath(spec, resolve(file)));
+    if (layer === null || layer === "application" || layer === "core") continue;
+    violations.push({
+      file,
+      spec,
+      line: source.slice(0, source.indexOf(spec)).split("\n").length,
+      reason: "routes may only import server values from application/ or core/",
+    });
+  }
+}
+
 function isBrowserCapable(file: string): boolean {
   if (file.endsWith(".svelte")) return true;
   if (!file.endsWith(".ts") || file.includes(".test.") || file.includes(".spec.")) return false;

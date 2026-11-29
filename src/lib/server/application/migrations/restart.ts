@@ -1,0 +1,63 @@
+import {
+  parseValidatedBody,
+  validateAuthAvailable,
+} from "$lib/server/application/migration-policy";
+import { parseJsonBody } from "$lib/server/application/request-body";
+import { restartOwnJob } from "$lib/server/application/self-service/jobs";
+import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
+import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
+import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
+import { get, MigrationRestartConflict, restart } from "$lib/server/migrate/manager";
+import { restartMigrationSchema, validateBody } from "$lib/server/migrate/schemas";
+import { restartValidationInput } from "$lib/server/migrate/validate";
+import { operationResult } from "../operation-result";
+
+export async function restartMigration(locals: App.Locals, id: string, request: Request) {
+  if (locals?.user?.role === "operator")
+    return restartAssignedMigration(locals.user.id, id, request);
+  requireAdminIfAuthEnabled(locals);
+  const existing = get(id);
+  const parsed = await parseValidatedBody(request, (data) =>
+    validateBody(restartMigrationSchema, data),
+  );
+  if ("failure" in parsed) return parsed.failure;
+  if (!existing) return operationResult({ error: "Migration not found" }, { status: 404 });
+  const authError = validateAuthAvailable(restartValidationInput(existing, parsed.body));
+  if (authError) return operationResult({ error: authError }, { status: 400 });
+  try {
+    const migration = restart(id, parsed.body, locals?.user?.id ?? null);
+    recordOperatorAuditEvent(locals, {
+      action: "migration.restarted",
+      resourceType: "migration",
+      resourceId: migration.id,
+    });
+    return operationResult(migration);
+  } catch (error) {
+    if (error instanceof MigrationRestartConflict)
+      return operationResult({ error: error.message }, { status: 409 });
+    if (error instanceof Error && error.message === "Migration not found") {
+      return operationResult({ error: "Migration not found" }, { status: 404 });
+    }
+    console.error(`[api] Failed to restart migration ${id}:`, safeErrorReason(error));
+    return operationResult(
+      { error: publicFailureMessage(error, "Internal server error") },
+      { status: 500 },
+    );
+  }
+}
+
+async function restartAssignedMigration(userId: string, id: string, request: Request) {
+  const parsed = await parseJsonBody(request);
+  if ("error" in parsed) return operationResult({ error: parsed.error }, { status: parsed.status });
+  if (Object.keys(parsed.data).length)
+    return operationResult(
+      { error: "Operator restarts use only the assigned route" },
+      { status: 400 },
+    );
+  try {
+    restartOwnJob(userId, id);
+    return operationResult({ status: "restarted" });
+  } catch {
+    return operationResult({ error: "Migration is unavailable for restart" }, { status: 404 });
+  }
+}
