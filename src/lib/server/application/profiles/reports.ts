@@ -21,46 +21,58 @@ import { getSourceProviderAdapter } from "$lib/source-provider";
 import { operationResult } from "../operation-result";
 import { parseProfileDetailOptions } from "./query";
 
-export function readProfileReport(id: string, url: URL, locals: App.Locals) {
-  if (locals?.authEnabled && !locals.user)
-    return operationResult({ error: "Authentication required" }, { status: 401 });
-  const operator = locals?.user?.role === "operator" ? locals.user : null;
-  const own = operator && resolveOwnProfile(operator.id, id);
-  if (operator && !own) return operationResult({ error: "Profile run not found" }, { status: 404 });
-  const options = parseProfileDetailOptions(url.searchParams);
-  const view = url.searchParams.get("view");
-  if (view === "lfs") {
-    const run = getProfileRun(id);
-    if (!run || !getSourceProviderAdapter(run.sourceProvider).profileFeatures.lfsTrackingReport)
-      return operationResult({ error: "Bitbucket profile not found" }, { status: 404 });
-    return operationResult(
-      {
-        profileId: run.id,
-        project: run.org,
-        scope:
-          "Tracking rules in the default branch's root .gitattributes; not LFS object counts or bytes.",
-        repositories: getBitbucketLfsReportRows(run.id, own?.run.org),
+type ProfileDetailOptions = ReturnType<typeof parseProfileDetailOptions>;
+type OwnProfile = NonNullable<ReturnType<typeof resolveOwnProfile>>;
+
+function bitbucketProfileNotFound() {
+  return operationResult({ error: "Bitbucket profile not found" }, { status: 404 });
+}
+
+/** The LFS tracking download. `namespace` limits an operator to its granted repositories. */
+function readLfsReport(id: string, namespace: string | undefined) {
+  const run = getProfileRun(id);
+  if (!run || !getSourceProviderAdapter(run.sourceProvider).profileFeatures.lfsTrackingReport)
+    return bitbucketProfileNotFound();
+  return operationResult(
+    {
+      profileId: run.id,
+      project: run.org,
+      scope:
+        "Tracking rules in the default branch's root .gitattributes; not LFS object counts or bytes.",
+      repositories: getBitbucketLfsReportRows(run.id, namespace),
+    },
+    {
+      headers: {
+        "Content-Disposition": `attachment; filename="lfs-tracking-${encodeURIComponent(run.id)}.json"`,
       },
-      {
-        headers: {
-          "Content-Disposition": `attachment; filename="lfs-tracking-${encodeURIComponent(run.id)}.json"`,
-        },
-      },
-    );
-  }
-  if (view === "activity") {
-    const run = getProfileRun(id);
-    if (!run || !getSourceProviderAdapter(run.sourceProvider).profileFeatures.activityReport)
-      return operationResult({ error: "Bitbucket profile not found" }, { status: 404 });
-    return operationResult(getBitbucketActivityPage(id, options.page, own?.run.org));
-  }
-  if (own) {
-    if (view === "repos")
-      return operationResult(getProfileRepoPage(id, { ...options, namespace: own.run.org }));
-    return operationResult(
-      view === "status" ? getScopedProfileStatus(own.run) : getOwnProfileDetail(own.run, options),
-    );
-  }
+    },
+  );
+}
+
+/** One page of review activity. `namespace` limits an operator to its granted repositories. */
+function readActivityReport(id: string, page: ProfileDetailOptions["page"], namespace?: string) {
+  const run = getProfileRun(id);
+  if (!run || !getSourceProviderAdapter(run.sourceProvider).profileFeatures.activityReport)
+    return bitbucketProfileNotFound();
+  return operationResult(getBitbucketActivityPage(id, page, namespace));
+}
+
+/** An operator's view of its own run, always scoped to the run's granted namespace. */
+function readOwnProfileView(
+  id: string,
+  own: OwnProfile,
+  view: string | null,
+  options: ProfileDetailOptions,
+) {
+  if (view === "repos")
+    return operationResult(getProfileRepoPage(id, { ...options, namespace: own.run.org }));
+  return operationResult(
+    view === "status" ? getScopedProfileStatus(own.run) : getOwnProfileDetail(own.run, options),
+  );
+}
+
+/** An unscoped view for a user who is not an operator. */
+function readProfileView(id: string, view: string | null, options: ProfileDetailOptions) {
   const result =
     view === "status"
       ? getProfileStatus(id)
@@ -70,6 +82,23 @@ export function readProfileReport(id: string, url: URL, locals: App.Locals) {
   return result
     ? operationResult(result)
     : operationResult({ error: "Profile run not found" }, { status: 404 });
+}
+
+/**
+ * Read one profile view. An operator sees only runs its grants cover, scoped to the
+ * granted namespace, and gets the same 404 for a run it cannot see as for a missing one.
+ */
+export function readProfileReport(id: string, url: URL, locals: App.Locals) {
+  if (locals?.authEnabled && !locals.user)
+    return operationResult({ error: "Authentication required" }, { status: 401 });
+  const operator = locals?.user?.role === "operator" ? locals.user : null;
+  const own = operator && resolveOwnProfile(operator.id, id);
+  if (operator && !own) return operationResult({ error: "Profile run not found" }, { status: 404 });
+  const options = parseProfileDetailOptions(url.searchParams);
+  const view = url.searchParams.get("view");
+  if (view === "lfs") return readLfsReport(id, own?.run.org);
+  if (view === "activity") return readActivityReport(id, options.page, own?.run.org);
+  return own ? readOwnProfileView(id, own, view, options) : readProfileView(id, view, options);
 }
 
 export async function submitProfileSelection(id: string, request: Request, locals: App.Locals) {

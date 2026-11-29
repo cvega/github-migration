@@ -23,6 +23,78 @@ const repo = z.object({
 const page = z.object({ values: z.array(repo), next: z.url().optional() });
 const unavailable = { kind: "unavailable", reason: "not-reported" } as const;
 
+type CloudRepository = z.infer<typeof repo>;
+type Transport = (req: Request, init: RequestInit) => Promise<Response>;
+const MAX_REPOSITORIES = 10000;
+
+/** The inventory record for one listed repository; Cloud reports only the Git size. */
+function projectFromRepository(item: CloudRepository): SourceProjectInventory {
+  return {
+    provider: "bitbucket-server",
+    path: item.full_name,
+    sourceId: item.uuid,
+    name: item.name,
+    visibility: item.is_private ? "private" : "public",
+    archived: false,
+    defaultBranch: item.mainbranch?.name ?? null,
+    lastActivityAt: item.updated_on,
+    repositorySizeBytes:
+      item.size === undefined ? unavailable : { kind: "exact", value: item.size },
+    storageSizeBytes: unavailable,
+    lfsObjectsSizeBytes: unavailable,
+    packagesSizeBytes: unavailable,
+    wikiSizeBytes: unavailable,
+    uploadsSizeBytes: unavailable,
+    jobArtifactsSizeBytes: unavailable,
+    pipelineArtifactsSizeBytes: unavailable,
+    snippetsSizeBytes: unavailable,
+    containerRegistrySizeBytes: unavailable,
+  };
+}
+
+/**
+ * Accumulates listed repositories, refusing the whole inventory when any entry is
+ * outside the workspace, repeats a path or ID, or exceeds the repository limit.
+ */
+class InventoryProjects {
+  readonly projects: SourceProjectInventory[] = [];
+  readonly #paths = new Set<string>();
+  readonly #ids = new Set<string>();
+
+  constructor(private readonly namespace: string) {}
+
+  add(item: CloudRepository): void {
+    if (
+      item.workspace.slug !== this.namespace ||
+      item.full_name !== `${this.namespace}/${item.slug}` ||
+      this.#paths.has(item.full_name) ||
+      this.#ids.has(item.uuid) ||
+      this.projects.length >= MAX_REPOSITORIES
+    )
+      throw new Error("Invalid Bitbucket Cloud repository inventory");
+    this.#paths.add(item.full_name);
+    this.#ids.add(item.uuid);
+    this.projects.push(projectFromRepository(item));
+  }
+}
+
+/** Fetch and parse one repository list page, bounded in time and size. */
+async function fetchPage(request: Request, transport: Transport, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(30_000);
+  const res = await transport(request, {
+    signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+  });
+  if (!res.ok) {
+    await discardBody(res);
+    throw new Error("Bitbucket Cloud repository list failed");
+  }
+  return page.parse(
+    JSON.parse(
+      await readBoundedBody(res, 8 * 1024 ** 2, () => new Error("Repository list too large")),
+    ),
+  );
+}
+
 export class CloudInventoryClient {
   readonly apiUrl = BITBUCKET_CLOUD_API_URL;
   #calls = 0;
@@ -32,68 +104,23 @@ export class CloudInventoryClient {
   async inventory(
     namespace: string,
     options: { signal?: AbortSignal; onProgress?: (progress: SourceInventoryProgress) => void },
-    transport: (req: Request, init: RequestInit) => Promise<Response> = fetch,
+    transport: Transport = fetch,
   ): Promise<SourceNamespaceInventory> {
     const settings = config.sources.bitbucket;
     if (settings.edition() !== "cloud") throw new Error("Bitbucket Cloud is not active");
     const client = new BitbucketCloudDiscovery(settings.cloudCredentials());
-    const projects: SourceProjectInventory[] = [];
-    const paths = new Set<string>();
-    const ids = new Set<string>();
+    const listed = new InventoryProjects(namespace);
     let next: string | undefined;
     do {
+      // The discovery client refuses a continuation outside the workspace before it is sent.
       const request = client.request(namespace, next);
       this.#calls++;
-      const timeout = AbortSignal.timeout(30_000);
-      const res = await transport(request, {
-        signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout,
-      });
-      if (!res.ok) {
-        await discardBody(res);
-        throw new Error("Bitbucket Cloud repository list failed");
-      }
-      const data = page.parse(
-        JSON.parse(
-          await readBoundedBody(res, 8 * 1024 ** 2, () => new Error("Repository list too large")),
-        ),
-      );
-      for (const item of data.values) {
-        if (
-          item.workspace.slug !== namespace ||
-          item.full_name !== `${namespace}/${item.slug}` ||
-          paths.has(item.full_name) ||
-          ids.has(item.uuid) ||
-          projects.length >= 10000
-        )
-          throw new Error("Invalid Bitbucket Cloud repository inventory");
-        paths.add(item.full_name);
-        ids.add(item.uuid);
-        projects.push({
-          provider: "bitbucket-server",
-          path: item.full_name,
-          sourceId: item.uuid,
-          name: item.name,
-          visibility: item.is_private ? "private" : "public",
-          archived: false,
-          defaultBranch: item.mainbranch?.name ?? null,
-          lastActivityAt: item.updated_on,
-          repositorySizeBytes:
-            item.size === undefined ? unavailable : { kind: "exact", value: item.size },
-          storageSizeBytes: unavailable,
-          lfsObjectsSizeBytes: unavailable,
-          packagesSizeBytes: unavailable,
-          wikiSizeBytes: unavailable,
-          uploadsSizeBytes: unavailable,
-          jobArtifactsSizeBytes: unavailable,
-          pipelineArtifactsSizeBytes: unavailable,
-          snippetsSizeBytes: unavailable,
-          containerRegistrySizeBytes: unavailable,
-        });
-      }
+      const data = await fetchPage(request, transport, options.signal);
+      for (const item of data.values) listed.add(item);
       options.onProgress?.({
         provider: "bitbucket-server",
         namespace,
-        discovered: projects.length,
+        discovered: listed.projects.length,
         page: this.#calls,
       });
       next = data.next;
@@ -103,8 +130,8 @@ export class CloudInventoryClient {
       provider: "bitbucket-server",
       sourceApiUrl: this.apiUrl,
       namespace,
-      projectCount: { kind: "exact", value: projects.length },
-      projects,
+      projectCount: { kind: "exact", value: listed.projects.length },
+      projects: listed.projects,
     };
   }
 }

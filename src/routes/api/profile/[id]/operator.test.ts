@@ -224,3 +224,40 @@ test("report submissions reject ambiguous, cross-source and read-only choices be
   expect((await POST(event("mine", "", { repos: ["direct"] }))).status).toBe(400);
   expect(getDb().query("SELECT count(*) n FROM migrations").get()).toEqual({ n: 0 });
 });
+
+test("an operator reads each view of its own run scoped to the granted namespace", async () => {
+  snapshot("own", [`${grant.namespace}/direct`, `${grant.namespace}/second`]);
+  const read = async (view: string, locals?: App.Locals) => {
+    const args = event("own", view);
+    const response = await GET(locals ? { ...args, locals } : args);
+    return { status: response.status, body: await response.json() };
+  };
+
+  expect(await read("", { authEnabled: true } as App.Locals)).toEqual({
+    status: 401,
+    body: { error: "Authentication required" },
+  });
+  const status = await read("status");
+  expect(status.status).toBe(200);
+  expect(status.body.run).toMatchObject({ id: "own", org: grant.namespace });
+  expect(status.body).not.toHaveProperty("planningRepos");
+  const repos = await read("repos");
+  expect(repos.status).toBe(200);
+  // An inventory-only run has no readiness rows, so the scoped page is empty.
+  expect(repos.body).toMatchObject({ repos: [], repoPage: { page: 1, total: 0 } });
+  expect(repos.body).not.toHaveProperty("planningRepos");
+  const detail = await read("");
+  expect(detail.status).toBe(200);
+  expect(detail.body.planningRepos).toHaveLength(2);
+  for (const view of ["lfs", "activity"]) {
+    expect(await read(view)).toEqual({
+      status: 404,
+      body: { error: "Bitbucket profile not found" },
+    });
+  }
+  expect((await GET(event("missing"))).status).toBe(404);
+  // A user that is not an operator is not scoped by grants.
+  const admin = { authEnabled: true, user: { id: "admin", role: "admin" } } as App.Locals;
+  snapshot("unassigned", ["team/other/hidden"], "team/other");
+  expect((await GET({ ...event("unassigned"), locals: admin })).status).toBe(200);
+});

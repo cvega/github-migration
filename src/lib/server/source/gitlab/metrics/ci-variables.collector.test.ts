@@ -123,6 +123,19 @@ describe("GitLab CI/CD variable counts", () => {
     });
   });
 
+  test.each([
+    ["without page headers", new Response(null, { headers: { "X-Total": "4" } }), 4],
+    [
+      "with an agreeing page count and next page",
+      headers(4, { "X-Total-Pages": "4", "X-Next-Page": "2" }),
+      4,
+    ],
+    ["with one entry and an empty next page", headers(1, { "X-Next-Page": "" }), 1],
+  ])("counts a reported total %s", async (_name, response, total) => {
+    const { client } = fixture([response, headers(0), headers(0)]);
+    expect((await collect(client)).observation).toMatchObject({ kind: "exact", value: total });
+  });
+
   test("reports an exact single entry when the page count agrees", async () => {
     const { client } = fixture([headers(1, { "X-Total-Pages": "1" }), headers(0), headers(0)]);
     expect((await collect(client)).observation).toMatchObject({ kind: "exact", value: 1 });
@@ -161,6 +174,13 @@ describe("GitLab CI/CD variable counts", () => {
     ["a single entry with two total pages", headers(1, { "X-Total-Pages": "2" })],
     ["an empty total with two total pages", headers(0, { "X-Total-Pages": "2" })],
     ["several entries with one total page", headers(3, { "X-Total-Pages": "1" })],
+    ["a response for another page", headers(3, { "X-Page": "2" })],
+    ["a response with a previous page", headers(3, { "X-Prev-Page": "1" })],
+    ["a non-numeric page", headers(3, { "X-Page": "first" })],
+    ["a total above one with an empty next page", headers(3, { "X-Next-Page": "" })],
+    ["an empty total with a next page", headers(0, { "X-Next-Page": "2" })],
+    ["a total beyond a safe integer", headers(0, { "X-Total": "9007199254740993" })],
+    ["a negative total", headers(0, { "X-Total": "-1" })],
   ])("never turns %s into a measured count", async (name, response) => {
     const { client } = fixture([response, headers(0), headers(0)]);
     const { observation } = await collect(client);

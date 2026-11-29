@@ -21,16 +21,14 @@ function statusOf(error: unknown): number | null {
     : null;
 }
 
-export async function inviteIdentity(locals: App.Locals, formData: FormData) {
-  const organization = String(formData.get("organization") ?? "").trim();
-  const mannequinId = String(formData.get("mannequinId") ?? "").trim();
-  const targetLogin = String(formData.get("targetLogin") ?? "").trim();
-  const targetId = String(formData.get("target") ?? "").trim();
-  const target = targetId ? getMigrationTargetProfile(targetId) : null;
+type InvitationTarget = NonNullable<ReturnType<typeof getMigrationTargetProfile>>;
 
-  if (!target?.organizations.includes(organization)) {
-    return fail(400, { mannequinId, error: "Choose a configured target organization." });
-  }
+/** Reject input and target credentials that cannot send an invitation, before any request. */
+function invitationInputFailure(
+  target: InvitationTarget,
+  mannequinId: string,
+  targetLogin: string,
+) {
   if (!NODE_ID_PATTERN.test(mannequinId)) {
     return fail(400, { mannequinId, error: "The mannequin identifier is invalid." });
   }
@@ -41,7 +39,39 @@ export async function inviteIdentity(locals: App.Locals, formData: FormData) {
     return fail(503, { mannequinId, error: "Target authentication is not configured." });
   }
   const credentialError = mannequinTargetCredentialError(target);
-  if (credentialError) return fail(503, { mannequinId, error: credentialError });
+  return credentialError ? fail(503, { mannequinId, error: credentialError }) : null;
+}
+
+/**
+ * Explain an invitation that was not sent. Only a 404 proves the user is not a member;
+ * any other status leaves the outcome for the operator to verify in GitHub.
+ */
+function unsentInvitationFailure(
+  status: number | undefined,
+  organization: string,
+  mannequinId: string,
+  targetLogin: string,
+) {
+  const message =
+    status === 404
+      ? `@${targetLogin} is not a visible member of ${organization}. The mapping was saved.`
+      : status === 401 || status === 403
+        ? "The target credential cannot create this invitation. The mapping was saved."
+        : "The invitation outcome is uncertain. Verify it in GitHub before retrying.";
+  return fail(status === 404 ? 400 : 502, { mannequinId, error: message });
+}
+
+export async function inviteIdentity(locals: App.Locals, formData: FormData) {
+  const organization = String(formData.get("organization") ?? "").trim();
+  const mannequinId = String(formData.get("mannequinId") ?? "").trim();
+  const targetLogin = String(formData.get("targetLogin") ?? "").trim();
+  const targetId = String(formData.get("target") ?? "").trim();
+  const target = targetId ? getMigrationTargetProfile(targetId) : null;
+  if (!target?.organizations.includes(organization)) {
+    return fail(400, { mannequinId, error: "Choose a configured target organization." });
+  }
+  const inputFailure = invitationInputFailure(target, mannequinId, targetLogin);
+  if (inputFailure) return inputFailure;
 
   const invitation = await inviteMappedMannequin(
     getTargetMannequinClient(target),
@@ -58,14 +88,7 @@ export async function inviteIdentity(locals: App.Locals, formData: FormData) {
     });
   }
   if (invitation.outcome !== "invitation sent") {
-    const status = invitation.status;
-    const message =
-      status === 404
-        ? `@${targetLogin} is not a visible member of ${organization}. The mapping was saved.`
-        : status === 401 || status === 403
-          ? "The target credential cannot create this invitation. The mapping was saved."
-          : "The invitation outcome is uncertain. Verify it in GitHub before retrying.";
-    return fail(status === 404 ? 400 : 502, { mannequinId, error: message });
+    return unsentInvitationFailure(invitation.status, organization, mannequinId, targetLogin);
   }
   return { mannequinId, success: `Invitation sent to @${invitation.targetLogin}.` };
 }

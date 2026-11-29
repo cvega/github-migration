@@ -1,43 +1,8 @@
 import ts from "typescript";
 
 // Temporary exceptions, matched by exact file and function name. A listed function that no longer exceeds the limits fails the check so entries cannot go stale.
-export const exceptions: readonly {
-  file: string;
-  name: string;
-}[] = [
-  {
-    file: "src/lib/server/source/bitbucket/cloud-archive.ts",
-    name: "buildCloudArchive",
-  },
-  {
-    file: "src/lib/server/source/bitbucket/cloud-inventory.ts",
-    name: "inventory",
-  },
-  {
-    file: "src/lib/server/migrate/database/schema.ts",
-    name: "recoverInterruptedMigrations",
-  },
-  {
-    file: "src/lib/server/application/identity-mappings/saved.ts",
-    name: "saveMappingInput",
-  },
-  {
-    file: "src/lib/server/application/identity-mappings/approval.ts",
-    name: "inviteIdentity",
-  },
-  {
-    file: "src/lib/server/application/profiles/reports.ts",
-    name: "readProfileReport",
-  },
-  {
-    file: "src/lib/server/core/auth.ts",
-    name: "fetchLiveRateLimits",
-  },
-  {
-    file: "src/lib/server/source/gitlab/metrics/ci-variables.collector.ts",
-    name: "readCount",
-  },
-];
+export type Exception = { file: string; name: string };
+export const exceptions: readonly Exception[] = [];
 
 // Every production script in src is scanned. Tests, generated files and the styleguide are excluded.
 const sourceGlob = "src/**/*.{ts,svelte}";
@@ -121,11 +86,14 @@ export function functionViolations(file: string, source: string): Violation[] {
   return violations;
 }
 
-export function unexcused(violations: Violation[]): string[] {
+export function unexcused(
+  violations: Violation[],
+  entries: readonly Exception[] = exceptions,
+): string[] {
   const used = new Set<number>();
   const failures = violations
     .filter((violation) => {
-      const index = exceptions.findIndex(
+      const index = entries.findIndex(
         (entry) => entry.file === violation.file && entry.name === violation.name,
       );
       if (index < 0) return true;
@@ -133,7 +101,7 @@ export function unexcused(violations: Violation[]): string[] {
       return false;
     })
     .map((violation) => violation.text);
-  exceptions.forEach((entry, index) => {
+  entries.forEach((entry, index) => {
     if (!used.has(index)) failures.push(`${entry.file} ${entry.name}: stale exception`);
   });
   return failures;

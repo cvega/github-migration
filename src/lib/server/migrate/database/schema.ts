@@ -197,15 +197,6 @@ function savedOptionsText(value: SavedDestinationRow["request_options"]): string
 const retainedIdSchema = z.object({ id: z.string() }).describe("retained migration");
 
 /**
- * On startup, fail migrations that never crossed a remote side-effect boundary
- * and quarantine ambiguous remote starts/cancellations for operator review.
- * Recoverable env-auth runs (a running/pending one with a GitHub migration ID
- * or a durable native export checkpoint, or a queued one) are left for the
- * manager. The native checkpoint is GitLab's acknowledged-export sentinel or
- * Bitbucket's export ID. A `source_export` step without that marker is an
- * ambiguous provider write and therefore requires reconciliation.
- */
-/**
  * Fail every queued or recoverable env-auth run whose saved destination is missing or
  * contradicts its admitted target, before any source or target access. Only the
  * outcome is recorded; saved options, remote IDs and checkpoints stay as they are.
@@ -253,11 +244,27 @@ function storedSourceEdition(provider: SourceProvider, url: unknown) {
   return typeof url === "string" ? matchSourceEdition(provider, url) : null;
 }
 
-export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.now()): void {
-  const now = new Date(nowMs).toISOString();
-  // Inspect admitted URLs before credentials or normal recovery can consume checkpoints.
-  const active = `state IN (${migrationStatesSql(ACTIVE_MIGRATION_STATES)}) AND id NOT LIKE 'seed-%'`;
-  const connections = activeConnections(db, active);
+/** Why a connection's runs cannot continue, or null for a supported source route. */
+function unsupportedConnectionReason(
+  connection: z.infer<typeof activeConnectionRowSchema>,
+): string | null {
+  if (!isSourceProvider(connection.source_provider)) return null;
+  const edition = storedSourceEdition(connection.source_provider, connection.source_api_url);
+  const unsupportedCloud =
+    edition?.id === "bitbucket-cloud" && connection.source_api_url !== BITBUCKET_CLOUD_API_URL;
+  if (edition?.support.status === "supported" && !unsupportedCloud) return null;
+  if (unsupportedCloud) return "Unsupported Bitbucket Cloud route";
+  return edition && edition.support.status !== "supported"
+    ? edition.support.reason
+    : "Persisted source API URL is invalid";
+}
+
+/**
+ * Stop every active run on an unsupported or invalid source connection. A queued
+ * run that never wrote anything fails; any other run may have a remote side effect
+ * and is quarantined for review.
+ */
+function stopUnsupportedConnections(db: Database, active: string, now: string): void {
   const stop = db.prepare(
     `UPDATE migrations
      SET state = CASE WHEN state = 'queued' AND github_migration_id IS NULL
@@ -267,17 +274,9 @@ export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.
        failure_reason = ?, completed_at = ?
      WHERE ${active} AND source_provider = ? AND source_api_url = ? AND target_platform = ?`,
   );
-  for (const connection of connections) {
-    if (!isSourceProvider(connection.source_provider)) continue;
-    const edition = storedSourceEdition(connection.source_provider, connection.source_api_url);
-    const unsupportedCloud =
-      edition?.id === "bitbucket-cloud" && connection.source_api_url !== BITBUCKET_CLOUD_API_URL;
-    if (edition?.support.status === "supported" && !unsupportedCloud) continue;
-    const reason = unsupportedCloud
-      ? "Unsupported Bitbucket Cloud route"
-      : edition && edition.support.status !== "supported"
-        ? edition.support.reason
-        : "Persisted source API URL is invalid";
+  for (const connection of activeConnections(db, active)) {
+    const reason = unsupportedConnectionReason(connection);
+    if (reason === null) continue;
     stop.run(
       reason,
       now,
@@ -286,19 +285,38 @@ export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.
       connection.target_platform,
     );
   }
-  failInconsistentSavedDestinations(db, now);
-  // Before any queue or resume path can start fresh work from a contradictory row.
+}
+
+/** Quarantine active rows whose saved route contradicts their checkpoints. */
+function quarantineContradictoryRouteEvidence(db: Database, active: string, now: string): void {
   db.prepare(
     `UPDATE migrations SET state = 'reconciliation_required', failure_reason = ?, completed_at = ?
      WHERE ${active} AND ${CONTRADICTORY_ROUTE_EVIDENCE_SQL}`,
   ).run(CONTRADICTORY_ROUTE_EVIDENCE_REASON, now);
-  const providerBindings: Record<string, string> = { $now: now };
-  const providerPlaceholders = SOURCE_PROVIDERS.map((provider, index) => {
+}
+
+/** Named SQLite bindings for every known source provider, plus `$now`. */
+function knownProviderBindings(now: string): {
+  bindings: Record<string, string>;
+  placeholders: string;
+} {
+  const bindings: Record<string, string> = { $now: now };
+  const placeholders = SOURCE_PROVIDERS.map((provider, index) => {
     const name = `$provider_${index}`;
-    providerBindings[name] = provider;
+    bindings[name] = provider;
     return name;
   }).join(", ");
-  const orphaned = db
+  return { bindings, placeholders };
+}
+
+/**
+ * Fail or quarantine every remaining active run of a known provider that the
+ * manager cannot resume: request-auth runs, and env-auth runs without a
+ * recoverable checkpoint. Returns how many runs were stopped.
+ */
+function stopUnrecoverableRuns(db: Database, now: string): number {
+  const { bindings, placeholders } = knownProviderBindings(now);
+  return db
     .prepare(
       `UPDATE migrations
        SET state = CASE
@@ -313,7 +331,7 @@ export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.
            END,
            completed_at = $now
       WHERE state IN (${migrationStatesSql(ACTIVE_MIGRATION_STATES)})
-         AND source_provider IN (${providerPlaceholders})
+         AND source_provider IN (${placeholders})
          AND id NOT LIKE 'seed-%'
          AND NOT (
            coalesce(auth_mode IN ('env-app', 'env-pat'), 0)
@@ -322,10 +340,33 @@ export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.
          )
          AND NOT (coalesce(auth_mode IN ('env-app', 'env-pat'), 0) AND state = 'queued')`,
     )
-    .run(providerBindings);
-  if (orphaned.changes > 0) {
+    .run(bindings).changes;
+}
+
+/**
+ * On startup, fail migrations that never crossed a remote side-effect boundary
+ * and quarantine ambiguous remote starts/cancellations for operator review.
+ * Recoverable env-auth runs (a running/pending one with a GitHub migration ID
+ * or a durable native export checkpoint, or a queued one) are left for the
+ * manager. The native checkpoint is GitLab's acknowledged-export sentinel or
+ * Bitbucket's export ID. A `source_export` step without that marker is an
+ * ambiguous provider write and therefore requires reconciliation.
+ *
+ * The passes run in order so each records its own reason: unsupported source
+ * connections are inspected before credentials or normal recovery can consume
+ * checkpoints, and contradictory rows are quarantined before any queue or resume
+ * path can start fresh work from them.
+ */
+export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.now()): void {
+  const now = new Date(nowMs).toISOString();
+  const active = `state IN (${migrationStatesSql(ACTIVE_MIGRATION_STATES)}) AND id NOT LIKE 'seed-%'`;
+  stopUnsupportedConnections(db, active, now);
+  failInconsistentSavedDestinations(db, now);
+  quarantineContradictoryRouteEvidence(db, active, now);
+  const stopped = stopUnrecoverableRuns(db, now);
+  if (stopped > 0) {
     console.log(
-      `[migrate] Stopped ${orphaned.changes} interrupted migration(s); check Failed and Needs review before restarting`,
+      `[migrate] Stopped ${stopped} interrupted migration(s); check Failed and Needs review before restarting`,
     );
   }
 }

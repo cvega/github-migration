@@ -46,24 +46,33 @@ function validFirstPage(headers: Headers, next: string | null): boolean {
   return !next || integer(next) === 2;
 }
 
+/** A size header that was sent but is not a safe integer is malformed, unlike an absent one. */
+function sizeHeader(headers: Headers, name: string): number | null | "malformed" {
+  const value = headers.get(name);
+  const parsed = integer(value);
+  return value !== null && parsed === null ? "malformed" : parsed;
+}
+
+/** Whether the reported total, page count and next page describe one consistent list. */
+function consistentSize(total: number | null, pages: number | null, next: string | null): boolean {
+  // At one entry per page the page count equals the total; an empty list reports 0 or 1 page.
+  if (total !== null && pages !== null && (total === 0 ? pages > 1 : pages !== total)) {
+    return false;
+  }
+  // Whether a second page exists must agree with whichever size evidence was sent.
+  const size = total ?? pages;
+  return size === null || !((size > 1 && next === "") || (size <= 1 && next));
+}
+
 /** Reads a one-entry-per-page HEAD response; headers that disagree are malformed, not a count. */
 function readCount(headers: Headers): Evidence {
   const malformed: Evidence = { value: 0, reason: "malformed" };
   const next = headers.get("x-next-page");
   if (!validFirstPage(headers, next)) return malformed;
-  const totalHeader = headers.get("x-total");
-  const total = integer(totalHeader);
-  if (totalHeader !== null && total === null) return malformed;
-  const pagesHeader = headers.get("x-total-pages");
-  const pages = integer(pagesHeader);
-  if (pagesHeader !== null && pages === null) return malformed;
-  // At one entry per page the page count equals the total; an empty list reports 0 or 1 page.
-  if (total !== null && pages !== null && (total === 0 ? pages > 1 : pages !== total)) {
-    return malformed;
-  }
-  // Whether a second page exists must agree with whichever size evidence was sent.
-  const size = total ?? pages;
-  if (size !== null && ((size > 1 && next === "") || (size <= 1 && next))) return malformed;
+  const total = sizeHeader(headers, "x-total");
+  const pages = sizeHeader(headers, "x-total-pages");
+  if (total === "malformed" || pages === "malformed") return malformed;
+  if (!consistentSize(total, pages, next)) return malformed;
   // Without a total the entry count is unknown: a next page or page count is evidence of
   // pagination, not a count, so it stays unavailable rather than becoming a lower bound.
   return total === null ? { value: 0, reason: "not-reported" } : { value: total };
