@@ -358,3 +358,30 @@ describe("provider rules in migration statistics", () => {
     );
   });
 });
+
+test("keeps zero-duration successes in the distribution and first equal-size record", () => {
+  insertOutcome("first", "succeeded", 0);
+  insertOutcome("second", "succeeded", 1);
+  updateMigrationSourceSize("first", 0);
+  updateMigrationSourceSize("second", 0);
+  const stats = getMigrationStats();
+  expect(stats.records).toEqual({
+    fastest: { repo: "acme/second", seconds: 1 },
+    slowest: { repo: "acme/second", seconds: 1 },
+  });
+  expect(stats.data).toMatchObject({ sizedCount: 2, largestRepo: "acme/first", largestKb: 0 });
+  expect(stats.duration).toMatchObject({ minSeconds: 0, medianSeconds: 0.5, totalSeconds: 1 });
+});
+
+test("breaks equal-time failure ties by ID and includes unclassified failures in shares", () => {
+  insertOutcome("aaa", "failed", 3);
+  insertOutcome("zzz", "failed", 7);
+  insertMigration(migration("unclassified", "failed"));
+  const stats = getMigrationStats();
+  expect(stats.failuresWithoutReason).toBe(1);
+  expect(stats.failuresByReason[0]).toMatchObject({
+    latestMigrationId: "zzz",
+    share: 66.7,
+    avgSeconds: 5,
+  });
+});
