@@ -1,0 +1,37 @@
+name: Sync repository labels
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/labels.yml, .github/workflows/sync-labels.yml]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: sync-repository-labels
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const { repo } = context
+            const { data } = await github.rest.repos.getContent({
+              ...repo, path: '.github/labels.yml', ref: 'main'
+            })
+            const definitions = JSON.parse(Buffer.from(data.content, 'base64').toString())
+            const labels = await github.paginate(github.rest.issues.listLabelsForRepo, { ...repo, per_page: 100 })
+            for (const definition of definitions) {
+              const current = labels.find(l => l.name.toLowerCase() === definition.name.toLowerCase())
+              if (!current) {
+                await github.rest.issues.createLabel({ ...repo, ...definition })
+              } else if (current.name !== definition.name || current.color !== definition.color || current.description !== definition.description) {
+                await github.rest.issues.updateLabel({ ...repo, ...definition, name: current.name, new_name: definition.name })
+              }
+            }

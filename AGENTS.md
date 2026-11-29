@@ -137,6 +137,10 @@ migration, identity invitation, deployment, or production data reset.
 
 ## Commits, PRs, and Beads issues
 
+- At dispatch, the coordinator records the builder and applies
+  `built-by: <codex|claude|copilot|qwen>` as soon as the draft PR exists.
+  After review, apply `reviewed-by: <codex|claude>`. Use `gh pr edit --add-label`
+  for each and preserve all workflow-applied labels.
 - Use Conventional Commits for commit subjects, PR titles, and Beads issue
   titles. Use the types in `cliff.toml`. Put issue IDs only in the
   `Refs: <issue-id>` footers of commit messages and PR bodies, one per issue.
