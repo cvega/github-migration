@@ -14,8 +14,10 @@
 	let error = $state("");
 	let notice = $state("");
 	let queue = $state("");
-	const unit = $derived(provider === "bitbucket-server" ? "project" : provider === "github" ? "organization" : "group");
-	const choices = $derived(provider === "github" ? sourceOrgs : provider === "bitbucket-server" ? bitbucketProjectKeys : []);
+	const presentation = $derived(getSourceProviderAdapter(provider).presentation);
+	// GitLab offers no configured namespace suggestions; discovery lists its groups.
+	const suggestions = $derived<Record<SourceProvider, string[]>>({ github: sourceOrgs, gitlab: [], "bitbucket-server": bitbucketProjectKeys });
+	const choices = $derived(suggestions[provider]);
 	let requestNumber = 0;
 	async function readQueue() {
 		const n = ++requestNumber;
@@ -65,13 +67,13 @@
 		<fieldset disabled={busy} class="space-y-4">
 			<label class="block font-semibold">Source connection
 				<select bind:value={provider} onchange={()=>{target=error="";void readQueue();}} class="control">
-					{#each SOURCE_PROVIDERS as p (p)}<option value={p}>{p === "bitbucket-server" ? "Bitbucket Data Center" : getSourceProviderAdapter(p).displayName}{providerAuthAvailable[p] ? "" : " · Setup required"}</option>{/each}
+					{#each SOURCE_PROVIDERS as p (p)}<option value={p}>{getSourceProviderAdapter(p).presentation.connectionName}{providerAuthAvailable[p] ? "" : " · Setup required"}</option>{/each}
 				</select>
 			</label>
 			{#if providerAuthAvailable[provider]}
 				<fieldset><legend class="mb-2 font-semibold">Profile scope</legend><div class="flex flex-wrap gap-4">
 					<label><input type="radio" bind:group={scope} value="enterprise" onchange={()=>{target=error="";}} /> Entire enterprise</label>
-					<label><input type="radio" bind:group={scope} value="one" onchange={()=>{target=error="";}} /> One {unit}</label>
+					<label><input type="radio" bind:group={scope} value="one" onchange={()=>{target=error="";}} /> One {presentation.namespaceUnit}</label>
 				</div></fieldset>
 				{#if scope === "one"}
 					<label class="block font-semibold">{getSourceProviderAdapter(provider).namespaceLabel}
@@ -80,8 +82,8 @@
 					<datalist id="profile-suggestions">{#each choices as key (key)}<option value={key}></option>{/each}</datalist>
 					{#key provider}<SourceDiscovery {provider} onselect={key=>{ target=key;error=""; }} />{/key}
 				{:else}
-					{#if provider !== "bitbucket-server"}<label class="block font-semibold">{provider === "github" ? "GitHub enterprise slug" : "Enterprise group (required on GitLab.com)"}
-						<input bind:value={target} required={provider === "github"} class="control" /></label>{/if}
+					{#if presentation.enterpriseField}<label class="block font-semibold">{presentation.enterpriseField.label}
+						<input bind:value={target} required={presentation.enterpriseField.required} class="control" /></label>{/if}
 					<p class="text-sm text-gray-400">Profiles all eligible namespaces, including previously completed profiles. No migrations are started.</p>
 					{#if queue}<p class="text-sm text-gray-400">{queue} · <button type="button" class="text-blue-400" onclick={readQueue}>Refresh queue</button></p>{/if}
 				{/if}

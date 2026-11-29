@@ -14,7 +14,7 @@ import {
 import { REPOSITORY_SIZE_BANDS, repositorySizeBand } from "$lib/repository-size";
 import { getDb } from "$lib/server/core/db";
 import { DEFAULT_MIGRATION_STATS_FILTERS } from "$lib/server/migrate/statistics-filters";
-import { getGitHubSourcePlatform } from "$lib/source-provider";
+import { findSourceProviderAdapter } from "$lib/source-provider";
 import { EXECUTABLE_PROVIDER_SQL } from "./migrations";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -92,6 +92,23 @@ export function getMigrationCount(): number {
     )
     .get() as { count: number };
   return row.count;
+}
+
+/**
+ * Group failures by their recorded reason, except that an exporter which could
+ * not write its archive is named once instead of by its per-run workspace path.
+ */
+function failureReasonGroup(
+  sourceProvider: string,
+  targetPlatform: string,
+  failureReason: string,
+): string {
+  const ghesRoute = findSourceProviderAdapter(sourceProvider)?.ghes;
+  return ghesRoute?.status === "supported" &&
+    targetPlatform === "ghes" &&
+    /permission denied[^\n]*\/workspace\//i.test(failureReason)
+    ? ghesRoute.archiveWriteFailure
+    : failureReason.trim();
 }
 
 export function getStateCounts(): Record<MigrationState, number> {
@@ -221,12 +238,11 @@ export function getMigrationStats(
     if (sizeKb === null) sizeUnavailableCount += 1;
     if (row.state === "failed" && !row.failure_reason?.trim()) failuresWithoutReason += 1;
     if (row.state === "failed" && row.failure_reason?.trim()) {
-      const reason =
-        row.source_provider === "bitbucket-server" &&
-        row.target_platform === "ghes" &&
-        /permission denied[^\n]*\/workspace\//i.test(row.failure_reason)
-          ? "Bitbucket exporter could not write the migration archive"
-          : row.failure_reason.trim();
+      const reason = failureReasonGroup(
+        row.source_provider,
+        row.target_platform,
+        row.failure_reason,
+      );
       const at = row.completed_at ?? row.started_at;
       const failure = failuresByReason.get(reason) ?? {
         latestRunAt: at,
@@ -257,7 +273,7 @@ export function getMigrationStats(
     }
 
     const githubSourcePlatform =
-      row.source_provider === "github" ? getGitHubSourcePlatform(row.source_api_url) : null;
+      findSourceProviderAdapter(row.source_provider)?.githubPlatform(row.source_api_url) ?? null;
     const directionKey = `${row.source_provider}:${githubSourcePlatform}:${row.target_platform}`;
     const direction = directionsByKey.get(directionKey) ?? {
       sourceProvider: row.source_provider,

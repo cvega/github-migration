@@ -22,7 +22,12 @@ import { isTargetPlatform } from "$lib/migration-target";
 import { getDb } from "$lib/server/core/db";
 import { assertMigrationSourceApiUrl } from "$lib/server/core/source-url";
 import { assertPersistableSourceApiUrl } from "$lib/source/url";
-import { getMigrationExecutor, isSourceProvider, SOURCE_PROVIDERS } from "$lib/source-provider";
+import {
+  findSourceProviderAdapter,
+  getMigrationExecutor,
+  isSourceProvider,
+  SOURCE_PROVIDERS,
+} from "$lib/source-provider";
 import { logEntrySchema } from "../failure-log";
 import {
   EVENTS_THIS_ATTEMPT_SQL,
@@ -717,10 +722,12 @@ export function markMigrationReviewed(id: string): boolean {
 export function isBatchAdmissionBlocked(
   migration: Pick<Migration, "id" | "batchId" | "sourceProvider" | "targetPlatform" | "state">,
 ): boolean {
+  const ghesRoute = findSourceProviderAdapter(migration.sourceProvider)?.ghes;
   if (
     migration.batchId === null ||
-    migration.sourceProvider !== "bitbucket-server" ||
-    migration.targetPlatform !== "ghes"
+    migration.targetPlatform !== "ghes" ||
+    ghesRoute?.status !== "supported" ||
+    !ghesRoute.serializesBatches
   )
     return false;
   return !!getDb()

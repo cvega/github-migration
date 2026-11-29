@@ -1,5 +1,10 @@
 import type { SourceProvider } from "$lib/source/types";
-import { getSourceProjectIdentity, isSourceProvider } from "$lib/source-provider";
+import {
+  getSourceProjectIdentity,
+  getSourceProviderAdapter,
+  isNamespaceInScope,
+  isSourceProvider,
+} from "$lib/source-provider";
 import { getFormDefaults } from "./auth";
 import { config } from "./config";
 import { getMigrationTargetProfile } from "./targets";
@@ -47,53 +52,60 @@ function sourceRepositories(input: CredentialScopeInput): unknown[] {
   return repositories;
 }
 
-export function validateCredentialScope(input: CredentialScopeInput): string | null {
-  const provider = getInputSourceProvider(input);
-  const defaults = getFormDefaults();
-  const targetOrg = typeof input.targetOrg === "string" ? input.targetOrg : null;
-  const targetProfileId =
-    typeof input.targetProfileId === "string" ? input.targetProfileId : undefined;
-  const configuredTargetOrgs =
-    getMigrationTargetProfile(targetProfileId)?.organizations ?? defaults.targetOrgs;
-  const configuredSourceNamespaces =
-    provider === "bitbucket-server"
-      ? config.sources.bitbucket.projectKeys()
-      : provider === "gitlab"
-        ? config.sources.gitlab.namespaces()
-        : defaults.sourceOrgs;
-  if (!input.sourceToken && !input.sourceApp) {
-    const allowed = configuredSourceNamespaces.map((org) => org.toLowerCase());
-    for (const repository of sourceRepositories(input)) {
-      let namespace: string;
-      try {
-        if (typeof repository !== "string") throw new TypeError();
-        namespace = getSourceProjectIdentity(provider, repository).namespace;
-      } catch {
-        return "Invalid source repository path for server credentials";
-      }
-      const normalized = namespace.toLowerCase();
-      if (
-        allowed.length &&
-        !allowed.some((scope) =>
-          provider === "gitlab"
-            ? normalized === scope || normalized.startsWith(`${scope}/`)
-            : normalized === scope,
-        )
-      ) {
-        return `${provider === "bitbucket-server" ? "Bitbucket project key" : provider === "gitlab" ? "GitLab namespace" : "Source organization"} '${namespace}' is not configured for server credentials`;
-      }
+/** Namespaces the server credentials of each provider are limited to; empty means unrestricted. */
+const CONFIGURED_SOURCE_NAMESPACES: Record<SourceProvider, () => string[]> = {
+  github: () => getFormDefaults().sourceOrgs,
+  gitlab: () => config.sources.gitlab.namespaces(),
+  "bitbucket-server": () => config.sources.bitbucket.projectKeys(),
+};
+
+function configuredSourceNamespaces(provider: SourceProvider): string[] {
+  return CONFIGURED_SOURCE_NAMESPACES[provider]();
+}
+
+function isInConfiguredScope(provider: SourceProvider, namespace: string, configured: string[]) {
+  return configured.some((scope) => isNamespaceInScope(provider, namespace, scope));
+}
+
+/** Server source credentials may reach only repositories in the configured namespaces. */
+function sourceScopeError(provider: SourceProvider, input: CredentialScopeInput): string | null {
+  if (input.sourceToken || input.sourceApp) return null;
+  const configured = configuredSourceNamespaces(provider);
+  for (const repository of sourceRepositories(input)) {
+    let namespace: string;
+    try {
+      if (typeof repository !== "string") throw new TypeError();
+      namespace = getSourceProjectIdentity(provider, repository).namespace;
+    } catch {
+      return "Invalid source repository path for server credentials";
+    }
+    if (configured.length && !isInConfiguredScope(provider, namespace, configured)) {
+      const subject = getSourceProviderAdapter(provider).presentation.migrationScopeSubject;
+      return `${subject} '${namespace}' is not configured for server credentials`;
     }
   }
+  return null;
+}
+
+/** Server target credentials may reach only the target profile's configured organizations. */
+function targetScopeError(input: CredentialScopeInput): string | null {
+  if (input.targetToken || input.targetApp || typeof input.targetOrg !== "string") return null;
+  const targetOrg = input.targetOrg;
+  const targetProfileId =
+    typeof input.targetProfileId === "string" ? input.targetProfileId : undefined;
+  const configured =
+    getMigrationTargetProfile(targetProfileId)?.organizations ?? getFormDefaults().targetOrgs;
   if (
-    !input.targetToken &&
-    !input.targetApp &&
-    configuredTargetOrgs.length > 0 &&
-    targetOrg !== null &&
-    !configuredTargetOrgs.some((org) => org.toLowerCase() === targetOrg.toLowerCase())
+    configured.length > 0 &&
+    !configured.some((org) => org.toLowerCase() === targetOrg.toLowerCase())
   ) {
     return `Target organization '${targetOrg}' is not configured for server credentials`;
   }
   return null;
+}
+
+export function validateCredentialScope(input: CredentialScopeInput): string | null {
+  return sourceScopeError(getInputSourceProvider(input), input) ?? targetScopeError(input);
 }
 
 export function validateProfileCredentialScope(
@@ -101,21 +113,10 @@ export function validateProfileCredentialScope(
   namespace: string,
 ): string | null {
   if (config.sources.profile.connectionScope().includes(sourceProvider)) return null;
-  const configured = (() => {
-    if (sourceProvider === "github") return getFormDefaults().sourceOrgs;
-    return sourceProvider === "gitlab"
-      ? config.sources.gitlab.namespaces()
-      : config.sources.bitbucket.projectKeys();
-  })();
-  if (configured.length === 0) return null;
-  const normalized = namespace.toLowerCase();
-  const allowed = configured.some((candidate) => {
-    const scope = candidate.toLowerCase();
-    return sourceProvider === "gitlab"
-      ? normalized === scope || normalized.startsWith(`${scope}/`)
-      : normalized === scope;
-  });
-  return allowed
-    ? null
-    : `${sourceProvider === "gitlab" ? "Namespace" : sourceProvider === "bitbucket-server" ? "Project key" : "Source organization"} '${namespace}' is not configured for server credentials`;
+  const configured = configuredSourceNamespaces(sourceProvider);
+  if (configured.length === 0 || isInConfiguredScope(sourceProvider, namespace, configured)) {
+    return null;
+  }
+  const subject = getSourceProviderAdapter(sourceProvider).presentation.profileScopeSubject;
+  return `${subject} '${namespace}' is not configured for server credentials`;
 }

@@ -2,6 +2,7 @@
 	import { onMount } from "svelte";
 	import Octicon from "$lib/components/Octicon.svelte";
 	import { getTargetPlatformPresentation, isTargetPlatform } from "$lib/migration-target";
+	import { bitbucketProjectDetails } from "$lib/source/provider-details";
 	import type { ProfileMigrationPlannerController } from "./planner.svelte";
 
 	let {
@@ -117,12 +118,12 @@
 			</div>
 			<div class="max-h-80 divide-y divide-gray-800 overflow-y-auto">
 				{#each planner.planningRepos as repo (repo.nameWithOwner)}
+					{@const details = bitbucketProjectDetails(repo.providerDetails)}
 					<div class="grid min-h-12 grid-cols-[1.5rem_minmax(0,1fr)] items-center gap-3 px-3 py-2 {scoped ? '' : 'sm:grid-cols-[1.5rem_minmax(0,1fr)_minmax(10rem,16rem)]'}">
 						<input type="checkbox" disabled={!interactive} checked={planner.selectedNames.includes(repo.nameWithOwner)} onchange={() => planner.toggleSelection(repo.nameWithOwner)} aria-label={`Select ${repo.nameWithOwner}`} class="h-4 w-4 accent-blue-500" />
 						<div class="min-w-0 break-all">
 							<span class="text-machine text-gray-300">{repo.nameWithOwner}</span>
-							{#if repo.providerDetails?.provider === "bitbucket-server"}
-								{@const details = repo.providerDetails}
+							{#if details}
 								{#if details.forkedFromPath}<div class="mt-1 flex items-center gap-1 text-xs text-gray-400"><Octicon name="repo-forked" size={12} />Forked from {details.forkedFromPath}</div>{/if}
 								<div class="mt-1 text-xs text-gray-400">{details.rootLfsRules === "found" ? "LFS tracking rule found" : details.rootLfsRules === "none" ? "No root LFS rule found" : "LFS rules not verified"}</div>
 							{/if}

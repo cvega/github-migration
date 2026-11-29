@@ -1,6 +1,7 @@
 import type { ProfileInventorySummary } from "$lib/profile/types";
 import { getDb } from "$lib/server/core/db";
 import { parseConfiguredSourceInventory as parseSourceNamespaceInventory } from "$lib/server/core/source-url";
+import { storedProviderDetails } from "$lib/source/inventory";
 import {
   bitbucketActivitySchema,
   parseBitbucketProfileEnrichment,
@@ -11,7 +12,7 @@ import type {
   GitLabProfileEnrichment,
   SourceNamespaceInventory,
 } from "$lib/source/types";
-import { getSourceProviderAdapter } from "$lib/source-provider";
+import { getSourceProviderAdapter, type SourceProvider } from "$lib/source-provider";
 import {
   parseProfileInventorySummary,
   summarizeBitbucketEnrichment,
@@ -35,6 +36,38 @@ interface ProfileInventorySummaryRow {
 }
 
 type SourceProfileEnrichment = GitLabProfileEnrichment | BitbucketProfileEnrichment;
+
+interface ParsedEnrichment {
+  projects: SourceProfileEnrichment["projects"];
+  /** Fold the enrichment into an inventory summary. */
+  summarize(summary: ProfileInventorySummary): ProfileInventorySummary;
+}
+
+function enrichmentReader<T extends SourceProfileEnrichment>(
+  parse: (value: unknown) => T,
+  summarize: (summary: ProfileInventorySummary, enrichment: T) => ProfileInventorySummary,
+) {
+  return (value: unknown): ParsedEnrichment => {
+    const parsed = parse(value);
+    return { projects: parsed.projects, summarize: (summary) => summarize(summary, parsed) };
+  };
+}
+
+/** Each inventory source's enrichment parser and the summary it contributes. */
+const ENRICHMENT_READERS: Record<SourceProvider, ((value: unknown) => ParsedEnrichment) | null> = {
+  github: null,
+  gitlab: enrichmentReader(parseGitLabProfileEnrichment, summarizeGitLabEnrichment),
+  "bitbucket-server": enrichmentReader(
+    parseBitbucketProfileEnrichment,
+    summarizeBitbucketEnrichment,
+  ),
+};
+
+function readEnrichment(provider: SourceProvider, value: unknown): ParsedEnrichment {
+  const read = ENRICHMENT_READERS[provider];
+  if (!read) throw new Error("Profile enrichment is not collected for this source provider");
+  return read(value);
+}
 
 export function saveProfileInventory(
   runId: string,
@@ -86,15 +119,8 @@ export function saveProfileInventory(
 			 VALUES ($run_id, $position, $source_id, $path, $payload)`,
     );
     for (const [position, project] of parsed.projects.entries()) {
-      const details = project.providerDetails;
-      if (project.provider === "bitbucket-server") {
-        const bitbucket = details?.provider === "bitbucket-server" ? details : undefined;
-        project.providerDetails = {
-          ...bitbucket,
-          provider: "bitbucket-server",
-          rootLfsRules: bitbucket?.rootLfsRules ?? "unknown",
-        };
-      }
+      const providerDetails = storedProviderDetails(project);
+      if (providerDetails !== project.providerDetails) project.providerDetails = providerDetails;
       insertProject.run({
         $run_id: runId,
         $position: position,
@@ -154,10 +180,7 @@ function saveSourceProfileEnrichment(runId: string, enrichment: SourceProfileEnr
   if (run.org !== enrichment.namespace) {
     throw new Error("Enrichment namespace does not match the profile run");
   }
-  const parsed =
-    enrichment.provider === "gitlab"
-      ? parseGitLabProfileEnrichment(enrichment)
-      : parseBitbucketProfileEnrichment(enrichment);
+  const parsed = readEnrichment(enrichment.provider, enrichment);
   const inventory = getProfileInventory(runId);
   if (!inventory) throw new Error("Enrichment requires a persisted source inventory");
   if (parsed.projects.length !== inventory.projects.length) {
@@ -195,11 +218,7 @@ function saveSourceProfileEnrichment(runId: string, enrichment: SourceProfileEnr
       .prepare("UPDATE profile_source_inventories SET summary = $summary WHERE run_id = $run_id")
       .run({
         $run_id: runId,
-        $summary: serializeSummary(
-          parsed.provider === "gitlab"
-            ? summarizeGitLabEnrichment(summary, parsed)
-            : summarizeBitbucketEnrichment(summary, parsed),
-        ),
+        $summary: serializeSummary(parsed.summarize(summary)),
       });
   })();
 }
@@ -235,16 +254,12 @@ export function getScopedInventorySummary(runId: string, namespace: string) {
     sourceApiUrl: inventory.sourceApiUrl,
     projects: rows.map((row) => JSON.parse(row.payload)),
   };
-  if (inventory.provider === "bitbucket-server")
-    return {
-      ...(rows.length
-        ? summarizeBitbucketEnrichment(summary, parseBitbucketProfileEnrichment(enrichment))
-        : summary),
-      lfsTracking: getBitbucketLfsTracking(runId, namespace),
-    };
-  return rows.length
-    ? summarizeGitLabEnrichment(summary, parseGitLabProfileEnrichment(enrichment))
+  const enriched = rows.length
+    ? readEnrichment(inventory.provider, enrichment).summarize(summary)
     : summary;
+  return getSourceProviderAdapter(inventory.provider).profileFeatures.lfsTrackingReport
+    ? { ...enriched, lfsTracking: getBitbucketLfsTracking(runId, namespace) }
+    : enriched;
 }
 
 export function getBitbucketLfsTracking(runId: string, namespace?: string) {

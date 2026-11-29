@@ -2,7 +2,7 @@
 	import Octicon from "$lib/components/Octicon.svelte";
 	import { timeAgo } from "$lib/format";
 	import type { NumericObservation } from "$lib/source/types";
-	import type { SourceProvider } from "$lib/source-provider";
+	import { getSourceProviderAdapter, type SourceProvider } from "$lib/source-provider";
 
 	type ProfileRunListItem = {
 		id: string; sourceProvider: SourceProvider; org: string; state: "running" | "failed" | "completed";
@@ -25,10 +25,12 @@
 		return `${n.kind==="at-least"?"At least ":""}${n.value.toLocaleString()}`;
 	}
 	function count(r:ProfileRunListItem){
-		if(r.sourceProvider==="github")return r.state==="failed"?"Profile incomplete":`${r.profiledRepos}/${r.totalRepos} repos`;
+		const adapter=getSourceProviderAdapter(r.sourceProvider);
+		if(adapter.profileKind==="github-readiness")return r.state==="failed"?"Profile incomplete":`${r.profiledRepos}/${r.totalRepos} repos`;
 		const n=r.inventoryProjectCount;
 		if(!n || n.kind==="unavailable")return r.state==="running"?"Discovering repositories":"Inventory unavailable";
-		return `${value(n)} ${r.sourceProvider==="gitlab"?(n.value===1?"project":"projects"):(n.value===1?"repository":"repositories")}`;
+		const [singular,plural]=adapter.presentation.inventoryItem;
+		return `${value(n)} ${n.value===1?singular:plural}`;
 	}
 </script>
 <section class="overflow-hidden rounded-md border border-gray-700" aria-labelledby="recent-title">
@@ -55,7 +57,7 @@
 					{@const metric=key==="commits"?run.metrics.commits:key==="pullRequests"?run.metrics.pullRequests:run.metrics.branches}
 					{#if metric}<span>{value(metric)} {key==="commits"?"default-branch commits":key==="pullRequests"?"pull requests":"branches"}</span>{/if}
 				{/each}
-				{:else if run.sourceProvider==="github"}<span>{run.blockers} blockers · {run.warnings} warnings</span>{/if}
+				{:else if getSourceProviderAdapter(run.sourceProvider).profileKind==="github-readiness"}<span>{run.blockers} blockers · {run.warnings} warnings</span>{/if}
 				<a href="/profile/{run.id}" class="text-blue-400 hover:underline">View full profile<span class="sr-only"> for {run.org}</span></a>
 			</div>
 		</details>

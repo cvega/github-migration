@@ -103,8 +103,9 @@
 		stats.directions.reduce((total, direction) => total + direction.total, 0),
 	);
 	function directionSource(direction: MigrationDirectionStats) {
-		if (direction.sourceProvider === 'github') {
-			return getTargetPlatformPresentation(direction.githubSourcePlatform ?? 'ghes');
+		// Only GitHub directions carry a platform; other sources present themselves.
+		if (direction.githubSourcePlatform) {
+			return getTargetPlatformPresentation(direction.githubSourcePlatform);
 		}
 		return getSourceProviderAdapter(direction.sourceProvider).sourcePlatform(null);
 	}

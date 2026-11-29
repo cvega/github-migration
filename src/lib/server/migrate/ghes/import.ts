@@ -6,6 +6,7 @@ import { createSingleClient } from "$lib/server/core/github";
 import { isKnownFailure } from "$lib/server/core/known-failure";
 import { sleep } from "$lib/server/core/polling";
 import { safeErrorReason } from "$lib/server/core/safe-error";
+import { getSourceProviderAdapter } from "$lib/source-provider";
 import { discoverIdentityMapping, listIdentityMappings } from "../database/identity-mappings";
 import {
   deleteGhesImportJob,
@@ -517,7 +518,8 @@ async function applyMappings(
   job: GhesImportJob,
 ): Promise<void> {
   announce(run, "mapping", "Generating and applying GHES mappings");
-  const upfront = run.source.provider === "bitbucket-server";
+  const ghesRoute = getSourceProviderAdapter(run.source.provider).ghes;
+  const upfront = ghesRoute.status !== "unsupported" && ghesRoute.mappingsUpfront;
   const sourceKind = `ghe-migrator:${run.migration.sourceProvider}`;
   let conflicts = upfront ? "" : (await appliance.ssh.conflicts(guid)).stdout;
   let records = await readMappingRecords(run, appliance, archivePath, guid, upfront);

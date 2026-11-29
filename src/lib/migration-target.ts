@@ -1,5 +1,5 @@
 import type { SourceProvider } from "$lib/source/types";
-import { getMigrationExecutor } from "$lib/source-provider";
+import { findSourceProviderAdapter, getMigrationExecutor } from "$lib/source-provider";
 import { TARGET_PLATFORMS, type TargetPlatform } from "$lib/target-platform";
 
 export { TARGET_PLATFORMS, type TargetPlatform } from "$lib/target-platform";
@@ -23,9 +23,12 @@ const TARGET_PLATFORM_PRESENTATION: Record<
   ghes: { label: "GHES", displayName: "GitHub Enterprise Server", icon: "mark-github" },
 };
 
-export const GITLAB_GHES_PAUSE_REASON = "GitLab-to-GHES migration execution is paused";
+export { GITLAB_GHES_PAUSE_REASON } from "$lib/source-provider";
 
-/** GHEC has one built-in profile. Never dispatch a conflicting target identity as cloud work. */
+/**
+ * A source whose GHES route is paused may run only against the built-in GHEC
+ * profile. Never dispatch a conflicting target identity as cloud work.
+ */
 export function isPausedPersistedRoute(route: {
   routeExecutionPaused?: true;
   sourceProvider: SourceProvider;
@@ -34,7 +37,7 @@ export function isPausedPersistedRoute(route: {
   targetApiUrl: string;
 }): boolean {
   return (
-    route.sourceProvider === "gitlab" &&
+    findSourceProviderAdapter(route.sourceProvider)?.ghes.status === "paused" &&
     (route.routeExecutionPaused === true ||
       route.targetPlatform !== "ghec" ||
       route.targetProfileId !== DEFAULT_TARGET_PROFILE_ID ||

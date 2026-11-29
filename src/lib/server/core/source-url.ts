@@ -37,19 +37,31 @@ export function normalizeBitbucketServerApiUrl(
   return url.toString().replace(/\/$/, "");
 }
 
+/**
+ * Sources that may be reached over plain HTTP, and only at their configured URL,
+ * once an administrator explicitly opts in.
+ */
+const INSECURE_HTTP_SOURCES: Partial<
+  Record<SourceProvider, { allowed(): boolean; configuredUrl(): string; mismatch: string }>
+> = {
+  "bitbucket-server": {
+    allowed: () => config.sources.bitbucket.allowInsecureHttp(),
+    configuredUrl: () =>
+      normalizeBitbucketServerApiUrl(config.sources.bitbucket.url() ?? "", {
+        allowInsecureHttp: true,
+      }),
+    mismatch: "Source API URL must match the configured Bitbucket Server URL",
+  },
+};
+
 export function assertMigrationSourceApiUrl(value: string, provider?: SourceProvider): void {
   const url = parseSourceApiUrl(value);
-  if (
-    url.protocol === "http:" &&
-    provider === "bitbucket-server" &&
-    config.sources.bitbucket.allowInsecureHttp()
-  ) {
-    const configuredUrl = normalizeBitbucketServerApiUrl(config.sources.bitbucket.url() ?? "", {
-      allowInsecureHttp: true,
-    });
-    if (value !== configuredUrl) {
-      throw new TypeError("Source API URL must match the configured Bitbucket Server URL");
-    }
+  const insecure =
+    provider && Object.hasOwn(INSECURE_HTTP_SOURCES, provider)
+      ? INSECURE_HTTP_SOURCES[provider]
+      : undefined;
+  if (url.protocol === "http:" && insecure?.allowed()) {
+    if (value !== insecure.configuredUrl()) throw new TypeError(insecure.mismatch);
     return;
   }
   assertPersistableSourceApiUrl(value);

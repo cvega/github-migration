@@ -1,6 +1,6 @@
 import type { CreateMigrationRequest, Migration } from "$lib/migrate/types";
 import { isCancellableMigrationState } from "$lib/migration-state";
-import { validateAuthAvailable } from "$lib/server/application/migration-policy";
+import { checkMigrationAdmission } from "$lib/server/application/migration-policy";
 import { recordAuditEvent } from "$lib/server/core/auth/audit";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import {
@@ -55,7 +55,7 @@ export function configureOperatorJobPolicy(): void {
     const grant = job.ownerUserId ? ownedExecutionGrant(job.ownerUserId, job) : null;
     if (!grant?.canMigrate) throw denied();
     const request = requestFor(grant, job.sourceRepo);
-    if (validateAuthAvailable(request)) throw denied();
+    if (!checkMigrationAdmission(request).admitted) throw denied();
     return request;
   });
 }
@@ -69,7 +69,7 @@ export function ownJobActions(userId: string, id: string) {
       grant.canMigrate &&
       (job.state === "failed" || job.state === "cancelled") &&
       !requiresManualImportReview(job.id) &&
-      !validateAuthAvailable(requestFor(grant, job.sourceRepo)),
+      checkMigrationAdmission(requestFor(grant, job.sourceRepo)).admitted,
     canCancel: grant.canMigrate && isCancellableMigrationState(job.state),
   };
 }

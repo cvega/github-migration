@@ -7,10 +7,48 @@ function snapshot(value: Snapshot): Snapshot {
   return { ...value, failureReason: "", migrationLogUrl: "", migrationState: value.phase };
 }
 
+type EventOf<T extends MigrationEvent["eventType"]> = Extract<MigrationEvent, { eventType: T }>;
+type Common = Pick<MigrationEvent, "id" | "createdAt" | "migrationId" | "phase">;
+
+const KNOWN_EXECUTOR_PHASES = [
+  "archive_ready",
+  "transferring",
+  "preparing",
+  "mapping",
+  "auditing",
+  "unlocking",
+];
+
+/** Snapshots keep their counts but drop provider state text and signed log URLs. */
+function presentProgress(event: EventOf<"snapshot" | "complete">) {
+  const { progress } = event.payload;
+  return {
+    sourceCounts: event.payload.sourceCounts,
+    progress: {
+      ...progress,
+      current: snapshot(progress.current),
+      previous: progress.previous && snapshot(progress.previous),
+    },
+  };
+}
+
+/** Only executor phases we name are shown; any other step text is replaced. */
+function presentStep(common: Common, event: EventOf<"step">): MigrationEvent {
+  const phase = event.payload.executorPhase;
+  const known = phase && KNOWN_EXECUTOR_PHASES.includes(phase);
+  return {
+    ...common,
+    eventType: "step",
+    payload: known
+      ? { executorPhase: phase, message: phase.replace("_", " ") }
+      : { message: "Migration step recorded" },
+  };
+}
+
 // Preserve the progress rail and quantitative snapshots without exposing arbitrary
 // provider text, credentials in errors, or pre-signed artifact URLs.
 function present(event: MigrationEvent): MigrationEvent {
-  const common = {
+  const common: Common = {
     id: event.id,
     createdAt: event.createdAt,
     migrationId: event.migrationId,
@@ -18,43 +56,19 @@ function present(event: MigrationEvent): MigrationEvent {
   };
   switch (event.eventType) {
     case "snapshot":
-    case "complete": {
-      const { progress } = event.payload;
-      const payload = {
-        sourceCounts: event.payload.sourceCounts,
-        progress: {
-          ...progress,
-          current: snapshot(progress.current),
-          previous: progress.previous && snapshot(progress.previous),
-        },
+      return { ...common, eventType: "snapshot", payload: presentProgress(event) };
+    case "complete":
+      return {
+        ...common,
+        eventType: "complete",
+        payload: { ...presentProgress(event), elapsed: event.payload.elapsed },
       };
-      return event.eventType === "complete"
-        ? {
-            ...common,
-            eventType: "complete",
-            payload: { ...payload, elapsed: event.payload.elapsed },
-          }
-        : { ...common, eventType: "snapshot", payload };
-    }
     case "phase_change":
       return { ...common, eventType: "phase_change", payload: event.payload };
     case "failure":
       return { ...common, eventType: "failure", payload: {} };
-    case "step": {
-      const phase = event.payload.executorPhase;
-      const known =
-        phase &&
-        ["archive_ready", "transferring", "preparing", "mapping", "auditing", "unlocking"].includes(
-          phase,
-        );
-      return {
-        ...common,
-        eventType: "step",
-        payload: known
-          ? { executorPhase: phase, message: phase.replace("_", " ") }
-          : { message: "Migration step recorded" },
-      };
-    }
+    case "step":
+      return presentStep(common, event);
     case "restart":
       return {
         ...common,

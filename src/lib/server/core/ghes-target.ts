@@ -88,6 +88,12 @@ const bitbucketSettings = {
   bitbucketPassword: () => config.sources.bitbucket.requiredPassword(),
 };
 
+/** Exporter settings each GHES source needs beyond the shared appliance and exporter settings. */
+const EXPORTER_SOURCE_SETTINGS = {
+  gitlab: gitlabSettings,
+  "bitbucket-server": bitbucketSettings,
+} as const;
+
 export function getGhesTargetExecutionConfig(profileId?: string): GhesTargetExecutionConfig {
   return {
     ...getGhesTargetConnectionConfig(profileId),
@@ -131,6 +137,6 @@ export function getGhesTargetConfigIssues(
     config.archive.directory,
     config.exporter.archiveVolume,
     ...exporterSandboxChecks,
-    ...Object.values(sourceProvider === "gitlab" ? gitlabSettings : bitbucketSettings),
+    ...Object.values(EXPORTER_SOURCE_SETTINGS[sourceProvider]),
   ]);
 }

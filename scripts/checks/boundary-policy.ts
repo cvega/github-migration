@@ -29,7 +29,12 @@ export function checkBoundary(from: Layer, to: TargetLayer | null): string | nul
   return null;
 }
 
-function sourceProviderOfModule(path: string): string | null {
+/**
+ * The provider a server module implements, from its path relative to
+ * `src/lib/server/`: `source/<provider>/…`, a provider's migration executor or
+ * exporter, or the GitHub export module. Shared modules return null.
+ */
+export function sourceProviderOfModule(path: string): string | null {
   const [domain, area, module] = path.split("/");
   const provider =
     domain === "source"

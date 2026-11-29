@@ -11,6 +11,7 @@ import {
   requiresRepositoryAnalysis,
 } from "$lib/profile/repository-analysis";
 import { getDb } from "$lib/server/core/db";
+import { findSourceProviderAdapter } from "$lib/source-provider";
 import type { RepoSignals } from "../types";
 import { PLANNING_COLUMNS, type PlanningRow, planningRepo } from "./repos";
 import { parsePersistedRepoSignals } from "./results";
@@ -242,7 +243,7 @@ export function startRepositoryAnalysis(
       .prepare("SELECT state, source_provider FROM profile_runs WHERE id = ?")
       .get(profileRunId) as { state: string; source_provider: string } | null;
     if (!profile) throw new Error("Profile run not found");
-    if (profile.source_provider !== "github") {
+    if (!findSourceProviderAdapter(profile.source_provider)?.profileFeatures.repositoryAnalysis) {
       throw new Error("Repository analysis is available only for GitHub profiles");
     }
     if (profile.state !== "completed") {

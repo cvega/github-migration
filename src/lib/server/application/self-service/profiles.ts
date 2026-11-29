@@ -14,6 +14,7 @@ import {
 } from "$lib/server/profile/database/runs";
 import { getProfileRepoPage, type ProfileDetail } from "$lib/server/profile/service";
 import type { ProfileRun } from "$lib/server/profile/types";
+import { getSourceProviderAdapter } from "$lib/source-provider";
 
 function eligibleRuns(userId: string, query: string) {
   const { sql, terms } = profileSearch(query);
@@ -28,19 +29,22 @@ export function countOwnProfileRuns(userId: string, query = "") {
     .get(...params)!.n;
 }
 
+function isReadinessProfile(run: ProfileRun): boolean {
+  return getSourceProviderAdapter(run.sourceProvider).profileKind === "github-readiness";
+}
+
 export function getScopedProfileStatus(run: ProfileRun) {
-  const inventorySummary =
-    run.sourceProvider === "github" ? null : getScopedInventorySummary(run.id, run.org);
+  const readiness = isReadinessProfile(run);
+  const inventorySummary = readiness ? null : getScopedInventorySummary(run.id, run.org);
   const scope = repositoryNamespace("name_with_owner", run.org);
-  const counts =
-    run.sourceProvider !== "github"
-      ? { total: inventorySummary?.projectsCaptured ?? 0, blockers: 0, warnings: 0 }
-      : getDb()
-          .query<{ total: number; blockers: number; warnings: number }, Record<string, string>>(
-            `SELECT count(*) AS total, coalesce(sum(blockers),0) AS blockers, coalesce(sum(warnings),0) AS warnings
+  const counts = !readiness
+    ? { total: inventorySummary?.projectsCaptured ?? 0, blockers: 0, warnings: 0 }
+    : getDb()
+        .query<{ total: number; blockers: number; warnings: number }, Record<string, string>>(
+          `SELECT count(*) AS total, coalesce(sum(blockers),0) AS blockers, coalesce(sum(warnings),0) AS warnings
        FROM profile_repos WHERE run_id=$id${scope.sql}`,
-          )
-          .get({ $id: run.id, ...scope.params })!;
+        )
+        .get({ $id: run.id, ...scope.params })!;
   return {
     run: {
       ...run,
@@ -88,14 +92,12 @@ export function getOwnProfileDetail(
   options: NonNullable<Parameters<typeof getProfileRepoPage>[1]> & { analysisRunId?: string },
 ): ProfileDetail {
   const repos = [...iterateRunRepoProfiles(run.id, run.org)];
-  const rollup =
-    run.sourceProvider === "github"
-      ? buildProfileDetailRollup(repos)
-      : { scale: null, composition: null, summary: null, estimate: null };
-  const analysis =
-    run.sourceProvider === "github"
-      ? getRepositoryAnalysisDetail(run.id, options.analysisRunId)
-      : null;
+  const rollup = isReadinessProfile(run)
+    ? buildProfileDetailRollup(repos)
+    : { scale: null, composition: null, summary: null, estimate: null };
+  const analysis = getSourceProviderAdapter(run.sourceProvider).profileFeatures.repositoryAnalysis
+    ? getRepositoryAnalysisDetail(run.id, options.analysisRunId)
+    : null;
   if (analysis) {
     const byName = new Map(repos.map((repo) => [repo.nameWithOwner, repo]));
     analysis.jobs = analysis.jobs.filter((job) => byName.has(job.nameWithOwner));

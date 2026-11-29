@@ -4,6 +4,7 @@ import {
   getMigrationExecutor,
   getSourceProviderAdapter,
   type SourceProvider,
+  type SourceProviderAdapter,
 } from "$lib/source-provider";
 import type { PageData } from "./$types";
 
@@ -194,7 +195,10 @@ export function validateMigrationStep(
   if (step === "source-access") {
     const issues: MigrationFormIssue[] = [];
     const sourceApiUrl = state.sourceApiUrl.trim();
-    if (state.sourceProvider !== "github" && !sourceApiUrl) {
+    const hasPublicApi =
+      !!state.sourceProvider &&
+      getSourceProviderAdapter(state.sourceProvider).publicApiUrl !== null;
+    if (!hasPublicApi && !sourceApiUrl) {
       issues.push(issue(step, "sourceApiUrl", "Enter the source API URL."));
     } else if (sourceApiUrl && !isHttpUrl(sourceApiUrl)) {
       issues.push(issue(step, "sourceApiUrl", "Enter a valid HTTP or HTTPS source API URL."));
@@ -328,6 +332,14 @@ export type TargetProfileView = MigrationTargetProfile & {
   executionReadySources: SourceProvider[];
 };
 
+interface ConfiguredSource {
+  namespaces: string[];
+  apiUrl: string;
+  /** Server credentials are ready for a migration to GHEC or to GHES. */
+  ghecReady: boolean;
+  ghesReady: boolean;
+}
+
 interface NewMigrationControllerOptions {
   getData(): Partial<PageData>;
   navigate(path: string): void | Promise<void>;
@@ -386,11 +398,43 @@ export class NewMigrationController {
     return this.data.bitbucketProjectKeys ?? [];
   }
 
+  /** The selected source's adapter, or null before a source platform is chosen. */
+  get sourceAdapter(): SourceProviderAdapter | null {
+    return this.sourceProvider ? getSourceProviderAdapter(this.sourceProvider) : null;
+  }
+
+  /** Presentation of the selected source; GitHub's wording until a source is chosen. */
+  private get sourcePresentation() {
+    return (this.sourceAdapter ?? getSourceProviderAdapter("github")).presentation;
+  }
+
+  /** Server-configured connection of each source, as the page data reports it. */
+  private get configuredSources(): Record<SourceProvider, ConfiguredSource> {
+    return {
+      github: {
+        namespaces: this.githubSourceOrgs,
+        apiUrl: this.data.formDefaults?.sourceApiUrl ?? "",
+        ghecReady: false,
+        ghesReady: false,
+      },
+      gitlab: {
+        namespaces: this.gitlabNamespaces,
+        apiUrl: this.data.gitlabSourceApiUrl ?? "",
+        ghecReady: this.data.gitlabMigrationReady ?? false,
+        ghesReady: this.data.gitlabSourceAuthReady ?? false,
+      },
+      "bitbucket-server": {
+        namespaces: this.bitbucketProjectKeys,
+        apiUrl: this.data.bitbucketSourceApiUrl ?? "",
+        ghecReady: this.data.bitbucketMigrationReady ?? false,
+        ghesReady: this.data.bitbucketSourceAuthReady ?? false,
+      },
+    };
+  }
+
   get sourceOrgs(): string[] {
     if (!this.sourceProvider) return [];
-    if (this.sourceProvider === "gitlab") return this.gitlabNamespaces;
-    if (this.sourceProvider === "bitbucket-server") return this.bitbucketProjectKeys;
-    return this.githubSourceOrgs;
+    return this.configuredSources[this.sourceProvider].namespaces;
   }
 
   get configuredTargetProfiles(): TargetProfileView[] {
@@ -492,11 +536,7 @@ export class NewMigrationController {
   }
 
   get defaultSourceApiUrl(): string {
-    if (this.sourceProvider === "gitlab") return this.data.gitlabSourceApiUrl ?? "";
-    if (this.sourceProvider === "bitbucket-server") {
-      return this.data.bitbucketSourceApiUrl ?? "";
-    }
-    return this.data.formDefaults?.sourceApiUrl ?? "";
+    return this.configuredSources[this.sourceProvider || "github"].apiUrl;
   }
 
   get defaultTargetOrg(): string {
@@ -547,16 +587,16 @@ export class NewMigrationController {
     return this.activeMigrations >= this.maxConcurrent;
   }
 
+  /** Whether the selected source accepts credentials supplied with the request. */
+  get acceptsRequestSourceCredentials(): boolean {
+    return this.sourceAdapter?.capabilities.requestSourceCredentials ?? false;
+  }
+
   get sourceServerAuthed(): boolean {
-    if (this.sourceProvider === "gitlab") {
-      return this.selectedTargetProfile?.platform === "ghes"
-        ? (this.data.gitlabSourceAuthReady ?? false)
-        : (this.data.gitlabMigrationReady ?? false);
-    }
-    if (this.sourceProvider === "bitbucket-server") {
-      return this.selectedTargetProfile?.platform === "ghes"
-        ? (this.data.bitbucketSourceAuthReady ?? false)
-        : (this.data.bitbucketMigrationReady ?? false);
+    const provider = this.sourceProvider || "github";
+    if (!getSourceProviderAdapter(provider).capabilities.requestSourceCredentials) {
+      const source = this.configuredSources[provider];
+      return this.selectedTargetProfile?.platform === "ghes" ? source.ghesReady : source.ghecReady;
     }
     return (
       (this.sourceEnvApp || this.sourceEnvPat) &&
@@ -586,7 +626,7 @@ export class NewMigrationController {
   }
 
   get sourceReadyForSubmission(): boolean {
-    if (this.sourceProvider !== "github") return this.sourceServerAuthed;
+    if (!this.acceptsRequestSourceCredentials) return this.sourceServerAuthed;
     return this.sourceServerAuthed || this.requestAuthReady("source");
   }
 
@@ -600,36 +640,32 @@ export class NewMigrationController {
   }
 
   get sourceIsCloud(): boolean {
-    if (this.sourceProvider !== "github") return false;
-    const raw = this.sourceApiUrl.trim();
-    if (!raw) return true;
-    try {
-      const hostname = new URL(raw).hostname.toLowerCase();
-      return (
-        hostname === "api.github.com" || hostname === "github.com" || hostname.endsWith(".ghe.com")
-      );
-    } catch {
-      return false;
-    }
+    return this.sourceAdapter?.isCloudSourceUrl(this.sourceApiUrl) ?? false;
+  }
+
+  private get formSource() {
+    return this.sourcePresentation.formSource[this.sourceIsCloud ? "cloud" : "selfHosted"];
   }
 
   get sourcePlatformLabel(): string {
-    if (!this.sourceProvider) return "Source platform";
-    if (this.sourceProvider === "gitlab") return "GitLab";
-    if (this.sourceProvider === "bitbucket-server") return "Bitbucket Server / Data Center";
-    return this.sourceIsCloud ? "GitHub Enterprise Cloud" : "GitHub Enterprise Server";
+    return this.sourceAdapter ? this.formSource.label : "Source platform";
+  }
+
+  get sourceIcon() {
+    return this.formSource.icon;
   }
 
   get sourceNamespaceLabel(): string {
-    if (this.sourceProvider === "gitlab") return "Namespace";
-    if (this.sourceProvider === "bitbucket-server") return "Project Key";
-    return "Source Org";
+    return this.sourcePresentation.namespaceField;
   }
 
   get sourceNamespacePlaceholder(): string {
-    if (this.sourceProvider === "gitlab") return "group/subgroup";
-    if (this.sourceProvider === "bitbucket-server") return "PROJECT";
-    return "org";
+    return this.sourcePresentation.namespacePlaceholder;
+  }
+
+  /** Namespace kind a bare repository name in a batch list is resolved against. */
+  get sourceNamespacePrefix(): string {
+    return this.sourcePresentation.namespacePrefix;
   }
 
   get sourceHost(): string {

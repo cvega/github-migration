@@ -133,6 +133,7 @@ const GATES: Gate[] = [
   { name: "cycles", cmd: ["bun", "scripts/checks/cycles.ts"] },
   { name: "boundaries", cmd: ["bun", "scripts/checks/boundaries.ts"] },
   { name: "config-reads", cmd: ["bun", "scripts/checks/config-reads.ts"] },
+  { name: "provider-rules", cmd: ["bun", "scripts/checks/provider-rules.ts"] },
   {
     name: "actions",
     cmd: ["bun", "scripts/checks/workflow-actions-check.ts"],

@@ -3,6 +3,7 @@
 	import { formatRepoSize } from "$lib/format";
 	import type { UsedIconName } from "$lib/icons.generated";
 	import type { ProfileDetailRollup, ProfileRun } from "$lib/profile/types";
+	import { getSourceProviderAdapter } from "$lib/source-provider";
 
 	let {
 		run,
@@ -90,7 +91,7 @@
 			</div>
 		</div>
 
-		{#if run.sourceProvider === "github"}
+		{#if getSourceProviderAdapter(run.sourceProvider).profileKind === "github-readiness"}
 			<div class="space-y-2">
 				<h3 class="text-sm font-medium text-gray-300">Organization resources to recreate</h3>
 				<div class="grid grid-cols-2 gap-px overflow-hidden rounded-md border border-gray-700 bg-gray-700 sm:grid-cols-3 lg:grid-cols-5">
