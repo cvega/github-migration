@@ -5,12 +5,13 @@ import {
   describeScopeNotice,
   type EnterpriseDiscovery,
   enterpriseNamespaces,
+  enterpriseSelectionError,
 } from "$lib/server/application/adapters/namespace-discovery";
 import { parseJsonBody } from "$lib/server/application/request-body";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
 import { enqueueProfiles, profileQueueStatus } from "$lib/server/profile/database/queue";
-import { getSourceProviderAdapter, isSourceProvider } from "$lib/source-provider";
+import { isSourceProvider } from "$lib/source-provider";
 import type { RequestHandler } from "./$types";
 
 export const GET: RequestHandler = ({ url, locals }) => {
@@ -26,21 +27,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
   const { sourceProvider, scope, enterprise } = body.data;
   if (!isSourceProvider(sourceProvider) || scope !== "enterprise")
     return json({ error: "Choose an enterprise source." }, { status: 400 });
-  if (
-    sourceProvider === "github" &&
-    (typeof enterprise !== "string" || !/^[a-z0-9][a-z0-9-]{0,99}$/i.test(enterprise))
-  )
-    return json({ error: "Enter the GitHub enterprise slug." }, { status: 400 });
+  const enterpriseError = enterpriseSelectionError(sourceProvider, enterprise);
+  if (enterpriseError) return json({ error: enterpriseError }, { status: 400 });
   let discovery: EnterpriseDiscovery;
-  if (
-    sourceProvider === "gitlab" &&
-    enterprise !== undefined &&
-    enterprise !== "" &&
-    (typeof enterprise !== "string" ||
-      !getSourceProviderAdapter("gitlab").isValidNamespace(enterprise))
-  ) {
-    return json({ error: "Enter a valid GitLab group path." }, { status: 400 });
-  }
   try {
     discovery = await enterpriseNamespaces(
       sourceProvider,

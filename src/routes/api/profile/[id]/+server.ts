@@ -19,6 +19,7 @@ import {
   getProfileRepoPage,
   getProfileStatus,
 } from "$lib/server/profile/service";
+import { getSourceProviderAdapter } from "$lib/source-provider";
 import type { RequestHandler } from "./$types";
 
 export const GET: RequestHandler = ({ params, url, locals }) => {
@@ -42,7 +43,7 @@ export const GET: RequestHandler = ({ params, url, locals }) => {
   const view = url.searchParams.get("view");
   if (view === "lfs") {
     const run = getProfileRun(params.id);
-    if (run?.sourceProvider !== "bitbucket-server")
+    if (!run || !getSourceProviderAdapter(run.sourceProvider).profileFeatures.lfsTrackingReport)
       return json({ error: "Bitbucket profile not found" }, { status: 404 });
     return json(
       {
@@ -60,7 +61,8 @@ export const GET: RequestHandler = ({ params, url, locals }) => {
     );
   }
   if (view === "activity") {
-    if (getProfileRun(params.id)?.sourceProvider !== "bitbucket-server")
+    const run = getProfileRun(params.id);
+    if (!run || !getSourceProviderAdapter(run.sourceProvider).profileFeatures.activityReport)
       return json({ error: "Bitbucket profile not found" }, { status: 404 });
     return json(getBitbucketActivityPage(params.id, page, own?.run.org));
   }

@@ -47,12 +47,12 @@ export const POST: RequestHandler = async ({ locals, request }) => {
   const scopeError = validateProfileCredentialScope(parsed.value.sourceProvider, parsed.value.org);
   if (scopeError) return json({ error: scopeError }, { status: 403 });
   try {
-    const run =
-      parsed.value.sourceProvider === "github"
-        ? dependencies.startOrgProfile(parsed.value.org)
-        : parsed.value.sourceProvider === "gitlab"
-          ? dependencies.startGitLabProfile(parsed.value.org)
-          : dependencies.startBitbucketServerProfile(parsed.value.org);
+    const starters = {
+      github: dependencies.startOrgProfile,
+      gitlab: dependencies.startGitLabProfile,
+      "bitbucket-server": dependencies.startBitbucketServerProfile,
+    };
+    const run = starters[parsed.value.sourceProvider](parsed.value.org);
     recordOperatorAuditEvent(locals, {
       action: "profile.started",
       resourceType: "profile",

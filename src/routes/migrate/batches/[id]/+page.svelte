@@ -16,14 +16,19 @@
 	import { pollScopedPage } from "$lib/migrate/scoped-poll";
 	import type { Counts, Migration, Snapshot } from "$lib/migrate/types";
 	import { getTargetPlatformPresentation } from "$lib/migration-target";
-	import { getSourceProviderAdapter } from "$lib/source-provider";
+	import { getSourceProviderAdapter, type SourceProvider } from "$lib/source-provider";
 
 	let { data } = $props();
+
+	function serializesGhesBatches(provider: SourceProvider): boolean {
+		const route = getSourceProviderAdapter(provider).ghes;
+		return route.status === "supported" && route.serializesBatches;
+	}
 
 	const batch = $derived(data.batch);
 	const migrationsResult = $derived(data.migrations);
 	const queueBlocked = $derived(
-		!batch.mixedRoute && batch.sourceProvider === "bitbucket-server" && batch.targetPlatform === "ghes" &&
+		!batch.mixedRoute && serializesGhesBatches(batch.sourceProvider) && batch.targetPlatform === "ghes" &&
 			batch.queuedCount > 0 && (batch.failedCount > 0 || batch.reconciliationRequiredCount > 0),
 	);
 	const isActive = $derived(

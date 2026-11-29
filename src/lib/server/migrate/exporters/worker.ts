@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path";
 import type { Migration } from "$lib/migrate/types";
+import { findSourceProviderAdapter } from "$lib/source-provider";
 import {
   getGhesImportJob,
   insertGhesImportJob,
@@ -66,7 +67,9 @@ function assertExporterMigration(
   if (migration.targetPlatform !== "ghes") {
     throw new TypeError("Exporter archives are only used for GHES targets");
   }
-  if (migration.sourceProvider !== "gitlab" && migration.sourceProvider !== "bitbucket-server") {
+  // Every source with a GHES route, including a paused one, has an exporter.
+  const ghesRoute = findSourceProviderAdapter(migration.sourceProvider)?.ghes;
+  if (!ghesRoute || ghesRoute.status === "unsupported") {
     throw new TypeError("Only GitLab and Bitbucket can use an exporter worker");
   }
 }

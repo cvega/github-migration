@@ -6,6 +6,7 @@ import {
   SOURCE_PROVIDERS,
   type SourceProvider,
 } from "$lib/source-provider";
+import { bitbucketProjectDetails } from "./provider-details";
 import { createUniqueProjectCheck } from "./unique-projects";
 import { assertPersistableSourceApiUrl } from "./url";
 
@@ -191,6 +192,22 @@ export function parseSourceNamespaceInventory(
   const parsed = sourceNamespaceInventorySchema.parse(value);
   validateUrl(parsed.sourceApiUrl, parsed.provider);
   return parsed;
+}
+
+/**
+ * Project details in the form they are stored: a Bitbucket project always
+ * records whether root LFS rules were checked, defaulting to `unknown`.
+ */
+export function storedProviderDetails(
+  project: SourceProjectInventory,
+): SourceProjectInventory["providerDetails"] {
+  if (project.provider !== "bitbucket-server") return project.providerDetails;
+  const bitbucket = bitbucketProjectDetails(project.providerDetails);
+  return {
+    ...bitbucket,
+    provider: "bitbucket-server",
+    rootLfsRules: bitbucket?.rootLfsRules ?? "unknown",
+  };
 }
 
 export function parseSourceProjectInventory(value: unknown): SourceProjectInventory {

@@ -5,7 +5,12 @@ import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { getRestartableBatchCount } from "../database/batches";
 import { getEvents, insertEvent } from "../database/events";
 import { getGhesImportJobByMigrationId, insertGhesImportJob } from "../database/import-jobs";
-import { getMigration, insertMigration, updateMigrationState } from "../database/migrations";
+import {
+  getMigration,
+  insertMigration,
+  isBatchAdmissionBlocked,
+  updateMigrationState,
+} from "../database/migrations";
 import { migrateStore, recoverInterruptedMigrations } from "../database/schema";
 import { getRegisteredMigrationExecutor } from "../executors/registry";
 import type { GhesImportJobPhase } from "../ghes/job";
@@ -640,5 +645,20 @@ describe("migration queue", () => {
     expect(getMigration("11")?.state).toBe("pending");
     expect(getMigration("12")?.state).toBe("queued");
     activeMigrationRuns.dropQueued("12");
+  });
+});
+
+describe("batch admission serialization", () => {
+  test("only a Bitbucket-to-GHES batch waits on a failed sibling", () => {
+    const failed = enterprise("01", "batch", "failed");
+    const queued = enterprise("02", "batch", "queued");
+    insertMigration(failed);
+    insertMigration(queued);
+    expect(isBatchAdmissionBlocked(queued)).toBe(true);
+    expect(isBatchAdmissionBlocked({ ...queued, batchId: null })).toBe(false);
+    for (const sourceProvider of ["github", "gitlab"] as const) {
+      expect(isBatchAdmissionBlocked({ ...queued, sourceProvider })).toBe(false);
+    }
+    expect(isBatchAdmissionBlocked({ ...queued, targetPlatform: "ghec" })).toBe(false);
   });
 });

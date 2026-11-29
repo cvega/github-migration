@@ -6,53 +6,186 @@ import { getGitLabSourceClient } from "$lib/server/source/gitlab/config";
 import { getSourceProviderAdapter, type SourceProvider } from "$lib/source-provider";
 
 const limit = 50;
-async function readPage(provider: SourceProvider, cursor: number, signal: AbortSignal) {
-  if (provider === "bitbucket-server") {
-    const client = getBitbucketServerSourceClient();
-    const data = await client.get<{
-      values: { key: string; name: string }[];
-      isLastPage: boolean;
-      nextPageStart?: number;
-    }>("/projects", { start: cursor, limit }, { signal });
-    const next = data.isLastPage ? null : data.nextPageStart;
-    if (next !== null && (!Number.isSafeInteger(next) || next === undefined || next <= cursor))
-      throw new Error("Invalid project cursor");
-    return {
-      host: new URL(client.apiUrl).host,
-      entries: data.values.map(({ key, name }) => ({ key, name })),
-      next,
-    };
-  }
-  if (provider === "gitlab") {
-    const client = getGitLabSourceClient();
-    const page = cursor + 1;
-    const { data, headers } = await client.get<{ full_path: string; name: string }[]>(
-      "/groups",
-      { page, per_page: limit },
-      { signal },
-    );
-    const header = headers.get("x-next-page");
-    const next =
-      header === null
-        ? data.length === limit
-          ? page
-          : null
-        : header === ""
-          ? null
-          : Number(header) - 1;
-    if (next !== null && (!Number.isSafeInteger(next) || next <= cursor))
-      throw new Error("Invalid group cursor");
-    return {
-      host: new URL(client.apiUrl).host,
-      entries: data.map((g) => ({ key: g.full_path, name: g.name })),
-      next,
-    };
-  }
+
+interface NamespacePage {
+  host: string;
+  entries: { key: string; name: string }[];
+  next: number | null;
+}
+
+async function bitbucketProjectPage(cursor: number, signal: AbortSignal): Promise<NamespacePage> {
+  const client = getBitbucketServerSourceClient();
+  const data = await client.get<{
+    values: { key: string; name: string }[];
+    isLastPage: boolean;
+    nextPageStart?: number;
+  }>("/projects", { start: cursor, limit }, { signal });
+  const next = data.isLastPage ? null : data.nextPageStart;
+  if (next !== null && (!Number.isSafeInteger(next) || next === undefined || next <= cursor))
+    throw new Error("Invalid project cursor");
+  return {
+    host: new URL(client.apiUrl).host,
+    entries: data.values.map(({ key, name }) => ({ key, name })),
+    next,
+  };
+}
+
+/** GitLab omits `x-next-page` on large listings, so a full page implies another may follow. */
+function gitlabNextCursor(header: string | null, received: number, page: number): number | null {
+  if (header === null) return received === limit ? page : null;
+  return header === "" ? null : Number(header) - 1;
+}
+
+async function gitlabGroupPage(cursor: number, signal: AbortSignal): Promise<NamespacePage> {
+  const client = getGitLabSourceClient();
+  const page = cursor + 1;
+  const { data, headers } = await client.get<{ full_path: string; name: string }[]>(
+    "/groups",
+    { page, per_page: limit },
+    { signal },
+  );
+  const next = gitlabNextCursor(headers.get("x-next-page"), data.length, page);
+  if (next !== null && (!Number.isSafeInteger(next) || next <= cursor))
+    throw new Error("Invalid group cursor");
+  return {
+    host: new URL(client.apiUrl).host,
+    entries: data.map((g) => ({ key: g.full_path, name: g.name })),
+    next,
+  };
+}
+
+async function githubOrganizationPage(cursor: number, signal: AbortSignal): Promise<NamespacePage> {
   const { rest, sourceApiUrl } = getSourceClients();
   return {
     host: new URL(sourceApiUrl).host,
     ...(await organizationPage(rest, isSourceAppConfigured(), cursor, signal)),
   };
+}
+
+type PageReader = (
+  provider: SourceProvider,
+  cursor: number,
+  signal: AbortSignal,
+) => Promise<NamespacePage>;
+
+interface EnterpriseWalk {
+  provider: SourceProvider;
+  enterprise: string;
+  signal: AbortSignal;
+  read: PageReader;
+  add(key: string): void;
+}
+
+/** Page through every namespace the source credentials can see. */
+async function walkVisibleNamespaces({ provider, signal, read, add }: EnterpriseWalk) {
+  let cursor = 0;
+  for (let page = 0; ; page++) {
+    if (page >= 10000) throw new Error("Enterprise discovery page limit exceeded");
+    const result = await read(provider, cursor, signal);
+    for (const item of result.entries) add(item.key);
+    if (result.next === null) break;
+    if (!Number.isSafeInteger(result.next) || result.next <= cursor)
+      throw new Error("Invalid namespace cursor");
+    cursor = result.next;
+  }
+}
+
+// User memberships and App installation repositories are not an enterprise inventory.
+async function walkGitHubEnterprise({ enterprise, signal, add }: EnterpriseWalk) {
+  const { gql } = getSourceClients();
+  const seen = new Set<string>();
+  let after: string | null = null;
+  do {
+    const data: {
+      enterprise: {
+        organizations: {
+          nodes: { login: string }[];
+          pageInfo: { hasNextPage: boolean; endCursor: string | null };
+        };
+      } | null;
+    } = await gql(
+      `query($slug:String!, $after:String){ enterprise(slug:$slug){ organizations(first:100,after:$after){ nodes{login} pageInfo{hasNextPage endCursor} } } }`,
+      { slug: enterprise, after, request: { signal } },
+    );
+    if (!data.enterprise) throw new Error("Enterprise not accessible");
+    const { nodes, pageInfo } = data.enterprise.organizations;
+    for (const org of nodes) add(org.login);
+    if (!pageInfo.hasNextPage) break;
+    after = pageInfo.endCursor;
+    if (!after || seen.has(after) || seen.size >= 10000)
+      throw new Error("Invalid enterprise pagination");
+    seen.add(after);
+  } while (after);
+}
+
+/** A named top-level group stands for the whole enterprise; otherwise every visible group. */
+async function walkGitLabEnterprise(walk: EnterpriseWalk) {
+  if (!walk.enterprise) {
+    if (new URL(getGitLabSourceClient().apiUrl).hostname === "gitlab.com")
+      throw new Error("GitLab.com requires an enterprise group");
+    return walkVisibleNamespaces(walk);
+  }
+  const group = await getGitLabSourceClient().get<{ full_path: string }>(
+    `/groups/${encodeURIComponent(walk.enterprise)}`,
+    {},
+    { signal: walk.signal },
+  );
+  walk.add(group.data.full_path);
+}
+
+const GITHUB_ENTERPRISE_SLUG = /^[a-z0-9][a-z0-9-]{0,99}$/i;
+
+interface NamespaceDiscovery {
+  /** Setting that limits which namespaces the server credentials may profile. */
+  scopeVariable: string;
+  readPage(cursor: number, signal: AbortSignal): Promise<NamespacePage>;
+  walkEnterprise(walk: EnterpriseWalk): Promise<void>;
+  /** A parent namespace's profile already covers its descendants. */
+  profilesIncludeDescendants: boolean;
+  /** Why an enterprise selector cannot be used, or null when it can. */
+  enterpriseError(enterprise: unknown): string | null;
+}
+
+const NAMESPACE_DISCOVERY: Record<SourceProvider, NamespaceDiscovery> = {
+  github: {
+    scopeVariable: "GH_SOURCE_ORG",
+    readPage: githubOrganizationPage,
+    walkEnterprise: walkGitHubEnterprise,
+    profilesIncludeDescendants: false,
+    enterpriseError: (enterprise) =>
+      typeof enterprise === "string" && GITHUB_ENTERPRISE_SLUG.test(enterprise)
+        ? null
+        : "Enter the GitHub enterprise slug.",
+  },
+  gitlab: {
+    scopeVariable: "GITLAB_SOURCE_NAMESPACE",
+    readPage: gitlabGroupPage,
+    walkEnterprise: walkGitLabEnterprise,
+    profilesIncludeDescendants: true,
+    enterpriseError: (enterprise) =>
+      enterprise === undefined ||
+      enterprise === "" ||
+      (typeof enterprise === "string" &&
+        getSourceProviderAdapter("gitlab").isValidNamespace(enterprise))
+        ? null
+        : "Enter a valid GitLab group path.",
+  },
+  "bitbucket-server": {
+    scopeVariable: "BITBUCKET_SERVER_PROJECT_KEYS",
+    readPage: bitbucketProjectPage,
+    walkEnterprise: walkVisibleNamespaces,
+    profilesIncludeDescendants: false,
+    enterpriseError: () => null,
+  },
+};
+
+function readPage(provider: SourceProvider, cursor: number, signal: AbortSignal) {
+  return NAMESPACE_DISCOVERY[provider].readPage(cursor, signal);
+}
+
+/** Why an enterprise-wide profile request cannot start, or null when discovery may run. */
+export function enterpriseSelectionError(provider: SourceProvider, enterprise: unknown) {
+  return NAMESPACE_DISCOVERY[provider].enterpriseError(enterprise);
 }
 
 export async function discoverNamespacePage(
@@ -67,17 +200,6 @@ export async function discoverNamespacePage(
   return { ...page, entries, observedAt: new Date().toISOString() };
 }
 
-const scopeVariables: Record<SourceProvider, string> = {
-  github: "GH_SOURCE_ORG",
-  gitlab: "GITLAB_SOURCE_NAMESPACE",
-  "bitbucket-server": "BITBUCKET_SERVER_PROJECT_KEYS",
-};
-const namespaceNouns: Record<SourceProvider, string> = {
-  github: "GitHub organizations",
-  gitlab: "GitLab groups",
-  "bitbucket-server": "Bitbucket Server projects",
-};
-
 export interface EnterpriseDiscovery {
   keys: string[];
   /** Distinct namespaces the source returned before the credential scope was applied. */
@@ -86,12 +208,25 @@ export interface EnterpriseDiscovery {
   scopeVariable: string;
 }
 
+/** Drop namespaces whose ancestor is also queued, since its profile covers them. */
+function withoutCoveredDescendants(keys: Set<string>): string[] {
+  return [...keys].filter((path) => {
+    let parent = path;
+    while (parent.includes("/")) {
+      parent = parent.slice(0, parent.lastIndexOf("/"));
+      if (keys.has(parent)) return false;
+    }
+    return true;
+  });
+}
+
 export async function enterpriseNamespaces(
   provider: SourceProvider,
   signal: AbortSignal,
   enterprise: string,
-  read: typeof readPage = readPage,
+  read: PageReader = readPage,
 ): Promise<EnterpriseDiscovery> {
+  const discovery = NAMESPACE_DISCOVERY[provider];
   const keys = new Set<string>();
   const found = new Set<string>();
   function add(key: string) {
@@ -102,76 +237,17 @@ export async function enterpriseNamespaces(
       throw new Error("Invalid namespace in discovery");
     keys.add(key);
   }
-  if (provider === "github") {
-    // User memberships and App installation repositories are not an enterprise inventory.
-    const { gql } = getSourceClients();
-    const seen = new Set<string>();
-    let after: string | null = null;
-    do {
-      const data: {
-        enterprise: {
-          organizations: {
-            nodes: { login: string }[];
-            pageInfo: { hasNextPage: boolean; endCursor: string | null };
-          };
-        } | null;
-      } = await gql(
-        `query($slug:String!, $after:String){ enterprise(slug:$slug){ organizations(first:100,after:$after){ nodes{login} pageInfo{hasNextPage endCursor} } } }`,
-        { slug: enterprise, after, request: { signal } },
-      );
-      if (!data.enterprise) throw new Error("Enterprise not accessible");
-      const { nodes, pageInfo } = data.enterprise.organizations;
-      for (const org of nodes) add(org.login);
-      if (!pageInfo.hasNextPage) break;
-      after = pageInfo.endCursor;
-      if (!after || seen.has(after) || seen.size >= 10000)
-        throw new Error("Invalid enterprise pagination");
-      seen.add(after);
-    } while (after);
-  } else if (provider === "gitlab" && enterprise) {
-    const client = getGitLabSourceClient();
-    const group = await client.get<{ full_path: string }>(
-      `/groups/${encodeURIComponent(enterprise)}`,
-      {},
-      { signal },
-    );
-    add(group.data.full_path);
-  } else {
-    if (provider === "gitlab" && new URL(getGitLabSourceClient().apiUrl).hostname === "gitlab.com")
-      throw new Error("GitLab.com requires an enterprise group");
-    let cursor = 0;
-    for (let page = 0; ; page++) {
-      if (page >= 10000) throw new Error("Enterprise discovery page limit exceeded");
-      const result = await read(provider, cursor, signal);
-      for (const item of result.entries) add(item.key);
-      if (result.next === null) break;
-      if (!Number.isSafeInteger(result.next) || result.next <= cursor)
-        throw new Error("Invalid namespace cursor");
-      cursor = result.next;
-    }
-  }
-  // GitLab's group profile already includes projects in all subgroups.
-  const eligible =
-    provider === "gitlab"
-      ? [...keys].filter((path) => {
-          let parent = path;
-          while (parent.includes("/")) {
-            parent = parent.slice(0, parent.lastIndexOf("/"));
-            if (keys.has(parent)) return false;
-          }
-          return true;
-        })
-      : [...keys];
+  await discovery.walkEnterprise({ provider, enterprise, signal, read, add });
   return {
-    keys: eligible,
+    keys: discovery.profilesIncludeDescendants ? withoutCoveredDescendants(keys) : [...keys],
     found: found.size,
     outOfScope: found.size - keys.size,
-    scopeVariable: scopeVariables[provider],
+    scopeVariable: discovery.scopeVariable,
   };
 }
 
 export function describeEmptyDiscovery(provider: SourceProvider, result: EnterpriseDiscovery) {
-  const noun = namespaceNouns[provider];
+  const noun = getSourceProviderAdapter(provider).presentation.discoveredNamespaces;
   return result.found > 0 && result.outOfScope === result.found
     ? `Discovery found ${result.found} ${noun}, but all are outside the configured scope (${result.scopeVariable}). No profiles queued.`
     : `Discovery found no ${noun} visible to the source credentials. No profiles queued.`;
@@ -179,7 +255,8 @@ export function describeEmptyDiscovery(provider: SourceProvider, result: Enterpr
 
 export function describeScopeNotice(provider: SourceProvider, result: EnterpriseDiscovery) {
   if (result.outOfScope === 0) return undefined;
-  return `${result.outOfScope} of ${result.found} ${namespaceNouns[provider]} found are outside the configured scope (${result.scopeVariable}).`;
+  const noun = getSourceProviderAdapter(provider).presentation.discoveredNamespaces;
+  return `${result.outOfScope} of ${result.found} ${noun} found are outside the configured scope (${result.scopeVariable}).`;
 }
 
 export type DiscoveryFailureReason =

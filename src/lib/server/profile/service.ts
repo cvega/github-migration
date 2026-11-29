@@ -252,6 +252,10 @@ interface RepoProfileView extends StoredRepoProfile {
   insights: Insight[];
 }
 type DetailMetrics = { [K in keyof ProfileDetailRollup]: ProfileDetailRollup[K] | null };
+function isReadinessProfile(run: ProfileRun): boolean {
+  return getSourceProviderAdapter(run.sourceProvider).profileKind === "github-readiness";
+}
+
 function inventorySummaryFor(run: ProfileRun): ProfileInventorySummary | null {
   if (getSourceProviderAdapter(run.sourceProvider).profileKind !== "source-inventory") return null;
   let summary: ProfileInventorySummary | null;
@@ -261,7 +265,7 @@ function inventorySummaryFor(run: ProfileRun): ProfileInventorySummary | null {
     // An unreadable stored summary is shown as unavailable rather than failing the page.
     summary = null;
   }
-  return summary && run.sourceProvider === "bitbucket-server"
+  return summary && getSourceProviderAdapter(run.sourceProvider).profileFeatures.lfsTrackingReport
     ? { ...summary, lfsTracking: getBitbucketLfsTracking(run.id) }
     : summary;
 }
@@ -296,7 +300,8 @@ export function getProfileRepoPage(
 ) {
   const run = getProfileRun(id);
   if (!run) return null;
-  if (run.sourceProvider === "github" && run.state !== "completed")
+  // A running readiness profile hides its partial repository page.
+  if (isReadinessProfile(run) && run.state !== "completed")
     return { repos: [], repoPage: { page: 1, totalPages: 1, total: 0, limit: 25 } };
   const page = getRunRepoProfilesPage(id, options);
   const exceptions =
@@ -333,7 +338,7 @@ export function getProfileDetail(
   const page = getProfileRepoPage(id, options);
   if (!page) return null;
   let rollup: ProfileDetailRollup | null = null;
-  if (run.sourceProvider !== "github" || run.state === "completed") {
+  if (!isReadinessProfile(run) || run.state === "completed") {
     rollup = getProfileRunRollup(id);
     if (!rollup && run.state === "running") {
       rollup = buildProfileDetailRollup(iterateRunRepoProfiles(id));

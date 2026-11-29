@@ -1,5 +1,4 @@
 import { json } from "@sveltejs/kit";
-import { GITLAB_GHES_PAUSE_REASON } from "$lib/migration-target";
 import { getFormDefaults, isCredentialOverrideAllowed } from "$lib/server/core/auth";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { config } from "$lib/server/core/config";
@@ -11,8 +10,12 @@ import {
 import { normalizeGitHubApiUrl, sourceTlsPolicyError } from "$lib/server/core/github";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import { resolveEffectiveSourceApiUrl } from "$lib/server/migrate/ports/source-runtime";
-import { getBitbucketServerSourceConfig } from "$lib/server/source/bitbucket/config";
-import { getGitLabSourceConfig } from "$lib/server/source/gitlab/config";
+import {
+  getSourceProviderAdapter,
+  type SourceProvider,
+  type SourceProviderAdapter,
+} from "$lib/source-provider";
+import { getServerSourceProviderAdapter } from "./adapters/source-providers";
 import { getMigrationCapability } from "./capabilities";
 import { parseJsonBody } from "./request-body";
 
@@ -64,97 +67,229 @@ export async function parseAuthenticatedBody<T extends AuthCredentials>(
 ): Promise<{ body: T } | { errorResponse: Response }> {
   const parsed = await parseValidatedBody(request, validate);
   if ("errorResponse" in parsed) return parsed;
-  const authError = validateAuthAvailable(parsed.body, audit);
-  if (authError) {
-    return { errorResponse: json({ error: authError }, { status: 400 }) };
+  const admission = checkMigrationAdmission(parsed.body, audit);
+  if (!admission.admitted) {
+    return { errorResponse: json({ error: admission.message }, { status: 400 }) };
   }
   return parsed;
 }
 
+/** Why a migration or batch was not admitted; each cause is one named rule below. */
+type AdmissionCause =
+  | "route-paused"
+  | "credential-override-disabled"
+  | "source-credentials-server-only"
+  | "source-option-unsupported"
+  | "target-credentials-server-only"
+  | "source-url-invalid"
+  | "source-tls-not-allowed"
+  | "route-not-ready"
+  | "credential-scope"
+  | "source-url-not-allowed";
+
+type MigrationAdmission =
+  | { admitted: true }
+  | { admitted: false; cause: AdmissionCause; message: string };
+
+type Rejection = { cause: AdmissionCause; message: string };
+
+interface AdmissionRequest {
+  input: CredentialScopeInput;
+  provider: SourceProvider;
+  adapter: SourceProviderAdapter;
+  targetProfileId: string | undefined;
+  targetsGhes: boolean;
+  hasRequestSourceCredentials: boolean;
+  hasRequestTargetCredentials: boolean;
+}
+
+interface ResolvedAdmissionRequest extends AdmissionRequest {
+  sourceApiUrl: string;
+}
+
+function rejection(cause: AdmissionCause, message: string | null): Rejection | null {
+  return message === null ? null : { cause, message };
+}
+
+/** A paused route is never admitted, whatever else the request says. */
+function pausedRoute({ adapter, targetsGhes }: AdmissionRequest): Rejection | null {
+  const route = adapter.ghes;
+  return targetsGhes && route.status === "paused" ? rejection("route-paused", route.reason) : null;
+}
+
+function credentialOverride(request: AdmissionRequest): Rejection | null {
+  if (isCredentialOverrideAllowed()) return null;
+  if (!request.hasRequestSourceCredentials && !request.hasRequestTargetCredentials) return null;
+  return rejection(
+    "credential-override-disabled",
+    "Credential override is disabled — use the server-configured credentials",
+  );
+}
+
+function serverOnlySourceCredentials({
+  adapter,
+  hasRequestSourceCredentials,
+}: AdmissionRequest): Rejection | null {
+  if (adapter.capabilities.requestSourceCredentials || !hasRequestSourceCredentials) return null;
+  return rejection(
+    "source-credentials-server-only",
+    `${adapter.presentation.shortName} source credentials must be configured on the server`,
+  );
+}
+
+type SourceOptionSupport = (adapter: SourceProviderAdapter) => boolean;
+
+/** Source options that only some providers' importers understand. */
+const SOURCE_OPTION_SUPPORT: ReadonlyArray<[keyof CredentialScopeInput, SourceOptionSupport]> = [
+  ["noSslVerify", (adapter) => adapter.capabilities.sourceTlsBypass],
+  ["lockSource", (adapter) => adapter.sourceArchiveOptions],
+  ["archiveSource", (adapter) => adapter.sourceArchiveOptions],
+  ["directPassthrough", (adapter) => adapter.capabilities.directPassthrough],
+  ["gitArchivePath", (adapter) => adapter.sourceArchiveOptions],
+  ["metadataArchivePath", (adapter) => adapter.sourceArchiveOptions],
+];
+
+function unsupportedSourceOption({ adapter, input }: AdmissionRequest): Rejection | null {
+  const unsupported = SOURCE_OPTION_SUPPORT.some(
+    ([option, supported]) => input[option] && !supported(adapter),
+  );
+  if (!unsupported) return null;
+  return rejection(
+    "source-option-unsupported",
+    `${adapter.presentation.shortName} migrations do not support GitHub source archive, lock, passthrough, or SSL override options`,
+  );
+}
+
+function serverOnlyGhesTargetCredentials(request: AdmissionRequest): Rejection | null {
+  if (!request.targetsGhes || !request.hasRequestTargetCredentials) return null;
+  return rejection(
+    "target-credentials-server-only",
+    "GHES target credentials must be configured on the server",
+  );
+}
+
+function sourceTlsOverride({ input, sourceApiUrl }: ResolvedAdmissionRequest): Rejection | null {
+  return input.noSslVerify
+    ? rejection("source-tls-not-allowed", sourceTlsPolicyError(sourceApiUrl))
+    : null;
+}
+
+function routeReadiness(request: ResolvedAdmissionRequest): Rejection | null {
+  const capability = getMigrationCapability(request.provider, request.targetProfileId ?? "ghec", {
+    sourceAuthProvided:
+      request.adapter.capabilities.requestSourceCredentials && request.hasRequestSourceCredentials,
+    targetAuthProvided: !request.targetsGhes && request.hasRequestTargetCredentials,
+  });
+  if (capability.status === "ready") return null;
+  return rejection(
+    "route-not-ready",
+    capability.reasons[0]?.message ?? "Migration path is not available",
+  );
+}
+
+function credentialScope({ input }: ResolvedAdmissionRequest): Rejection | null {
+  return rejection("credential-scope", validateCredentialScope(input));
+}
+
+/**
+ * Request credentials may reach only administrator-approved sources; server
+ * credentials only the source they were configured for.
+ */
+function allowedSourceUrl(request: ResolvedAdmissionRequest): Rejection | null {
+  const { adapter, provider, sourceApiUrl } = request;
+  if (adapter.capabilities.requestSourceCredentials && request.hasRequestSourceCredentials) {
+    return allowedRequestSourceApiUrls().has(sourceApiUrl)
+      ? null
+      : rejection(
+          "source-url-not-allowed",
+          "Source API URL is not in the administrator-approved source allowlist",
+        );
+  }
+  return rejection(
+    "source-url-not-allowed",
+    getServerSourceProviderAdapter(provider).configuredSourceUrlError(sourceApiUrl),
+  );
+}
+
+/** Rules that hold before the source URL is resolved, in the order they are reported. */
+const REQUEST_RULES = [
+  pausedRoute,
+  credentialOverride,
+  serverOnlySourceCredentials,
+  unsupportedSourceOption,
+  serverOnlyGhesTargetCredentials,
+];
+
+/** Rules that need the resolved source URL, in the order they are reported. */
+const RESOLVED_REQUEST_RULES = [
+  sourceTlsOverride,
+  routeReadiness,
+  credentialScope,
+  allowedSourceUrl,
+];
+
+function admissionRequest(input: CredentialScopeInput): AdmissionRequest {
+  const provider = getInputSourceProvider(input);
+  const targetProfileId =
+    typeof input.targetProfileId === "string" ? input.targetProfileId : undefined;
+  return {
+    input,
+    provider,
+    adapter: getSourceProviderAdapter(provider),
+    targetProfileId,
+    targetsGhes: getMigrationTargetProfile(targetProfileId)?.platform === "ghes",
+    hasRequestSourceCredentials: Boolean(input.sourceToken || input.sourceApp),
+    hasRequestTargetCredentials: Boolean(input.targetToken || input.targetApp),
+  };
+}
+
+function firstRejection<T>(rules: ReadonlyArray<(request: T) => Rejection | null>, request: T) {
+  for (const rule of rules) {
+    const result = rule(request);
+    if (result) return result;
+  }
+  return null;
+}
+
+function resolvedRejection(request: AdmissionRequest): Rejection | null {
+  let sourceApiUrl: string;
+  try {
+    sourceApiUrl = resolveEffectiveSourceApiUrl(request.input);
+  } catch {
+    return { cause: "source-url-invalid", message: "Source API URL is invalid" };
+  }
+  return firstRejection(RESOLVED_REQUEST_RULES, { ...request, sourceApiUrl });
+}
+
+function recordPausedStart(request: AdmissionRequest, audit: AdmissionAudit): void {
+  recordOperatorAuditEvent(audit.locals, {
+    action: `${audit.resourceType}.start_blocked`,
+    resourceType: audit.resourceType,
+    metadata: { sourceProvider: request.provider, targetPlatform: "ghes", reason: "route-paused" },
+  });
+}
+
+/**
+ * Decide whether a migration or batch request may start: the route is open, the
+ * credentials, options and source URL are allowed for its provider and target,
+ * the route is ready, and the server-credential scope covers every repository.
+ */
+export function checkMigrationAdmission(
+  input: CredentialScopeInput,
+  audit?: AdmissionAudit,
+): MigrationAdmission {
+  const request = admissionRequest(input);
+  const rejected = firstRejection(REQUEST_RULES, request) ?? resolvedRejection(request);
+  if (!rejected) return { admitted: true };
+  if (audit && rejected.cause === "route-paused") recordPausedStart(request, audit);
+  return { admitted: false, ...rejected };
+}
+
+/** The admission rejection message, or null when the request is admitted. */
 export function validateAuthAvailable(
   creds: CredentialScopeInput,
   audit?: AdmissionAudit,
 ): string | null {
-  const provider = getInputSourceProvider(creds);
-  const targetProfileId =
-    typeof creds.targetProfileId === "string" ? creds.targetProfileId : undefined;
-  const targetProfile = getMigrationTargetProfile(targetProfileId);
-  const targetsGhes = targetProfile?.platform === "ghes";
-  if (provider === "gitlab" && targetsGhes) {
-    if (audit)
-      recordOperatorAuditEvent(audit.locals, {
-        action: `${audit.resourceType}.start_blocked`,
-        resourceType: audit.resourceType,
-        metadata: { sourceProvider: provider, targetPlatform: "ghes", reason: "route-paused" },
-      });
-    return GITLAB_GHES_PAUSE_REASON;
-  }
-  if (
-    !isCredentialOverrideAllowed() &&
-    (creds.sourceToken || creds.sourceApp || creds.targetToken || creds.targetApp)
-  ) {
-    return "Credential override is disabled — use the server-configured credentials";
-  }
-
-  if (provider !== "github" && (creds.sourceToken || creds.sourceApp)) {
-    return `${provider === "gitlab" ? "GitLab" : "Bitbucket"} source credentials must be configured on the server`;
-  }
-
-  if (
-    provider !== "github" &&
-    (creds.noSslVerify ||
-      creds.lockSource ||
-      creds.archiveSource ||
-      creds.directPassthrough ||
-      creds.gitArchivePath ||
-      creds.metadataArchivePath)
-  ) {
-    return `${provider === "gitlab" ? "GitLab" : "Bitbucket"} migrations do not support GitHub source archive, lock, passthrough, or SSL override options`;
-  }
-
-  const gitlabConfig = provider === "gitlab" ? getGitLabSourceConfig() : null;
-  const bitbucketConfig = provider === "bitbucket-server" ? getBitbucketServerSourceConfig() : null;
-  if (targetsGhes && (creds.targetToken || creds.targetApp)) {
-    return "GHES target credentials must be configured on the server";
-  }
-  let effectiveSourceApiUrl: string;
-  try {
-    effectiveSourceApiUrl = resolveEffectiveSourceApiUrl(creds);
-  } catch {
-    return "Source API URL is invalid";
-  }
-  if (creds.noSslVerify) {
-    const error = sourceTlsPolicyError(effectiveSourceApiUrl);
-    if (error) return error;
-  }
-  const capability = getMigrationCapability(provider, targetProfileId ?? "ghec", {
-    sourceAuthProvided: provider === "github" && Boolean(creds.sourceToken || creds.sourceApp),
-    targetAuthProvided: !targetsGhes && Boolean(creds.targetToken || creds.targetApp),
-  });
-  if (capability.status !== "ready") {
-    return capability.reasons[0]?.message ?? "Migration path is not available";
-  }
-
-  const scopeError = validateCredentialScope(creds);
-  if (scopeError) return scopeError;
-
-  if (provider === "github" && (creds.sourceToken || creds.sourceApp)) {
-    if (!allowedRequestSourceApiUrls().has(effectiveSourceApiUrl)) {
-      return "Source API URL is not in the administrator-approved source allowlist";
-    }
-  }
-
-  if (provider === "github" && !creds.sourceToken && !creds.sourceApp) {
-    const configuredUrl = getFormDefaults().sourceApiUrl || "https://api.github.com";
-    if (effectiveSourceApiUrl !== normalizeGitHubApiUrl(configuredUrl)) {
-      return "Source API URL must match the server-configured source when using server credentials";
-    }
-  }
-  if (provider === "gitlab" && effectiveSourceApiUrl !== gitlabConfig?.apiUrl) {
-    return "Source API URL must match the server-configured GitLab source";
-  }
-  if (provider === "bitbucket-server" && effectiveSourceApiUrl !== bitbucketConfig?.apiUrl) {
-    return "Source API URL must match the server-configured Bitbucket source";
-  }
-  return null;
+  const admission = checkMigrationAdmission(creds, audit);
+  return admission.admitted ? null : admission.message;
 }

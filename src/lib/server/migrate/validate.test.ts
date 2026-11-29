@@ -1,6 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { Migration } from "$lib/migrate/types";
 import {
+  determineAuthModeFromRequest,
+  migrationTlsPolicyError,
   restartValidationInput,
   serializeRequestOptions,
   validateMigrationTargetSelection,
@@ -50,5 +52,64 @@ describe("migration request validation", () => {
       targetProfileId: "ghec",
       targetPlatform: "ghec",
     });
+  });
+});
+
+describe("provider rules in migration validation", () => {
+  const KEYS = [
+    "GH_SOURCE_PAT",
+    "GH_TARGET_PAT",
+    "GH_SOURCE_APP_ID",
+    "GH_SOURCE_APP_PRIVATE_KEY",
+    "GH_SOURCE_APP_INSTALLATION_ID",
+    "GH_TARGET_APP_ID",
+    "GH_TARGET_APP_PRIVATE_KEY",
+    "GH_TARGET_APP_INSTALLATION_ID",
+  ];
+  let saved: Record<string, string | undefined>;
+  beforeEach(() => {
+    saved = Object.fromEntries(KEYS.map((key) => [key, process.env[key]]));
+    for (const key of KEYS) delete process.env[key];
+  });
+  afterEach(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  test.each(["gitlab", "bitbucket-server"] as const)(
+    "%s rejects the source TLS override before resolving a URL",
+    (sourceProvider) => {
+      expect(migrationTlsPolicyError({ sourceProvider, noSslVerify: true })).toBe(
+        "Source TLS override requires a GitHub source",
+      );
+      expect(migrationTlsPolicyError({ sourceProvider, noSslVerify: false })).toBeNull();
+    },
+  );
+
+  test.each(["gitlab", "bitbucket-server"] as const)(
+    "%s needs only target credentials from the server",
+    (sourceProvider) => {
+      expect(
+        determineAuthModeFromRequest({ sourceProvider, sourceRepo: "a/b", targetOrg: "t" }),
+      ).toBe("request-pat");
+      process.env.GH_TARGET_PAT = "target";
+      expect(
+        determineAuthModeFromRequest({ sourceProvider, sourceRepo: "a/b", targetOrg: "t" }),
+      ).toBe("env-pat");
+    },
+  );
+
+  test("GitHub needs server credentials on both sides", () => {
+    const request = { sourceRepo: "a/b", targetOrg: "t" };
+    process.env.GH_TARGET_PAT = "target";
+    expect(determineAuthModeFromRequest(request)).toBe("request-pat");
+    expect(determineAuthModeFromRequest({ ...request, sourceProvider: "github" })).toBe(
+      "request-pat",
+    );
+    process.env.GH_SOURCE_PAT = "source";
+    expect(determineAuthModeFromRequest(request)).toBe("env-pat");
+    expect(determineAuthModeFromRequest({ ...request, sourceToken: "s" })).toBe("request-pat");
   });
 });

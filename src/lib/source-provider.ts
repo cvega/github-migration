@@ -1,9 +1,11 @@
 /**
  * Authoritative registry for provider capabilities, identity syntax, inventory
- * limits, profile capacity lanes, and migration executor selection. UI and
- * server code consume the same adapters so unsupported options are not inferred
- * from URLs or duplicated provider-name checks. Credentials remain owned by
- * the provider-specific server modules, not this registry.
+ * limits, profile capacity lanes, presentation, GHES route support and
+ * migration executor selection. UI and server code consume the same adapters
+ * so unsupported options are not inferred from URLs or duplicated
+ * provider-name checks; `bun run verify provider-rules` rejects comparisons
+ * against provider names outside the source modules. Credentials remain owned
+ * by the provider-specific server modules, not this registry.
  */
 
 import { SOURCE_PROVIDERS, type SourceProvider } from "$lib/source/types";
@@ -12,6 +14,9 @@ import type { TargetPlatform } from "$lib/target-platform";
 export { SOURCE_PROVIDERS, type SourceProvider } from "$lib/source/types";
 
 type SourcePlatformIcon = "mark-github" | "gitlab-logo" | "bitbucket-logo";
+
+/** Execution of this route is paused although its exporter code is retained. */
+export const GITLAB_GHES_PAUSE_REASON = "GitLab-to-GHES migration execution is paused";
 export type MigrationExecutor =
   | "github-api"
   | "gitlab-native"
@@ -31,6 +36,68 @@ interface SourceProviderCapabilities {
   sourceTlsBypass: boolean;
 }
 
+/** Profile views offered beyond inventory and planning. */
+interface SourceProfileFeatures {
+  /** Git analysis of profiled repositories, which also gates their batch admission. */
+  repositoryAnalysis: boolean;
+  /** Downloadable report of root `.gitattributes` LFS tracking rules. */
+  lfsTrackingReport: boolean;
+  /** Paged report of recent repository activity. */
+  activityReport: boolean;
+}
+
+/**
+ * How a migration to GitHub Enterprise Server is carried out for this source.
+ * `paused` routes keep their exporter code but must never be dispatched.
+ */
+type GhesRoute =
+  | { status: "unsupported" }
+  | { status: "paused"; reason: string; mappingsUpfront: boolean }
+  | {
+      status: "supported";
+      executor: MigrationExecutor;
+      /** Approved mappings are applied before conflicts are read from the archive. */
+      mappingsUpfront: boolean;
+      /** A failed sibling holds the rest of its batch until it is resolved. */
+      serializesBatches: boolean;
+      /** Operator-facing reason for an exporter that could not write its archive. */
+      archiveWriteFailure: string;
+    };
+
+/** Text and icons that differ by provider; callers must not branch on the name. */
+interface SourceProviderPresentation {
+  /** Provider family name used in admission messages. */
+  shortName: string;
+  /** Name of the source connection in the new-profile form. */
+  connectionName: string;
+  icon: SourcePlatformIcon;
+  /** One source namespace, as a noun in "One <unit>". */
+  namespaceUnit: string;
+  /** Label and placeholder of the namespace field in the migration form. */
+  namespaceField: string;
+  namespacePlaceholder: string;
+  /** Prefix a bare repository name is resolved against, as in "<prefix>/". */
+  namespacePrefix: string;
+  /** Subject of a migration credential-scope rejection. */
+  migrationScopeSubject: string;
+  /** Subject of a profile credential-scope rejection. */
+  profileScopeSubject: string;
+  /** Plural noun for discovered namespaces. */
+  discoveredNamespaces: string;
+  /** Singular and plural noun for inventoried projects. */
+  inventoryItem: readonly [singular: string, plural: string];
+  /** Enterprise selector of a whole-enterprise profile, or null when none is asked for. */
+  enterpriseField: { label: string; required: boolean } | null;
+  /** How a source inventory is laid out: GitLab-style projects or Bitbucket-style repositories. */
+  inventoryLayout: "projects" | "repositories";
+  /** Source API status shown beside a route, or null for none. */
+  apiStatus: "github-rate-limits" | "label" | null;
+  /** Source platform in the migration form, by whether its URL is cloud-hosted. */
+  formSource: Record<"cloud" | "selfHosted", { label: string; icon: FormSourceIcon }>;
+}
+
+type FormSourceIcon = SourcePlatformIcon | "server";
+
 export interface SourceProviderAdapter {
   provider: SourceProvider;
   displayName: string;
@@ -40,6 +107,21 @@ export interface SourceProviderAdapter {
   inventoryProjectLimit: number | null;
   migrationExecutor: MigrationExecutor | null;
   capabilities: SourceProviderCapabilities;
+  profileFeatures: SourceProfileFeatures;
+  /** Source lock, archive, and pre-built archive path options of the GitHub importer. */
+  sourceArchiveOptions: boolean;
+  presentation: SourceProviderPresentation;
+  ghes: GhesRoute;
+  /** Public API used when no source URL is given, or null when one must be configured. */
+  publicApiUrl: string | null;
+  /** Whether a configured namespace also scopes its descendant namespaces. */
+  scopeIncludesDescendants: boolean;
+  /** GitHub platform hosting a source URL; null for sources that are not GitHub. */
+  githubPlatform(apiUrl: string | null | undefined): TargetPlatform | null;
+  /** Whether the migration form's source URL points at a cloud-hosted source. */
+  isCloudSourceUrl(rawUrl: string): boolean;
+  /** Web URL of a project from its API identity. */
+  projectUrl(apiUrl: string, namespace: string, repository: string): string;
   sourcePlatform(apiUrl: string | null | undefined): {
     label: string;
     displayName: string;
@@ -124,13 +206,21 @@ export function sourceProjectUrl(
   namespace: string,
   repository: string,
 ): string {
-  if (provider === "github") {
-    return `${sourceBaseUrl(apiUrl)}/${encodeProjectPath(namespace)}/${encodeURIComponent(repository)}`;
+  return getSourceProviderAdapter(provider).projectUrl(apiUrl, namespace, repository);
+}
+
+/** The new-migration form treats a blank GitHub URL as GitHub.com. */
+function isGitHubCloudFormUrl(rawUrl: string): boolean {
+  const raw = rawUrl.trim();
+  if (!raw) return true;
+  try {
+    const hostname = new URL(raw).hostname.toLowerCase();
+    return (
+      hostname === "api.github.com" || hostname === "github.com" || hostname.endsWith(".ghe.com")
+    );
+  } catch {
+    return false;
   }
-  if (provider === "gitlab") {
-    return `${apiWebBaseUrl(apiUrl, "/api/v4")}/${encodeProjectPath(namespace)}/${encodeURIComponent(repository)}`;
-  }
-  return `${apiWebBaseUrl(apiUrl, "/rest/api/1.0")}/projects/${encodeURIComponent(namespace)}/repos/${encodeURIComponent(repository)}`;
 }
 
 function bitbucketProjectPath(path: string): [string, string] | null {
@@ -162,6 +252,39 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
       directPassthrough: true,
       sourceTlsBypass: true,
     },
+    profileFeatures: {
+      repositoryAnalysis: true,
+      lfsTrackingReport: false,
+      activityReport: false,
+    },
+    sourceArchiveOptions: true,
+    presentation: {
+      shortName: "GitHub",
+      connectionName: "GitHub",
+      icon: "mark-github",
+      namespaceUnit: "organization",
+      namespaceField: "Source Org",
+      namespacePlaceholder: "org",
+      namespacePrefix: "org",
+      migrationScopeSubject: "Source organization",
+      profileScopeSubject: "Source organization",
+      discoveredNamespaces: "GitHub organizations",
+      inventoryItem: ["repository", "repositories"],
+      enterpriseField: { label: "GitHub enterprise slug", required: true },
+      inventoryLayout: "repositories",
+      apiStatus: "github-rate-limits",
+      formSource: {
+        cloud: { label: "GitHub Enterprise Cloud", icon: "mark-github" },
+        selfHosted: { label: "GitHub Enterprise Server", icon: "server" },
+      },
+    },
+    ghes: { status: "unsupported" },
+    publicApiUrl: "https://api.github.com",
+    scopeIncludesDescendants: false,
+    githubPlatform: getGitHubSourcePlatform,
+    isCloudSourceUrl: isGitHubCloudFormUrl,
+    projectUrl: (apiUrl, namespace, repository) =>
+      `${sourceBaseUrl(apiUrl)}/${encodeProjectPath(namespace)}/${encodeURIComponent(repository)}`,
     sourcePlatform: githubSourcePlatform,
     isValidNamespace: (namespace) => GITHUB_ORG_RE.test(namespace),
     isValidProjectPath: (path) => pathSegments(path)?.length === 2,
@@ -191,6 +314,39 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
       directPassthrough: false,
       sourceTlsBypass: false,
     },
+    profileFeatures: {
+      repositoryAnalysis: false,
+      lfsTrackingReport: false,
+      activityReport: false,
+    },
+    sourceArchiveOptions: false,
+    presentation: {
+      shortName: "GitLab",
+      connectionName: "GitLab",
+      icon: "gitlab-logo",
+      namespaceUnit: "group",
+      namespaceField: "Namespace",
+      namespacePlaceholder: "group/subgroup",
+      namespacePrefix: "namespace",
+      migrationScopeSubject: "GitLab namespace",
+      profileScopeSubject: "Namespace",
+      discoveredNamespaces: "GitLab groups",
+      inventoryItem: ["project", "projects"],
+      enterpriseField: { label: "Enterprise group (required on GitLab.com)", required: false },
+      inventoryLayout: "projects",
+      apiStatus: null,
+      formSource: {
+        cloud: { label: "GitLab", icon: "gitlab-logo" },
+        selfHosted: { label: "GitLab", icon: "gitlab-logo" },
+      },
+    },
+    ghes: { status: "paused", reason: GITLAB_GHES_PAUSE_REASON, mappingsUpfront: false },
+    publicApiUrl: null,
+    scopeIncludesDescendants: true,
+    githubPlatform: () => null,
+    isCloudSourceUrl: () => false,
+    projectUrl: (apiUrl, namespace, repository) =>
+      `${apiWebBaseUrl(apiUrl, "/api/v4")}/${encodeProjectPath(namespace)}/${encodeURIComponent(repository)}`,
     sourcePlatform: () => ({
       label: "GitLab",
       displayName: "GitLab",
@@ -221,6 +377,45 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
       directPassthrough: false,
       sourceTlsBypass: false,
     },
+    profileFeatures: {
+      repositoryAnalysis: false,
+      lfsTrackingReport: true,
+      activityReport: true,
+    },
+    sourceArchiveOptions: false,
+    presentation: {
+      shortName: "Bitbucket",
+      connectionName: "Bitbucket Data Center",
+      icon: "bitbucket-logo",
+      namespaceUnit: "project",
+      namespaceField: "Project Key",
+      namespacePlaceholder: "PROJECT",
+      namespacePrefix: "project",
+      migrationScopeSubject: "Bitbucket project key",
+      profileScopeSubject: "Project key",
+      discoveredNamespaces: "Bitbucket Server projects",
+      inventoryItem: ["repository", "repositories"],
+      enterpriseField: null,
+      inventoryLayout: "repositories",
+      apiStatus: "label",
+      formSource: {
+        cloud: { label: "Bitbucket Server / Data Center", icon: "bitbucket-logo" },
+        selfHosted: { label: "Bitbucket Server / Data Center", icon: "bitbucket-logo" },
+      },
+    },
+    ghes: {
+      status: "supported",
+      executor: "bitbucket-server-ghes",
+      mappingsUpfront: true,
+      serializesBatches: true,
+      archiveWriteFailure: "Bitbucket exporter could not write the migration archive",
+    },
+    publicApiUrl: null,
+    scopeIncludesDescendants: false,
+    githubPlatform: () => null,
+    isCloudSourceUrl: () => false,
+    projectUrl: (apiUrl, namespace, repository) =>
+      `${apiWebBaseUrl(apiUrl, "/rest/api/1.0")}/projects/${encodeURIComponent(namespace)}/repos/${encodeURIComponent(repository)}`,
     sourcePlatform: () => ({
       label: "Bitbucket Server",
       displayName: "Bitbucket Server",
@@ -244,13 +439,33 @@ export function getSourceProviderAdapter(provider: SourceProvider): SourceProvid
   return SOURCE_PROVIDER_ADAPTERS[provider];
 }
 
+/** The adapter for a stored or untrusted provider value, or null when it names none. */
+export function findSourceProviderAdapter(value: unknown): SourceProviderAdapter | null {
+  return isSourceProvider(value) ? SOURCE_PROVIDER_ADAPTERS[value] : null;
+}
+
+/** Whether a configured scope namespace admits `namespace`, compared case-insensitively. */
+export function isNamespaceInScope(
+  provider: SourceProvider,
+  namespace: string,
+  scope: string,
+): boolean {
+  const normalized = namespace.toLowerCase();
+  const candidate = scope.toLowerCase();
+  return (
+    normalized === candidate ||
+    (getSourceProviderAdapter(provider).scopeIncludesDescendants &&
+      normalized.startsWith(`${candidate}/`))
+  );
+}
+
 export function getMigrationExecutor(
   provider: SourceProvider,
   targetPlatform: TargetPlatform = "ghec",
 ): MigrationExecutor | null {
   if (targetPlatform === "ghes") {
-    if (provider === "bitbucket-server") return "bitbucket-server-ghes";
-    return null;
+    const route = getSourceProviderAdapter(provider).ghes;
+    return route.status === "supported" ? route.executor : null;
   }
   const adapter = getSourceProviderAdapter(provider);
   return adapter.capabilities.migrationExecution ? adapter.migrationExecutor : null;

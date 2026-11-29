@@ -266,3 +266,35 @@ test("discovery failure descriptions never echo provider messages, URLs or secre
     }
   }
 });
+
+test("GitLab.com discovery requires an enterprise group before reading pages", () =>
+  withEnv(
+    {
+      PROFILE_CONNECTION_SCOPE: undefined,
+      GITLAB_SOURCE_NAMESPACE: undefined,
+      GITLAB_SOURCE_API_URL: "https://gitlab.com/api/v4",
+      GITLAB_SOURCE_PAT: "test-token",
+    },
+    async () => {
+      let reads = 0;
+      await expect(
+        enterpriseNamespaces("gitlab", new AbortController().signal, "", async () => {
+          reads += 1;
+          return { host: "gitlab.com", observedAt: "now", entries: [], next: null };
+        }),
+      ).rejects.toThrow("GitLab.com requires an enterprise group");
+      expect(reads).toBe(0);
+    },
+  ));
+
+test("Bitbucket discovery keeps every project key and names its scope setting", () =>
+  withEnv({ PROFILE_CONNECTION_SCOPE: "github", GH_SOURCE_ORG: undefined }, async () => {
+    const result = await enterpriseNamespaces(
+      "bitbucket-server",
+      new AbortController().signal,
+      "",
+      page(["AA", "BB"]),
+    );
+    expect(result.scopeVariable).toBe("BITBUCKET_SERVER_PROJECT_KEYS");
+    expect(result.keys).toEqual(["AA", "BB"]);
+  }));

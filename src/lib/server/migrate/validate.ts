@@ -20,6 +20,7 @@ import {
 import { sourceTlsPolicyError } from "$lib/server/core/github";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import {
+  findSourceProviderAdapter,
   getMigrationExecutor,
   getSourceProviderAdapter,
   type SourceProvider,
@@ -45,7 +46,7 @@ export function validateMigrationTargetSelection(input: {
 
 export function migrationTlsPolicyError(input: CredentialScopeInput): string | null {
   if (!input.noSslVerify) return null;
-  if (getInputSourceProvider(input) !== "github")
+  if (!getSourceProviderAdapter(getInputSourceProvider(input)).capabilities.sourceTlsBypass)
     return "Source TLS override requires a GitHub source";
   return sourceTlsPolicyError(resolveEffectiveSourceApiUrl(input));
 }
@@ -75,7 +76,12 @@ export function determineAuthModeFromRequest(request: CreateMigrationRequest): A
   if (getMigrationTargetProfile(request.targetProfileId)?.platform === "ghes") return "env-pat";
   if (request.sourceToken || request.targetToken) return "request-pat";
   if (request.sourceApp || request.targetApp) return "request-app";
-  if ((request.sourceProvider ?? "github") !== "github") {
+  // Sources without request credentials authenticate with their own server
+  // configuration, so only the GitHub target side selects an auth mode.
+  if (
+    !findSourceProviderAdapter(request.sourceProvider ?? "github")?.capabilities
+      .requestSourceCredentials
+  ) {
     if (isTargetAppConfigured()) return "env-app";
     if (isTargetAuthAvailable()) return "env-pat";
     return "request-pat";

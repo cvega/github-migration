@@ -3,6 +3,7 @@ import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import {
   assignGrant,
+  configuredGrantSource,
   type Grant,
   grantsForSource,
   listAdminGrants,
@@ -194,6 +195,28 @@ describe("exact operator grants", () => {
       getDb().run(
         "UPDATE app_users SET is_active = 1, role = 'operator', must_change_password = 0 WHERE id = 'alice'",
       );
+    }
+  });
+});
+
+describe("configured grant source per provider", () => {
+  test("each provider reads its own server-configured source URL", () => {
+    const keys = ["GH_SOURCE_API_URL", "GITLAB_SOURCE_API_URL", "BITBUCKET_SERVER_URL"];
+    const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+    process.env.GH_SOURCE_API_URL = "https://ghes.example.com/api/v3";
+    process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example.com";
+    process.env.BITBUCKET_SERVER_URL = "https://bitbucket.example.com";
+    try {
+      expect(configuredGrantSource("github")).toBe("https://ghes.example.com/api/v3");
+      expect(configuredGrantSource("gitlab")).toBe("https://gitlab.example.com/api/v4");
+      expect(configuredGrantSource("bitbucket-server")).toBe(
+        "https://bitbucket.example.com/rest/api/1.0",
+      );
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
   });
 });

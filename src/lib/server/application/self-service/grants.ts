@@ -1,5 +1,5 @@
 import { supportsMigrationTarget } from "$lib/migration-target";
-import { getGitHubSourceConfig } from "$lib/server/core/auth";
+import { getServerSourceProviderAdapter } from "$lib/server/application/adapters/source-providers";
 import { recordAuditEvent } from "$lib/server/core/auth/audit";
 import { findUserById } from "$lib/server/core/auth/users";
 import {
@@ -8,8 +8,6 @@ import {
 } from "$lib/server/core/credential-scope";
 import { getDb } from "$lib/server/core/db";
 import { latestSourceReports } from "$lib/server/profile/database/runs";
-import { getBitbucketServerSourceConfig } from "$lib/server/source/bitbucket/config";
-import { getGitLabSourceConfig } from "$lib/server/source/gitlab/config";
 import {
   getSourceProviderAdapter,
   isSourceProvider,
@@ -29,14 +27,7 @@ export interface Grant {
 export class GrantPolicyError extends Error {}
 
 export function configuredGrantSource(provider: SourceProvider): string {
-  switch (provider) {
-    case "github":
-      return getGitHubSourceConfig().apiUrl;
-    case "gitlab":
-      return getGitLabSourceConfig().apiUrl;
-    case "bitbucket-server":
-      return getBitbucketServerSourceConfig().apiUrl;
-  }
+  return getServerSourceProviderAdapter(provider).grantSourceApiUrl();
 }
 
 type Source = Pick<Grant, "sourceProvider" | "sourceApiUrl" | "namespace">;

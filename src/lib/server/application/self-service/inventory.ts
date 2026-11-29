@@ -1,5 +1,5 @@
 import { getDb } from "$lib/server/core/db";
-import type { SourceProvider } from "$lib/source-provider";
+import { getSourceProviderAdapter, type SourceProvider } from "$lib/source-provider";
 
 interface SourceScope {
   sourceProvider: SourceProvider;
@@ -27,10 +27,14 @@ function currentRun(scope: SourceScope) {
     .get(scope.sourceProvider, scope.sourceApiUrl, scope.namespace);
 }
 
+/** GitHub readiness profiles list repositories; other sources list inventoried projects. */
+const PROFILE_REPOSITORY_TABLES = {
+  "github-readiness": { table: "profile_repos", column: "name_with_owner" },
+  "source-inventory": { table: "profile_source_inventory_projects", column: "path" },
+} as const;
+
 function profileTable(scope: SourceScope) {
-  return scope.sourceProvider === "github"
-    ? { table: "profile_repos", column: "name_with_owner" }
-    : { table: "profile_source_inventory_projects", column: "path" };
+  return PROFILE_REPOSITORY_TABLES[getSourceProviderAdapter(scope.sourceProvider).profileKind];
 }
 
 function repositories(scope: SourceScope) {
@@ -60,7 +64,8 @@ export function lookupCurrentRepository(scope: SourceScope, repoName: string): R
 
 export function listCurrentRepositories(scope: SourceScope, query: string, requestedPage: number) {
   const run = currentRun(scope);
-  const empty = { run, repos: [] as Repository[], total: 0, page: 1, pages: 1 };
+  const none: Repository[] = [];
+  const empty = { run, repos: none, total: 0, page: 1, pages: 1 };
   if (!run) return empty;
   const params = { $run: run.id, $prefix: `${scope.namespace}/`, $query: query };
   const filter = "FROM scoped WHERE instr(lower(name), lower($query)) > 0";

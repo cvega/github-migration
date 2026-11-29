@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
+  findSourceProviderAdapter,
+  GITLAB_GHES_PAUSE_REASON,
   getGitHubSourcePlatform,
   getMigrationExecutor,
   getSourceProjectIdentity,
   getSourceProviderAdapter,
+  isNamespaceInScope,
   isSourceProvider,
+  SOURCE_PROVIDERS,
   sourceBaseUrl,
   sourceProjectUrl,
 } from "./source-provider";
@@ -238,5 +242,68 @@ describe("source provider adapters", () => {
     expect(() => getSourceProjectIdentity("github", "invalid")).toThrow(
       "GitHub source repository path is invalid",
     );
+  });
+});
+
+describe("provider rules carried by the adapters", () => {
+  test("finds an adapter only for a known provider value", () => {
+    expect(findSourceProviderAdapter("gitlab")?.provider).toBe("gitlab");
+    expect(findSourceProviderAdapter("svn")).toBeNull();
+    expect(findSourceProviderAdapter("constructor")).toBeNull();
+    expect(findSourceProviderAdapter(undefined)).toBeNull();
+  });
+
+  test("only GitLab scopes descendant namespaces", () => {
+    expect(isNamespaceInScope("gitlab", "Platform/Team", "platform")).toBe(true);
+    expect(isNamespaceInScope("gitlab", "platformer", "platform")).toBe(false);
+    expect(isNamespaceInScope("github", "acme/team", "acme")).toBe(false);
+    expect(isNamespaceInScope("bitbucket-server", "proj", "PROJ")).toBe(true);
+  });
+
+  test("only Bitbucket Server has a supported GHES route and GitLab's is paused", () => {
+    expect(SOURCE_PROVIDERS.map((p) => getSourceProviderAdapter(p).ghes.status)).toEqual([
+      "unsupported",
+      "paused",
+      "supported",
+    ]);
+    expect(getSourceProviderAdapter("gitlab").ghes).toMatchObject({
+      reason: GITLAB_GHES_PAUSE_REASON,
+    });
+  });
+
+  test("classifies the migration form's source URL as cloud only for GitHub", () => {
+    const github = getSourceProviderAdapter("github");
+    expect(github.isCloudSourceUrl("")).toBe(true);
+    expect(github.isCloudSourceUrl(" https://api.github.com ")).toBe(true);
+    expect(github.isCloudSourceUrl("https://acme.ghe.com")).toBe(true);
+    expect(github.isCloudSourceUrl("https://ghes.example.com/api/v3")).toBe(false);
+    expect(github.isCloudSourceUrl("not a url")).toBe(false);
+    expect(getSourceProviderAdapter("gitlab").isCloudSourceUrl("")).toBe(false);
+    expect(github.githubPlatform("https://api.github.com")).toBe("ghec");
+    expect(getSourceProviderAdapter("bitbucket-server").githubPlatform("x")).toBeNull();
+  });
+
+  test("names each provider's namespaces and profile features", () => {
+    const names = SOURCE_PROVIDERS.map((provider) => {
+      const { presentation, profileFeatures } = getSourceProviderAdapter(provider);
+      return [presentation.shortName, presentation.namespaceField, profileFeatures];
+    });
+    expect(names).toEqual([
+      [
+        "GitHub",
+        "Source Org",
+        { repositoryAnalysis: true, lfsTrackingReport: false, activityReport: false },
+      ],
+      [
+        "GitLab",
+        "Namespace",
+        { repositoryAnalysis: false, lfsTrackingReport: false, activityReport: false },
+      ],
+      [
+        "Bitbucket",
+        "Project Key",
+        { repositoryAnalysis: false, lfsTrackingReport: true, activityReport: true },
+      ],
+    ]);
   });
 });

@@ -535,3 +535,44 @@ test("operator endpoints read another's job without streaming or permitting chan
   expect((await cancelRoute(event("alice"))).status).toBe(404);
   expect(getMigration(id!)?.state).toBe("queued");
 });
+
+test("colleagues see known executor steps, phase changes and restarts in fixed wording", async () => {
+  const { selection } = fixture();
+  const {
+    jobIds: [id],
+  } = submitOwnBatch("alice", selection);
+  await Bun.sleep(0);
+  const base = { migrationId: id!, createdAt: "2026-01-02T00:00:00Z", phase: null };
+  insertEvent({
+    ...base,
+    eventType: "step",
+    payload: { message: "private", executorPhase: "archive_ready" },
+  });
+  insertEvent({
+    ...base,
+    eventType: "step",
+    payload: { message: "private", executorPhase: "exporting" },
+  });
+  insertEvent({ ...base, eventType: "step", payload: { message: "private" } });
+  insertEvent({
+    ...base,
+    eventType: "phase_change",
+    phase: "EXPORTING",
+    payload: { from: "QUEUED", to: "EXPORTING" },
+  });
+  insertEvent({ ...base, eventType: "banner", payload: { message: "private" } });
+  const events = getVisibleDetail("bob", id!)?.events ?? [];
+  expect(
+    events.slice(-5).map(({ eventType, phase, payload }) => ({ eventType, phase, payload })),
+  ).toEqual([
+    {
+      eventType: "step",
+      phase: null,
+      payload: { executorPhase: "archive_ready", message: "archive ready" },
+    },
+    { eventType: "step", phase: null, payload: { message: "Migration step recorded" } },
+    { eventType: "step", phase: null, payload: { message: "Migration step recorded" } },
+    { eventType: "phase_change", phase: "EXPORTING", payload: { from: "QUEUED", to: "EXPORTING" } },
+    { eventType: "banner", phase: null, payload: { message: "Migration update" } },
+  ]);
+});

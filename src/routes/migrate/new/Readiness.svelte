@@ -54,11 +54,7 @@
 							class="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-gray-800 text-gray-100"
 						>
 							<Octicon
-								name={controller.sourceProvider === "github"
-									? "mark-github"
-									: controller.sourceProvider === "gitlab"
-										? "gitlab-logo"
-										: "bitbucket-logo"}
+								name={controller.sourceAdapter?.presentation.icon ?? "bitbucket-logo"}
 								size={24}
 							/>
 						</span>

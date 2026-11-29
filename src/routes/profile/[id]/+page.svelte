@@ -61,7 +61,7 @@
 	const eligiblePlanningRepos = $derived(
 		planningRepos.filter(
 			(repo) =>
-				run.sourceProvider !== "github" ||
+				!provider.profileFeatures.repositoryAnalysis ||
 				repositoryAnalysisAllowsPlanning(repo, repositoryAnalysis),
 		),
 	);
@@ -88,7 +88,7 @@
 	{#if provider.profileKind === "source-inventory"}
 		<SourceInventory
 			profileId={run.id}
-			bitbucket={run.sourceProvider === "bitbucket-server"}
+			bitbucket={provider.presentation.inventoryLayout === "repositories"}
 			providerName={provider.displayName}
 			running={run.state === "running"}
 			progress={live.inventoryProgress}
