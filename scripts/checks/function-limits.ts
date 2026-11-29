@@ -16,6 +16,18 @@ const scopedFiles = [
   "src/lib/server/migrate/executors/**/*.ts",
   "src/lib/server/migrate/exporters/**/*.ts",
   "src/lib/server/migrate/github/**/*.ts",
+  // Migration page and wizard controllers, and the client stream and form state they use.
+  "src/lib/api-error.ts",
+  "src/lib/confirm-action.svelte.ts",
+  "src/lib/sse.ts",
+  "src/lib/migrate/event-summary.ts",
+  "src/lib/migrate/live.svelte.ts",
+  "src/lib/migrate/migration-form.svelte.ts",
+  "src/lib/migrate/report.ts",
+  "src/routes/migrate/[[]id]/*.ts",
+  "src/routes/migrate/batches/[[]id]/*.ts",
+  "src/routes/migrate/new/*.ts",
+  "src/routes/profile/[[]id]/live.svelte.ts",
 ];
 
 const decisions = new Set([

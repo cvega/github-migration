@@ -29,6 +29,41 @@ function applyMigrationEvent(event: MigrationEvent): void {
   migrationRows = migrationRows.map((migration) => patchMigrationFromEvent(migration, event));
 }
 
+// After the global stream gives up, try again on this delay while showing stale rows.
+const STALE_RECONNECT_DELAY_MS = 5000;
+const MIGRATION_EVENT_BUFFER = 500;
+const GLOBAL_EVENT_BUFFER = 100;
+
+/** A JSON frame's value, or undefined when the frame is not JSON. */
+function parseFrame(data: string): { value: unknown } | undefined {
+  try {
+    return { value: JSON.parse(data) };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The resume cursor after the server reports the requested one stale: its high
+ * water mark, refreshing the rows that the skipped events would have patched.
+ * An unreadable frame restarts replay from the beginning instead.
+ */
+function resumeAfterStaleCursor(event: MessageEvent): number | undefined {
+  const frame = parseFrame(event.data);
+  if (!frame || frame.value === null) return undefined;
+  const highWater = (frame.value as { highWater?: number }).highWater;
+  void refreshMigrations();
+  return highWater;
+}
+
+function advanceCursor(lastEventId: number | undefined, event: MigrationEvent): number | undefined {
+  return event.id && event.id > (lastEventId ?? 0) ? event.id : lastEventId;
+}
+
+function isTerminalEvent(event: MigrationEvent): boolean {
+  return event.eventType === "complete" || event.eventType === "failure";
+}
+
 export function createMigrationEventSource(migrationId: string, initialEventId?: number) {
   let events = $state<MigrationEvent[]>([]);
   let connected = $state(false);
@@ -43,13 +78,7 @@ export function createMigrationEventSource(migrationId: string, initialEventId?:
       connected = value;
     },
     onCursorStale: (event) => {
-      try {
-        const message = JSON.parse(event.data) as { highWater?: number };
-        lastEventId = message.highWater;
-        void refreshMigrations();
-      } catch {
-        lastEventId = undefined;
-      }
+      lastEventId = resumeAfterStaleCursor(event);
     },
     onMessage: (event, controls) => {
       try {
@@ -60,13 +89,9 @@ export function createMigrationEventSource(migrationId: string, initialEventId?:
           return;
         }
         const migrationEvent = message as MigrationEvent;
-        if (migrationEvent.id && migrationEvent.id > (lastEventId ?? 0)) {
-          lastEventId = migrationEvent.id;
-        }
-        events = [...events.slice(-500), migrationEvent];
-        if (migrationEvent.eventType === "complete" || migrationEvent.eventType === "failure") {
-          void refreshMigrations();
-        }
+        lastEventId = advanceCursor(lastEventId, migrationEvent);
+        events = [...events.slice(-MIGRATION_EVENT_BUFFER), migrationEvent];
+        if (isTerminalEvent(migrationEvent)) void refreshMigrations();
       } catch {
         // Ignore malformed event frames.
       }
@@ -84,12 +109,46 @@ export function createMigrationEventSource(migrationId: string, initialEventId?:
   };
 }
 
+/** Run `action` after `ms`, at most one pending run at a time. */
+function delayedOnce(action: () => void, ms: number) {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  return {
+    schedule(): void {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = null;
+        action();
+      }, ms);
+    },
+    cancel(): void {
+      if (timer) clearTimeout(timer);
+      timer = null;
+    },
+  };
+}
+
+/**
+ * The dashboard-wide event stream. It patches the shared migration rows as
+ * events arrive, and when reconnects run out it marks the rows stale and keeps
+ * retrying on a slower schedule.
+ */
 export function createGlobalEventSource() {
   let events = $state<MigrationEvent[]>([]);
   let connected = $state(false);
   let stale = $state(false);
   let lastEventId: number | undefined;
-  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  const staleReconnect = delayedOnce(() => connection.reconnect(), STALE_RECONNECT_DELAY_MS);
+
+  function receive(event: MessageEvent): void {
+    try {
+      const migrationEvent = JSON.parse(event.data) as MigrationEvent;
+      lastEventId = advanceCursor(lastEventId, migrationEvent);
+      events = [...events.slice(-GLOBAL_EVENT_BUFFER), migrationEvent];
+      applyMigrationEvent(migrationEvent);
+    } catch {
+      // Ignore malformed event frames.
+    }
+  }
 
   const connection = createReconnectingEventSource({
     url: () => (lastEventId ? `/api/migrate/events?after=${lastEventId}` : "/api/migrate/events"),
@@ -100,50 +159,13 @@ export function createGlobalEventSource() {
     onRetriesExhausted: () => {
       stale = true;
       void refreshMigrations();
-      if (!reconnectTimer) {
-        reconnectTimer = setTimeout(() => {
-          reconnectTimer = null;
-          connection.reconnect();
-        }, 5000);
-      }
+      staleReconnect.schedule();
     },
     onCursorStale: (event) => {
-      try {
-        const message = JSON.parse(event.data) as { highWater?: number };
-        lastEventId = message.highWater;
-        void refreshMigrations();
-      } catch {
-        lastEventId = undefined;
-      }
+      lastEventId = resumeAfterStaleCursor(event);
     },
-    onMessage: (event) => {
-      try {
-        const migrationEvent = JSON.parse(event.data) as MigrationEvent;
-        if (migrationEvent.id && migrationEvent.id > (lastEventId ?? 0)) {
-          lastEventId = migrationEvent.id;
-        }
-        events = [...events.slice(-100), migrationEvent];
-        applyMigrationEvent(migrationEvent);
-      } catch {
-        // Ignore malformed event frames.
-      }
-    },
+    onMessage: receive,
   });
-
-  function retry(): void {
-    if (reconnectTimer) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
-    }
-    void refreshMigrations();
-    connection.reconnect();
-  }
-
-  function destroy(): void {
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-    connection.destroy();
-  }
 
   return {
     get events() {
@@ -155,7 +177,14 @@ export function createGlobalEventSource() {
     get stale() {
       return stale;
     },
-    retry,
-    destroy,
+    retry(): void {
+      staleReconnect.cancel();
+      void refreshMigrations();
+      connection.reconnect();
+    },
+    destroy(): void {
+      staleReconnect.cancel();
+      connection.destroy();
+    },
   };
 }

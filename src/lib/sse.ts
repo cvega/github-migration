@@ -52,6 +52,77 @@ export function isSseDoneMessage(value: unknown): value is { type: "done"; state
   return message.type === "done" && typeof message.state === "string";
 }
 
+/** One SSE connection and its retry schedule; each method is one lifecycle step. */
+class ReconnectingConnection {
+  private source: EventSource | null = null;
+  private destroyed = false;
+  private retryCount = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly controls: EventSourceControls = { destroy: () => this.destroy() };
+
+  constructor(private readonly opts: ReconnectingEventSourceOptions) {}
+
+  connect(): void {
+    if (this.destroyed) return;
+    const source = new EventSource(this.opts.url());
+    this.source = source;
+    source.onopen = () => {
+      this.opts.onConnectionChange?.(true);
+    };
+    source.onmessage = (event) => {
+      // Only a delivered message proves the stream healthy; an open alone does not.
+      this.retryCount = 0;
+      this.opts.onMessage(event, this.controls);
+    };
+    source.addEventListener("session-ended", this.controls.destroy);
+    source.addEventListener("cursor-stale", (event) =>
+      this.opts.onCursorStale?.(event as MessageEvent, this.controls),
+    );
+    source.onerror = () => this.handleError();
+  }
+
+  private handleError(): void {
+    this.source?.close();
+    this.opts.onConnectionChange?.(false);
+    if (this.destroyed) return;
+    if (this.retryCount < MAX_RETRIES) this.scheduleRetry();
+    else this.opts.onRetriesExhausted?.();
+  }
+
+  private scheduleRetry(): void {
+    this.retryTimer = setTimeout(
+      () => {
+        this.retryTimer = null;
+        this.connect();
+      },
+      backoffDelay(this.retryCount++),
+    );
+  }
+
+  private cancelRetry(): void {
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+  }
+
+  reconnect(): void {
+    if (this.destroyed) return;
+    this.cancelRetry();
+    this.source?.close();
+    this.source = null;
+    this.retryCount = 0;
+    this.connect();
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+    this.cancelRetry();
+    this.opts.onConnectionChange?.(false);
+    this.opts.onDestroy?.();
+    this.source?.close();
+    this.source = null;
+  }
+}
+
 /**
  * Open an EventSource that automatically reconnects with capped exponential
  * backoff until {@link ReconnectingEventSourceOptions.onMessage} (via its
@@ -60,68 +131,7 @@ export function isSseDoneMessage(value: unknown): value is { type: "done"; state
 export function createReconnectingEventSource(
   opts: ReconnectingEventSourceOptions,
 ): ReconnectingEventSource {
-  let source: EventSource | null = null;
-  let destroyed = false;
-  let retryCount = 0;
-  let retryTimer: ReturnType<typeof setTimeout> | null = null;
-
-  function connect(): void {
-    if (destroyed) return;
-
-    source = new EventSource(opts.url());
-
-    source.onopen = () => {
-      opts.onConnectionChange?.(true);
-    };
-
-    source.onmessage = (event) => {
-      retryCount = 0;
-      opts.onMessage(event, { destroy });
-    };
-    source.addEventListener("session-ended", destroy);
-    source.addEventListener("cursor-stale", (event) =>
-      opts.onCursorStale?.(event as MessageEvent, { destroy }),
-    );
-
-    source.onerror = () => {
-      source?.close();
-      opts.onConnectionChange?.(false);
-      if (!destroyed && retryCount < MAX_RETRIES) {
-        retryTimer = setTimeout(() => {
-          retryTimer = null;
-          connect();
-        }, backoffDelay(retryCount++));
-      } else if (!destroyed) {
-        opts.onRetriesExhausted?.();
-      }
-    };
-  }
-
-  function reconnect(): void {
-    if (destroyed) return;
-    if (retryTimer) {
-      clearTimeout(retryTimer);
-      retryTimer = null;
-    }
-    source?.close();
-    source = null;
-    retryCount = 0;
-    connect();
-  }
-
-  function destroy(): void {
-    destroyed = true;
-    if (retryTimer) {
-      clearTimeout(retryTimer);
-      retryTimer = null;
-    }
-    opts.onConnectionChange?.(false);
-    opts.onDestroy?.();
-    source?.close();
-    source = null;
-  }
-
-  connect();
-
-  return { destroy, reconnect };
+  const connection = new ReconnectingConnection(opts);
+  connection.connect();
+  return { destroy: () => connection.destroy(), reconnect: () => connection.reconnect() };
 }

@@ -45,7 +45,7 @@ import {
   previousWorkflowPosition,
 } from "./workflow-steps";
 
-export { type ParsedRepositories, parseRepositories } from "./configure-step";
+export { parseRepositories } from "./configure-step";
 export {
   buildMigrationReviewModel,
   buildSubmissionPlan,

@@ -11,7 +11,7 @@ import type { FailureDetail, LogEntry, Migration, MigrationEvent } from "$lib/mi
  * The shared header block: repo identity, IDs, timing, auth, and failure
  * reason. Callers may append extra sections (errors, warnings, event log).
  */
-export function buildMigrationReportLines(m: Migration): string[] {
+function buildMigrationReportLines(m: Migration): string[] {
   return [
     "GitHub Migration — Failure Report",
     "==================================",
