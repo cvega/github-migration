@@ -125,6 +125,46 @@ describe("multipart forms", () => {
     ]);
   });
 
+  test("accepts token-form names alongside quoted ones, keeping each key exact", async () => {
+    const tokenPart = (disposition: string, ...value: (string | readonly number[])[]) =>
+      bytesOf(`${disposition}\r\n\r\n`, ...value, "\r\n");
+    const data = await readExactFormData(
+      multipart([
+        tokenPart("Content-Disposition: form-data; name=target", "ghes"),
+        textPart("sourceIdentity", "https://gitlab.example/users/j", [0xc3, 0xb6], "rg"),
+        tokenPart("content-disposition: form-data;NAME=targetLogin \t", "alice"),
+        tokenPart("Content-Disposition: form-data; name=a!#$%&'*+-.^_`|~9Z", "punctuation"),
+      ]),
+    );
+    expect([...data]).toEqual([
+      ["target", "ghes"],
+      ["sourceIdentity", "https://gitlab.example/users/jörg"],
+      ["targetLogin", "alice"],
+      ["a!#$%&'*+-.^_`|~9Z", "punctuation"],
+    ]);
+  });
+
+  test("keeps token-form names strict", async () => {
+    const tokenPart = (
+      disposition: (string | readonly number[])[],
+      ...value: (string | readonly number[])[]
+    ) => bytesOf("Content-Disposition: form-data; ", ...disposition, "\r\n\r\n", ...value, "\r\n");
+    for (const request of [
+      // The value is still decoded exactly.
+      multipart([tokenPart(["name=sourceIdentity"], MARKER, [0xff])]),
+      multipart([tokenPart(["name=sourceIdentity"], [0xef, 0xbb, 0xbf], MARKER)]),
+      // Bytes outside the token grammar, which the platform would take as the name.
+      multipart([tokenPart(["name=caf", [0xc3, 0xa9]], MARKER)]),
+      multipart([tokenPart(["name=source", [0xff]], MARKER)]),
+      // The platform reads a token name to the end of the line, parameters included.
+      multipart([tokenPart(["name=sourceIdentity; other=x"], MARKER)]),
+      multipart([tokenPart(["name=sourceIdentity; filename=m.csv"], MARKER)]),
+      // Whitespace around `=` becomes part of the platform's name.
+      multipart([tokenPart(["name = sourceIdentity"], MARKER)]),
+    ])
+      await refusal(request);
+  });
+
   test.each(INVALID)("refuses a text part with %s", async (_defect, bytes) => {
     await refusal(
       multipart([textPart("target", "ghes"), textPart("sourceIdentity", MARKER, bytes)]),
