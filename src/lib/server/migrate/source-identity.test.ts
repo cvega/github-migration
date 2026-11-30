@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  exportedSourceIdentity,
   ghesSourceDisplay,
   ghesSourceKey,
   ghesSourceName,
@@ -188,4 +189,92 @@ test("names only recognized source users and groups, for suggestions and reserve
       ["ghe-migrator:gitlab:team", "https://gitlab.example/projects/release"],
     ].map(([kind, url]) => ghesSourceName(kind!, url!)),
   ).toEqual(["j.smith", null, "ops", "admin", "admin", null, "release-team", null]);
+});
+
+test("a CSV export writes a key raw only when its exact text is a canonical root provider shape", () => {
+  const raw: Array<[string, string, string]> = [
+    ["ghe-migrator:gitlab", "https://gitlab.example/users/alice", "alice"],
+    ["ghe-migrator:gitlab", "https://gitlab.example/alice/", "alice"],
+    ["ghe-migrator:gitlab:team", "https://gitlab.example/groups/ops/core", "ops/core"],
+    ["ghe-migrator:bitbucket-server", "http://bb.example:7990/users/j.smith@corp", "j.smith@corp"],
+    [
+      "ghe-migrator:bitbucket-server:team",
+      "https://bb.example/admin/groups/view?name=dev%20team#P_1",
+      "P_1 / dev team",
+    ],
+  ];
+  for (const [kind, key, source] of raw)
+    expect(exportedSourceIdentity(kind, key)).toEqual({ sourceIdentity: key, source });
+});
+
+test("a CSV export writes a ref and no unvalidated text for every other GHES key", () => {
+  // Each key holds the inert marker where URL parsing or the display would hide or tolerate it.
+  const refs: Array<[string, string, string]> = [
+    // Parsing removes dot segments, so the path shown is not the text stored.
+    ["ghe-migrator:gitlab", `https://gitlab.example/${SECRET}/../users/alice`, "alice"],
+    ["ghe-migrator:gitlab", `https://gitlab.example/${SECRET}/%2e%2e/alice`, "alice"],
+    ["ghe-migrator:gitlab:team", `https://gitlab.example/groups/${SECRET}/../ops`, "ops"],
+    ["ghe-migrator:bitbucket-server", `https://bb.example/${SECRET}/./../users/dave`, "dave"],
+    // A context path or an unshown prefix is not part of the name.
+    ["ghe-migrator:bitbucket-server", `https://bb.example/${SECRET}/users/dave`, "dave"],
+    [
+      "ghe-migrator:bitbucket-server:team",
+      `https://bb.example/${SECRET}/admin/groups/view?name=ops#PROJ`,
+      "PROJ / ops",
+    ],
+    // Text a parser normalizes: letter case, a default port, empty userinfo or query, backslashes.
+    ["ghe-migrator:gitlab", "https://GitLab.example/users/alice", "alice"],
+    ["ghe-migrator:gitlab", "https://gitlab.example:443/users/alice", "alice"],
+    ["ghe-migrator:gitlab", "https://@gitlab.example/users/alice", "alice"],
+    ["ghe-migrator:gitlab", "https://gitlab.example/users/alice?", "alice"],
+    ["ghe-migrator:gitlab", "https://gitlab.example\\users\\alice", "alice"],
+  ];
+  const unrecognized: Array<[string, string]> = [
+    ["ghe-migrator:bitbucket-server", `https://bb.example/users/a;private_token=${SECRET}`],
+    ["ghe-migrator:bitbucket-server", `https://bb.example/users/%61${SECRET}`],
+    ["ghe-migrator:bitbucket-server", `https://bb.example/users/dave?private_token=${SECRET}`],
+    [
+      "ghe-migrator:bitbucket-server:team",
+      `https://bb.example/admin/groups/view?name=a;t=${SECRET}#PROJ`,
+    ],
+    [
+      "ghe-migrator:bitbucket-server:team",
+      `https://bb.example/admin/groups/view?name=ops&t=${SECRET}#PROJ`,
+    ],
+    [
+      "ghe-migrator:bitbucket-server:team",
+      `https://bb.example/admin/groups/view?name=ops#PROJ%3B${SECRET}`,
+    ],
+    ["ghe-migrator:bitbucket-server:team", `https://bb.example/admin/groups/view?name=+ops#PROJ`],
+    ["ghe-migrator:gitlab", `https://gitlab.example/-/${SECRET}/users/alice`],
+    ["ghe-migrator:gitlab:team", `https://gitlab.example/groups/ops#${SECRET}`],
+    ["ghe-migrator:gitlab:unknown", `https://gitlab.example/users/${SECRET}`],
+  ];
+  for (const [kind, key, source] of [
+    ...refs,
+    ...unrecognized.map(([kind, key]): [string, string, string] => [
+      kind,
+      key,
+      `${new URL(key).host} (${UNRECOGNIZED_IDENTITY_URL})`,
+    ]),
+  ]) {
+    const exported = exportedSourceIdentity(kind, key);
+    expect(exported).toEqual({ sourceIdentity: `ref:${sourceIdentityRef(kind, key)}`, source });
+    expect(JSON.stringify(exported)).not.toContain(SECRET);
+  }
+  expect(exportedSourceIdentity("ghe-migrator:gitlab", "not a url")).toEqual({
+    sourceIdentity: `ref:${sourceIdentityRef("ghe-migrator:gitlab", "not a url")}`,
+    source: UNRECOGNIZED_IDENTITY_URL,
+  });
+});
+
+test("a CSV export writes validated mannequin logins and IDs as they are", () => {
+  expect(exportedSourceIdentity("mannequin-login", "ghost")).toEqual({
+    sourceIdentity: "ghost",
+    source: "ghost",
+  });
+  expect(exportedSourceIdentity("mannequin-id", "MDQ6VXNlcjE=")).toEqual({
+    sourceIdentity: "MDQ6VXNlcjE=",
+    source: "MDQ6VXNlcjE=",
+  });
 });

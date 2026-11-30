@@ -191,16 +191,26 @@ Invitations in progress are not exported.
 
 - `decision` is `map` or `keep_separate`, the interface words, never `rename`.
   A team has no decision column, because it can only be merged.
-- `source` is the safe display from Mappings, with `(unrecognized identity
-  URL)` after an unrecognized one. It is for people; import ignores it. A
-  display that a spreadsheet would read as a formula (starting with `=`, `+`,
-  `-`, `@`, tab or carriage return) is written with a leading `'`.
-- `source_identity` is the exact key when its display is recognized: a
-  recognized user or group URL has no query or fragment beyond a Bitbucket
-  group's validated name and project key, so it holds nothing the page could
-  not already show. Any other GHES key may carry a token in its query or
-  fragment, so it is written as `ref:` and the row's opaque digest. Mannequin
+- `source_identity` is the exact key only when its exact text is already the
+  canonical form of a provider shape at the instance root, built from plain
+  characters: `{origin}/users/{slug}` or
+  `{origin}/admin/groups/view?name={group}#{PROJECT}` for Bitbucket, and
+  `{origin}/{username}`, `{origin}/users/{username}` or
+  `{origin}/groups/{path}` for GitLab. A Bitbucket slug uses only letters,
+  digits and `._~@-`; a group name uses those characters, with `+` or `%20`
+  for a space, and no other percent-encoding. A recognized display alone is
+  not enough, because URL parsing removes dot segments, decodes
+  percent-encoding, lowercases the host and drops a default port, an empty
+  query and empty credentials, and the display leaves out a Bitbucket context
+  path; any of these can hide a token in text the page never shows. Every
+  other GHES key is written as `ref:` and the row's opaque digest. Mannequin
   logins and node IDs are written as they are.
+- `source` is for people; import ignores it. It is the name built from those
+  same plain components, so it can differ from the page display. When there is
+  no such name it is `{host} (unrecognized identity URL)`: no path, query or
+  fragment text is written. A value that a spreadsheet would read as a formula
+  (starting with `=`, `+`, `-`, `@`, tab or carriage return) is written with a
+  leading `'`.
 
 Import accepts the two-column header as before, or the exported header; the
 `decision` column (users only) and the `source` column are optional but keep
@@ -302,7 +312,7 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
   to validate a key and to build its display, never to rewrite it. The
   key goes back to `ghe-migrator` in the mapping CSV and otherwise stays in
   SQLite, except that an administrator's Mappings CSV export writes a key whose
-  display is recognized (see Mappings CSV). Page data, form fields, form results, events, failure reasons, audit
+  exact text is a canonical provider shape (see Mappings CSV). Page data, form fields, form results, events, failure reasons, audit
   records and logs carry only the display above; forms refer to a row by an
   opaque digest that the server resolves again.
 - A reported URL is rejected as a key when it is not HTTP(S), has credentials

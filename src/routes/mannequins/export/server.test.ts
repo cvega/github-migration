@@ -6,6 +6,7 @@ import {
   listIdentityMappings,
   saveIdentityMappings,
 } from "$lib/server/migrate/database/identity-mappings";
+import type { IdentitySourceKind } from "$lib/server/migrate/identity-input";
 import { sourceIdentityRef } from "$lib/server/migrate/source-identity";
 import { DOMAIN_STORES } from "$lib/server/schemas";
 import { actions } from "../+page.server";
@@ -107,14 +108,14 @@ describe("Mappings CSV export and import", () => {
         `ref:${sourceIdentityRef(kind, tokened)}`,
         "alice-two",
         "map",
-        "gitlab.example/users/alice (unrecognized identity URL)",
+        "gitlab.example (unrecognized identity URL)",
       ],
       [jsmith, "jsmith-gitlab", "keep_separate", "jsmith"],
       [
         `ref:${sourceIdentityRef(kind, tokenedPending)}`,
         "",
         "",
-        "gitlab.example/users/jsmith (unrecognized identity URL)",
+        "gitlab.example (unrecognized identity URL)",
       ],
       [pending, "", "", "pending"],
     ]);
@@ -225,34 +226,126 @@ describe("Mappings CSV export and import", () => {
     expect(decisions("server-org", kind)[pending]).toEqual(["pending-ghes", "map", "approved"]);
   });
 
-  test("keeps the CSV text exact: quoted keys and displays, and inert formula displays", async () => {
+  test("keeps the CSV text exact: refs for quoted or formula keys, and inert formula displays", async () => {
     const user = "ghe-migrator:bitbucket-server";
     const team = "ghe-migrator:bitbucket-server:team";
+    const dash = "https://bb.example/users/-cmd";
     const formula = "https://bb.example/users/=SUM(1)";
     const quoted = 'https://bb.example/admin/groups/view?name=ops,"core"#PROF01';
     saveIdentityMappings(API, "server-org", user, [
+      { sourceIdentity: dash, targetLogin: "cmd" },
       { sourceIdentity: formula, targetLogin: "sum" },
     ]);
     saveIdentityMappings(API, "server-org", team, [{ sourceIdentity: quoted, targetLogin: "ops" }]);
 
+    // Only plain slug characters are written raw; the display column is still made inert.
     const users = await (await download("ghes", "server-org", user)).text();
     expect(parse(users)).toEqual([
       ["source_identity", "target_username", "decision", "source"],
-      [formula, "sum", "map", "'=SUM(1)"],
+      [dash, "cmd", "map", "'-cmd"],
+      [
+        `ref:${sourceIdentityRef(user, formula)}`,
+        "sum",
+        "map",
+        "bb.example (unrecognized identity URL)",
+      ],
     ]);
+    // A group name with CSV syntax is not a plain name, so it leaves the file only as a ref.
     const teams = await (await download("ghes", "server-org", team)).text();
     expect(parse(teams)).toEqual([
       ["source_identity", "target_team_slug", "source"],
-      [quoted, "ops", 'PROF01 / ops,"core"'],
+      [`ref:${sourceIdentityRef(team, quoted)}`, "ops", "bb.example (unrecognized identity URL)"],
     ]);
-    for (const [kindOf, csv] of [
-      [user, users],
-      [team, teams],
+    for (const [kindOf, csv, saved] of [
+      [user, users, 2],
+      [team, teams, 1],
     ] as const)
       expect(await upload("ghes", "server-org", kindOf, csv)).toEqual({
-        success: "Saved 1 mapping(s).",
+        success: `Saved ${saved} mapping(s).`,
       });
     expect(decisions("server-org", team)).toEqual({ [quoted]: ["ops", "map", "approved"] });
+    // An administrator may still type a quoted exact key into a file.
+    const typed = `source_identity,target_team_slug\n"${quoted.replaceAll('"', '""')}",ops\n`;
+    expect(await upload("ghes", "server-org", team, typed)).toEqual({
+      success: "Saved 1 mapping(s).",
+    });
+  });
+});
+
+describe("Mappings CSV export of keys whose raw text is not safe", () => {
+  // Each key displays as a recognized name, or carries text the display drops,
+  // yet its exact text holds an inert token marker in a component the export
+  // cannot vouch for: a dot segment, a context path, or a name with separators.
+  const hostile: Array<[IdentitySourceKind, string, string]> = [
+    ["ghe-migrator:gitlab", "https://gitlab.example/inert-token-a/../users/alice", "alice"],
+    ["ghe-migrator:gitlab", "https://gitlab.example/inert-token-b/%2E%2E/bob", "bob"],
+    ["ghe-migrator:gitlab:team", "https://gitlab.example/groups/inert-token-c/../ops", "ops"],
+    ["ghe-migrator:bitbucket-server", "https://bb.example/inert-token-d/users/dave", "dave"],
+    [
+      "ghe-migrator:bitbucket-server",
+      "https://bb.example/users/erin;private_token=inert-token-e",
+      "bb.example (unrecognized identity URL)",
+    ],
+    [
+      "ghe-migrator:bitbucket-server:team",
+      "https://bb.example/inert-token-f/admin/groups/view?name=ops#PROJ",
+      "PROJ / ops",
+    ],
+    [
+      "ghe-migrator:bitbucket-server:team",
+      "https://bb.example/admin/groups/view?name=ops;private_token=inert-token-g#PROJ",
+      "bb.example (unrecognized identity URL)",
+    ],
+    [
+      "ghe-migrator:gitlab",
+      "https://gitlab.example/-/inert-token-h/users/alice?x=1",
+      "gitlab.example (unrecognized identity URL)",
+    ],
+  ];
+
+  test("writes a ref and a name built from validated parts, never the raw text", async () => {
+    for (const [kind, key] of hostile)
+      saveIdentityMappings(API, "server-org", kind, [
+        { sourceIdentity: key, targetLogin: "someone" },
+      ]);
+    for (const kind of new Set(hostile.map(([kind]) => kind))) {
+      const before = decisions("server-org", kind);
+      const csv = await (await download("ghes", "server-org", kind)).text();
+      expect(csv).not.toMatch(/inert-token|private_token/);
+      const rows = parse(csv).slice(1) as string[][];
+      const expected = hostile
+        .filter(([kindOf]) => kindOf === kind)
+        .map(([, key, source]) => [`ref:${sourceIdentityRef(kind, key)}`, source]);
+      expect(rows.map((row) => [row[0], row.at(-1)]).sort()).toEqual(expected.sort());
+      // The refs import back to the same exact keys in the same scope.
+      expect(await upload("ghes", "server-org", kind, csv)).toEqual({
+        success: `Saved ${expected.length} mapping(s).`,
+      });
+      expect(decisions("server-org", kind)).toEqual(before);
+    }
+    const audit = JSON.stringify(
+      getDb().query("SELECT resource_id, metadata FROM audit_events").all(),
+    );
+    expect(audit).not.toMatch(/inert-token|private_token|example/);
+  });
+
+  test("still writes canonical provider URLs exactly", async () => {
+    const team = "ghe-migrator:bitbucket-server:team";
+    const user = "ghe-migrator:bitbucket-server";
+    const group = "https://bb.example/admin/groups/view?name=dev+team#PROJ";
+    const slug = "https://bb.example/users/j.smith_corp.com";
+    saveIdentityMappings(API, "server-org", team, [{ sourceIdentity: group, targetLogin: "dev" }]);
+    saveIdentityMappings(API, "server-org", user, [
+      { sourceIdentity: slug, targetLogin: "jsmith" },
+    ]);
+    expect(parse(await (await download("ghes", "server-org", team)).text())).toEqual([
+      ["source_identity", "target_team_slug", "source"],
+      [group, "dev", "PROJ / dev team"],
+    ]);
+    expect(parse(await (await download("ghes", "server-org", user)).text())).toEqual([
+      ["source_identity", "target_username", "decision", "source"],
+      [slug, "jsmith", "map", "j.smith_corp.com"],
+    ]);
   });
 });
 

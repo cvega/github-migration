@@ -6,7 +6,7 @@ import {
   listIdentityMappings,
 } from "$lib/server/migrate/database/identity-mappings";
 import { type IdentitySourceKind, writeIdentityCsv } from "$lib/server/migrate/identity-input";
-import { exportedSourceIdentity, sourceIdentityText } from "$lib/server/migrate/source-identity";
+import { exportedSourceIdentity } from "$lib/server/migrate/source-identity";
 import { isMappingScope, type MappingTarget } from "./saved";
 
 /**
@@ -38,7 +38,7 @@ function exportFileName(target: MappingTarget, organization: string, sourceKind:
  * The Mappings CSV for one target, organization and identity type, as an
  * administrator's download. It is the only place stored keys leave SQLite
  * other than the map sent to ghe-migrator, so it writes a key only where its
- * recognized shape cannot carry a token and an opaque ref otherwise; the
+ * raw text is a canonical root provider shape and an opaque ref otherwise; the
  * response is never cached and the audit record keeps counts only.
  */
 export function exportMappingsCsv(url: URL, locals: App.Locals): Response {
@@ -49,10 +49,9 @@ export function exportMappingsCsv(url: URL, locals: App.Locals): Response {
   if (!target || !isMappingScope(target, organization, sourceKind))
     error(400, "Choose a configured target, organization, and identity type.");
   const rows = exportedMappings(target, organization, sourceKind).map((mapping) => ({
-    sourceIdentity: exportedSourceIdentity(sourceKind, mapping.sourceIdentity),
+    ...exportedSourceIdentity(sourceKind, mapping.sourceIdentity),
     targetLogin: mapping.targetLogin,
     decision: mapping.decision,
-    source: sourceIdentityText(sourceKind, mapping.sourceIdentity),
   }));
   recordOperatorAuditEvent(locals, {
     action: "migration.identity_mappings_exported",

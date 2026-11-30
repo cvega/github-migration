@@ -274,8 +274,10 @@ User CSV header: `source_identity,target_username`, optionally followed by `deci
 `source_identity,target_team_slug`, optionally followed by `source`. **Export CSV**
 downloads a scope in that format, including names that still need a decision with an
 empty target; fill those in and import the file. An exported `source` column is for
-reading only, and a source URL Mappings does not recognize is exported as `ref:` and an
-opaque digest, so a token in its query is never written. Keep the exact source URL, including any query and a Bitbucket
+reading only. A source URL is exported exactly only when it is already the plain,
+canonical user or group URL at the instance root; any other source URL, including one
+under a Bitbucket context path, is exported as `ref:` and an opaque digest, and its
+`source` shows only a validated name or the host, so a token anywhere in it is never written. Keep the exact source URL, including any query and a Bitbucket
 group's project fragment: an approval applies only to that exact URL. Nothing is
 trimmed or normalized: letter case, an explicit `:443` port and percent-encoding are
 part of the key. A form value or CSV field with spaces at the start or end, or with

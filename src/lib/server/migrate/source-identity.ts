@@ -11,8 +11,8 @@ import { getSourceProviderAdapter } from "$lib/source-provider";
  * stay in SQLite and the CSV sent back to ghe-migrator. They never reach page
  * data, form state, events, failure reasons, audit records or logs. The only
  * deliberate exception is an administrator's Mappings CSV export, which writes
- * a key only when its recognized shape cannot carry a token (see
- * `exportedSourceIdentity`).
+ * a key only when its exact text is a canonical provider shape built from
+ * plain characters (see `exportedSourceIdentity`).
  *
  * The display is built only from recognized, validated components of known
  * Bitbucket and GitLab user and group URL shapes. Anything else shows its host
@@ -198,16 +198,92 @@ export function sourceIdentityText(kind: string, identity: string): string {
 }
 
 /**
- * What a Mappings CSV export writes for a stored key, the one place a key is
- * deliberately handed to an administrator. A recognized GHES user or group
- * URL is written exactly: its recognizer admits no query or fragment beyond a
- * Bitbucket group's validated name and project key, so it holds nothing the
- * page could not show. Any other GHES key may carry a token in its query or
- * fragment, so it is written as `ref:` and the opaque ref its row already has,
- * which import resolves back to the stored key. Mannequin logins and IDs are
- * shown anyway and are written as they are.
+ * A key's export shape: a name from strictly validated raw components, and
+ * whether the URL path is the provider shape at the instance root and nothing
+ * else. Unlike the display, it reads the raw serialized path, query and
+ * fragment, so percent-encoding and separators the display would decode or
+ * tolerate make it unrecognized.
  */
-export function exportedSourceIdentity(kind: string, identity: string): string {
-  if (!isGhesKind(kind) || ghesSourceDisplay(kind, identity).recognized) return identity;
-  return `ref:${sourceIdentityRef(kind, identity)}`;
+interface ExportShape {
+  name: string;
+  atRoot: boolean;
+}
+
+const BITBUCKET_EXPORT_SLUG = /^[A-Za-z0-9._~@-]{1,100}$/;
+const BITBUCKET_EXPORT_GROUP = /^\?name=((?:[A-Za-z0-9._~+-]|%20){1,300})$/;
+
+/** `/users/{slug}`; a Data Center context path is not shown, so it is not vouched for. */
+function bitbucketUserExport(url: URL): ExportShape | null {
+  if (url.search || url.hash) return null;
+  const match = /^(.*)\/users\/([^/]+)\/?$/.exec(url.pathname);
+  if (!match || !BITBUCKET_EXPORT_SLUG.test(match[2]!)) return null;
+  return { name: match[2]!, atRoot: match[1] === "" };
+}
+
+/** `/admin/groups/view?name={group}#{PROJECT}` with a plain group name; `+` and `%20` are spaces. */
+function bitbucketGroupExport(url: URL): ExportShape | null {
+  const match = /^(.*)\/admin\/groups\/view$/.exec(url.pathname);
+  const group = BITBUCKET_EXPORT_GROUP.exec(url.search)?.[1]?.replace(/\+|%20/g, " ");
+  const project = url.hash.slice(1);
+  if (!match || !group || group !== group.trim() || group.length > 100) return null;
+  if (!getSourceProviderAdapter("bitbucket-server").isValidNamespace(project)) return null;
+  return { name: `${project} / ${group}`, atRoot: match[1] === "" };
+}
+
+/** GitLab recognizers already require the root, plain ASCII segments, and no query or fragment. */
+function rootShape(name: string | null): ExportShape | null {
+  return name === null ? null : { name, atRoot: true };
+}
+
+const EXPORT_SHAPES: Record<string, (url: URL) => ExportShape | null> = {
+  "ghe-migrator:bitbucket-server": bitbucketUserExport,
+  "ghe-migrator:bitbucket-server:team": bitbucketGroupExport,
+  "ghe-migrator:gitlab": (url) => rootShape(gitlabUserName(url)),
+  "ghe-migrator:gitlab:team": (url) => rootShape(gitlabGroupName(url)),
+};
+
+/** The parsed HTTP(S) URL of a key, or null; credentials before the host never parse here. */
+function parsedGhesUrl(identity: string): URL | null {
+  if (identity.length > MAX_SOURCE_IDENTITY_LENGTH || !URL.canParse(identity)) return null;
+  const url = new URL(identity);
+  const web = url.protocol === "http:" || url.protocol === "https:";
+  return web && !url.username && !url.password ? url : null;
+}
+
+/** One row's source columns in a Mappings CSV export. */
+export interface ExportedSourceIdentity {
+  /** The exact key, or `ref:` and the row's opaque ref. */
+  sourceIdentity: string;
+  /** The name for people reading the file. */
+  source: string;
+}
+
+/**
+ * What a Mappings CSV export writes for a stored key, the one place a key is
+ * deliberately handed to an administrator. A recognized display does not
+ * prove the raw text is safe: URL parsing drops dot segments, decodes
+ * percent-encoding and ignores an unshown context path, any of which can hide
+ * a token. So a GHES key is written exactly only when its raw text is already
+ * the canonical serialization of a root provider shape built from plain
+ * characters, leaving nothing in it beyond the host and the validated name.
+ * Every other GHES key is written as `ref:` and the opaque ref its row already
+ * has, which import resolves back to the stored key only within the same
+ * target, scope and kind. The source column is the strictly validated name,
+ * or the host and the unrecognized marker; no other path, query or fragment
+ * text is written. Mannequin logins and IDs are validated on input, shown
+ * anyway, and written as they are.
+ */
+export function exportedSourceIdentity(kind: string, identity: string): ExportedSourceIdentity {
+  if (!isGhesKind(kind))
+    return { sourceIdentity: identity, source: sourceIdentityText(kind, identity) };
+  const url = parsedGhesUrl(identity);
+  const shape = url ? (EXPORT_SHAPES[kind]?.(url) ?? null) : null;
+  const canonical = url && `${url.origin}${url.pathname}${url.search}${url.hash}` === identity;
+  const source = shape
+    ? capped(shape.name)
+    : url
+      ? `${url.host} (${UNRECOGNIZED_IDENTITY_URL})`
+      : UNRECOGNIZED_IDENTITY_URL;
+  const exact = shape?.atRoot === true && canonical === true;
+  return { sourceIdentity: exact ? identity : `ref:${sourceIdentityRef(kind, identity)}`, source };
 }
