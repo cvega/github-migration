@@ -13,6 +13,7 @@ import {
   bitbucketUserIdentity,
   type IdentitySourceKind,
   isIdentitySourceKind,
+  MAX_CSV_BYTES,
   type ParsedIdentityCsv,
   parseIdentityCsv,
   validateIdentityInput,
@@ -114,7 +115,6 @@ export function removeSavedMapping(data: FormData, locals: App.Locals) {
 }
 
 export type MappingTarget = NonNullable<ReturnType<typeof getMigrationTargetProfile>>;
-const MAX_CSV_BYTES = 256 * 1024;
 
 /** Whether mappings of this identity type may be saved or exported for this target organization. */
 export function isMappingScope(

@@ -5,7 +5,12 @@ import {
   type IdentityMapping,
   listIdentityMappings,
 } from "$lib/server/migrate/database/identity-mappings";
-import { type IdentitySourceKind, writeIdentityCsv } from "$lib/server/migrate/identity-input";
+import {
+  type IdentitySourceKind,
+  MAX_CSV_BYTES,
+  MAX_CSV_ROWS,
+  writeIdentityCsv,
+} from "$lib/server/migrate/identity-input";
 import { exportedSourceIdentity } from "$lib/server/migrate/source-identity";
 import { isMappingScope, type MappingTarget } from "./saved";
 
@@ -48,11 +53,17 @@ export function exportMappingsCsv(url: URL, locals: App.Locals): Response {
   const sourceKind = url.searchParams.get("sourceKind") ?? "";
   if (!target || !isMappingScope(target, organization, sourceKind))
     error(400, "Choose a configured target, organization, and identity type.");
-  const rows = exportedMappings(target, organization, sourceKind).map((mapping) => ({
+  const mappings = exportedMappings(target, organization, sourceKind);
+  if (mappings.length > MAX_CSV_ROWS)
+    error(413, `This export exceeds the CSV import limit of ${MAX_CSV_ROWS} mappings.`);
+  const rows = mappings.map((mapping) => ({
     ...exportedSourceIdentity(sourceKind, mapping.sourceIdentity),
     targetLogin: mapping.targetLogin,
     decision: mapping.decision,
   }));
+  const csv = writeIdentityCsv(sourceKind, rows);
+  if (Buffer.byteLength(csv, "utf8") > MAX_CSV_BYTES)
+    error(413, `This export exceeds the CSV import limit of ${MAX_CSV_BYTES / 1024} KiB.`);
   recordOperatorAuditEvent(locals, {
     action: "migration.identity_mappings_exported",
     resourceType: "migration_identity",
@@ -66,7 +77,7 @@ export function exportMappingsCsv(url: URL, locals: App.Locals): Response {
       byRef: rows.filter((row) => row.sourceIdentity.startsWith("ref:")).length,
     },
   });
-  return new Response(writeIdentityCsv(sourceKind, rows), {
+  return new Response(csv, {
     headers: {
       "content-type": "text/csv; charset=utf-8",
       "content-disposition": `attachment; filename="${exportFileName(target, organization, sourceKind)}"`,
