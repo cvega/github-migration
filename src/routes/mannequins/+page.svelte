@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { onMount, tick } from "svelte";
 	import { enhance } from "$app/forms";
+	import { page } from "$app/state";
 	import Octicon from "$lib/components/Octicon.svelte";
+	import DecisionFields from "./DecisionFields.svelte";
 
 	let { data, form } = $props();
 	type RowEditor = { row: (typeof data.identityMappings)[number]; trigger: HTMLButtonElement };
@@ -25,6 +27,19 @@
 		...(!teams ? [["mannequin-login", "Mannequin login"], ["mannequin-id", "Mannequin node ID"]] : []),
 	]);
 	const sourceKind = $derived(sources.some(([id]) => id === source) ? source : sources[0]?.[0]);
+	/** An action URL that keeps the selected target and organization, which pending rows are listed for. */
+	const action = (name: string) => {
+		const query = [...page.url.searchParams].filter(([param]) => !param.startsWith("/"));
+		return `?${query.length ? `${new URLSearchParams(query)}&` : ""}/${name}`;
+	};
+	const isGhes = (kind: string | undefined) => kind?.startsWith("ghe-migrator:") === true;
+	/** The saved decision in plain words; a GHES row says what the import will do with it. */
+	function decisionText(row: (typeof data.identityMappings)[number]): string | null {
+		if (!isGhes(row.sourceKind) || row.targetLogin === null) return null;
+		const team = row.sourceKind.endsWith(":team");
+		if (row.decision === "separate") return team ? "Created separately as a new team" : "Kept separate as a new suspended user";
+		return team ? "Merged into the existing team" : "Mapped to the existing user";
+	}
 	const rows = $derived(data.identityMappings.filter(m => m.sourceKind.endsWith(":team") === teams));
 	const attributionScopes = $derived(data.scopes.filter(s => data.identityMappings.some(m =>
 		m.targetId === s.target && m.targetOrg === s.organization && m.sourceKind.startsWith("mannequin-"))));
@@ -69,21 +84,27 @@
 		{@const editing = rowEditor.row}
 		{@const pending = editing.targetLogin === null}
 		<!-- A pending GHES identity has no saved target yet, so mapping it saves a new approval. -->
-		<form method="POST" action={pending ? "?/saveMappings" : "?/editMapping"} use:enhance={submit} class="space-y-3 rounded-md border border-gray-700 bg-gray-900 p-4">
+		<form method="POST" action={action(pending ? "saveMappings" : "editMapping")} use:enhance={submit} class="space-y-3 rounded-md border border-gray-700 bg-gray-900 p-4">
 			<!-- The same source can be pending in two organizations, so the editor names the one it saves to. -->
-			<h3 class="font-semibold">{pending ? `Map ${editing.sourceLabel}` : `Edit ${kind} mapping for ${editing.sourceLabel}`}</h3>
+			<h3 class="font-semibold">{pending ? `Decide ${editing.sourceLabel}` : `Edit ${kind} mapping for ${editing.sourceLabel}`}</h3>
 			<p class="text-sm text-gray-400">In <span class="break-all font-mono text-gray-200">{editing.host}/{editing.targetOrg}</span></p>
 			<input type="hidden" name="target" value={editing.targetId} /><input type="hidden" name="organization" value={editing.targetOrg} />
 			<input type="hidden" name="sourceKind" value={editing.sourceKind} /><input type="hidden" name="sourceRef" value={editing.sourceRef} />
-			{#if !pending}<input type="hidden" name="previousLogin" value={editing.targetLogin} />{/if}
+			{#if !pending}<input type="hidden" name="previousLogin" value={editing.targetLogin} /><input type="hidden" name="previousDecision" value={editing.decision} />{/if}
 			{#key rowEditor}
-				<label>{teams ? "Target team slug" : "Target username"}<input name="targetLogin" value={editing.targetLogin} required maxlength={teams ? 100 : 39} {@attach (input) => input.focus()} /></label>
+				{#if isGhes(editing.sourceKind)}
+					{#if editing.reservedLogin}<p class="text-sm text-gray-400">{editing.sourceLabel} is reserved on GitHub, so it can only be mapped or kept separate.</p>{/if}
+					<DecisionFields team={teams} organization={editing.targetOrg} decision={pending ? null : editing.decision} targetLogin={editing.targetLogin}
+						suggestedSeparate={editing.suggestedSeparate} focusOnOpen disabled={busy} />
+				{:else}
+					<label>{teams ? "Target team slug" : "Target username"}<input name="targetLogin" value={editing.targetLogin} required maxlength={teams ? 100 : 39} {@attach (input) => input.focus()} /></label>
+				{/if}
 			{/key}
 			<div class="flex justify-end gap-2"><button type="button" class="secondary" disabled={busy} onclick={closeEditor}>Cancel</button>
-				<button type="submit" class="primary" disabled={busy}>{pending ? "Save mapping" : "Save changes"}</button></div>
+				<button type="submit" class="primary" disabled={busy}>{pending ? "Save decision" : "Save changes"}</button></div>
 		</form>
 	{:else if editor && scope}
-		<form method="POST" enctype="multipart/form-data" action="?/saveMappings" use:enhance={submit} class="space-y-3 rounded-md border border-gray-700 bg-gray-900 p-4">
+		<form method="POST" enctype="multipart/form-data" action={action("saveMappings")} use:enhance={submit} class="space-y-3 rounded-md border border-gray-700 bg-gray-900 p-4">
 			<h3 class="font-semibold">{editor === "csv" ? `Import ${kind} mappings` : `Add ${kind} mapping`}</h3>
 			<input type="hidden" name="target" value={scope.target} /><input type="hidden" name="organization" value={scope.organization} />
 			<div class="grid gap-3 sm:grid-cols-2">
@@ -106,7 +127,10 @@
 					{:else}
 						<label>{teams ? "Source group or team URL" : "Source identity"}<input name="sourceIdentity" required maxlength="2048" /></label>
 					{/if}
-					<label>{teams ? "Target team slug" : "Target username"}<input name="targetLogin" required maxlength={teams ? 100 : 39} /></label></div>
+					{#if !isGhes(sourceKind)}<label>{teams ? "Target team slug" : "Target username"}<input name="targetLogin" required maxlength={teams ? 100 : 39} /></label>{/if}</div>
+				{#if isGhes(sourceKind)}
+					{#key `${key(scope)}\0${sourceKind}`}<DecisionFields team={teams} organization={scope.organization} disabled={busy} />{/key}
+				{/if}
 			{:else}
 				<label>CSV file<input type="file" name="csv" accept=".csv,text/csv" required /></label>
 				<p class="text-sm text-gray-400">Header: <code>source_identity,{teams ? "target_team_slug" : "target_username"}</code>. Up to 500 mappings.</p>
@@ -125,15 +149,15 @@
 		<div class="hidden grid-cols-[1fr_1fr_5rem] gap-4 bg-gray-900 px-4 py-2 text-sm text-gray-400 sm:grid"><span>Source {teams ? "group or team" : "user"}</span><span>GitHub {kind}</span></div>
 		{#each rows as row ([row.targetId,row.targetOrg,row.sourceKind,row.sourceRef].join("\0"))}
 			<div class="grid items-center gap-2 border-t border-gray-800 px-4 py-3 sm:grid-cols-[1fr_1fr_5rem] sm:gap-4">
-				<span class="min-w-0"><span class="block break-words font-mono text-sm">{row.sourceLabel}</span>{#if !row.sourceRecognized}<span class="block text-[13px] text-gray-400">Unrecognized identity URL</span>{/if}<span class="block break-all text-[13px] text-gray-400">{row.host}/{row.targetOrg}</span></span>
+				<span class="min-w-0"><span class="block break-words font-mono text-sm">{row.sourceLabel}</span>{#if !row.sourceRecognized}<span class="block text-[13px] text-gray-400">Unrecognized identity URL</span>{/if}{#if row.reservedLogin}<span class="block text-[13px] text-gray-400">Reserved login on GitHub</span>{/if}<span class="block break-all text-[13px] text-gray-400">{row.host}/{row.targetOrg}</span></span>
 				{#if row.targetLogin === null}
 					<span class="text-sm text-gray-400">Needs a decision</span>
 				{:else}
-					<span class="min-w-0 break-words font-mono text-sm">{teams ? "" : "@"}{row.targetLogin}</span>
+					<span class="min-w-0"><span class="block break-words font-mono text-sm">{teams ? "" : "@"}{row.targetLogin}</span>{#if decisionText(row)}<span class="block text-[13px] text-gray-400">{decisionText(row)}</span>{/if}</span>
 				{/if}
-				<form method="POST" action="?/removeMapping" use:enhance={submit} class="flex gap-2 sm:justify-end">
+				<form method="POST" action={action("removeMapping")} use:enhance={submit} class="flex gap-2 sm:justify-end">
 					<input type="hidden" name="target" value={row.targetId} /><input type="hidden" name="organization" value={row.targetOrg} /><input type="hidden" name="sourceKind" value={row.sourceKind} /><input type="hidden" name="sourceRef" value={row.sourceRef} />
-					<button type="button" disabled={!interactive || busy} aria-label={row.targetLogin === null ? `Map ${row.sourceLabel} in ${row.targetOrg}` : `Edit mapping for ${row.sourceLabel}`} title={row.targetLogin === null ? "Map" : "Edit mapping"} class="row-action hover:text-blue-400" onclick={(event) => editor = { row, trigger: event.currentTarget }}><Octicon name="pencil" /></button>
+					<button type="button" disabled={!interactive || busy} aria-label={row.targetLogin === null ? `Decide ${row.sourceLabel} in ${row.targetOrg}` : `Edit mapping for ${row.sourceLabel}`} title={row.targetLogin === null ? "Decide" : "Edit mapping"} class="row-action hover:text-blue-400" onclick={(event) => editor = { row, trigger: event.currentTarget }}><Octicon name="pencil" /></button>
 					<button type="submit" disabled={busy} aria-label={`Remove mapping for ${row.sourceLabel}`} title="Remove mapping" class="row-action hover:text-red-400"><Octicon name="trash" /></button>
 				</form>
 			</div>
@@ -144,8 +168,8 @@
 			{#each attributionScopes as s (key(s))}
 				<form method="POST" use:enhance={submit} class="mt-3 flex flex-wrap items-center gap-2">
 					<span class="mr-auto text-sm">{s.host}/{s.organization}</span><input type="hidden" name="target" value={s.target} /><input type="hidden" name="organization" value={s.organization} />
-					<button type="submit" formaction="?/checkMappings" disabled={busy} class="secondary">Check mappings</button>
-					<button type="submit" formaction="?/applyMappings" disabled={busy} class="secondary">Send matched invitations</button>
+					<button type="submit" formaction={action("checkMappings")} disabled={busy} class="secondary">Check mappings</button>
+					<button type="submit" formaction={action("applyMappings")} disabled={busy} class="secondary">Send matched invitations</button>
 				</form>
 			{/each}
 			{#each form?.checked ?? [] as item (item.sourceKind + item.sourceRef)}<p class="mt-2 text-sm">{item.sourceLabel}: {item.user}{item.match ? ` · ${item.match}` : ""}{item.invitationStatus ? ` · ${item.invitationStatus}` : ""}{item.claimant ? ` · @${item.claimant}` : ""}</p>{/each}

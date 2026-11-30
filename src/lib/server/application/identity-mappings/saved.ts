@@ -1,4 +1,5 @@
 import { fail } from "@sveltejs/kit";
+import { type GhesDecision, isGhesDecision } from "$lib/migrate/ghes-decisions";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import {
@@ -20,6 +21,17 @@ import { sourceIdentityAuditId } from "$lib/server/migrate/source-identity";
 import { getBitbucketServerSourceConfig } from "$lib/server/source/bitbucket/config";
 
 const STALE_ROW = "The mapping changed or was removed. Reload before editing.";
+
+/**
+ * The decision a form names in `field`. A form without one maps, which is all
+ * a mannequin or CSV row can do; any other value is refused, never guessed.
+ */
+function formDecision(data: FormData, field = "decision"): GhesDecision {
+  const value = data.get(field);
+  if (value === null) return "map";
+  if (!isGhesDecision(value)) throw new Error("Choose map or keep separate.");
+  return value;
+}
 
 /** The stored key a form's opaque `sourceRef` names; forms never carry the key itself. */
 function referencedIdentity(
@@ -44,15 +56,20 @@ export function editSavedMapping(data: FormData, locals: App.Locals) {
   const sourceIdentity = referencedIdentity(target.apiUrl, organization, sourceKind, data);
   if (sourceIdentity === null) return fail(409, { error: STALE_ROW });
   let mapping: ReturnType<typeof validateIdentityInput>;
+  let previous: { login: string; decision: GhesDecision };
   try {
     mapping = validateIdentityInput(sourceKind, {
       sourceIdentity,
       targetLogin: String(data.get("targetLogin") ?? ""),
+      decision: formDecision(data),
     });
+    previous = {
+      login: String(data.get("previousLogin") ?? ""),
+      decision: formDecision(data, "previousDecision"),
+    };
   } catch (error) {
     return fail(400, { error: error instanceof Error ? error.message : "Invalid mapping." });
   }
-  const previous = String(data.get("previousLogin") ?? "");
   if (!editIdentityMapping(target.apiUrl, organization, sourceKind, mapping, previous))
     return fail(409, { error: STALE_ROW });
   recordOperatorAuditEvent(locals, {
@@ -63,8 +80,10 @@ export function editSavedMapping(data: FormData, locals: App.Locals) {
       targetProfileId: target.id,
       organization,
       sourceKind,
-      previous,
+      previous: previous.login,
+      previousDecision: previous.decision,
       targetLogin: mapping.targetLogin,
+      decision: mapping.decision ?? "map",
     },
   });
   return { success: "Mapping updated. Existing GitHub invitations are unchanged." };
@@ -177,6 +196,7 @@ async function submittedMappings(
     validateIdentityInput(sourceKind, {
       sourceIdentity: formSourceIdentity(data, target, organization, sourceKind),
       targetLogin: String(data.get("targetLogin") ?? ""),
+      decision: formDecision(data),
     }),
   ];
 }
@@ -197,7 +217,13 @@ export async function saveMappingInput(data: FormData, locals: App.Locals) {
       action: "migration.identity_mappings_saved",
       resourceType: "migration_identity",
       resourceId: organization,
-      metadata: { targetProfileId: target.id, organization, sourceKind, count: mappings.length },
+      metadata: {
+        targetProfileId: target.id,
+        organization,
+        sourceKind,
+        count: mappings.length,
+        separate: mappings.filter((mapping) => mapping.decision === "separate").length,
+      },
     });
     return {
       success: `Saved ${mappings.length} mapping(s).`,

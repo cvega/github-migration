@@ -57,6 +57,10 @@ export default defineConfig({
       BITBUCKET_SERVER_USERNAME: "fixture",
       BITBUCKET_SERVER_PASSWORD: "fixture",
       BITBUCKET_SERVER_PROJECT_KEYS: "",
+      // A GHES target with no credentials, so Mappings can list GHES decisions offline.
+      GHES_TARGET_ID: "enterprise",
+      GHES_TARGET_API_URL: "https://ghes.example/api/v3",
+      GHES_TARGET_ORG: "bitbucket-migration-test",
       PLAYWRIGHT_TEST: "1",
     },
     url: `http://${host}:${port}`,

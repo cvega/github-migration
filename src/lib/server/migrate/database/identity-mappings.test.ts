@@ -5,6 +5,7 @@ import {
   approveIdentityMapping,
   beginIdentityInvitation,
   discoverIdentityMapping,
+  editIdentityMapping,
   findIdentityMappingByRef,
   listIdentityMappings,
   markIdentityInvitationSent,
@@ -158,4 +159,58 @@ test("stores, approves and looks up case, explicit-port and encoding variants as
   expect(removeIdentityMapping(...scope, kind, "https://gitlab.example/users/ALICE")).toBe(false);
   expect(removeIdentityMapping(...scope, kind, variants[2]!)).toBe(true);
   expect(listIdentityMappings(...scope)).toHaveLength(variants.length - 1);
+});
+
+test("records keep separate as its own decision and never replaces one by saving", () => {
+  const url = "https://ghes.example/api/v3";
+  const kind = "ghe-migrator:gitlab";
+  const jsmith = "https://gitlab.example/users/jsmith";
+  discoverIdentityMapping(url, "target", kind, jsmith);
+  expect(listIdentityMappings(url, "target")).toMatchObject([
+    { targetLogin: null, decision: "map", status: "unmapped" },
+  ]);
+  saveIdentityMappings(url, "target", kind, [
+    { sourceIdentity: jsmith, targetLogin: "jsmith-gitlab", decision: "separate" },
+  ]);
+  expect(listIdentityMappings(url, "target")).toMatchObject([
+    { targetLogin: "jsmith-gitlab", decision: "separate", status: "approved" },
+  ]);
+  // Saving the same decision again is idempotent; a different one is refused, never applied.
+  saveIdentityMappings(url, "target", kind, [
+    { sourceIdentity: jsmith, targetLogin: "jsmith-gitlab", decision: "separate" },
+  ]);
+  expect(() =>
+    saveIdentityMappings(url, "target", kind, [
+      { sourceIdentity: jsmith, targetLogin: "jsmith-gitlab" },
+    ]),
+  ).toThrow("A different decision is already saved for jsmith.");
+  expect(listIdentityMappings(url, "target")).toMatchObject([{ decision: "separate" }]);
+});
+
+test("edits a decision only from the login and decision the editor showed", () => {
+  const url = "https://ghes.example/api/v3";
+  const kind = "ghe-migrator:gitlab:team";
+  const ops = "https://gitlab.example/groups/ops";
+  saveIdentityMappings(url, "target", kind, [{ sourceIdentity: ops, targetLogin: "ops" }]);
+  const change = { sourceIdentity: ops, targetLogin: "ops-gitlab", decision: "separate" as const };
+  // A stale editor that still shows a separate decision changes nothing.
+  expect(
+    editIdentityMapping(url, "target", kind, change, { login: "ops", decision: "separate" }),
+  ).toBe(false);
+  expect(editIdentityMapping(url, "target", kind, change, { login: "ops", decision: "map" })).toBe(
+    true,
+  );
+  expect(listIdentityMappings(url, "target")).toMatchObject([
+    { targetLogin: "ops-gitlab", decision: "separate", status: "approved" },
+  ]);
+});
+
+test("refuses a stored decision outside map and separate", () => {
+  expect(() =>
+    getDb().run(
+      `INSERT INTO migration_identity_mappings
+       (target_api_url, target_org, source_kind, source_identity, target_login, decision, status, updated_at)
+       VALUES ('https://ghes.example/api/v3', 'target', 'ghe-migrator:gitlab', 'https://gitlab.example/users/a', 'a', 'rename', 'approved', '')`,
+    ),
+  ).toThrow("CHECK constraint failed");
 });

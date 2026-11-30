@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GHES_DECISIONS, type GhesDecision } from "$lib/migrate/ghes-decisions";
 import { getDb, queryAll, queryOne } from "$lib/server/core/db";
 import type { IdentityInput, IdentitySourceKind } from "../identity-input";
 import {
@@ -13,6 +14,8 @@ export interface IdentityMapping {
   sourceKind: string;
   sourceIdentity: string;
   targetLogin: string | null;
+  /** Mannequin mappings are always `map`; only GHES identities may be kept separate. */
+  decision: GhesDecision;
   status: "unmapped" | "approved" | "invitation_pending" | "invitation_sent";
 }
 
@@ -32,12 +35,17 @@ const identityMappingRow = z
     source_kind: z.string(),
     source_identity: z.string(),
     target_login: z.string().nullable(),
+    decision: z.enum(GHES_DECISIONS),
     status: mappingStatus,
   })
   .describe("identity mapping");
 
 const savedDecisionRow = z
-  .object({ target_login: z.string().nullable(), status: mappingStatus })
+  .object({
+    target_login: z.string().nullable(),
+    decision: z.enum(GHES_DECISIONS),
+    status: mappingStatus,
+  })
   .describe("identity mapping decision");
 
 function mapRow(row: z.output<typeof identityMappingRow>): IdentityMapping {
@@ -47,6 +55,7 @@ function mapRow(row: z.output<typeof identityMappingRow>): IdentityMapping {
     sourceKind: row.source_kind,
     sourceIdentity: row.source_identity,
     targetLogin: row.target_login,
+    decision: row.decision,
     status: row.status,
   };
 }
@@ -54,7 +63,7 @@ function mapRow(row: z.output<typeof identityMappingRow>): IdentityMapping {
 export function listIdentityMappings(targetApiUrl: string, targetOrg: string): IdentityMapping[] {
   const rows = queryAll(
     getDb().prepare(
-      `SELECT target_api_url, target_org, source_kind, source_identity, target_login, status
+      `SELECT target_api_url, target_org, source_kind, source_identity, target_login, decision, status
        FROM migration_identity_mappings WHERE target_api_url = ? AND target_org = ?
        ORDER BY source_kind, source_identity`,
     ),
@@ -109,15 +118,16 @@ export function approveIdentityMapping(mapping: {
   sourceKind: string;
   sourceIdentity: string;
   targetLogin: string;
+  decision?: GhesDecision;
 }): void {
   getDb()
     .prepare(
       `INSERT INTO migration_identity_mappings
-       (target_api_url, target_org, source_kind, source_identity, target_login, status, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'approved', ?)
+       (target_api_url, target_org, source_kind, source_identity, target_login, decision, status, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'approved', ?)
        ON CONFLICT (target_api_url, target_org, source_kind, source_identity)
-       DO UPDATE SET target_login = excluded.target_login, status = 'approved',
-         updated_at = excluded.updated_at`,
+       DO UPDATE SET target_login = excluded.target_login, decision = excluded.decision,
+         status = 'approved', updated_at = excluded.updated_at`,
     )
     .run(
       mapping.targetApiUrl,
@@ -125,6 +135,7 @@ export function approveIdentityMapping(mapping: {
       mapping.sourceKind,
       mapping.sourceIdentity,
       mapping.targetLogin,
+      mapping.decision ?? "map",
       new Date().toISOString(),
     );
 }
@@ -137,15 +148,16 @@ export function saveIdentityMappings(
 ): void {
   const db = getDb();
   const find = db.prepare(
-    `SELECT target_login, status FROM migration_identity_mappings
+    `SELECT target_login, decision, status FROM migration_identity_mappings
      WHERE target_api_url = ? AND target_org = ? AND source_kind = ? AND source_identity = ?`,
   );
   const save = db.prepare(
     `INSERT INTO migration_identity_mappings
-     (target_api_url, target_org, source_kind, source_identity, target_login, status, updated_at)
-     VALUES (?, ?, ?, ?, ?, 'approved', ?)
+     (target_api_url, target_org, source_kind, source_identity, target_login, decision, status, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'approved', ?)
      ON CONFLICT (target_api_url, target_org, source_kind, source_identity)
-     DO UPDATE SET target_login = excluded.target_login, status = 'approved', updated_at = excluded.updated_at`,
+     DO UPDATE SET target_login = excluded.target_login, decision = excluded.decision,
+       status = 'approved', updated_at = excluded.updated_at`,
   );
   db.transaction(() => {
     for (const mapping of mappings) {
@@ -157,12 +169,17 @@ export function saveIdentityMappings(
         sourceKind,
         mapping.sourceIdentity,
       );
-      if (
-        current?.target_login &&
-        current.target_login.toLowerCase() !== mapping.targetLogin.toLowerCase()
-      ) {
+      // Saving never silently replaces a decision; changing one is an explicit edit.
+      const changed = current?.target_login
+        ? current.target_login.toLowerCase() !== mapping.targetLogin.toLowerCase()
+          ? "target"
+          : current.decision !== (mapping.decision ?? "map")
+            ? "decision"
+            : null
+        : null;
+      if (changed) {
         throw new Error(
-          `A different target is already saved for ${sourceIdentityText(sourceKind, mapping.sourceIdentity)}.`,
+          `A different ${changed} is already saved for ${sourceIdentityText(sourceKind, mapping.sourceIdentity)}.`,
         );
       }
       if (current && !["unmapped", "approved"].includes(current.status)) {
@@ -176,6 +193,7 @@ export function saveIdentityMappings(
         sourceKind,
         mapping.sourceIdentity,
         mapping.targetLogin,
+        mapping.decision ?? "map",
         new Date().toISOString(),
       );
     }
@@ -187,23 +205,26 @@ export function editIdentityMapping(
   targetOrg: string,
   sourceKind: IdentitySourceKind,
   mapping: IdentityInput,
-  previousLogin: string,
+  previous: { login: string; decision: GhesDecision },
 ): boolean {
+  // The row must still hold the decision the editor showed, so a concurrent change is never overwritten.
   return (
     getDb()
       .prepare(
-        `UPDATE migration_identity_mappings SET target_login = ?, updated_at = ?
+        `UPDATE migration_identity_mappings SET target_login = ?, decision = ?, updated_at = ?
        WHERE target_api_url = ? AND target_org = ? AND source_kind = ? AND source_identity = ?
-       AND status = 'approved' AND target_login = ?`,
+       AND status = 'approved' AND target_login = ? AND decision = ?`,
       )
       .run(
         mapping.targetLogin,
+        mapping.decision ?? "map",
         new Date().toISOString(),
         targetApiUrl,
         targetOrg,
         sourceKind,
         mapping.sourceIdentity,
-        previousLogin,
+        previous.login,
+        previous.decision,
       ).changes === 1
   );
 }

@@ -1,4 +1,5 @@
 import { parse } from "csv-parse/sync";
+import { type GhesDecision, isReservedGhesLogin } from "$lib/migrate/ghes-decisions";
 import { getSourceProviderAdapter } from "$lib/source-provider";
 import { ghesSourceKey, MAX_SOURCE_IDENTITY_LENGTH } from "./source-identity";
 
@@ -54,6 +55,8 @@ export type IdentitySourceKind = (typeof IDENTITY_SOURCE_KINDS)[number];
 export interface IdentityInput {
   sourceIdentity: string;
   targetLogin: string;
+  /** Absent means `map`, the only decision a mannequin or a CSV row can carry. */
+  decision?: GhesDecision;
 }
 
 export function isIdentitySourceKind(value: string): value is IdentitySourceKind {
@@ -95,14 +98,37 @@ export function validateIdentityInput(
   ) {
     throw new Error("Enter an exact mannequin login.");
   }
+  validateTarget(kind, targetLogin, input.decision ?? "map");
+  return input.decision
+    ? { sourceIdentity, targetLogin, decision: input.decision }
+    : { sourceIdentity, targetLogin };
+}
+
+/**
+ * The target login or team slug for this decision. Only a GHES user or team
+ * can be kept separate, and a kept-separate login cannot be one GitHub
+ * reserves, because GHES would refuse to create it.
+ */
+function validateTarget(kind: IdentitySourceKind, targetLogin: string, decision: GhesDecision) {
+  if (decision === "separate" && !kind.startsWith("ghe-migrator:"))
+    throw new Error("Only GHES users and teams can be kept separate.");
   if (kind.endsWith(":team")) {
     if (!/^[a-z0-9][a-z0-9_-]{0,99}$/.test(targetLogin)) {
-      throw new Error("Enter the exact target GitHub team slug.");
+      throw new Error(
+        decision === "separate"
+          ? "Enter a new GitHub team slug."
+          : "Enter the exact target GitHub team slug.",
+      );
     }
   } else if (!/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/.test(targetLogin)) {
-    throw new Error("Enter a valid target GitHub username.");
+    throw new Error(
+      decision === "separate"
+        ? "Enter a valid new GitHub login."
+        : "Enter a valid target GitHub username.",
+    );
+  } else if (decision === "separate" && isReservedGhesLogin(targetLogin)) {
+    throw new Error(`${targetLogin} is reserved on GitHub. Choose another login to keep separate.`);
   }
-  return { sourceIdentity, targetLogin };
 }
 
 export function parseIdentityCsv(kind: IdentitySourceKind, csv: string): IdentityInput[] {

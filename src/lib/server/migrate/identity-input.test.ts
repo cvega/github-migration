@@ -239,3 +239,53 @@ test("entered keys, key parts and targets with an unpaired surrogate are refused
     "https://bb.example/users/j%EF%BF%BDrg",
   );
 });
+
+test("validates the login or slug a decision names", () => {
+  const user = "https://gitlab.example/users/jsmith";
+  expect(
+    validateIdentityInput("ghe-migrator:gitlab", {
+      sourceIdentity: user,
+      targetLogin: "jsmith-gitlab",
+      decision: "separate",
+    }),
+  ).toEqual({ sourceIdentity: user, targetLogin: "jsmith-gitlab", decision: "separate" });
+  // A reserved login can be mapped to, but GHES cannot create one for a person kept separate.
+  for (const login of ["admin", "Root"]) {
+    expect(() =>
+      validateIdentityInput("ghe-migrator:bitbucket-server", {
+        sourceIdentity: "https://bb.example/users/admin",
+        targetLogin: login,
+        decision: "separate",
+      }),
+    ).toThrow(`${login} is reserved on GitHub. Choose another login to keep separate.`);
+  }
+  expect(
+    validateIdentityInput("ghe-migrator:bitbucket-server", {
+      sourceIdentity: "https://bb.example/users/admin",
+      targetLogin: "admin",
+      decision: "map",
+    }).decision,
+  ).toBe("map");
+  expect(() =>
+    validateIdentityInput("ghe-migrator:gitlab", {
+      sourceIdentity: user,
+      targetLogin: "jsmith.gitlab",
+      decision: "separate",
+    }),
+  ).toThrow("Enter a valid new GitHub login.");
+  expect(() =>
+    validateIdentityInput("ghe-migrator:gitlab:team", {
+      sourceIdentity: "https://gitlab.example/groups/ops",
+      targetLogin: "Ops Team",
+      decision: "separate",
+    }),
+  ).toThrow("Enter a new GitHub team slug.");
+  // Mannequins are attributed after a GHEC import; there is nothing to keep separate.
+  expect(() =>
+    validateIdentityInput("mannequin-login", {
+      sourceIdentity: "alice",
+      targetLogin: "alice-separate",
+      decision: "separate",
+    }),
+  ).toThrow("Only GHES users and teams can be kept separate.");
+});

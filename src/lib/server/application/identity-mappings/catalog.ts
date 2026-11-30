@@ -1,4 +1,5 @@
 import { error } from "@sveltejs/kit";
+import { isReservedGhesLogin, suggestedSeparateName } from "$lib/migrate/ghes-decisions";
 import {
   isMannequinTargetAuthAvailable,
   mannequinTargetCredentialError,
@@ -9,7 +10,11 @@ import {
   listIdentityMappings,
 } from "$lib/server/migrate/database/identity-mappings";
 import { isIdentitySourceKind } from "$lib/server/migrate/identity-input";
-import { sourceIdentityDisplay, sourceIdentityRef } from "$lib/server/migrate/source-identity";
+import {
+  ghesSourceName,
+  sourceIdentityDisplay,
+  sourceIdentityRef,
+} from "$lib/server/migrate/source-identity";
 
 function selectedOrganization(url: URL, organizations: string[]): string | null {
   const requested = url.searchParams.get("org");
@@ -18,6 +23,25 @@ function selectedOrganization(url: URL, organizations: string[]): string | null 
 }
 
 type TargetProfile = ReturnType<typeof getMigrationTargetProfiles>[number];
+
+/**
+ * What the editor may suggest for a GHES identity, from its recognized source
+ * name only: the `<name>-<source>` login or slug to keep it separate, and
+ * whether its login is one GitHub reserves. Anything unrecognized suggests nothing.
+ */
+function ghesSuggestion(mapping: IdentityMapping) {
+  const kind = mapping.sourceKind;
+  const name = kind.startsWith("ghe-migrator:")
+    ? ghesSourceName(kind, mapping.sourceIdentity)
+    : null;
+  if (name === null) return { suggestedSeparate: null, reservedLogin: false };
+  const team = kind.endsWith(":team");
+  const source = kind.includes("bitbucket") ? "bitbucket" : "gitlab";
+  return {
+    suggestedSeparate: suggestedSeparateName(name, source, team ? "team" : "user"),
+    reservedLogin: !team && isReservedGhesLogin(name),
+  };
+}
 
 /**
  * The client-safe row for a stored mapping. The source key is an exact
@@ -35,7 +59,9 @@ function mappingRow(profile: TargetProfile, host: string, mapping: IdentityMappi
     sourceLabel: display.label,
     sourceRecognized: display.recognized,
     targetLogin: mapping.targetLogin,
+    decision: mapping.decision,
     status: mapping.status,
+    ...ghesSuggestion(mapping),
   };
 }
 

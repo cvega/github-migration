@@ -162,7 +162,8 @@ export interface FailureDetail {
  */
 export interface IdentityDecisionsNeeded {
   count: number;
-  names: Array<{ kind: "user" | "team"; name: string }>;
+  /** `reserved` marks a user login GitHub reserves, which GHES cannot import as is. */
+  names: Array<{ kind: "user" | "team"; name: string; reserved?: true }>;
 }
 
 interface StepPayload {

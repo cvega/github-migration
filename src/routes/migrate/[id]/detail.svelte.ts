@@ -377,10 +377,12 @@ export class MigrationDetailController {
     const decisions = this.decisionsNeeded;
     if (!decisions) return [];
     const host = new URL(sourceBaseUrl(this.migration.targetApiUrl)).host;
-    return decisions.names.map(({ kind, name }) =>
-      kind === "team"
-        ? `${name} already exists in ${this.migration.targetOrg}.`
-        : `${name} already exists on ${host}.`,
+    return decisions.names.map(({ kind, name, reserved }) =>
+      reserved
+        ? `${name} is reserved on ${host}.`
+        : kind === "team"
+          ? `${name} already exists in ${this.migration.targetOrg}.`
+          : `${name} already exists on ${host}.`,
     );
   }
 
