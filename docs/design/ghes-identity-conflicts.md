@@ -363,3 +363,21 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
 - Any other stop during mapping keeps its existing handling. A conflict that
   remains after an approved mapping, an interrupted `map` call, and a repeated
   mapping still end in **Review required**.
+
+### Source collection for review
+
+The backend collector takes the repositories admitted for one source instance,
+namespace and destination. Callers must authorize the selection before collecting
+and keep results within that destination's mapping scope. For Bitbucket Cloud,
+the archive writes users for pull request authors across all states and writes
+no teams. Review uses the same repository traversal and exact account URLs as
+the archive. An empty collection is complete only after every selected
+repository was read successfully. A failed or incomplete read makes the whole
+selection unavailable.
+
+Bitbucket Data Center adds historical pull request actors, expands directory
+groups and generates access teams. GitLab adds historical issue and merge
+request actors, the export user and permission-derived teams. Their repository
+membership APIs cannot establish the full archive identity set. Both editions
+return unavailable without partial identities. Review should show the
+unavailable state for these results. Import-time conflict handling still applies.
