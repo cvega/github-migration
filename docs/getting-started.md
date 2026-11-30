@@ -238,6 +238,15 @@ contain zeros from unavailable API data.
 
 ## Map Identities
 
+For a GHES import, user mappings determine which GHES accounts receive credit for
+imported pull requests, comments, reviews, and issues. User and team mappings also
+determine which GHES users and teams receive the imported team memberships.
+
+GHES links a Git commit to its author by matching the author email recorded in the
+commit to a verified email on the author's GHES account. If past commits appear
+unlinked after import, the author can add and verify that email on their GHES
+account. Existing commits then link without a re-import.
+
 As a dashboard administrator, choose **Mappings**. The **Users** and **Teams** lists show approved decisions across
 configured organizations, not a feed of migration conflicts. Choose **Add** or **Import CSV**;
 the organization and source type in the form scope that decision across repos.
