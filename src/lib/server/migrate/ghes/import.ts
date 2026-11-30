@@ -23,6 +23,7 @@ import {
   submitExporterArchive,
 } from "../exporters/worker";
 import type { MigrationEventEmitter } from "../github/monitor";
+import { isSafeGhesSourceIdentity } from "../identity-input";
 import { isMigrationRetirement } from "../runs/retirement";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
 import type { GhesImportJob, GhesImportJobPhase } from "./job";
@@ -515,9 +516,12 @@ function recordPendingIdentities(run: StartedImport, sourceKind: string, csvs: s
     ["user", ""],
     ["team", ":team"],
   ] as const) {
+    const kindOfIdentity = `${sourceKind}${suffix}`;
     const identities = new Set(csvs.flatMap((csv) => getGhesIdentityConflicts(csv, kind)));
+    // A reported URL with no safe identity still stops the run, but is never persisted.
     for (const identity of identities)
-      discoverIdentityMapping(targetApiUrl, targetOrg, `${sourceKind}${suffix}`, identity);
+      if (isSafeGhesSourceIdentity(kindOfIdentity, identity))
+        discoverIdentityMapping(targetApiUrl, targetOrg, kindOfIdentity, identity);
   }
 }
 
@@ -823,6 +827,10 @@ async function settleInterruptedImport(run: ImportRun, error: unknown): Promise<
     return settled(run.migration, "reconciliation_required", RETIRED_REASON);
   }
   const current = getGhesImportJobByMigrationId(run.migration.id);
+  // The prepared archive is the export a restart from mapping imports, so a
+  // source lock this run owns stays until that import finishes or fails for
+  // another reason. Ownership is the saved observation; nothing else changes.
+  if (error instanceof IdentityDecisionsNeeded) run.sourceUnlockRequired = false;
   const cause = await stopCancelledExporter(run, current, error);
   const failure = classifyImportFailure(cause, current, run.signal?.aborted === true);
   if (current) {

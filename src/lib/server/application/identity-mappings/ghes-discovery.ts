@@ -7,6 +7,7 @@ import { getGhesImportJobByMigrationId } from "$lib/server/migrate/database/impo
 import { getMigration } from "$lib/server/migrate/database/migrations";
 import { getGhesIdentityConflicts } from "$lib/server/migrate/ghes/mapping";
 import { GhesSshClient } from "$lib/server/migrate/ghes/ssh";
+import { isSafeGhesSourceIdentity } from "$lib/server/migrate/identity-input";
 
 /** Records each conflicting user and team as pending; teams use the team identity kind. */
 function recordConflicts(
@@ -15,9 +16,14 @@ function recordConflicts(
   sourceProvider: string,
   conflicts: string,
 ): { users: number; teams: number } {
-  const users = getGhesIdentityConflicts(conflicts, "user");
-  const teams = getGhesIdentityConflicts(conflicts, "team");
+  // Only safe projections of reported URLs are recorded, as the importer does.
   const sourceKind = `ghe-migrator:${sourceProvider}`;
+  const users = [...new Set(getGhesIdentityConflicts(conflicts, "user"))].filter((identity) =>
+    isSafeGhesSourceIdentity(sourceKind, identity),
+  );
+  const teams = [...new Set(getGhesIdentityConflicts(conflicts, "team"))].filter((identity) =>
+    isSafeGhesSourceIdentity(`${sourceKind}:team`, identity),
+  );
   for (const identity of users)
     discoverIdentityMapping(targetApiUrl, organization, sourceKind, identity);
   for (const identity of teams)

@@ -70,7 +70,9 @@
 		{@const pending = editing.targetLogin === null}
 		<!-- A pending GHES identity has no saved target yet, so mapping it saves a new approval. -->
 		<form method="POST" action={pending ? "?/saveMappings" : "?/editMapping"} use:enhance={submit} class="space-y-3 rounded-md border border-gray-700 bg-gray-900 p-4">
+			<!-- The same source can be pending in two organizations, so the editor names the one it saves to. -->
 			<h3 class="font-semibold">{pending ? `Map ${editing.sourceLabel}` : `Edit ${kind} mapping for ${editing.sourceLabel}`}</h3>
+			<p class="text-sm text-gray-400">In <span class="break-all font-mono text-gray-200">{editing.host}/{editing.targetOrg}</span></p>
 			<input type="hidden" name="target" value={editing.targetId} /><input type="hidden" name="organization" value={editing.targetOrg} />
 			<input type="hidden" name="sourceKind" value={editing.sourceKind} /><input type="hidden" name="sourceIdentity" value={editing.sourceIdentity} />
 			{#if !pending}<input type="hidden" name="previousLogin" value={editing.targetLogin} />{/if}
@@ -113,12 +115,17 @@
 				<button type="submit" class="primary" disabled={busy}>{editor === "csv" ? "Import mappings" : "Save mapping"}</button></div>
 		</form>
 	{/if}
+	{#if data.pendingElsewhere.length}
+		<p class="text-sm text-gray-400">Other organizations have names that already exist on GHES without a decision:
+			{#each data.pendingElsewhere as other, index (key(other))}{index > 0 ? ", " : " "}<a class="break-all text-blue-400 hover:underline" href={`?${new URLSearchParams({ target: other.target, org: other.organization })}`}>{other.host}/{other.organization} ({other.count})</a>{/each}.
+		</p>
+	{/if}
 	{#if form?.error || form?.success}<p role="status" class="text-sm {form.error ? 'text-red-400' : 'text-green-400'}">{form.error ?? form.success}</p>{/if}
 	<div class="overflow-hidden rounded-md border border-gray-700">
 		<div class="hidden grid-cols-[1fr_1fr_5rem] gap-4 bg-gray-900 px-4 py-2 text-sm text-gray-400 sm:grid"><span>Source {teams ? "group or team" : "user"}</span><span>GitHub {kind}</span></div>
 		{#each rows as row ([row.targetApiUrl,row.targetOrg,row.sourceKind,row.sourceIdentity].join("\0"))}
 			<div class="grid items-center gap-2 border-t border-gray-800 px-4 py-3 sm:grid-cols-[1fr_1fr_5rem] sm:gap-4">
-				<span class="min-w-0 break-words font-mono text-sm">{row.sourceLabel}</span>
+				<span class="min-w-0"><span class="block break-words font-mono text-sm">{row.sourceLabel}</span><span class="block break-all text-[13px] text-gray-400">{row.host}/{row.targetOrg}</span></span>
 				{#if row.targetLogin === null}
 					<span class="text-sm text-gray-400">Needs a decision</span>
 				{:else}
@@ -126,7 +133,7 @@
 				{/if}
 				<form method="POST" action="?/removeMapping" use:enhance={submit} class="flex gap-2 sm:justify-end">
 					<input type="hidden" name="target" value={row.targetId} /><input type="hidden" name="organization" value={row.targetOrg} /><input type="hidden" name="sourceKind" value={row.sourceKind} /><input type="hidden" name="sourceIdentity" value={row.sourceIdentity} />
-					<button type="button" disabled={!interactive || busy} aria-label={row.targetLogin === null ? `Map ${row.sourceLabel}` : `Edit mapping for ${row.sourceLabel}`} title={row.targetLogin === null ? "Map" : "Edit mapping"} class="row-action hover:text-blue-400" onclick={(event) => editor = { row, trigger: event.currentTarget }}><Octicon name="pencil" /></button>
+					<button type="button" disabled={!interactive || busy} aria-label={row.targetLogin === null ? `Map ${row.sourceLabel} in ${row.targetOrg}` : `Edit mapping for ${row.sourceLabel}`} title={row.targetLogin === null ? "Map" : "Edit mapping"} class="row-action hover:text-blue-400" onclick={(event) => editor = { row, trigger: event.currentTarget }}><Octicon name="pencil" /></button>
 					<button type="submit" disabled={busy} aria-label={`Remove mapping for ${row.sourceLabel}`} title="Remove mapping" class="row-action hover:text-red-400"><Octicon name="trash" /></button>
 				</form>
 			</div>

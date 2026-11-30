@@ -421,3 +421,154 @@ describe("GHES identity decisions missing at import", () => {
     expect(decisionSteps(h.record.id)).toEqual([]);
   });
 });
+
+/** A GitLab source whose export lock is observed and released through recorded calls. */
+function withGitLabLock(h: Harness, archivedBeforeExport: boolean): string[] {
+  const source: string[] = [];
+  h.source.sourceWasLocked = async () => {
+    source.push("observe");
+    return archivedBeforeExport;
+  };
+  h.source.unlockSource = async () => {
+    source.push("unlock");
+  };
+  return source;
+}
+
+function blockedUntilApproved(h: Harness, edition: Edition): void {
+  let mapped = false;
+  h.ssh.map = async () => {
+    h.calls.push(`ssh.map@${getGhesImportJobByMigrationId(h.record.id)?.phase}`);
+    mapped = true;
+    return EMPTY;
+  };
+  h.ssh.conflicts = async () => {
+    h.calls.push(`ssh.conflicts@${getGhesImportJobByMigrationId(h.record.id)?.phase}`);
+    return { stdout: mapped ? HEADER : `${HEADER}${conflictRow(edition, "user")}`, stderr: "" };
+  };
+}
+
+describe("GitLab export lock across a decision stop", () => {
+  const gitlab = EDITIONS[0]!;
+
+  test("keeps the lock this run took until the restarted import finishes, then releases it once", async () => {
+    const h = harness(gitlab, "lock-owned");
+    const source = withGitLabLock(h, false);
+    blockedUntilApproved(h, gitlab);
+
+    const stopped = await h.run();
+
+    // The prepared archive is the export; unlocking now would let the source change under it.
+    expect(stopped.state).toBe("failed");
+    expect(source).toEqual(["observe"]);
+    expect(getGhesImportJobByMigrationId(h.record.id)).toMatchObject({
+      phase: "preparing",
+      ghesImportId: GUID,
+      sourceWasArchived: false,
+    });
+
+    // A second stop for decisions still holds the lock.
+    expect((await h.run()).state).toBe("failed");
+    expect(source).toEqual(["observe"]);
+
+    approve(h, gitlab, "user", "jsmith");
+    h.calls.length = 0;
+    const result = await h.run();
+
+    expect(result.state).toBe("succeeded");
+    expect(source).toEqual(["observe", "unlock"]);
+    expect(h.calls.filter((call) => /ssh\.(upload|prepare|import)/.test(call))).toEqual([
+      "ssh.import@importing",
+    ]);
+  });
+
+  test("releases an owned lock when the restarted import fails for another reason", async () => {
+    const h = harness(gitlab, "lock-owned-failure");
+    const source = withGitLabLock(h, false);
+    blockedUntilApproved(h, gitlab);
+    expect((await h.run()).state).toBe("failed");
+    approve(h, gitlab, "user", "jsmith");
+    h.source.verifyTargetUser = async () => {
+      throw new Error("Target user not found");
+    };
+
+    const result = await h.run();
+
+    expect(result.state).toBe("failed");
+    expect(result.failureReason).not.toContain("decision");
+    expect(source).toEqual(["observe", "unlock"]);
+    expect(getGhesImportJobByMigrationId(h.record.id)).toMatchObject({ ghesImportId: GUID });
+  });
+
+  test("never releases a source that was already archived before export", async () => {
+    const h = harness(gitlab, "lock-not-owned");
+    const source = withGitLabLock(h, true);
+    blockedUntilApproved(h, gitlab);
+    expect((await h.run()).state).toBe("failed");
+    approve(h, gitlab, "user", "jsmith");
+
+    expect((await h.run()).state).toBe("succeeded");
+    expect(source).toEqual(["observe"]);
+  });
+});
+
+describe("conflict source URLs", () => {
+  const unsafe = {
+    user: "https://inert-user:inert-secret@gitlab.example/users/jsmith?private_token=inert-token#inert-fragment",
+    team: "https://inert-user:inert-secret@gitlab.example/groups/project_admin_access?private_token=inert-token",
+  };
+  const safe = {
+    user: "https://gitlab.example/users/jsmith",
+    team: "https://gitlab.example/groups/project_admin_access",
+  };
+
+  function exposed(h: Harness): string {
+    return JSON.stringify([
+      listIdentityMappings(h.record.targetApiUrl, h.record.targetOrg),
+      getEvents(h.record.id),
+      getGhesImportJobByMigrationId(h.record.id),
+    ]);
+  }
+
+  test("records only the safe projection of a pending identity", async () => {
+    const h = harness(EDITIONS[0]!, "url-pending");
+    h.conflicts.push(
+      `${HEADER}user,${unsafe.user},${TARGET.user},map\nteam,${unsafe.team},${TARGET.team},merge\nuser,ftp://inert-host/users/other,,map\n`,
+    );
+
+    const result = await h.run();
+
+    expect(result.state).toBe("failed");
+    expect(result.failureReason).toContain("3 decisions needed");
+    expect(listIdentityMappings(h.record.targetApiUrl, h.record.targetOrg)).toMatchObject([
+      { sourceKind: "ghe-migrator:gitlab", sourceIdentity: safe.user, status: "unmapped" },
+      { sourceKind: "ghe-migrator:gitlab:team", sourceIdentity: safe.team, status: "unmapped" },
+    ]);
+    expect(`${exposed(h)}${result.failureReason}`).not.toMatch(
+      /inert-(secret|token|user|fragment|host)/,
+    );
+  });
+
+  test("applies an approval saved for the safe projection of a reported URL", async () => {
+    const edition = EDITIONS[0]!;
+    const h = harness(edition, "url-approved");
+    approve(h, edition, "user", "jsmith-ghes");
+    approve(h, edition, "team", "project_admin_access");
+    let mapped = "";
+    h.ssh.map = async (_guid, csv) => {
+      mapped = csv;
+      return EMPTY;
+    };
+    h.conflicts.push(`${HEADER}user,${unsafe.user},,map\nteam,${unsafe.team},,merge\n`);
+
+    const result = await h.run();
+
+    expect(result.state).toBe("succeeded");
+    // ghe-migrator matches its own record URL, so the map keeps it; nothing else does.
+    expect(mapped).toContain(`${unsafe.user},https://ghes.example/jsmith-ghes,map`);
+    expect(mapped).toContain(
+      `${unsafe.team},https://ghes.example/orgs/target/teams/project_admin_access,merge`,
+    );
+    expect(exposed(h)).not.toMatch(/inert-(secret|token|user|fragment)/);
+  });
+});

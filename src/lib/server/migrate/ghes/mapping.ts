@@ -1,6 +1,7 @@
 import { parse } from "csv-parse/sync";
 import { stringify } from "csv-stringify/sync";
 import { z } from "zod";
+import { projectGhesSourceIdentity } from "../identity-input";
 
 const MISSING_COLUMNS = "ghe-migrator CSV is missing required mapping columns";
 
@@ -42,18 +43,36 @@ function targetUrl(webUrl: string, ...segments: string[]): string {
   return `${webUrl.replace(/\/+$/, "")}/${segments.map(encodeURIComponent).join("/")}`;
 }
 
-/** Source identities of one record type that GHES or the archive reports. */
+/**
+ * The safe identity of a reported record: what a mapping is saved, listed and
+ * looked up against. The reported URL itself goes only back to ghe-migrator.
+ */
+function identityKey(row: MappingRow, model: "user" | "team"): string | null {
+  return projectGhesSourceIdentity(model, row.source_url);
+}
+
+function approvedTarget(
+  row: MappingRow,
+  model: "user" | "team",
+  approved: ReadonlyMap<string, string>,
+): string | undefined {
+  const key = identityKey(row, model);
+  return key === null ? undefined : approved.get(key);
+}
+
+/** Safe source identities of one record type that GHES or the archive reports. */
 export function getGhesIdentityConflicts(csv: string, kind: "user" | "team"): string[] {
-  return parseRows(csv)
-    .filter((row) => row.model_name === kind)
-    .map((row) => row.source_url);
+  return parseRows(csv).flatMap((row) => {
+    const key = row.model_name === kind ? identityKey(row, kind) : null;
+    return key === null ? [] : [key];
+  });
 }
 
 /** A user or team that already exists on GHES and has no approved decision. */
 export interface GhesPendingDecision {
   kind: "user" | "team";
-  /** The archive's source URL: the identity a mapping is saved against. */
-  sourceIdentity: string;
+  /** The safe identity a mapping is saved against, or null when the reported URL has none. */
+  sourceIdentity: string | null;
   /** The login or team slug that already exists on GHES. */
   name: string;
 }
@@ -101,11 +120,11 @@ export function getGhesPendingDecisions(
   for (const row of [...parseRows(conflictsCsv), ...parseRows(recordsCsv)]) {
     const kind = row.model_name;
     if (kind !== "user" && kind !== "team") continue;
-    const approved = kind === "user" ? userMappings : teamMappings;
-    if (approved.has(row.source_url)) continue;
-    pending.set(`${kind}\0${row.source_url}`, {
+    if (approvedTarget(row, kind, kind === "user" ? userMappings : teamMappings)) continue;
+    const sourceIdentity = identityKey(row, kind);
+    pending.set(`${kind}\0${sourceIdentity ?? row.source_url}`, {
       kind,
-      sourceIdentity: row.source_url,
+      sourceIdentity,
       name: conflictName(row),
     });
   }
@@ -121,8 +140,8 @@ export function approvedBitbucketRecords(
     (row) =>
       row.model_name === "organization" ||
       row.model_name === "repository" ||
-      (row.model_name === "user" && users.has(row.source_url)) ||
-      (row.model_name === "team" && teams.has(row.source_url)),
+      (row.model_name === "user" && approvedTarget(row, "user", users) !== undefined) ||
+      (row.model_name === "team" && approvedTarget(row, "team", teams) !== undefined),
   );
   if (!records.some((row) => row.model_name === "repository"))
     throw new Error("GHES mapping audit returned no repository for the prepared Bitbucket archive");
@@ -143,22 +162,24 @@ export function buildGhesMigrationMap(
     const row = { ...original };
     const actionColumn = "recommended_action" in row ? "recommended_action" : "state";
     if (!(actionColumn in row)) throw new Error("ghe-migrator CSV is missing an action column");
-    const targetLogin = row.model_name === "user" ? userMappings.get(row.source_url) : undefined;
+    const targetLogin =
+      row.model_name === "user" ? approvedTarget(row, "user", userMappings) : undefined;
     if (targetLogin) {
       row.target_url = targetUrl(webUrl, targetLogin);
       row[actionColumn] = "map";
     } else if (row.model_name === "team") {
-      const slug = teamMappings.get(row.source_url);
+      const slug = approvedTarget(row, "team", teamMappings);
+      // Reported URLs can carry credentials, so these invariant messages never include them.
       if (!slug) {
         throw new Error(
-          `GHES team conflict for ${row.source_url}: add an approved team mapping in Mappings before restarting.`,
+          "GHES team conflict has no approved team mapping: add an approved team mapping in Mappings before restarting.",
         );
       }
       row.target_url = targetUrl(webUrl, "orgs", targetOrg, "teams", slug);
       row[actionColumn] = "merge";
     } else if (row.model_name === "user") {
       throw new Error(
-        `GHES user conflict requires a target URL for ${row.source_url}; add an approved user mapping in Mappings before restarting.`,
+        "GHES user conflict requires a target URL; add an approved user mapping in Mappings before restarting.",
       );
     } else if (row.model_name === "organization") {
       row.target_url = targetUrl(webUrl, targetOrg);
@@ -169,7 +190,7 @@ export function buildGhesMigrationMap(
     }
     if (!row.target_url) {
       throw new Error(
-        `GHES ${row.model_name} conflict requires a target URL for ${row.source_url}; resolve the mapping before importing`,
+        `GHES ${row.model_name} conflict requires a target URL; resolve the mapping before importing`,
       );
     }
     const action = row[actionColumn];

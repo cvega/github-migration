@@ -107,6 +107,14 @@ a `Map {source}` action that saves an approved mapping. Until keep separate
 exists, mapping is the only decision offered there. Bitbucket groups are shown
 as `{project key}/{group}`, such as `PROF01/project_admin_access`.
 
+The same group can be pending in two organizations, so pending rows are listed
+only for the selected destination (`target` and `org` in the address, which
+`Open in Mappings` sets). Every row shows its `{GHES host}/{organization}` under
+the source, and the editor names it as `In {GHES host}/{organization}`. Other
+organizations with pending names are linked above the list as
+`{GHES host}/{organization} ({count})`. Approved mappings stay listed for every
+organization.
+
 ### Migration detail, when a decision is still missing at import
 
 If GHES reports a conflict the preflight did not, the run ends **Failed**, not
@@ -144,6 +152,18 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
 - The appliance is released for other imports. A failed migration still holds
   the rest of a serialized batch until it is resolved.
 - Each conflicting user and team is recorded as pending in Mappings.
+- A GitLab project that this run archived for export stays archived through the
+  stop and through `Restart from mapping`, because the prepared archive is the
+  export that restart imports. It is unarchived once, when that import
+  finishes or fails for another reason. A project that was already archived
+  before export is never unarchived. Other failures keep their existing
+  release.
+- Reported source URLs are reduced to a safe identity before they are recorded,
+  shown or matched: an HTTP(S) URL without credentials, query (except a
+  Bitbucket group's `name`) or, for users, fragment. An approval saved for that
+  identity applies to the reported URL. A URL with no safe identity still
+  stops the run but is not recorded. Stored values that are not safe are
+  ignored when read.
 - Any other stop during mapping keeps its existing handling. A conflict that
   remains after an approved mapping, an interrupted `map` call, and a repeated
   mapping still end in **Review required**.

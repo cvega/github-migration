@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { getDb, queryAll, queryOne } from "$lib/server/core/db";
-import type { IdentityInput, IdentitySourceKind } from "../identity-input";
+import {
+  type IdentityInput,
+  type IdentitySourceKind,
+  isSafeGhesSourceIdentity,
+} from "../identity-input";
 
 export interface IdentityMapping {
   targetApiUrl: string;
@@ -57,7 +61,14 @@ export function listIdentityMappings(targetApiUrl: string, targetOrg: string): I
     targetApiUrl,
     targetOrg,
   );
-  return rows.map(mapRow);
+  // A GHES identity stored before source URLs were checked is neither shown nor applied.
+  return rows
+    .filter(
+      (row) =>
+        !row.source_kind.startsWith("ghe-migrator:") ||
+        isSafeGhesSourceIdentity(row.source_kind, row.source_identity),
+    )
+    .map(mapRow);
 }
 
 export function discoverIdentityMapping(
@@ -66,6 +77,12 @@ export function discoverIdentityMapping(
   sourceKind: string,
   sourceIdentity: string,
 ): void {
+  // Callers project reported URLs first; credentials or tokens are never persisted.
+  if (
+    sourceKind.startsWith("ghe-migrator:") &&
+    !isSafeGhesSourceIdentity(sourceKind, sourceIdentity)
+  )
+    throw new TypeError("Refusing to record an unsafe GHES source identity");
   getDb()
     .prepare(
       `INSERT INTO migration_identity_mappings

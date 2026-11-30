@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { closeStore, initStore } from "$lib/server/core/db";
+import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import {
   approveIdentityMapping,
   beginIdentityInvitation,
@@ -75,4 +75,35 @@ test("prevents duplicate or uncertain invitation submissions", () => {
   expect(beginIdentityInvitation(mapping)).toBe(true);
   markIdentityInvitationSent(mapping);
   expect(beginIdentityInvitation(mapping)).toBe(false);
+});
+
+test("stores and lists only safe GHES source identities", () => {
+  const api = "https://ghes.example/api/v3";
+  const unsafe = "https://inert-user:inert-secret@source/users/alice?private_token=inert-token";
+  expect(() => discoverIdentityMapping(api, "target", "ghe-migrator:gitlab", unsafe)).toThrow(
+    "an unsafe GHES source identity",
+  );
+  expect(() =>
+    discoverIdentityMapping(api, "target", "ghe-migrator:gitlab:team", "ftp://source/groups/a"),
+  ).toThrow("an unsafe GHES source identity");
+  // A value stored before this check is dropped at the read boundary, not shown or applied.
+  const insert = getDb().prepare(
+    `INSERT INTO migration_identity_mappings
+     (target_api_url, target_org, source_kind, source_identity, target_login, status, updated_at)
+     VALUES (?, 'target', ?, ?, ?, ?, '2026-01-01T00:00:00.000Z')`,
+  );
+  insert.run(api, "ghe-migrator:gitlab", unsafe, "octocat", "approved");
+  insert.run(
+    api,
+    "ghe-migrator:gitlab:team",
+    `${"https://source/groups/a"}#x\u0007`,
+    null,
+    "unmapped",
+  );
+  insert.run(api, "ghe-migrator:gitlab", "https://source/users/bob", null, "unmapped");
+  insert.run(api, "mannequin-login", "ghost", "octocat", "approved");
+  expect(listIdentityMappings(api, "target").map((mapping) => mapping.sourceIdentity)).toEqual([
+    "https://source/users/bob",
+    "ghost",
+  ]);
 });

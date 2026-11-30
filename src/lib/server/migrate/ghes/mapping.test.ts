@@ -44,7 +44,7 @@ describe("GHES migration mapping", () => {
       "user,http://bitbucket:7990/users/admin,,rename,Invalid value in url\n";
     expect(() =>
       buildGhesMigrationMap(conflicts, "", "https://ghes.example", "target", "repo"),
-    ).toThrow("GHES user conflict requires a target URL for http://bitbucket:7990/users/admin");
+    ).toThrow("GHES user conflict requires a target URL; add an approved user mapping");
   });
 
   test("names each unapproved user and team by the GHES name it collides with", () => {
@@ -75,8 +75,8 @@ describe("GHES migration mapping", () => {
         name: "project_admin_access",
       },
       { kind: "team", sourceIdentity: "https://gitlab.example/groups/ops", name: "ops-team" },
-      { kind: "user", sourceIdentity: "not a url", name: "not a url" },
-      { kind: "user", sourceIdentity: "inert:placeholder@not a url", name: "not a url" },
+      { kind: "user", sourceIdentity: null, name: "not a url" },
+      { kind: "user", sourceIdentity: null, name: "not a url" },
       { kind: "user", sourceIdentity: "https://bb/users/%E0%A4%A", name: "%E0%A4%A" },
     ]);
   });

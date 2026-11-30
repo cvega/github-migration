@@ -82,6 +82,69 @@ function validateGhesIdentity(kind: IdentitySourceKind, sourceIdentity: string):
   }
 }
 
+const MAX_SOURCE_IDENTITY_LENGTH = 2048;
+
+function hasUnsafeText(value: string): boolean {
+  return (
+    value.length > MAX_SOURCE_IDENTITY_LENGTH || value !== value.trim() || /\p{Cc}/u.test(value)
+  );
+}
+
+/**
+ * Whether a stored or reported value is a safe GHES source identity of this
+ * kind: an HTTP(S) URL with no credentials, and no query or fragment beyond a
+ * Bitbucket group's name and project. Only such values are persisted, listed
+ * or applied, because they are shown to operators and kept in page data.
+ */
+export function isSafeGhesSourceIdentity(kind: string, value: string): boolean {
+  if (!isIdentitySourceKind(kind) || !kind.startsWith("ghe-migrator:") || hasUnsafeText(value))
+    return false;
+  try {
+    validateGhesIdentity(kind, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The identity a mapping is saved against for a URL that ghe-migrator reports:
+ * the URL itself when it is already clean, else the URL without credentials,
+ * query (except a Bitbucket group's `name`) and, for users, fragment. The
+ * reported URL stays only in the CSV sent back to ghe-migrator. Returns null
+ * when the value is not an HTTP(S) URL that can be made safe.
+ */
+export function projectGhesSourceIdentity(model: "user" | "team", raw: string): string | null {
+  if (hasUnsafeText(raw) || !URL.canParse(raw)) return null;
+  const url = new URL(raw);
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  // Kept in its reported encoding so a saved identity still matches exactly.
+  const name =
+    model === "team" && url.pathname.endsWith("/admin/groups/view")
+      ? url.search
+          .slice(1)
+          .split("&")
+          .find((pair) => pair.startsWith("name="))
+      : undefined;
+  const search = name ? `?${name}` : "";
+  const clean =
+    !url.username && !url.password && url.search === search && (model === "team" || !url.hash);
+  if (clean) return raw;
+  url.username = "";
+  url.password = "";
+  url.search = search;
+  if (model === "user") url.hash = "";
+  const projected = url.toString();
+  return projected.length <= MAX_SOURCE_IDENTITY_LENGTH ? projected : null;
+}
+
+/** The safe identity of a reported URL for this GHES kind, or null when none exists. */
+export function safeGhesSourceIdentity(kind: string, raw: string): string | null {
+  if (!isIdentitySourceKind(kind) || !kind.startsWith("ghe-migrator:")) return null;
+  const projected = projectGhesSourceIdentity(kind.endsWith(":team") ? "team" : "user", raw);
+  return projected && isSafeGhesSourceIdentity(kind, projected) ? projected : null;
+}
+
 export function validateIdentityInput(
   kind: IdentitySourceKind,
   input: IdentityInput,

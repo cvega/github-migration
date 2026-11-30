@@ -213,6 +213,55 @@ describe("mannequin target selection", () => {
     );
   });
 
+  test("scopes pending decisions to the selected organization when two share a team", async () => {
+    process.env.GHES_TARGET_ORG = "server-org,other-org";
+    const api = "https://ghes.example.com/api/v3";
+    const team = "https://bitbucket.example/admin/groups/view?name=project_admin_access#PROF01";
+    for (const org of ["server-org", "other-org"])
+      discoverIdentityMapping(api, org, "ghe-migrator:bitbucket-server:team", team);
+    saveIdentityMappings(api, "other-org", "ghe-migrator:bitbucket-server", [
+      { sourceIdentity: "https://bitbucket.example/users/alice", targetLogin: "alice" },
+    ]);
+
+    const page = await load({
+      url: new URL("http://localhost/mannequins?target=ghes&org=server-org"),
+    } as never);
+    // Only the selected destination's pending rows; approved rows keep their organization.
+    expect(page?.identityMappings).toMatchObject([
+      { targetOrg: "server-org", sourceIdentity: team, status: "unmapped" },
+      {
+        targetOrg: "other-org",
+        sourceIdentity: "https://bitbucket.example/users/alice",
+        status: "approved",
+      },
+    ]);
+    expect(page?.identityMappings).toHaveLength(2);
+    expect(page?.pendingElsewhere).toEqual([
+      { target: "ghes", organization: "other-org", host: "ghes.example.com", count: 1 },
+    ]);
+
+    const save = actions.saveMappings;
+    if (!save) throw new Error("Missing save action");
+    const data = new FormData();
+    data.set("target", "ghes");
+    data.set("organization", "server-org");
+    data.set("sourceKind", "ghe-migrator:bitbucket-server:team");
+    data.set("sourceIdentity", team);
+    data.set("targetLogin", "server-admins");
+    await save({
+      request: new Request("http://localhost/mannequins?/saveMappings", {
+        method: "POST",
+        body: data,
+      }),
+    } as never);
+    expect(listIdentityMappings(api, "server-org")).toMatchObject([
+      { sourceIdentity: team, targetLogin: "server-admins", status: "approved" },
+    ]);
+    expect(listIdentityMappings(api, "other-org")).toContainEqual(
+      expect.objectContaining({ sourceIdentity: team, targetLogin: null, status: "unmapped" }),
+    );
+  });
+
   test("rejects unknown targets and organizations from another target", async () => {
     await expect(
       load({ url: new URL("http://localhost/mannequins?target=unknown") } as never),

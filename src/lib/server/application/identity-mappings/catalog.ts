@@ -4,10 +4,7 @@ import {
   mannequinTargetCredentialError,
 } from "$lib/server/application/mannequins";
 import { getMigrationTargetProfile, getMigrationTargetProfiles } from "$lib/server/core/targets";
-import {
-  type IdentityMapping,
-  listIdentityMappings,
-} from "$lib/server/migrate/database/identity-mappings";
+import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
 import { isIdentitySourceKind, sourceIdentityLabel } from "$lib/server/migrate/identity-input";
 
 function selectedOrganization(url: URL, organizations: string[]): string | null {
@@ -16,16 +13,56 @@ function selectedOrganization(url: URL, organizations: string[]): string | null 
   return organizations[0] ?? null;
 }
 
+type TargetProfile = ReturnType<typeof getMigrationTargetProfiles>[number];
+
+/** Saved approvals and pending GHES decisions in one target organization. */
+function scopeMappings(profile: TargetProfile, organization: string) {
+  const host = new URL(profile.webUrl).host;
+  const rows = listIdentityMappings(profile.apiUrl, organization)
+    .filter((mapping) => isIdentitySourceKind(mapping.sourceKind))
+    .map((mapping) => ({
+      ...mapping,
+      sourceLabel: sourceIdentityLabel(mapping.sourceKind, mapping.sourceIdentity),
+      targetId: profile.id,
+      host,
+    }));
+  return {
+    approved: rows.filter((mapping) => mapping.status === "approved"),
+    // Unmapped mannequins stay on their own attribution flow.
+    pending: rows.filter(
+      (mapping) => mapping.status === "unmapped" && mapping.sourceKind.startsWith("ghe-migrator:"),
+    ),
+  };
+}
+
 /**
- * Approved mappings, plus GHES users and teams an import found already on the
- * target without a decision. Those are listed as pending so an administrator
- * can map them; unmapped mannequins stay on their own attribution flow.
+ * Approved mappings in every organization, and the GHES users and teams an
+ * import found without a decision in the selected organization only. The same
+ * team can be pending in two organizations, so the others are counted, not
+ * listed, and each row carries its organization.
  */
-function isListed(mapping: IdentityMapping): boolean {
-  return (
-    mapping.status === "approved" ||
-    (mapping.status === "unmapped" && mapping.sourceKind.startsWith("ghe-migrator:"))
-  );
+function listedMappings(
+  targets: TargetProfile[],
+  selected: { target: string; organization: string | null },
+) {
+  const identityMappings = [];
+  const pendingElsewhere = [];
+  for (const profile of targets) {
+    for (const organization of profile.organizations) {
+      const { approved, pending } = scopeMappings(profile, organization);
+      identityMappings.push(...approved);
+      if (profile.id === selected.target && organization === selected.organization)
+        identityMappings.push(...pending);
+      else if (pending.length > 0)
+        pendingElsewhere.push({
+          target: profile.id,
+          organization,
+          host: new URL(profile.webUrl).host,
+          count: pending.length,
+        });
+    }
+  }
+  return { identityMappings, pendingElsewhere };
 }
 
 export function identityMappingSummary(url: URL) {
@@ -49,23 +86,16 @@ export function identityMappingSummary(url: URL) {
       host: new URL(profile.webUrl).host,
     })),
   );
-  const identityMappings = targets.flatMap((profile) =>
-    profile.organizations.flatMap((org) =>
-      listIdentityMappings(profile.apiUrl, org)
-        .filter((mapping) => isIdentitySourceKind(mapping.sourceKind) && isListed(mapping))
-        .map((mapping) => ({
-          ...mapping,
-          sourceLabel: sourceIdentityLabel(mapping.sourceKind, mapping.sourceIdentity),
-          targetId: profile.id,
-          host: new URL(profile.webUrl).host,
-        })),
-    ),
-  );
+  const { identityMappings, pendingElsewhere } = listedMappings(targets, {
+    target: target.id,
+    organization,
+  });
 
   return {
     targets,
     target,
     identityMappings,
+    pendingElsewhere,
     scopes,
     targetOrganizations,
     organization,
