@@ -3,7 +3,8 @@ import { EventEmitter } from "node:events";
 import type { Counts, Migration, MigrationEvent } from "$lib/migrate/types";
 import { closeStore, initStore } from "$lib/server/core/db";
 import { getEvents, insertEvent } from "../database/events";
-import { approveIdentityMapping, listIdentityMappings } from "../database/identity-mappings";
+import { listIdentityMappings } from "../database/identity-mappings";
+import { saveApprovedMapping } from "../database/identity-mappings.fixture";
 import { getGhesImportJobByMigrationId, insertGhesImportJob } from "../database/import-jobs";
 import { getMigration, isGhesSlotHeld, updateMigrationState } from "../database/migrations";
 import { insertSavedMigration as insertMigration } from "../database/saved-destination.fixture";
@@ -406,7 +407,7 @@ describe("GHES import execution", () => {
         targetRepo: "other",
       };
       insertMigration(sibling);
-      approveIdentityMapping({
+      saveApprovedMapping({
         targetApiUrl: record.targetApiUrl,
         targetOrg: record.targetOrg,
         sourceKind: "ghe-migrator:bitbucket-server:team",
@@ -498,7 +499,7 @@ describe("GHES import execution", () => {
     const ssh = source.createSshClient({} as never);
     const calls: string[] = [];
     let mapped = false;
-    approveIdentityMapping({
+    saveApprovedMapping({
       targetApiUrl: record.targetApiUrl,
       targetOrg: record.targetOrg,
       sourceKind: "ghe-migrator:gitlab",
@@ -586,7 +587,7 @@ describe("GHES import execution", () => {
   test("resolves team conflicts revealed by organization mapping before importing", async () => {
     const record = migration("ghes-team-conflict");
     insertMigration(record);
-    approveIdentityMapping({
+    saveApprovedMapping({
       targetApiUrl: record.targetApiUrl,
       targetOrg: record.targetOrg,
       sourceKind: `ghe-migrator:${record.sourceProvider}:team`,
@@ -660,7 +661,7 @@ describe("GHES import execution", () => {
       const record = migration("ghes-persistent-conflict");
       insertMigration(record);
       for (let index = 0; index <= 3; index++) {
-        approveIdentityMapping({
+        saveApprovedMapping({
           targetApiUrl: record.targetApiUrl,
           targetOrg: record.targetOrg,
           sourceKind: `ghe-migrator:${record.sourceProvider}:team`,
@@ -811,7 +812,7 @@ describe("GHES import execution", () => {
       const source = adapter(worker);
       const ssh = source.createSshClient({} as never);
       if (scenario !== "late-unmapped")
-        approveIdentityMapping({
+        saveApprovedMapping({
           targetApiUrl: record.targetApiUrl,
           targetOrg: record.targetOrg,
           sourceKind: "ghe-migrator:gitlab",

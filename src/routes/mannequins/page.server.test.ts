@@ -174,6 +174,90 @@ describe("mannequin target selection", () => {
     }
   });
 
+  test("a stale approval never replaces a decision recorded while it verified the user", async () => {
+    const api = "https://ghes.example.com/api/v3";
+    const kind = "ghe-migrator:gitlab";
+    const jsmith = "https://gitlab.example/users/jsmith";
+    const ref = sourceIdentityRef(kind, jsmith);
+    discoverIdentityMapping(api, "server-org", kind, jsmith);
+    let lookups = 0;
+    // Another administrator keeps jsmith separate while this approval waits on GHES.
+    const fakeFetch: typeof fetch = Object.assign(
+      async () => {
+        lookups += 1;
+        saveIdentityMappings(api, "server-org", kind, [
+          { sourceIdentity: jsmith, targetLogin: "jsmith-gitlab", decision: "separate" },
+        ]);
+        return Response.json({ login: "jsmith" });
+      },
+      { preconnect: fetch.preconnect },
+    );
+    const fetchMock = spyOn(globalThis, "fetch").mockImplementation(fakeFetch);
+    const fields = {
+      target: "ghes",
+      organization: "server-org",
+      sourceKind: kind,
+      sourceRef: ref,
+      targetLogin: "jsmith",
+    };
+    const approvals = getDb().query(
+      "SELECT COUNT(*) AS n FROM audit_events WHERE action = 'migration.identity_mapping_approved'",
+    );
+    try {
+      expect(await post(actions.approve, "approve", fields)).toMatchObject({
+        status: 409,
+        data: {
+          sourceRef: ref,
+          error: "The mapping changed or was removed. Reload before approving.",
+        },
+      });
+      const saved = [{ targetLogin: "jsmith-gitlab", decision: "separate", status: "approved" }];
+      expect(listIdentityMappings(api, "server-org")).toMatchObject(saved);
+      expect(approvals.get()).toEqual({ n: 0 });
+
+      // Approving a row that already holds a decision is refused before any GHES lookup.
+      expect(await post(actions.approve, "approve", fields)).toMatchObject({ status: 409 });
+      expect(lookups).toBe(1);
+      expect(listIdentityMappings(api, "server-org")).toMatchObject(saved);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  test("an approval of a pending identity is saved and audited once", async () => {
+    const api = "https://ghes.example.com/api/v3";
+    const kind = "ghe-migrator:gitlab";
+    const alee = "https://gitlab.example/users/alee";
+    discoverIdentityMapping(api, "server-org", kind, alee);
+    const fakeFetch: typeof fetch = Object.assign(async () => Response.json({ login: "alee" }), {
+      preconnect: fetch.preconnect,
+    });
+    const fetchMock = spyOn(globalThis, "fetch").mockImplementation(fakeFetch);
+    try {
+      const result = await post(actions.approve, "approve", {
+        target: "ghes",
+        organization: "server-org",
+        sourceKind: kind,
+        sourceRef: sourceIdentityRef(kind, alee),
+        targetLogin: "alee",
+      });
+      expect(result).toMatchObject({
+        success: "Mapped to @alee. Restart the migration to apply it.",
+      });
+      expect(listIdentityMappings(api, "server-org")).toMatchObject([
+        { targetLogin: "alee", decision: "map", status: "approved" },
+      ]);
+      const audit = getDb()
+        .query(
+          "SELECT COUNT(*) AS n FROM audit_events WHERE action = 'migration.identity_mapping_approved'",
+        )
+        .get();
+      expect(audit).toEqual({ n: 1 });
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
   test("lists GHES users and teams found without a decision and maps them", async () => {
     const api = "https://ghes.example.com/api/v3";
     const team = "https://bitbucket.example/admin/groups/view?name=project_admin_access#PROF01";

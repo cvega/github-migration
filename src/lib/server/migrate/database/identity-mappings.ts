@@ -112,32 +112,35 @@ export function discoverIdentityMapping(
     .run(targetApiUrl, targetOrg, sourceKind, sourceIdentity, new Date().toISOString());
 }
 
-export function approveIdentityMapping(mapping: {
+/**
+ * Approve an undecided identity as a verified map. The approval waits on a GHES
+ * user lookup, so it applies only while the row is still undecided: a decision
+ * saved, edited or removed meanwhile is never replaced or recreated.
+ */
+export function approvePendingIdentityMapping(mapping: {
   targetApiUrl: string;
   targetOrg: string;
   sourceKind: string;
   sourceIdentity: string;
   targetLogin: string;
-  decision?: GhesDecision;
-}): void {
-  getDb()
-    .prepare(
-      `INSERT INTO migration_identity_mappings
-       (target_api_url, target_org, source_kind, source_identity, target_login, decision, status, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'approved', ?)
-       ON CONFLICT (target_api_url, target_org, source_kind, source_identity)
-       DO UPDATE SET target_login = excluded.target_login, decision = excluded.decision,
-         status = 'approved', updated_at = excluded.updated_at`,
-    )
-    .run(
-      mapping.targetApiUrl,
-      mapping.targetOrg,
-      mapping.sourceKind,
-      mapping.sourceIdentity,
-      mapping.targetLogin,
-      mapping.decision ?? "map",
-      new Date().toISOString(),
-    );
+}): boolean {
+  return (
+    getDb()
+      .prepare(
+        `UPDATE migration_identity_mappings
+         SET target_login = ?, decision = 'map', status = 'approved', updated_at = ?
+         WHERE target_api_url = ? AND target_org = ? AND source_kind = ? AND source_identity = ?
+         AND status = 'unmapped' AND target_login IS NULL`,
+      )
+      .run(
+        mapping.targetLogin,
+        new Date().toISOString(),
+        mapping.targetApiUrl,
+        mapping.targetOrg,
+        mapping.sourceKind,
+        mapping.sourceIdentity,
+      ).changes === 1
+  );
 }
 
 export function saveIdentityMappings(

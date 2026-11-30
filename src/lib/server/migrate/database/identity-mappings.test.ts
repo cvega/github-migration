@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { sourceIdentityRef } from "../source-identity";
 import {
-  approveIdentityMapping,
+  approvePendingIdentityMapping,
   beginIdentityInvitation,
   discoverIdentityMapping,
   editIdentityMapping,
@@ -32,7 +32,7 @@ test("keeps approved identity decisions scoped and preserves them on rediscovery
     mapping.sourceKind,
     mapping.sourceIdentity,
   );
-  approveIdentityMapping(mapping);
+  expect(approvePendingIdentityMapping(mapping)).toBe(true);
   discoverIdentityMapping(
     mapping.targetApiUrl,
     mapping.targetOrg,
@@ -126,13 +126,15 @@ test("stores, approves and looks up case, explicit-port and encoding variants as
     "https://gitlab.example/users/café",
   ];
   for (const identity of variants) discoverIdentityMapping(...scope, kind, identity);
-  approveIdentityMapping({
-    targetApiUrl: scope[0],
-    targetOrg: scope[1],
-    sourceKind: kind,
-    sourceIdentity: variants[0]!,
-    targetLogin: "alice",
-  });
+  expect(
+    approvePendingIdentityMapping({
+      targetApiUrl: scope[0],
+      targetOrg: scope[1],
+      sourceKind: kind,
+      sourceIdentity: variants[0]!,
+      targetLogin: "alice",
+    }),
+  ).toBe(true);
   saveIdentityMappings(...scope, kind, [{ sourceIdentity: variants[1]!, targetLogin: "Alice2" }]);
 
   const listed = listIdentityMappings(...scope);
@@ -159,6 +161,60 @@ test("stores, approves and looks up case, explicit-port and encoding variants as
   expect(removeIdentityMapping(...scope, kind, "https://gitlab.example/users/ALICE")).toBe(false);
   expect(removeIdentityMapping(...scope, kind, variants[2]!)).toBe(true);
   expect(listIdentityMappings(...scope)).toHaveLength(variants.length - 1);
+});
+
+test("approves only a row that is still pending, never a decision recorded meanwhile", () => {
+  const url = "https://ghes.example/api/v3";
+  const kind = "ghe-migrator:gitlab";
+  const pending = "https://gitlab.example/users/pending";
+  const separate = "https://gitlab.example/users/jsmith";
+  const mapped = "https://gitlab.example/users/alee";
+  const removed = "https://gitlab.example/users/gone";
+  for (const key of [pending, separate, mapped, removed])
+    discoverIdentityMapping(url, "target", kind, key);
+  // Recorded after the approver loaded the page: a separate decision, a map and a removal.
+  saveIdentityMappings(url, "target", kind, [
+    { sourceIdentity: separate, targetLogin: "jsmith-gitlab", decision: "separate" },
+    { sourceIdentity: mapped, targetLogin: "alee" },
+  ]);
+  expect(removeIdentityMapping(url, "target", kind, removed)).toBe(true);
+  const approve = (sourceIdentity: string, targetLogin: string, targetOrg = "target") =>
+    approvePendingIdentityMapping({
+      targetApiUrl: url,
+      targetOrg,
+      sourceKind: kind,
+      sourceIdentity,
+      targetLogin,
+    });
+  expect(approve(separate, "jsmith")).toBe(false);
+  expect(approve(mapped, "alee")).toBe(false);
+  // A removed row is not recreated by a stale approval.
+  expect(approve(removed, "gone")).toBe(false);
+  // The same exact key in another organization is a different row.
+  expect(approve(pending, "pending", "other")).toBe(false);
+  expect(approve(pending, "pending")).toBe(true);
+  expect(approve(pending, "someone-else")).toBe(false);
+  expect(
+    listIdentityMappings(url, "target").map(({ sourceIdentity, targetLogin, decision }) => ({
+      sourceIdentity,
+      targetLogin,
+      decision,
+    })),
+  ).toEqual([
+    { sourceIdentity: mapped, targetLogin: "alee", decision: "map" },
+    { sourceIdentity: separate, targetLogin: "jsmith-gitlab", decision: "separate" },
+    { sourceIdentity: pending, targetLogin: "pending", decision: "map" },
+  ]);
+  // An invitation in progress is never re-approved either.
+  const invitation = { targetApiUrl: url, targetOrg: "target", sourceIdentity: "MDQ6VXNlcjE=" };
+  expect(beginIdentityInvitation({ ...invitation, targetLogin: "octocat" })).toBe(true);
+  expect(
+    approvePendingIdentityMapping({
+      ...invitation,
+      sourceKind: "mannequin",
+      targetLogin: "octocat",
+    }),
+  ).toBe(false);
 });
 
 test("records keep separate as its own decision and never replaces one by saving", () => {

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { Migration } from "$lib/migrate/types";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { KnownFailure } from "$lib/server/core/known-failure";
-import { approveIdentityMapping } from "../database/identity-mappings";
+import { saveApprovedMapping } from "../database/identity-mappings.fixture";
 import {
   deleteGhesImportJob,
   getGhesImportJobByMigrationId,
@@ -261,7 +261,7 @@ afterEach(() => {
 describe("GHES import phase transitions", () => {
   test("writes each checkpoint before the remote step it guards", async () => {
     const h = harness("fresh");
-    approveIdentityMapping({
+    saveApprovedMapping({
       targetApiUrl: h.record.targetApiUrl,
       targetOrg: h.record.targetOrg,
       sourceKind: "ghe-migrator:gitlab",
@@ -801,7 +801,7 @@ describe("GHES import uncertain writes and reconciliation", () => {
 
   test("a lost mapping write is kept for reconciliation and never replayed by recovery", async () => {
     const h = harness("lost-map");
-    approveIdentityMapping({
+    saveApprovedMapping({
       targetApiUrl: h.record.targetApiUrl,
       targetOrg: h.record.targetOrg,
       sourceKind: "ghe-migrator:gitlab:team",

@@ -12,7 +12,8 @@ import type { Migration, MigrationEvent } from "$lib/migrate/types";
 import { closeStore, initStore } from "$lib/server/core/db";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { getEvents, insertEvent } from "../database/events";
-import { approveIdentityMapping, listIdentityMappings } from "../database/identity-mappings";
+import { listIdentityMappings } from "../database/identity-mappings";
+import { saveApprovedMapping } from "../database/identity-mappings.fixture";
 import { getGhesImportJobByMigrationId } from "../database/import-jobs";
 import {
   getMigration,
@@ -258,7 +259,7 @@ function sourceKind(edition: Edition, kind: Kind): string {
 }
 
 function approve(h: Harness, edition: Edition, kind: Kind, targetLogin: string): void {
-  approveIdentityMapping({
+  saveApprovedMapping({
     targetApiUrl: h.record.targetApiUrl,
     targetOrg: h.record.targetOrg,
     sourceKind: sourceKind(edition, kind),
@@ -573,7 +574,7 @@ describe("conflict source URLs", () => {
       ["ghe-migrator:gitlab", tokened.user, "jsmith-ghes"],
       ["ghe-migrator:gitlab:team", tokened.team, "project_admin_access"],
     ] as const)
-      approveIdentityMapping({
+      saveApprovedMapping({
         targetApiUrl: h.record.targetApiUrl,
         targetOrg: h.record.targetOrg,
         sourceKind,
@@ -664,7 +665,7 @@ describe("exact identity keys at import", () => {
     "an approval saved for a URL that differs by %s maps and sends that exact URL",
     async (_difference, variant) => {
       const h = harness(gitlab, "exact-variant-approved");
-      approveIdentityMapping({
+      saveApprovedMapping({
         targetApiUrl: h.record.targetApiUrl,
         targetOrg: h.record.targetOrg,
         sourceKind: "ghe-migrator:gitlab",
@@ -1063,7 +1064,7 @@ describe("GHES keep-separate decisions at import", () => {
   };
 
   function keepSeparate(h: Harness, edition: Edition, kind: Kind, name: string): void {
-    approveIdentityMapping({
+    saveApprovedMapping({
       targetApiUrl: h.record.targetApiUrl,
       targetOrg: h.record.targetOrg,
       sourceKind: sourceKind(edition, kind),
@@ -1153,7 +1154,7 @@ describe("GHES keep-separate decisions at import", () => {
       const h = harness(edition, "separate-mixed");
       const other = edition.user.replace("jsmith", "alee");
       approve(h, edition, "user", "jsmith");
-      approveIdentityMapping({
+      saveApprovedMapping({
         targetApiUrl: h.record.targetApiUrl,
         targetOrg: h.record.targetOrg,
         sourceKind: sourceKind(edition, "user"),
@@ -1232,7 +1233,7 @@ describe("GHES reserved logins at import", () => {
     async (edition) => {
       const h = harness(edition, "reserved-separate");
       const root = edition.user.replace("jsmith", "root");
-      approveIdentityMapping({
+      saveApprovedMapping({
         targetApiUrl: h.record.targetApiUrl,
         targetOrg: h.record.targetOrg,
         sourceKind: sourceKind(edition, "user"),
