@@ -11,7 +11,8 @@ import {
 import { getMigrationTargetProfile, getMigrationTargetProfiles } from "$lib/server/core/targets";
 import {
   type IdentityMapping,
-  listIdentityMappings,
+  listInstanceIdentityMappings,
+  listOrganizationIdentityMappings,
 } from "$lib/server/migrate/database/identity-mappings";
 import { isIdentitySourceKind } from "$lib/server/migrate/identity-input";
 import {
@@ -48,14 +49,18 @@ function ghesSuggestion(mapping: IdentityMapping) {
 /**
  * The client-safe row for a stored mapping. The source key is an exact
  * reported URL that can carry a token, so the page gets only its safe display
- * and the opaque ref that forms post back.
+ * and the opaque ref that forms post back. `targetOrg` is null for a GHES user
+ * decision, which applies to the whole instance; `organization` is the
+ * configured organization its forms post, which the server resolves to the
+ * same instance-wide row.
  */
-function mappingRow(profile: TargetProfile, host: string, mapping: IdentityMapping) {
+function mappingRow(profile: TargetProfile, organization: string, mapping: IdentityMapping) {
   const display = sourceIdentityDisplay(mapping.sourceKind, mapping.sourceIdentity);
   return {
     targetId: profile.id,
-    host,
+    host: new URL(profile.webUrl).host,
     targetOrg: mapping.targetOrg,
+    organization,
     sourceKind: mapping.sourceKind,
     sourceRef: sourceIdentityRef(mapping.sourceKind, mapping.sourceIdentity),
     sourceLabel: display.label,
@@ -67,12 +72,17 @@ function mappingRow(profile: TargetProfile, host: string, mapping: IdentityMappi
   };
 }
 
-/** Saved approvals and pending GHES decisions in one target organization. */
-function scopeMappings(profile: TargetProfile, organization: string) {
-  const host = new URL(profile.webUrl).host;
-  const rows = listIdentityMappings(profile.apiUrl, organization)
+type MappingRow = ReturnType<typeof mappingRow>;
+
+/** Saved approvals and pending GHES decisions among one scope's stored mappings. */
+function splitScope(
+  profile: TargetProfile,
+  organization: string,
+  mappings: IdentityMapping[],
+): { approved: MappingRow[]; pending: MappingRow[] } {
+  const rows = mappings
     .filter((mapping) => isIdentitySourceKind(mapping.sourceKind))
-    .map((mapping) => mappingRow(profile, host, mapping));
+    .map((mapping) => mappingRow(profile, organization, mapping));
   return {
     approved: rows.filter((mapping) => mapping.status === "approved"),
     // Unmapped mannequins stay on their own attribution flow.
@@ -83,29 +93,55 @@ function scopeMappings(profile: TargetProfile, organization: string) {
 }
 
 /**
- * Approved mappings in every organization, and the GHES users and teams an
- * import found without a decision in the selected organization only. The same
- * team can be pending in two organizations, so the others are counted, not
- * listed, and each row carries its organization.
+ * One target's scopes: its instance-wide GHES user decisions first, listed
+ * once whichever organization is selected, then each organization's own team
+ * merges and mannequin mappings.
+ */
+function targetScopes(profile: TargetProfile, selectedOrganization: string | null) {
+  const formOrganization = selectedOrganization ?? profile.organizations[0];
+  if (!formOrganization) return [];
+  return [
+    {
+      organization: null,
+      ...splitScope(profile, formOrganization, listInstanceIdentityMappings(profile.apiUrl)),
+    },
+    ...profile.organizations.map((organization) => ({
+      organization,
+      ...splitScope(
+        profile,
+        organization,
+        listOrganizationIdentityMappings(profile.apiUrl, organization),
+      ),
+    })),
+  ];
+}
+
+/**
+ * Approved mappings everywhere, and the GHES users and teams an import found
+ * without a decision for the selected destination only: the selected target's
+ * pending users, whose decisions cover the instance, and the selected
+ * organization's pending teams. The same team can be pending in two
+ * organizations, so other scopes are counted, not listed, and each row names
+ * its scope.
  */
 function listedMappings(
   targets: TargetProfile[],
   selected: { target: string; organization: string | null },
 ) {
-  const identityMappings = [];
+  const identityMappings: MappingRow[] = [];
   const pendingElsewhere = [];
   for (const profile of targets) {
-    for (const organization of profile.organizations) {
-      const { approved, pending } = scopeMappings(profile, organization);
-      identityMappings.push(...approved);
-      if (profile.id === selected.target && organization === selected.organization)
-        identityMappings.push(...pending);
-      else if (pending.length > 0)
+    const isSelected = profile.id === selected.target;
+    for (const scope of targetScopes(profile, isSelected ? selected.organization : null)) {
+      identityMappings.push(...scope.approved);
+      if (isSelected && (scope.organization ?? selected.organization) === selected.organization)
+        identityMappings.push(...scope.pending);
+      else if (scope.pending.length > 0)
         pendingElsewhere.push({
           target: profile.id,
-          organization,
+          organization: scope.organization,
           host: new URL(profile.webUrl).host,
-          count: pending.length,
+          count: scope.pending.length,
         });
     }
   }

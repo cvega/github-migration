@@ -9,7 +9,10 @@ import { getSourceProviderAdapter } from "$lib/source-provider";
  * its query and fragment, so two reported URLs that differ anywhere are two
  * identities. Keys may carry provider tokens in a query or fragment, so they
  * stay in SQLite and the CSV sent back to ghe-migrator. They never reach page
- * data, form state, events, failure reasons, audit records or logs.
+ * data, form state, events, failure reasons, audit records or logs. The only
+ * deliberate exception is an administrator's Mappings CSV export, which writes
+ * a key only when its recognized shape cannot carry a token (see
+ * `exportedSourceIdentity`).
  *
  * The display is built only from recognized, validated components of known
  * Bitbucket and GitLab user and group URL shapes. Anything else shows its host
@@ -192,4 +195,19 @@ export function sourceIdentityText(kind: string, identity: string): string {
   return recognized || label === UNRECOGNIZED_IDENTITY_URL
     ? label
     : `${label} (${UNRECOGNIZED_IDENTITY_URL})`;
+}
+
+/**
+ * What a Mappings CSV export writes for a stored key, the one place a key is
+ * deliberately handed to an administrator. A recognized GHES user or group
+ * URL is written exactly: its recognizer admits no query or fragment beyond a
+ * Bitbucket group's validated name and project key, so it holds nothing the
+ * page could not show. Any other GHES key may carry a token in its query or
+ * fragment, so it is written as `ref:` and the opaque ref its row already has,
+ * which import resolves back to the stored key. Mannequin logins and IDs are
+ * shown anyway and are written as they are.
+ */
+export function exportedSourceIdentity(kind: string, identity: string): string {
+  if (!isGhesKind(kind) || ghesSourceDisplay(kind, identity).recognized) return identity;
+  return `ref:${sourceIdentityRef(kind, identity)}`;
 }

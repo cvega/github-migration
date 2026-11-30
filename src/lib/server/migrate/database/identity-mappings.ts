@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { GHES_DECISIONS, type GhesDecision } from "$lib/migrate/ghes-decisions";
+import {
+  GHES_DECISIONS,
+  type GhesDecision,
+  isInstanceWideDecision,
+} from "$lib/migrate/ghes-decisions";
 import { getDb, queryAll, queryOne } from "$lib/server/core/db";
 import type { IdentityInput, IdentitySourceKind } from "../identity-input";
 import {
@@ -10,7 +14,8 @@ import {
 
 export interface IdentityMapping {
   targetApiUrl: string;
-  targetOrg: string;
+  /** Null for a GHES user decision, which applies to every organization on the instance. */
+  targetOrg: string | null;
   sourceKind: string;
   sourceIdentity: string;
   targetLogin: string | null;
@@ -48,10 +53,23 @@ const savedDecisionRow = z
   })
   .describe("identity mapping decision");
 
+/** The stored organization of an instance-wide decision; the schema allows it only for GHES users. */
+const WHOLE_INSTANCE = "";
+
+/**
+ * The organization a decision of this kind is stored under: every organization
+ * on the instance for a GHES user, and the named organization otherwise.
+ * Every read and write resolves its scope here, so a caller names the
+ * organization it works in and never chooses the scope itself.
+ */
+function storedScope(sourceKind: string, targetOrg: string): string {
+  return isInstanceWideDecision(sourceKind) ? WHOLE_INSTANCE : targetOrg;
+}
+
 function mapRow(row: z.output<typeof identityMappingRow>): IdentityMapping {
   return {
     targetApiUrl: row.target_api_url,
-    targetOrg: row.target_org,
+    targetOrg: row.target_org === WHOLE_INSTANCE ? null : row.target_org,
     sourceKind: row.source_kind,
     sourceIdentity: row.source_identity,
     targetLogin: row.target_login,
@@ -60,21 +78,44 @@ function mapRow(row: z.output<typeof identityMappingRow>): IdentityMapping {
   };
 }
 
-export function listIdentityMappings(targetApiUrl: string, targetOrg: string): IdentityMapping[] {
+/** The mappings stored under exactly these organizations of one target. */
+function storedMappings(targetApiUrl: string, organizations: string[]): IdentityMapping[] {
   const rows = queryAll(
     getDb().prepare(
       `SELECT target_api_url, target_org, source_kind, source_identity, target_login, decision, status
-       FROM migration_identity_mappings WHERE target_api_url = ? AND target_org = ?
+       FROM migration_identity_mappings
+       WHERE target_api_url = ? AND target_org IN (${organizations.map(() => "?").join(", ")})
        ORDER BY source_kind, source_identity`,
     ),
     identityMappingRow,
     targetApiUrl,
-    targetOrg,
+    ...organizations,
   );
   // A GHES key that could not have been recorded, such as one with credentials, is neither shown nor applied.
   return rows
     .filter((row) => isStorableSourceIdentity(row.source_kind, row.source_identity))
     .map(mapRow);
+}
+
+/**
+ * Every mapping that applies to work in one target organization: its own team
+ * merges and mannequins, and the instance's GHES user decisions.
+ */
+export function listIdentityMappings(targetApiUrl: string, targetOrg: string): IdentityMapping[] {
+  return storedMappings(targetApiUrl, [targetOrg, WHOLE_INSTANCE]);
+}
+
+/** The GHES user decisions that apply to every organization on one instance. */
+export function listInstanceIdentityMappings(targetApiUrl: string): IdentityMapping[] {
+  return storedMappings(targetApiUrl, [WHOLE_INSTANCE]);
+}
+
+/** The team merges and mannequin mappings of one organization only. */
+export function listOrganizationIdentityMappings(
+  targetApiUrl: string,
+  targetOrg: string,
+): IdentityMapping[] {
+  return targetOrg === WHOLE_INSTANCE ? [] : storedMappings(targetApiUrl, [targetOrg]);
 }
 
 /** The stored mapping a form's opaque ref names in this scope, or null when it is gone. */
@@ -109,7 +150,13 @@ export function discoverIdentityMapping(
        VALUES (?, ?, ?, ?, NULL, 'unmapped', ?)
        ON CONFLICT DO NOTHING`,
     )
-    .run(targetApiUrl, targetOrg, sourceKind, sourceIdentity, new Date().toISOString());
+    .run(
+      targetApiUrl,
+      storedScope(sourceKind, targetOrg),
+      sourceKind,
+      sourceIdentity,
+      new Date().toISOString(),
+    );
 }
 
 /**
@@ -136,7 +183,7 @@ export function approvePendingIdentityMapping(mapping: {
         mapping.targetLogin,
         new Date().toISOString(),
         mapping.targetApiUrl,
-        mapping.targetOrg,
+        storedScope(mapping.sourceKind, mapping.targetOrg),
         mapping.sourceKind,
         mapping.sourceIdentity,
       ).changes === 1
@@ -162,13 +209,14 @@ export function saveIdentityMappings(
      DO UPDATE SET target_login = excluded.target_login, decision = excluded.decision,
        status = 'approved', updated_at = excluded.updated_at`,
   );
+  const scope = storedScope(sourceKind, targetOrg);
   db.transaction(() => {
     for (const mapping of mappings) {
       const current = queryOne(
         find,
         savedDecisionRow,
         targetApiUrl,
-        targetOrg,
+        scope,
         sourceKind,
         mapping.sourceIdentity,
       );
@@ -192,7 +240,7 @@ export function saveIdentityMappings(
       }
       save.run(
         targetApiUrl,
-        targetOrg,
+        scope,
         sourceKind,
         mapping.sourceIdentity,
         mapping.targetLogin,
@@ -223,7 +271,7 @@ export function editIdentityMapping(
         mapping.decision ?? "map",
         new Date().toISOString(),
         targetApiUrl,
-        targetOrg,
+        storedScope(sourceKind, targetOrg),
         sourceKind,
         mapping.sourceIdentity,
         previous.login,
@@ -244,7 +292,7 @@ export function removeIdentityMapping(
        WHERE target_api_url = ? AND target_org = ? AND source_kind = ? AND source_identity = ?
        AND status IN ('unmapped', 'approved')`,
     )
-    .run(targetApiUrl, targetOrg, sourceKind, sourceIdentity);
+    .run(targetApiUrl, storedScope(sourceKind, targetOrg), sourceKind, sourceIdentity);
   return result.changes === 1;
 }
 

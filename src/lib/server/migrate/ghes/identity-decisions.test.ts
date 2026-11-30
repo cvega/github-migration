@@ -1276,3 +1276,63 @@ describe("GHES reserved logins at import", () => {
     expect(result.failureReason).toContain(": ghost is reserved on ghes.example.");
   });
 });
+
+describe("GHES decision scope at import", () => {
+  test.each(EDITIONS)(
+    "$name: a user decided for another organization applies; a team merge stays with its organization",
+    async (edition) => {
+      const h = harness(edition, "decision-scope");
+      // Both were decided while importing into another organization on the same instance.
+      for (const kind of ["user", "team"] as const)
+        saveApprovedMapping({
+          targetApiUrl: h.record.targetApiUrl,
+          targetOrg: "other",
+          sourceKind: sourceKind(edition, kind),
+          sourceIdentity: kind === "user" ? edition.user : edition.team,
+          targetLogin: NAME[kind],
+        });
+      const maps: string[] = [];
+      h.ssh.map = async (_guid, csv) => {
+        h.calls.push("ssh.map");
+        maps.push(csv);
+        return EMPTY;
+      };
+      const reported = edition.upfront
+        ? `${HEADER}${conflictRow(edition, "team")}`
+        : `${HEADER}${conflictRow(edition, "user")}${conflictRow(edition, "team")}`;
+      h.conflicts.push(reported);
+
+      const result = await h.run();
+
+      expect(result.state).toBe("failed");
+      expect(result.failureReason).toBe(
+        `1 decision needed before GHES import ${GUID}: project_admin_access already exists in target. Nothing was imported. The prepared archive is kept on GHES.`,
+      );
+      expect(h.calls.filter((call) => call.startsWith("ssh.import"))).toEqual([]);
+      // Bitbucket sent the instance's user decision upfront; nothing maps the other organization's team.
+      expect(maps.join("")).not.toContain("/teams/");
+      if (edition.upfront) expect(maps.join("")).toContain(`${edition.user},${TARGET.user},map`);
+      expect(
+        listIdentityMappings(h.record.targetApiUrl, "target").map((row) => [
+          row.sourceKind,
+          row.targetOrg,
+          row.status,
+        ]),
+      ).toEqual([
+        [sourceKind(edition, "user"), null, "approved"],
+        [sourceKind(edition, "team"), "target", "unmapped"],
+      ]);
+
+      approve(h, edition, "team", "project_admin_access");
+      h.calls.length = 0;
+      maps.length = 0;
+      if (!edition.upfront) h.conflicts.push(reported);
+      expect((await h.run()).state).toBe("succeeded");
+      expect(maps.join("")).toContain(`${edition.user},${TARGET.user},map`);
+      expect(maps.join("")).toContain(`${edition.team},${TARGET.team},merge`);
+      expect(h.calls.filter((call) => call.startsWith("ssh.import"))).toEqual([
+        "ssh.import@importing",
+      ]);
+    },
+  );
+});

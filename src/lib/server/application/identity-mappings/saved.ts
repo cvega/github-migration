@@ -11,9 +11,9 @@ import {
 import {
   bitbucketGroupIdentity,
   bitbucketUserIdentity,
-  type IdentityInput,
   type IdentitySourceKind,
   isIdentitySourceKind,
+  type ParsedIdentityCsv,
   parseIdentityCsv,
   validateIdentityInput,
 } from "$lib/server/migrate/identity-input";
@@ -113,11 +113,11 @@ export function removeSavedMapping(data: FormData, locals: App.Locals) {
   return { success: "Mapping removed. Existing GitHub invitations are unchanged." };
 }
 
-type MappingTarget = NonNullable<ReturnType<typeof getMigrationTargetProfile>>;
+export type MappingTarget = NonNullable<ReturnType<typeof getMigrationTargetProfile>>;
 const MAX_CSV_BYTES = 256 * 1024;
 
-/** Whether mappings of this identity type may be saved for this target organization. */
-function isMappingScope(
+/** Whether mappings of this identity type may be saved or exported for this target organization. */
+export function isMappingScope(
   target: MappingTarget,
   organization: string,
   sourceKind: string,
@@ -177,28 +177,34 @@ async function uploadedCsvText(file: File): Promise<string> {
 }
 
 /**
- * Every mapping in a nonempty uploaded CSV, or else the single mapping in the form.
- * Returns null for a CSV over the size limit and throws for invalid input.
+ * Every decision in a nonempty uploaded CSV, or else the single mapping in the
+ * form. An exported `ref:` resolves only to a row listed in this same target,
+ * organization and identity type. Returns null for a CSV over the size limit
+ * and throws for invalid input.
  */
 async function submittedMappings(
   data: FormData,
   target: MappingTarget,
   organization: string,
   sourceKind: IdentitySourceKind,
-): Promise<IdentityInput[] | null> {
+): Promise<ParsedIdentityCsv | null> {
   const file = data.get("csv");
   if (file instanceof File && file.size > 0) {
-    return file.size > MAX_CSV_BYTES
-      ? null
-      : parseIdentityCsv(sourceKind, await uploadedCsvText(file));
+    if (file.size > MAX_CSV_BYTES) return null;
+    return parseIdentityCsv(
+      sourceKind,
+      await uploadedCsvText(file),
+      (ref) =>
+        findIdentityMappingByRef(target.apiUrl, organization, sourceKind, ref)?.sourceIdentity ??
+        null,
+    );
   }
-  return [
-    validateIdentityInput(sourceKind, {
-      sourceIdentity: formSourceIdentity(data, target, organization, sourceKind),
-      targetLogin: String(data.get("targetLogin") ?? ""),
-      decision: formDecision(data),
-    }),
-  ];
+  const mapping = validateIdentityInput(sourceKind, {
+    sourceIdentity: formSourceIdentity(data, target, organization, sourceKind),
+    targetLogin: String(data.get("targetLogin") ?? ""),
+    decision: formDecision(data),
+  });
+  return { mappings: [mapping], undecided: 0 };
 }
 
 export async function saveMappingInput(data: FormData, locals: App.Locals) {
@@ -210,8 +216,9 @@ export async function saveMappingInput(data: FormData, locals: App.Locals) {
     return fail(400, { error: "Choose a configured target, organization, and identity type." });
   }
   try {
-    const mappings = await submittedMappings(data, target, organization, sourceKind);
-    if (!mappings) return fail(400, { error: "CSV files must be 256 KiB or smaller." });
+    const submitted = await submittedMappings(data, target, organization, sourceKind);
+    if (!submitted) return fail(400, { error: "CSV files must be 256 KiB or smaller." });
+    const { mappings, undecided } = submitted;
     saveIdentityMappings(target.apiUrl, organization, sourceKind, mappings);
     recordOperatorAuditEvent(locals, {
       action: "migration.identity_mappings_saved",
@@ -223,10 +230,11 @@ export async function saveMappingInput(data: FormData, locals: App.Locals) {
         sourceKind,
         count: mappings.length,
         separate: mappings.filter((mapping) => mapping.decision === "separate").length,
+        undecided,
       },
     });
     return {
-      success: `Saved ${mappings.length} mapping(s).`,
+      success: `Saved ${mappings.length} mapping(s).${undecided ? ` ${undecided} left undecided.` : ""}`,
     };
   } catch (error) {
     return fail(400, {
