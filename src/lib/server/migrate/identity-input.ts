@@ -31,9 +31,10 @@ export function sourceIdentityLabel(kind: string, identity: string): string {
   }
   if (kind !== "ghe-migrator:bitbucket-server:team") return identity;
   const group = url.searchParams.get("name");
-  return url.pathname.endsWith("/admin/groups/view") && group
-    ? url.hash.slice(1) || group
-    : identity;
+  if (!url.pathname.endsWith("/admin/groups/view") || !group) return identity;
+  // The project key keeps one group distinct per project; the group name matches what GHES reports.
+  const project = url.hash.slice(1);
+  return project ? `${project}/${group}` : group;
 }
 
 const IDENTITY_SOURCE_KINDS = [

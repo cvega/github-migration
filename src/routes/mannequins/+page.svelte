@@ -67,16 +67,18 @@
 	{#if !options.length}<p class="text-sm text-gray-400">{teams ? "Team merges are supported for GHES imports only." : "No target organizations configured."} <a href="/setup#targets" class="text-blue-400">Open Setup</a></p>{/if}
 	{#if rowEditor}
 		{@const editing = rowEditor.row}
-		<form method="POST" action="?/editMapping" use:enhance={submit} class="space-y-3 rounded-md border border-gray-700 bg-gray-900 p-4">
-			<h3 class="font-semibold">Edit {kind} mapping for {editing.sourceLabel}</h3>
+		{@const pending = editing.targetLogin === null}
+		<!-- A pending GHES identity has no saved target yet, so mapping it saves a new approval. -->
+		<form method="POST" action={pending ? "?/saveMappings" : "?/editMapping"} use:enhance={submit} class="space-y-3 rounded-md border border-gray-700 bg-gray-900 p-4">
+			<h3 class="font-semibold">{pending ? `Map ${editing.sourceLabel}` : `Edit ${kind} mapping for ${editing.sourceLabel}`}</h3>
 			<input type="hidden" name="target" value={editing.targetId} /><input type="hidden" name="organization" value={editing.targetOrg} />
 			<input type="hidden" name="sourceKind" value={editing.sourceKind} /><input type="hidden" name="sourceIdentity" value={editing.sourceIdentity} />
-			<input type="hidden" name="previousLogin" value={editing.targetLogin} />
+			{#if !pending}<input type="hidden" name="previousLogin" value={editing.targetLogin} />{/if}
 			{#key rowEditor}
 				<label>{teams ? "Target team slug" : "Target username"}<input name="targetLogin" value={editing.targetLogin} required maxlength={teams ? 100 : 39} {@attach (input) => input.focus()} /></label>
 			{/key}
 			<div class="flex justify-end gap-2"><button type="button" class="secondary" disabled={busy} onclick={closeEditor}>Cancel</button>
-				<button type="submit" class="primary" disabled={busy}>Save changes</button></div>
+				<button type="submit" class="primary" disabled={busy}>{pending ? "Save mapping" : "Save changes"}</button></div>
 		</form>
 	{:else if editor && scope}
 		<form method="POST" enctype="multipart/form-data" action="?/saveMappings" use:enhance={submit} class="space-y-3 rounded-md border border-gray-700 bg-gray-900 p-4">
@@ -117,10 +119,14 @@
 		{#each rows as row ([row.targetApiUrl,row.targetOrg,row.sourceKind,row.sourceIdentity].join("\0"))}
 			<div class="grid items-center gap-2 border-t border-gray-800 px-4 py-3 sm:grid-cols-[1fr_1fr_5rem] sm:gap-4">
 				<span class="min-w-0 break-words font-mono text-sm">{row.sourceLabel}</span>
-				<span class="min-w-0 break-words font-mono text-sm">{teams ? "" : "@"}{row.targetLogin}</span>
+				{#if row.targetLogin === null}
+					<span class="text-sm text-gray-400">Needs a decision</span>
+				{:else}
+					<span class="min-w-0 break-words font-mono text-sm">{teams ? "" : "@"}{row.targetLogin}</span>
+				{/if}
 				<form method="POST" action="?/removeMapping" use:enhance={submit} class="flex gap-2 sm:justify-end">
 					<input type="hidden" name="target" value={row.targetId} /><input type="hidden" name="organization" value={row.targetOrg} /><input type="hidden" name="sourceKind" value={row.sourceKind} /><input type="hidden" name="sourceIdentity" value={row.sourceIdentity} />
-					<button type="button" disabled={!interactive || busy} aria-label={`Edit mapping for ${row.sourceLabel}`} title="Edit mapping" class="row-action hover:text-blue-400" onclick={(event) => editor = { row, trigger: event.currentTarget }}><Octicon name="pencil" /></button>
+					<button type="button" disabled={!interactive || busy} aria-label={row.targetLogin === null ? `Map ${row.sourceLabel}` : `Edit mapping for ${row.sourceLabel}`} title={row.targetLogin === null ? "Map" : "Edit mapping"} class="row-action hover:text-blue-400" onclick={(event) => editor = { row, trigger: event.currentTarget }}><Octicon name="pencil" /></button>
 					<button type="submit" disabled={busy} aria-label={`Remove mapping for ${row.sourceLabel}`} title="Remove mapping" class="row-action hover:text-red-400"><Octicon name="trash" /></button>
 				</form>
 			</div>

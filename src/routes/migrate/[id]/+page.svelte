@@ -14,6 +14,7 @@
 	import { isGitHubCloud, STATE_ICONS } from "$lib/migrate/migration-display";
 	import { pollScopedPage } from "$lib/migrate/scoped-poll";
 	import { MigrationDetailController } from "./detail.svelte";
+	import IdentityDecisionsAlert from "./IdentityDecisionsAlert.svelte";
 
 	let { data, form } = $props();
 	const detail = new MigrationDetailController({
@@ -67,7 +68,7 @@
 						{:else}
 							<Octicon name={STATE_ICONS[migration.state]} size={12} />
 						{/if}
-						{stateMeta.label}
+						{detail.statusLabel}
 					</span>
 					<span class="inline-flex items-center gap-1"><Octicon name="clock" size={12} />Started {formatDateTime(migration.startedAt)}</span>
 					<span class="inline-flex items-center gap-1"><Octicon name="stopwatch" size={12} />{formatElapsed(migration.elapsedSeconds)}</span>
@@ -80,6 +81,9 @@
 					{#if migration.warningsCount > 0}<span class="text-yellow-400">{migration.warningsCount} warnings</span>{/if}
 					{#if migration.batchId}<a href="/migrate/batches/{migration.batchId}" class="text-blue-400 hover:underline">View batch</a>{/if}
 				</div>
+				{#if detail.decisionsNeeded}
+					<p class="mt-3 text-sm text-gray-300">Nothing was imported. The prepared archive is kept on GHES.</p>
+				{/if}
 				{#if detail.waitingForReview}
 					<p class="mt-3 text-sm text-gray-300">GHES work is waiting for administrator review.
 						{#each detail.reviewBlockers as id (id)}
@@ -113,14 +117,23 @@
 						aria-expanded={detail.reconciliation.open}
 						onclick={() => detail.reconciliation.show()}>Review status</CompactButton>
 				{:else if detail.primaryAction === "restart"}
+					{#if detail.decisionsNeeded}
+						<CompactButton href={detail.mappingsUrl}>Open in Mappings</CompactButton>
+					{/if}
 					<CompactButton
 						aria-haspopup="dialog"
 						aria-expanded={detail.restart.open}
-						onclick={() => detail.openRestart()}>Restart</CompactButton>
+						onclick={() => detail.openRestart()}>{detail.decisionsNeeded ? "Restart from mapping" : "Restart"}</CompactButton>
+				{:else if detail.decisionsNeeded}
+					<CompactButton href={detail.mappingsUrl}>Open in Mappings</CompactButton>
 				{/if}
 			</div>
 		</div>
 	</section>
+
+	{#if detail.decisionsNeeded}
+		<IdentityDecisionsAlert decisions={detail.decisionsNeeded} lines={detail.decisionLines} />
+	{/if}
 
 	<div class="grid gap-6 lg:grid-cols-[15rem_minmax(0,1fr)] lg:items-start">
 		<aside class="lg:border-r lg:border-gray-700 lg:pr-6">
@@ -244,8 +257,8 @@
 	form={detail.restartForm}
 	submitting={detail.restart.submitting}
 	error={detail.restart.error}
-	title="Restart Migration"
-	submitLabel="Restart Migration"
+	title={detail.decisionsNeeded ? "Restart from mapping" : "Restart Migration"}
+	submitLabel={detail.decisionsNeeded ? "Restart from mapping" : "Restart Migration"}
 	sourceProvider={migration.sourceProvider}
 	productionLockText="Source repository will be locked during migration and archived after success."
 	sourceEnvApp={detail.envAuth.sourceEnvApp}

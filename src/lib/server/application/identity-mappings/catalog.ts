@@ -4,13 +4,28 @@ import {
   mannequinTargetCredentialError,
 } from "$lib/server/application/mannequins";
 import { getMigrationTargetProfile, getMigrationTargetProfiles } from "$lib/server/core/targets";
-import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
+import {
+  type IdentityMapping,
+  listIdentityMappings,
+} from "$lib/server/migrate/database/identity-mappings";
 import { isIdentitySourceKind, sourceIdentityLabel } from "$lib/server/migrate/identity-input";
 
 function selectedOrganization(url: URL, organizations: string[]): string | null {
   const requested = url.searchParams.get("org");
   if (requested && organizations.includes(requested)) return requested;
   return organizations[0] ?? null;
+}
+
+/**
+ * Approved mappings, plus GHES users and teams an import found already on the
+ * target without a decision. Those are listed as pending so an administrator
+ * can map them; unmapped mannequins stay on their own attribution flow.
+ */
+function isListed(mapping: IdentityMapping): boolean {
+  return (
+    mapping.status === "approved" ||
+    (mapping.status === "unmapped" && mapping.sourceKind.startsWith("ghe-migrator:"))
+  );
 }
 
 export function identityMappingSummary(url: URL) {
@@ -37,9 +52,7 @@ export function identityMappingSummary(url: URL) {
   const identityMappings = targets.flatMap((profile) =>
     profile.organizations.flatMap((org) =>
       listIdentityMappings(profile.apiUrl, org)
-        .filter(
-          (mapping) => mapping.status === "approved" && isIdentitySourceKind(mapping.sourceKind),
-        )
+        .filter((mapping) => isIdentitySourceKind(mapping.sourceKind) && isListed(mapping))
         .map((mapping) => ({
           ...mapping,
           sourceLabel: sourceIdentityLabel(mapping.sourceKind, mapping.sourceIdentity),

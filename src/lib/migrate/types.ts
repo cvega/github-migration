@@ -155,11 +155,22 @@ export interface FailureDetail {
 
 // ── Event payload types ────────────────────────────────────────────────────
 
+/**
+ * Users or teams that already exist on GHES without an approved decision, as
+ * recorded when a GHES import stopped before submitting. `names` is capped;
+ * `count` is exact.
+ */
+export interface IdentityDecisionsNeeded {
+  count: number;
+  names: Array<{ kind: "user" | "team"; name: string }>;
+}
+
 interface StepPayload {
   confirmedInactive?: true;
   message: string;
   executorPhase?: string;
   counts?: Counts;
+  identityDecisions?: IdentityDecisionsNeeded;
   postTerminal?: {
     operation: "source_archive";
     outcome: "succeeded" | "failed" | "not_attempted";

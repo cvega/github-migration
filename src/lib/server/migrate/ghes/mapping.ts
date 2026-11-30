@@ -42,10 +42,74 @@ function targetUrl(webUrl: string, ...segments: string[]): string {
   return `${webUrl.replace(/\/+$/, "")}/${segments.map(encodeURIComponent).join("/")}`;
 }
 
-export function getGhesUserConflicts(conflictsCsv: string): string[] {
-  return parseRows(conflictsCsv)
-    .filter((row) => row.model_name === "user")
+/** Source identities of one record type that GHES or the archive reports. */
+export function getGhesIdentityConflicts(csv: string, kind: "user" | "team"): string[] {
+  return parseRows(csv)
+    .filter((row) => row.model_name === kind)
     .map((row) => row.source_url);
+}
+
+/** A user or team that already exists on GHES and has no approved decision. */
+export interface GhesPendingDecision {
+  kind: "user" | "team";
+  /** The archive's source URL: the identity a mapping is saved against. */
+  sourceIdentity: string;
+  /** The login or team slug that already exists on GHES. */
+  name: string;
+}
+
+const MAX_NAME_LENGTH = 100;
+
+function lastPathSegment(value: string): string | null {
+  if (!URL.canParse(value)) return null;
+  const url = new URL(value);
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  const segment = url.searchParams.get("name") ?? url.pathname.split("/").filter(Boolean).at(-1);
+  if (!segment) return null;
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+/**
+ * The existing GHES name a conflict collides with: the login or team slug in
+ * the target URL when GHES reports one, else the source's own name. Names are
+ * shown to operators, so control characters are removed and length is bounded.
+ */
+function conflictName(row: MappingRow): string {
+  // An unparsable value keeps only its last segment, so userinfo-like text is never shown.
+  const name =
+    lastPathSegment(row.target_url) ??
+    lastPathSegment(row.source_url) ??
+    row.source_url.split(/[/@]/).at(-1) ??
+    "";
+  return Array.from(name.replace(/\p{Cc}/gu, ""))
+    .slice(0, MAX_NAME_LENGTH)
+    .join("");
+}
+
+/** Every conflicting user or team in the CSVs without an approved mapping, in report order. */
+export function getGhesPendingDecisions(
+  conflictsCsv: string,
+  recordsCsv: string,
+  userMappings: ReadonlyMap<string, string>,
+  teamMappings: ReadonlyMap<string, string>,
+): GhesPendingDecision[] {
+  const pending = new Map<string, GhesPendingDecision>();
+  for (const row of [...parseRows(conflictsCsv), ...parseRows(recordsCsv)]) {
+    const kind = row.model_name;
+    if (kind !== "user" && kind !== "team") continue;
+    const approved = kind === "user" ? userMappings : teamMappings;
+    if (approved.has(row.source_url)) continue;
+    pending.set(`${kind}\0${row.source_url}`, {
+      kind,
+      sourceIdentity: row.source_url,
+      name: conflictName(row),
+    });
+  }
+  return [...pending.values()];
 }
 
 export function approvedBitbucketRecords(

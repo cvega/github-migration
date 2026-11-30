@@ -5,8 +5,25 @@ import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import { discoverIdentityMapping } from "$lib/server/migrate/database/identity-mappings";
 import { getGhesImportJobByMigrationId } from "$lib/server/migrate/database/import-jobs";
 import { getMigration } from "$lib/server/migrate/database/migrations";
-import { getGhesUserConflicts } from "$lib/server/migrate/ghes/mapping";
+import { getGhesIdentityConflicts } from "$lib/server/migrate/ghes/mapping";
 import { GhesSshClient } from "$lib/server/migrate/ghes/ssh";
+
+/** Records each conflicting user and team as pending; teams use the team identity kind. */
+function recordConflicts(
+  targetApiUrl: string,
+  organization: string,
+  sourceProvider: string,
+  conflicts: string,
+): { users: number; teams: number } {
+  const users = getGhesIdentityConflicts(conflicts, "user");
+  const teams = getGhesIdentityConflicts(conflicts, "team");
+  const sourceKind = `ghe-migrator:${sourceProvider}`;
+  for (const identity of users)
+    discoverIdentityMapping(targetApiUrl, organization, sourceKind, identity);
+  for (const identity of teams)
+    discoverIdentityMapping(targetApiUrl, organization, `${sourceKind}:team`, identity);
+  return { users: users.length, teams: teams.length };
+}
 
 export async function discoverConflicts(formData: FormData) {
   const targetId = String(formData.get("target") ?? "").trim();
@@ -34,16 +51,11 @@ export async function discoverConflicts(formData: FormData) {
     }
     ssh = new GhesSshClient(config);
     await ssh.connect();
-    const identities = getGhesUserConflicts((await ssh.conflicts(job.ghesImportId)).stdout);
-    for (const identity of identities) {
-      discoverIdentityMapping(
-        target.apiUrl,
-        organization,
-        `ghe-migrator:${migration.sourceProvider}`,
-        identity,
-      );
-    }
-    return { success: `Found ${identities.length} GHES user conflict(s).` };
+    const conflicts = (await ssh.conflicts(job.ghesImportId)).stdout;
+    const found = recordConflicts(target.apiUrl, organization, migration.sourceProvider, conflicts);
+    return {
+      success: `Found ${found.users} GHES user and ${found.teams} team conflict(s).`,
+    };
   } catch (error) {
     const reason = safeErrorReason(error, "Could not load GHES user conflicts");
     console.error("[mannequins]", reason);

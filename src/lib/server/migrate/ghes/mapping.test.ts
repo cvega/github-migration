@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildGhesMigrationMap, countGhesAuditFailures } from "./mapping";
+import { buildGhesMigrationMap, countGhesAuditFailures, getGhesPendingDecisions } from "./mapping";
 
 const header = "model_name,source_url,target_url,state\n";
 
@@ -45,5 +45,57 @@ describe("GHES migration mapping", () => {
     expect(() =>
       buildGhesMigrationMap(conflicts, "", "https://ghes.example", "target", "repo"),
     ).toThrow("GHES user conflict requires a target URL for http://bitbucket:7990/users/admin");
+  });
+
+  test("names each unapproved user and team by the GHES name it collides with", () => {
+    const conflicts =
+      `${header}user,https://bb/users/j%2Esmith,,rename\n` +
+      `user,https://gitlab.example/users/alice,https://ghes.example/alice,map\n` +
+      `team,https://bb/admin/groups/view?name=project_admin_access#PROF01,,merge\n` +
+      `team,https://gitlab.example/groups/ops,https://ghes.example/orgs/org/teams/ops-team,merge\n` +
+      `user,https://gitlab.example/users/approved,https://ghes.example/approved,map\n` +
+      `user,https://bb/users/j%2Esmith,,rename\n` +
+      `user,not a url,,rename\n` +
+      `user,inert:placeholder@not a url,,rename\n` +
+      `user,https://bb/users/%E0%A4%A,,rename\n` +
+      `organization,https://bb/projects/P,https://ghes.example/org,map\n`;
+    const records = `${header}team,https://gitlab.example/groups/approved,,exported\n`;
+    const decisions = getGhesPendingDecisions(
+      conflicts,
+      records,
+      new Map([["https://gitlab.example/users/approved", "approved"]]),
+      new Map([["https://gitlab.example/groups/approved", "approved"]]),
+    );
+    expect(decisions).toEqual([
+      { kind: "user", sourceIdentity: "https://bb/users/j%2Esmith", name: "j.smith" },
+      { kind: "user", sourceIdentity: "https://gitlab.example/users/alice", name: "alice" },
+      {
+        kind: "team",
+        sourceIdentity: "https://bb/admin/groups/view?name=project_admin_access#PROF01",
+        name: "project_admin_access",
+      },
+      { kind: "team", sourceIdentity: "https://gitlab.example/groups/ops", name: "ops-team" },
+      { kind: "user", sourceIdentity: "not a url", name: "not a url" },
+      { kind: "user", sourceIdentity: "inert:placeholder@not a url", name: "not a url" },
+      { kind: "user", sourceIdentity: "https://bb/users/%E0%A4%A", name: "%E0%A4%A" },
+    ]);
+  });
+
+  test("bounds names and removes control characters before they reach operators", () => {
+    const long = "a".repeat(150);
+    const [decision] = getGhesPendingDecisions(
+      `${header}user,"https://bb/users/x",https://ghes.example/${long}%07,map\n`,
+      "",
+      new Map(),
+      new Map(),
+    );
+    expect(decision?.name).toBe("a".repeat(100));
+    const [control] = getGhesPendingDecisions(
+      `${header}user,"x\u0007y",,map\n`,
+      "",
+      new Map(),
+      new Map(),
+    );
+    expect(control?.name).toBe("xy");
   });
 });

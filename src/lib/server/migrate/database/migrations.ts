@@ -130,6 +130,19 @@ const eventPayloadSchemas = {
       executorPhase: z.string().optional(),
       confirmedInactive: z.literal(true).optional(),
       counts: countsSchema.optional(),
+      identityDecisions: z
+        .object({
+          count: z.number().int().positive(),
+          names: z
+            .array(
+              z
+                .object({ kind: z.enum(["user", "team"]), name: z.string().min(1).max(100) })
+                .strict(),
+            )
+            .max(200),
+        })
+        .strict()
+        .optional(),
       postTerminal: z
         .object({
           operation: z.literal("source_archive"),

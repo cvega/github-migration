@@ -158,6 +158,61 @@ describe("mannequin target selection", () => {
     }
   });
 
+  test("lists GHES users and teams found without a decision and maps them", async () => {
+    const api = "https://ghes.example.com/api/v3";
+    const team = "https://bitbucket.example/admin/groups/view?name=project_admin_access#PROF01";
+    discoverIdentityMapping(
+      api,
+      "server-org",
+      "ghe-migrator:bitbucket-server",
+      "https://bitbucket.example/users/jsmith",
+    );
+    discoverIdentityMapping(api, "server-org", "ghe-migrator:bitbucket-server:team", team);
+    // Unmapped mannequins stay on the attribution flow; they are not pending GHES decisions.
+    discoverIdentityMapping(api, "server-org", "mannequin-login", "ghost");
+
+    const page = await load({
+      url: new URL("http://localhost/mannequins?target=ghes&org=server-org"),
+    } as never);
+    expect(page?.identityMappings).toMatchObject([
+      {
+        sourceKind: "ghe-migrator:bitbucket-server",
+        sourceLabel: "jsmith",
+        targetLogin: null,
+        status: "unmapped",
+      },
+      {
+        sourceKind: "ghe-migrator:bitbucket-server:team",
+        sourceIdentity: team,
+        targetLogin: null,
+        status: "unmapped",
+      },
+    ]);
+
+    const save = actions.saveMappings;
+    if (!save) throw new Error("Missing save action");
+    const data = new FormData();
+    data.set("target", "ghes");
+    data.set("organization", "server-org");
+    data.set("sourceKind", "ghe-migrator:bitbucket-server:team");
+    data.set("sourceIdentity", team);
+    data.set("targetLogin", "project_admin_access");
+    const result = await save({
+      request: new Request("http://localhost/mannequins?/saveMappings", {
+        method: "POST",
+        body: data,
+      }),
+    } as never);
+    expect(result).toMatchObject({ success: "Saved 1 mapping(s)." });
+    expect(listIdentityMappings(api, "server-org")).toContainEqual(
+      expect.objectContaining({
+        sourceIdentity: team,
+        targetLogin: "project_admin_access",
+        status: "approved",
+      }),
+    );
+  });
+
   test("rejects unknown targets and organizations from another target", async () => {
     await expect(
       load({ url: new URL("http://localhost/mannequins?target=unknown") } as never),

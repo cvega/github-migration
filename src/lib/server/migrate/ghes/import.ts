@@ -30,7 +30,9 @@ import {
   approvedBitbucketRecords,
   buildGhesMigrationMap,
   countGhesAuditFailures,
-  getGhesUserConflicts,
+  type GhesPendingDecision,
+  getGhesIdentityConflicts,
+  getGhesPendingDecisions,
 } from "./mapping";
 import { GhesMigratorBusyError, type GhesSshClient } from "./ssh";
 
@@ -67,6 +69,37 @@ function emitImportStep(
 }
 export class GhesImportDiagnostic extends Error {}
 class ExportFailedError extends GhesImportDiagnostic {}
+
+/** At most this many names are kept with a stop; the count is always exact. */
+const MAX_RECORDED_DECISIONS = 200;
+/** At most this many names are written into the one-line failure reason. */
+const MAX_REASON_DECISIONS = 5;
+
+/**
+ * Users or teams that GHES reports as existing and that have no approved
+ * decision. Thrown only right after a completed conflicts read, with no map
+ * or import in flight, so the outcome is known: nothing was imported.
+ */
+class IdentityDecisionsNeeded extends GhesImportDiagnostic {
+  constructor(
+    readonly guid: string,
+    readonly decisions: readonly GhesPendingDecision[],
+    host: string,
+    organization: string,
+  ) {
+    const named = decisions
+      .slice(0, MAX_REASON_DECISIONS)
+      .map(
+        ({ kind, name }) =>
+          `${name} already exists ${kind === "team" ? `in ${organization}` : `on ${host}`}`,
+      );
+    const more = decisions.length - named.length;
+    const count = `${decisions.length} decision${decisions.length === 1 ? "" : "s"} needed`;
+    super(
+      `${count} before GHES import ${guid}: ${named.join("; ")}${more > 0 ? `; and ${more} more` : ""}. Nothing was imported. The prepared archive is kept on GHES.`,
+    );
+  }
+}
 class ReconciliationRequiredError extends GhesImportDiagnostic {}
 /** The admitted route no longer matches configuration; saved checkpoints stay exactly as they are. */
 class RouteConfigurationChangedError extends ReconciliationRequiredError {}
@@ -475,19 +508,24 @@ async function readMappingRecords(
   }
 }
 
-/** Records every conflicting user for review and confirms each approved login exists on GHES. */
-function targetUserVerifier(run: StartedImport, sourceKind: string, users: Map<string, string>) {
+/** Records every conflicting user and team so Mappings lists it as pending until decided. */
+function recordPendingIdentities(run: StartedImport, sourceKind: string, csvs: string[]): void {
+  const { targetApiUrl, targetOrg } = run.migration;
+  for (const [kind, suffix] of [
+    ["user", ""],
+    ["team", ":team"],
+  ] as const) {
+    const identities = new Set(csvs.flatMap((csv) => getGhesIdentityConflicts(csv, kind)));
+    for (const identity of identities)
+      discoverIdentityMapping(targetApiUrl, targetOrg, `${sourceKind}${suffix}`, identity);
+  }
+}
+
+/** Confirms each approved login among the conflicting users exists on GHES. */
+function targetUserVerifier(run: StartedImport, users: Map<string, string>) {
   const verified = new Set<string>();
   let client: ReturnType<typeof createSingleClient> | undefined;
   return async (identities: ReadonlySet<string>): Promise<void> => {
-    for (const identity of identities) {
-      discoverIdentityMapping(
-        run.migration.targetApiUrl,
-        run.migration.targetOrg,
-        sourceKind,
-        identity,
-      );
-    }
     for (const identity of identities) {
       const login = users.get(identity);
       if (!login || verified.has(login)) continue;
@@ -502,6 +540,36 @@ function targetUserVerifier(run: StartedImport, sourceKind: string, users: Map<s
       verified.add(login);
     }
   };
+}
+
+/**
+ * Ends the run before any further map or import when a conflicting user or
+ * team has no approved decision. Every earlier ghe-migrator call completed, so
+ * this is a known outcome; the step event carries the names for the detail page.
+ */
+function stopForMissingDecisions(
+  run: StartedImport,
+  guid: string,
+  pending: readonly GhesPendingDecision[],
+): void {
+  if (pending.length === 0) return;
+  const count = pending.length;
+  run.emit({
+    migrationId: run.migration.id,
+    eventType: "step",
+    phase: null,
+    payload: {
+      message: `${count} name${count === 1 ? "" : "s"} already exist${count === 1 ? "s" : ""} on GHES without a decision`,
+      executorPhase: "mapping",
+      identityDecisions: {
+        count,
+        names: pending.slice(0, MAX_RECORDED_DECISIONS).map(({ kind, name }) => ({ kind, name })),
+      },
+    },
+    createdAt: new Date().toISOString(),
+  });
+  const host = new URL(run.config.profile.webUrl).host;
+  throw new IdentityDecisionsNeeded(guid, pending, host, run.migration.targetOrg);
 }
 
 /** Applies one mapping CSV and returns the conflicts GHES reports afterwards. */
@@ -545,11 +613,16 @@ async function applyMappings(
   const users = approvedMappings(run.migration, sourceKind);
   const teams = approvedMappings(run.migration, `${sourceKind}:team`);
   if (upfront) records = approvedBitbucketRecords(records, users, teams);
-  const verifyTargetUsers = targetUserVerifier(run, sourceKind, users);
+  const verifyTargetUsers = targetUserVerifier(run, users);
   const applied = new Set<string>();
   for (;;) {
+    recordPendingIdentities(run, sourceKind, [conflicts, records]);
+    stopForMissingDecisions(run, guid, getGhesPendingDecisions(conflicts, records, users, teams));
     await verifyTargetUsers(
-      new Set([...getGhesUserConflicts(conflicts), ...getGhesUserConflicts(records)]),
+      new Set([
+        ...getGhesIdentityConflicts(conflicts, "user"),
+        ...getGhesIdentityConflicts(records, "user"),
+      ]),
     );
     run.signal?.throwIfAborted();
     const { webUrl } = run.config.profile;
@@ -704,6 +777,12 @@ function classifyImportFailure(
   current: GhesImportJob | null,
   aborted: boolean,
 ): ImportFailure {
+  if (error instanceof IdentityDecisionsNeeded) {
+    // A proven pre-import stop, not an uncertain write: the mapping checkpoint
+    // and GUID stay so an explicit restart re-reads conflicts for the same
+    // prepared archive, and the appliance is released for other imports.
+    return { state: "failed", reason: error.message, keepsPhase: true };
+  }
   const uncertain = uncertainApplianceStep(error, current);
   const ambiguous =
     uncertain ||

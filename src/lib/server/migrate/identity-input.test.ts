@@ -7,12 +7,12 @@ import {
   validateIdentityInput,
 } from "./identity-input";
 
-test("Bitbucket group mappings display distinct project keys for the same group", () => {
+test("Bitbucket group mappings display the group under distinct project keys", () => {
   const kind = "ghe-migrator:bitbucket-server:team";
   for (const key of ["TEST", "PROF01"]) {
     const id = bitbucketGroupIdentity("https://bb.example/context/rest/api/1.0", key, "group&a");
     expect(id).toBe(`https://bb.example/context/admin/groups/view?name=group%26a#${key}`);
-    expect(sourceIdentityLabel(kind, id)).toBe(key);
+    expect(sourceIdentityLabel(kind, id)).toBe(`${key}/group&a`);
     expect(sourceIdentityLabel(kind, id.split("#")[0]!)).toBe("group&a");
     expect(sourceIdentityLabel("ghe-migrator:gitlab:team", id)).toBe(id);
   }

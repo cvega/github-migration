@@ -13,6 +13,7 @@ import { tryParsePersistedRequestOptions } from "$lib/migrate/request-options";
 import type {
   Counts,
   FailureDetail,
+  IdentityDecisionsNeeded,
   Migration,
   MigrationEvent,
   Phase,
@@ -348,8 +349,49 @@ export class MigrationDetailController {
     ];
   }
 
+  /**
+   * The users and teams this attempt stopped for before any GHES import call,
+   * from the executor's step event after the last restart. Scoped pages never
+   * receive the names, and Mappings is an administrator page.
+   */
+  get decisionsNeeded(): IdentityDecisionsNeeded | null {
+    if (this.scoped || this.migration.state !== "failed") return null;
+    for (let index = this.eventLog.length - 1; index >= 0; index--) {
+      const event = this.eventLog[index];
+      if (event?.eventType === "restart") return null;
+      if (event?.eventType === "step" && event.payload.identityDecisions)
+        return event.payload.identityDecisions;
+    }
+    return null;
+  }
+
+  /** The header status: a decision stop names its count instead of only "Failed". */
+  get statusLabel(): string {
+    const decisions = this.decisionsNeeded;
+    if (!decisions) return this.stateMeta.label;
+    return `${STATE_LABELS.failed}: ${decisions.count} decision${decisions.count === 1 ? "" : "s"} needed`;
+  }
+
+  /** One sentence per name that already exists on GHES, in the order GHES reported them. */
+  get decisionLines(): string[] {
+    const decisions = this.decisionsNeeded;
+    if (!decisions) return [];
+    const host = new URL(sourceBaseUrl(this.migration.targetApiUrl)).host;
+    return decisions.names.map(({ kind, name }) =>
+      kind === "team"
+        ? `${name} already exists in ${this.migration.targetOrg}.`
+        : `${name} already exists on ${host}.`,
+    );
+  }
+
+  /** Mappings opened on this migration's target and organization. */
+  get mappingsUrl(): string {
+    const { targetProfileId, targetOrg } = this.migration;
+    return `/mannequins?${new URLSearchParams({ target: targetProfileId, org: targetOrg })}`;
+  }
+
   get failureView(): "detail" | "recorded" | null {
-    if (this.migration.state !== "failed") return null;
+    if (this.migration.state !== "failed" || this.decisionsNeeded) return null;
     if (this.failureDetail) return "detail";
     return this.migration.failureReason ? "recorded" : null;
   }

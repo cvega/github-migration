@@ -102,17 +102,51 @@ instance and teams per organization, with the decision, who approved it, and
 the group it came from. Team conflicts appear here as pending, the same as
 users.
 
+A pending row shows `Needs a decision` in place of the GitHub user or team and
+a `Map {source}` action that saves an approved mapping. Until keep separate
+exists, mapping is the only decision offered there. Bitbucket groups are shown
+as `{project key}/{group}`, such as `PROF01/project_admin_access`.
+
 ### Migration detail, when a decision is still missing at import
 
 If GHES reports a conflict the preflight did not, the run ends **Failed**, not
 **Review required**.
 
-- Status line: `Failed: {n} decisions needed`, followed by
-  `Nothing was imported. The prepared archive is kept on GHES.`
-- One page-level alert naming each identity and the conflict, for example
-  `project_admin_access already exists in bitbucket-migration-test.`
-- Actions: `Open in Mappings` and `Restart from mapping`. There is no remote
-  status confirmation dialog for this state.
+- Status line: `Failed: {n} decisions needed` (`1 decision needed` for one),
+  followed by `Nothing was imported. The prepared archive is kept on GHES.`
+- One page-level alert headed `{n} names already exist on GHES`, naming each
+  identity and the conflict: `jsmith already exists on {GHES host}.` for a
+  user and `project_admin_access already exists in bitbucket-migration-test.`
+  for a team. The name is the existing GHES login or team slug. At most 200
+  names are listed, followed by `And {m} more.`; the count stays exact. The
+  alert ends with `Decide each one in Mappings, then restart from mapping.`
+- Actions: `Open in Mappings` (the migration's target and organization) and
+  `Restart from mapping`. There is no remote status confirmation dialog for
+  this state.
+- The recorded failure reason, shown in lists, reads `{n} decisions needed
+  before GHES import {GUID}: {name} already exists on {host}; {name} already
+  exists in {org}. Nothing was imported. The prepared archive is kept on
+  GHES.`, naming at most five and ending the list with `and {m} more`.
+- The event log records `{n} names already exist on GHES without a decision`.
+- Operators with scoped access see the ordinary failure without names;
+  Mappings is an administrator page.
+
+#### Behavior
+
+- The stop applies to every GHES edition. Bitbucket applies approved mappings
+  first and stops on the conflicts GHES reports afterwards; GitLab stops on the
+  first conflicts read or on conflicts revealed by a mapping pass. In both,
+  every earlier `ghe-migrator` call has completed, so the outcome is known and
+  no import call is made.
+- The GUID and the mapping checkpoint are kept. `Restart from mapping` reuses
+  the prepared archive and re-reads conflicts for that GUID; it does not
+  export, transfer or prepare again.
+- The appliance is released for other imports. A failed migration still holds
+  the rest of a serialized batch until it is resolved.
+- Each conflicting user and team is recorded as pending in Mappings.
+- Any other stop during mapping keeps its existing handling. A conflict that
+  remains after an approved mapping, an interrupted `map` call, and a repeated
+  mapping still end in **Review required**.
 
 ## Wording rules
 
