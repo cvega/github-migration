@@ -155,8 +155,9 @@ username, a Bitbucket group (`…/admin/groups/view?name={group}#{project key}`)
 as `{project key} / {group}`, such as `PROF01 / project_admin_access`, a GitLab
 user (`/{username}` or `/users/{username}`) by username, and a GitLab group
 (`/groups/{path}`) by its full path. Each name part must be a plain name with no
-URL syntax. Any other URL shows only its host and path, such as
-`gitlab.example/users/jsmith`, with `Unrecognized identity URL` beneath it.
+URL syntax. Any other URL shows only its host, such as `gitlab.example`, with
+`Unrecognized identity URL` beneath it. No part of an unrecognized path is
+shown, because any path segment can be an opaque token.
 
 The same group can be pending in two organizations, so pending rows are listed
 only for the selected destination (`target` and `org` in the address, which
@@ -318,7 +319,7 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
 - A reported URL is rejected as a key when it is not HTTP(S), has credentials
   before the host, has control characters or surrounding space, or is longer
   than 2048 characters. A rejected URL still stops the run and is named by its
-  host and path only, but it is not recorded; manual discovery lists it the
+  host only, but it is not recorded; manual discovery lists it the
   same way. Stored values that would be rejected are ignored when read.
 - `ghe-migrator` output is never trimmed. A conflicts or mapping-records row
   whose `model_name`, `source_url`, `target_url` or action has whitespace at the

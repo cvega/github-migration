@@ -21,10 +21,10 @@ test("Bitbucket group mappings display the group under distinct project keys", (
     });
     // A group URL without its project, or under another kind, is not a known shape.
     expect(sourceIdentityDisplay(kind, id.split("#")[0]!)).toEqual({
-      label: "bb.example/context/admin/groups/view",
+      label: "bb.example",
       recognized: false,
     });
-    expect(label("ghe-migrator:gitlab:team", id)).toBe("bb.example/context/admin/groups/view");
+    expect(label("ghe-migrator:gitlab:team", id)).toBe("bb.example");
   }
   expect(() => bitbucketGroupIdentity("https://bb.example", "invalid/key", "group")).toThrow(
     "project key",

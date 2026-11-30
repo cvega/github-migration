@@ -99,7 +99,7 @@ describe("GHES migration mapping", () => {
       {
         kind: "user",
         sourceIdentity: "https://bb/users/%E0%A4%A",
-        name: "bb/users/%E0%A4%A (unrecognized identity URL)",
+        name: "bb (unrecognized identity URL)",
       },
     ]);
   });
@@ -116,9 +116,9 @@ describe("GHES migration mapping", () => {
       "ghe-migrator:gitlab",
     );
     expect(decisions.map(({ name }) => name)).toEqual([
-      "gitlab.example/users/a (unrecognized identity URL)",
-      "gitlab.example/users/b (unrecognized identity URL)",
-      "gitlab.example/groups/g (unrecognized identity URL)",
+      "gitlab.example (unrecognized identity URL)",
+      "gitlab.example (unrecognized identity URL)",
+      "gitlab.example (unrecognized identity URL)",
     ]);
     // A credential in the authority is rejected as a key; the others are kept exactly.
     expect(decisions.map(({ sourceIdentity }) => sourceIdentity)).toEqual([

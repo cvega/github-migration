@@ -553,9 +553,9 @@ describe("conflict source URLs", () => {
     expect(result.state).toBe("failed");
     expect(result.failureReason).toBe(
       `4 decisions needed before GHES import ${GUID}: ` +
-        "gitlab.example/users/jsmith (unrecognized identity URL) already exists on ghes.example; " +
-        "gitlab.example/groups/project_admin_access (unrecognized identity URL) already exists in target; " +
-        "gitlab.example/users/other (unrecognized identity URL) already exists on ghes.example; " +
+        "gitlab.example (unrecognized identity URL) already exists on ghes.example; " +
+        "gitlab.example (unrecognized identity URL) already exists in target; " +
+        "gitlab.example (unrecognized identity URL) already exists on ghes.example; " +
         "unrecognized identity URL already exists on ghes.example. " +
         "Nothing was imported. The prepared archive is kept on GHES.",
     );
@@ -739,7 +739,7 @@ describe("exact identity keys at import", () => {
       const named =
         column === "model_name"
           ? "unknown record type"
-          : "user gitlab.example/users/jsmith (unrecognized identity URL)";
+          : "user gitlab.example (unrecognized identity URL)";
       const h = harness(gitlab, "malformed-gitlab");
       const lock = withGitLabLock(h, false);
       const tokened = `${gitlab.user}?private_token=inert-token`;

@@ -15,9 +15,10 @@ import { getSourceProviderAdapter } from "$lib/source-provider";
  * plain characters (see `exportedSourceIdentity`).
  *
  * The display is built only from recognized, validated components of known
- * Bitbucket and GitLab user and group URL shapes. Anything else shows its host
- * and path with an unrecognized marker. Forms refer to a row by its ref, a
- * one-way digest of the kind and key that the server resolves again.
+ * Bitbucket and GitLab user and group URL shapes. Anything else shows only its
+ * host with an unrecognized marker, never any part of its path. Forms refer to
+ * a row by its ref, a one-way digest of the kind and key that the server
+ * resolves again.
  */
 
 export const MAX_SOURCE_IDENTITY_LENGTH = 2048;
@@ -148,14 +149,18 @@ const RECOGNIZERS: Record<string, (url: URL) => string | null> = {
   "ghe-migrator:gitlab:team": gitlabGroupName,
 };
 
-/** Host and path only: no credentials, query or fragment, and no control text. */
-function hostAndPath(url: URL): string {
-  return capped(`${url.host}${url.pathname === "/" ? "" : url.pathname}`.replace(/\p{C}/gu, ""));
+/**
+ * The parsed host and port only. An unrecognized path is never shown, even in
+ * part: any segment can be an opaque token, and parsing has already decoded or
+ * dropped text (dot segments, percent-encoding) that the raw key still carries.
+ */
+function safeHost(url: URL): string {
+  return capped(url.host.replace(/\p{C}/gu, ""));
 }
 
 /**
  * The safe display of a GHES source URL, whether stored, reported or rejected.
- * A URL without a recognized shape for its kind keeps only host and path.
+ * A URL without a recognized shape for its kind shows only its host.
  */
 export function ghesSourceDisplay(kind: string, value: string): SourceIdentityDisplay {
   const url =
@@ -165,7 +170,7 @@ export function ghesSourceDisplay(kind: string, value: string): SourceIdentityDi
   const name = url.username || url.password ? null : (RECOGNIZERS[kind]?.(url) ?? null);
   return name
     ? { label: capped(name), recognized: true }
-    : { label: hostAndPath(url), recognized: false };
+    : { label: safeHost(url), recognized: false };
 }
 
 /**
@@ -282,7 +287,7 @@ export function exportedSourceIdentity(kind: string, identity: string): Exported
   const source = shape
     ? capped(shape.name)
     : url
-      ? `${url.host} (${UNRECOGNIZED_IDENTITY_URL})`
+      ? `${safeHost(url)} (${UNRECOGNIZED_IDENTITY_URL})`
       : UNRECOGNIZED_IDENTITY_URL;
   const exact = shape?.atRoot === true && canonical === true;
   return { sourceIdentity: exact ? identity : `ref:${sourceIdentityRef(kind, identity)}`, source };

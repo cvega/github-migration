@@ -428,8 +428,8 @@ describe("mannequin target selection", () => {
     } as never);
     expect(page?.identityMappings).toMatchObject([
       { sourceLabel: "alice", sourceRecognized: true, sourceRef: sourceIdentityRef(kind, plain) },
-      { sourceLabel: "gitlab.example/users/alice", sourceRecognized: false },
-      { sourceLabel: "gitlab.example/users/alice", sourceRecognized: false },
+      { sourceLabel: "gitlab.example", sourceRecognized: false },
+      { sourceLabel: "gitlab.example", sourceRecognized: false },
     ]);
     expect(JSON.stringify(page)).not.toMatch(/inert-token|private_token/);
 
@@ -463,7 +463,7 @@ describe("mannequin target selection", () => {
       status: 400,
       data: {
         error:
-          "A different target is already saved for gitlab.example/users/alice (unrecognized identity URL).",
+          "A different target is already saved for gitlab.example (unrecognized identity URL).",
       },
     });
     const removed = await post(actions.removeMapping, "removeMapping", {
@@ -492,6 +492,46 @@ describe("mannequin target selection", () => {
     expect(JSON.stringify([saved, edited, conflict, removed, rows])).not.toMatch(
       /inert-token|private_token/,
     );
+  });
+
+  test("never shows an unrecognized source URL's path in page data or form results", async () => {
+    const api = "https://ghes.example.com/api/v3";
+    const kind = "ghe-migrator:gitlab";
+    // An opaque path segment can carry a token; the inert marker stands in for it.
+    const keys = [
+      "https://gitlab.example/inert-path-marker/users/alice",
+      "https://gitlab.example/users/inert-path-marker/x",
+    ];
+    for (const key of keys) discoverIdentityMapping(api, "server-org", kind, key);
+
+    const page = await load({
+      url: new URL("http://localhost/mannequins?target=ghes&org=server-org"),
+    } as never);
+    expect(page?.identityMappings).toMatchObject(
+      keys.map(() => ({ sourceLabel: "gitlab.example", sourceRecognized: false })),
+    );
+
+    const scope = { target: "ghes", organization: "server-org", sourceKind: kind };
+    const saved = await post(actions.saveMappings, "saveMappings", {
+      ...scope,
+      sourceRef: sourceIdentityRef(kind, keys[0]!),
+      targetLogin: "alice-one",
+    });
+    expect(saved).toMatchObject({ success: "Saved 1 mapping(s)." });
+    const conflict = await post(actions.saveMappings, "saveMappings", {
+      ...scope,
+      sourceRef: sourceIdentityRef(kind, keys[0]!),
+      targetLogin: "someone-else",
+    });
+    expect(conflict).toMatchObject({
+      status: 400,
+      data: {
+        error:
+          "A different target is already saved for gitlab.example (unrecognized identity URL).",
+      },
+    });
+    const rows = getDb().query("SELECT resource_id, metadata FROM audit_events").all();
+    expect(JSON.stringify([page, saved, conflict, rows])).not.toContain("inert-path-marker");
   });
 
   test("rejects unknown targets and organizations from another target", async () => {
@@ -962,7 +1002,7 @@ describe("GHES keep-separate decisions in Mappings", () => {
         reservedLogin: true,
         decision: "map",
       },
-      { sourceLabel: "gitlab.example/users/jsmith", suggestedSeparate: null, reservedLogin: false },
+      { sourceLabel: "gitlab.example", suggestedSeparate: null, reservedLogin: false },
       // A team is only merged, so nothing suggests creating one separately.
       { sourceLabel: "platform/ops", suggestedSeparate: null, reservedLogin: false },
     ]);
