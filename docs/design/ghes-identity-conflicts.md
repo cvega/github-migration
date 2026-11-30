@@ -1,5 +1,7 @@
 # GHES identity and team conflicts
 
+Map users and teams up front in Mappings; the import stop is a backstop for names nobody mapped.
+
 During migration review, the proposed preflight checks source user names and
 group names for the selected GHES destination. A matching name alone cannot
 identify the person who owns an account or decide who should gain team access.
@@ -296,8 +298,10 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
   key a mapping is recorded, saved and matched against. Nothing is trimmed or
   normalized: two URLs that differ only in query, fragment, group name, project
   key, letter case (scheme, host or path), an explicit default port or
-  percent-encoding are separate identities, and an approval applies only to its
-  own exact URL. SQLite compares the key byte for byte. URL parsing is used only
+  percent-encoding have separate storage keys. At import an exact approval wins.
+  A recognized source name can also use an unambiguous approval for an exporter
+  spelling on the admitted source instance. Bitbucket team decisions include
+  the project key. SQLite compares the key byte for byte. URL parsing is used only
   to validate a key and to build its display, never to rewrite it. The
   key goes back to `ghe-migrator` in the mapping CSV and otherwise stays in
   SQLite, except that an administrator's Mappings CSV export writes a key whose

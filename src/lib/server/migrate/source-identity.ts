@@ -373,6 +373,41 @@ export function ghesSourceName(kind: string, value: string): string | null {
   return url ? (recognizedShape(kind, url, value)?.name ?? null) : null;
 }
 
+/**
+ * Other exporter spellings for a decision entered on the admitted instance.
+ * Compare the instance prefix as written, including port and context. BBS
+ * builds team URLs (and its fallback user URL) at the root of the same origin.
+ * Only plain recognized components may identify an alias.
+ */
+export function ghesExporterAliases(
+  kind: string,
+  sourceApiUrl: string,
+  identity: string,
+): string[] {
+  const base = sourceApiUrl.replace(/\/(?:rest\/api\/1\.0|api\/v4)\/?$/, "").replace(/\/$/, "");
+  if (!base || !identity.startsWith(`${base}/`)) return [];
+  const origin = /^https?:\/\/[^/]+/.exec(base)?.[0];
+  if (!origin) return [];
+  const relative = identity.slice(base.length);
+  const rootKey = origin + relative;
+  const url = parsedWebUrl(identity);
+  const shape = url && recognizedShape(kind, url, rootKey);
+  if (!url || !shape?.atRoot || !recognizedShape(kind, url, identity)) return [];
+  if (kind === "ghe-migrator:gitlab")
+    return [`${base}/${shape.name}`, `${base}/users/${shape.name}`].flatMap((user) => [
+      user,
+      `${user}/`,
+    ]);
+  if (kind === "ghe-migrator:bitbucket-server:team") return [rootKey];
+  if (kind === "ghe-migrator:bitbucket-server")
+    return [base, origin].flatMap((prefix) => [
+      `${prefix}/users/${shape.name}`,
+      `${prefix}/users/${shape.name}/`,
+    ]);
+  const group = `${base}/groups/${shape.label}`;
+  return [group, `${group}/`];
+}
+
 /** The safe display of any stored identity; mannequin logins and IDs are validated on input. */
 export function sourceIdentityDisplay(kind: string, identity: string): SourceIdentityDisplay {
   if (isGhesKind(kind)) return ghesSourceDisplay(kind, identity);

@@ -12,7 +12,7 @@ import type { Migration, MigrationEvent } from "$lib/migrate/types";
 import { closeStore, initStore } from "$lib/server/core/db";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { getEvents, insertEvent } from "../database/events";
-import { listIdentityMappings } from "../database/identity-mappings";
+import { listIdentityMappings, saveIdentityMappings } from "../database/identity-mappings";
 import { saveApprovedMapping } from "../database/identity-mappings.fixture";
 import { getGhesImportJobByMigrationId } from "../database/import-jobs";
 import {
@@ -24,6 +24,7 @@ import {
 } from "../database/migrations";
 import { migrateStore } from "../database/schema";
 import type { ExporterWorker } from "../exporters/worker";
+import { parseIdentityCsv } from "../identity-input";
 import { activeMigrationRuns } from "../runs/active";
 import { createMigrationRunFinisher } from "../runs/finish";
 import { bitbucketArchiveRecords } from "./archive-records";
@@ -619,6 +620,102 @@ describe("conflict source URLs", () => {
       [`${edition.user}?view=2`, "unmapped"],
     ]);
   });
+});
+
+// Sanitized source shapes from a Bitbucket archive and the gl-exporter user
+// v4 gitlab-members/all.yml web_url cassette. The appliance rows around them are offline test data.
+test.each([
+  {
+    edition: EDITIONS[0]!,
+    kind: "ghe-migrator:gitlab",
+    entered: "https://gitlab.example/users/jsmith",
+    reported: "https://gitlab.example/jsmith",
+    model: "user",
+  },
+  {
+    // The gl-exporter team serializer includes the owning group and team slug.
+    edition: EDITIONS[0]!,
+    kind: "ghe-migrator:gitlab:team",
+    entered: "https://gitlab.example/groups/engineering/teams/developers/",
+    reported: "https://gitlab.example/groups/engineering/teams/developers",
+    model: "team",
+  },
+  {
+    edition: { ...EDITIONS[2]!, apiUrl: "https://bitbucket.example/stash/rest/api/1.0" },
+    kind: "ghe-migrator:bitbucket-server:team",
+    entered: "https://bitbucket.example/stash/admin/groups/view?name=project_admin_access#PROF01",
+    reported: EDITIONS[2]!.team,
+    model: "team",
+  },
+] as const)(
+  "CSV before launch resolves $kind with the exact exporter key",
+  async ({ edition, kind, entered, reported, model }) => {
+    const h = harness(edition, "csv-before-launch");
+    const header = model === "user" ? "target_username" : "target_team_slug";
+    const csv = parseIdentityCsv(kind, `source_identity,${header}\n${entered},chosen\n`);
+    saveIdentityMappings(h.record.targetApiUrl, h.record.targetOrg, kind, csv.mappings);
+    const maps: string[] = [];
+    h.ssh.map = async (_guid, data) => {
+      maps.push(data);
+      return EMPTY;
+    };
+    // Bitbucket also sends approved archive records on the first pass.
+    h.conflicts.push(`${HEADER}${model},${reported},,map\n`);
+    expect((await h.run()).state).toBe("succeeded");
+    expect(decisionSteps(h.record.id)).toEqual([]);
+    expect(
+      listIdentityMappings(h.record.targetApiUrl, h.record.targetOrg).map((row) => row.status),
+    ).toEqual(["approved"]);
+    expect(maps.join("")).toContain(
+      model === "user"
+        ? `user,${reported},https://ghes.example/chosen,map\n`
+        : `team,${reported},https://ghes.example/orgs/target/teams/chosen,merge\n`,
+    );
+  },
+);
+
+test("disagreeing GitLab aliases require a decision unless the reported key has an exact approval", async () => {
+  const edition = EDITIONS[0]!;
+  const h = harness(edition, "ambiguous-aliases");
+  const reported = "https://gitlab.example/jsmith";
+  const kind = "ghe-migrator:gitlab";
+  const csv = parseIdentityCsv(
+    kind,
+    `source_identity,target_username\n${edition.user},first\n${edition.user}/,second\n`,
+  );
+  saveIdentityMappings(h.record.targetApiUrl, h.record.targetOrg, kind, csv.mappings);
+  const conflicts = `${HEADER}user,${reported},,map\n`;
+  h.conflicts.push(conflicts);
+  expect((await h.run()).state).toBe("failed");
+  expect(decisionSteps(h.record.id)).toHaveLength(1);
+  saveIdentityMappings(h.record.targetApiUrl, h.record.targetOrg, kind, [
+    { sourceIdentity: reported, targetLogin: "chosen" },
+  ]);
+  h.conflicts.push(conflicts);
+  expect((await h.run()).state).toBe("succeeded");
+  expect(h.calls).toContain("source.verify chosen@preparing");
+});
+
+test.each([
+  ["other source", "https://other.example/stash/admin/groups/view?name=ops#PROF01"],
+  ["other instance context", "https://bitbucket.example/other/admin/groups/view?name=ops#PROF01"],
+  ["other project", "https://bitbucket.example/stash/admin/groups/view?name=ops#OTHER"],
+  ["other group", "https://bitbucket.example/stash/admin/groups/view?name=another#PROF01"],
+])("an approval for %s leaves the Bitbucket team undecided", async (_reason, entered) => {
+  const edition = { ...EDITIONS[2]!, apiUrl: "https://bitbucket.example/stash/rest/api/1.0" };
+  const h = harness(edition, "other-team");
+  saveApprovedMapping({
+    targetApiUrl: h.record.targetApiUrl,
+    targetOrg: h.record.targetOrg,
+    sourceKind: sourceKind(edition, "team"),
+    sourceIdentity: entered!,
+    targetLogin: "chosen",
+  });
+  h.conflicts.push(
+    `${HEADER}team,https://bitbucket.example/admin/groups/view?name=ops#PROF01,,merge\n`,
+  );
+  expect((await h.run()).state).toBe("failed");
+  expect(decisionSteps(h.record.id)).toHaveLength(1);
 });
 
 describe("exact identity keys at import", () => {
