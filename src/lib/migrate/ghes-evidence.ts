@@ -73,8 +73,8 @@ function sameEmail(left: string, right: string): boolean {
  * The one group a user conflict belongs to, in the order the spec fixes. Keep
  * separate needs a login to propose, so an account without one is reviewed. A
  * map is proposed only for a known person on a known active account whose
- * email both sides report: any missing field sends the person to review. A
- * blank or whitespace-only email is a missing one, on either side.
+ * email both sides report: any missing field sends the person to review. An
+ * email with nothing to read in it is a missing one, on either side.
  */
 export function classifyUserConflict(facts: UserConflictFacts): UserEvidenceGroup {
   const { source } = facts;

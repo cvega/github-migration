@@ -180,6 +180,9 @@ describe("GitLab identity evidence", () => {
         member(1, "amy", { state: "active", email: " " }),
         member(2, "bo", { state: "active", email: "\u200b" }),
         member(3, "cy", { state: "active", email: "\t\n" }),
+        // Invisible without being whitespace or a format character: a filler and a selector.
+        member(4, "dee", { state: "active", email: "\u3164" }),
+        member(5, "eli", { state: "active", email: "\u034f\ufe0f" }),
       ]),
       json(project(userNamespace)),
     ]);
@@ -188,11 +191,16 @@ describe("GitLab identity evidence", () => {
       ["amy", null],
       ["bo", null],
       ["cy", null],
+      ["dee", null],
+      ["eli", null],
     ]);
 
     const { collector } = fixture([
       json({ bot: false, email: " ", public_email: "public@corp.example" }),
       json({ bot: false, email: "\u00a0", public_email: "   " }),
+      json({ bot: false, email: "private@corp.example" }),
+      json({ bot: false, email: "\u3164", public_email: "public@corp.example" }),
+      json({ bot: false, email: "\ufe0f", public_email: "\u{e0100}" }),
       json({ bot: false, email: "private@corp.example" }),
     ]);
     const base = {
@@ -209,6 +217,15 @@ describe("GitLab identity evidence", () => {
     expect(await collector.complete({ ...base, email: null })).toMatchObject({ email: null });
     // A blank from an earlier read is no email to keep.
     expect(await collector.complete({ ...base, email: " " })).toMatchObject({
+      email: "private@corp.example",
+    });
+    // The same three reads with invisible characters that are not whitespace.
+    expect(await collector.complete({ ...base, email: null })).toMatchObject({
+      key: base.key,
+      email: "public@corp.example",
+    });
+    expect(await collector.complete({ ...base, email: null })).toMatchObject({ email: null });
+    expect(await collector.complete({ ...base, email: "\u115f" })).toMatchObject({
       email: "private@corp.example",
     });
   });

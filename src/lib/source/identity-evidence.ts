@@ -15,14 +15,34 @@ export interface SourceUserEvidence {
   bot: boolean | null;
 }
 
-/** A character there is something to read in: not whitespace, a control or an invisible format character. */
-const READABLE = /[^\s\p{Cc}\p{Cf}]/u;
+/**
+ * Symbols Unicode defines as drawn with no ink but gives no property for:
+ * braille pattern blank, the object replacement character, and the musical
+ * null notehead. Every other blank character is excluded by a property below.
+ */
+const BLANK_SYMBOL = /[⠀￼\u{1D159}]/u.source;
+
+/**
+ * A character there is something to read in: a letter, digit, punctuation mark
+ * or symbol that a renderer draws. The rule names what can be read instead of
+ * listing what cannot, so a kind of character it does not name is a missing
+ * email, never an address. That leaves out whitespace, controls and format
+ * characters, a mark with no letter under it, and private-use, unassigned and
+ * surrogate code points. Default_Ignorable_Code_Point is excluded by name
+ * because it crosses those categories: the Hangul fillers are letters.
+ */
+const READABLE = new RegExp(
+  `(?!\\p{Default_Ignorable_Code_Point}|${BLANK_SYMBOL})[\\p{L}\\p{N}\\p{P}\\p{S}]`,
+  "u",
+);
 
 /**
  * The email one side reported, exactly as given, or null when there is nothing
- * to read in it. An API or an export can return an empty or whitespace-only
- * value for an account without an email. That is a missing email, not an
- * address: two such values must never compare as the same one.
+ * to read in it. An API or an export can return an empty, whitespace-only or
+ * invisible value for an account without an email. That is a missing email,
+ * not an address: two such values must never compare as the same one, and one
+ * beside a real address is not a differing one. A value with anything to read
+ * is returned unchanged, invisible characters included.
  */
 export function reportedEmail(value: string | null | undefined): string | null {
   return value && READABLE.test(value) ? value : null;

@@ -38,11 +38,8 @@ export interface EditionFixture {
   ): { collector: SourceIdentityCollector; requests: string[] };
 }
 
-/**
- * Emails with nothing to read: empty, spaces, line breaks, and characters that
- * print nothing. An API or an export that returns one has reported no email.
- */
-export const BLANK_EMAILS = ["", " ", "\t", " \r\n ", "\u00a0", "\u3000", "\u200b", "\ufeff"];
+/** Emails with nothing to read, the same list the classifier and the collectors are tested with. */
+export { BLANK_EMAILS } from "$lib/source/identity-evidence.fixture";
 
 type Routes = (url: URL) => unknown;
 

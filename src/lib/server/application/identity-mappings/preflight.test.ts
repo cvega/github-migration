@@ -239,26 +239,37 @@ describe.each(EDITION_FIXTURES)("$name preflight", (edition) => {
       expect(approved.data).toMatchObject({ group, approvedBy: "casey" });
     }
 
-    // A later batch: active people with an account of the same login on GHES. For every
+    // Later batches: active people with an account of the same login on GHES. For every
     // blank value, one has it in the source, one on GHES, and one has the same blank on both.
-    restore?.();
     const blanks = BLANK_EMAILS.flatMap((blank, index) => [
       { who: person(`src${index}`, { email: blank }), ghes: `src${index}@corp.example` },
       { who: person(`ghes${index}`), ghes: blank },
       { who: person(`both${index}`, { email: blank }), ghes: blank },
     ]);
-    const people = [...blanks.map(({ who }) => who), person("tchen"), person("pkumar")];
-    serve(edition, {
-      people,
-      onGhes: people.map(({ login }) => login),
-      ghesEmail: {
-        ...Object.fromEntries(blanks.map(({ who, ghes }) => [who.login, ghes])),
-        pkumar: "pkumar@contractor.example",
-      },
-      groups: [],
-    });
-    const later = await check(edition);
-    expect(later.sameDirectory).toEqual(first.sameDirectory);
+    // One batch stays within a single page of each fixture API.
+    const BATCH = 24;
+    for (let start = 0; start < blanks.length; start += BATCH) {
+      const batch = blanks.slice(start, start + BATCH);
+      restore?.();
+      const people = [...batch.map(({ who }) => who), person("tchen"), person("pkumar")];
+      serve(edition, {
+        people,
+        onGhes: people.map(({ login }) => login),
+        ghesEmail: {
+          ...Object.fromEntries(batch.map(({ who, ghes }) => [who.login, ghes])),
+          pkumar: "pkumar@contractor.example",
+        },
+        groups: [],
+      });
+      const later = await check(edition);
+      expect(later.sameDirectory).toEqual(first.sameDirectory);
+      const review = later.groups.find(({ group }) => group === "needs-review");
+      const pending = new Set(review?.identities.map(({ ref }) => ref));
+      for (const { who } of batch)
+        expect(pending).toContain(
+          sourceIdentityRef(`ghe-migrator:${edition.provider}`, edition.userKey(who)),
+        );
+    }
     const stored = new Map(
       listIdentityMappings(GHES_API, "target").map((row) => [row.sourceIdentity, row]),
     );
@@ -274,12 +285,6 @@ describe.each(EDITION_FIXTURES)("$name preflight", (edition) => {
           evidenceGroup: "needs-review",
         }),
       ]);
-    const review = later.groups.find(({ group }) => group === "needs-review");
-    const pending = new Set(review?.identities.map(({ ref }) => ref));
-    for (const { who } of blanks)
-      expect(pending).toContain(
-        sourceIdentityRef(`ghe-migrator:${edition.provider}`, edition.userKey(who)),
-      );
     // The approvals still stand for the people both sides report a readable email for.
     // Cloud reports no email at all, so they map none of its people.
     const mapped = [...stored.values()].filter((row) => row.targetLogin !== null);

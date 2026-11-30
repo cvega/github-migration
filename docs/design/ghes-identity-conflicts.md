@@ -126,9 +126,14 @@ edition never reports it or this account has none. Grouping is strict about it:
   active, with an email reported by both the source and GHES. Without any of
   these the person needs review, with same directory on or off.
 - An email with nothing to read in it is a missing email, from the source or
-  from GHES: an empty value, or one of only whitespace or invisible characters.
-  Two such values are never the same email, and one beside a real address is
-  never a differing email. Any other value is compared exactly as reported.
+  from GHES. Something to read is a letter, digit, punctuation mark or symbol
+  that is drawn. An empty value has none, nor does one of only whitespace,
+  control or format characters, characters Unicode marks default-ignorable
+  (variation selectors, joiners, the Hangul fillers), the few symbols defined
+  as blank, a combining mark with no letter under it, or private-use and
+  unassigned code points. Two such values are never the same email, and one
+  beside a real address is never a differing email. Any other value is
+  compared exactly as reported, invisible characters inside it included.
 - Same login and same email needs the two emails to be equal; they compare
   without letter case. Same directory covers the people whose two emails
   differ. It is a statement about the instance, not evidence about one

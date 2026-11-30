@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { SourceUserEvidence } from "$lib/source/identity-evidence";
+import { BLANK_EMAILS as BLANK } from "$lib/source/identity-evidence.fixture";
 import {
   classifyUserConflict,
   EVIDENCE_GROUPS,
@@ -116,20 +117,6 @@ describe("missing evidence", () => {
   });
 });
 
-/** Values with nothing to read: empty, spaces, line breaks, and characters that print nothing. */
-const BLANK = [
-  "",
-  " ",
-  "   ",
-  "\t",
-  " \r\n ",
-  "\u00a0",
-  "\u3000",
-  "\u200b",
-  "\ufeff",
-  "\u200b \u2060",
-];
-
 describe("blank emails", () => {
   const other = "jsmith@contractor.example";
   // Each blank against a real email, the same blank, another blank, and nothing.
@@ -163,6 +150,27 @@ describe("blank emails", () => {
     },
   );
 
+  test("no default-ignorable character is an email, matching or beside a real one", () => {
+    // Every code point a renderer draws nothing for, not a sample of them.
+    const mapped: string[] = [];
+    for (let point = 0; point <= 0x10ffff; point++) {
+      const blank = String.fromCodePoint(point);
+      if (!/\p{Default_Ignorable_Code_Point}/u.test(blank)) continue;
+      const pairs = [
+        [blank, blank],
+        [blank, person.email],
+        [person.email, blank],
+      ] as const;
+      for (const [email, targetEmail] of pairs)
+        for (const sameDirectory of [false, true]) {
+          const source = { ...person, email };
+          const group = classifyUserConflict(facts({ source, targetEmail, sameDirectory }));
+          if (group !== "needs-review") mapped.push(`${point.toString(16)} ${group}`);
+        }
+    }
+    expect(mapped).toEqual([]);
+  });
+
   test("a blank email changes no earlier group: keep separate still comes first", () => {
     const blank = { email: " ", targetEmail: " " };
     const bot = { ...person, email: blank.email, bot: true };
@@ -184,6 +192,19 @@ describe("blank emails", () => {
     expect(classifyUserConflict(facts({ source: padded, targetEmail: padded.email }))).toBe(
       "same-email",
     );
+  });
+
+  test("an invisible character inside an address is not removed before it is compared", () => {
+    for (const mark of ["\u200b", "\u034f", "\ufe0f", "\u3164", "\u2800"]) {
+      const marked = { ...person, email: `j.smith${mark}@corp.example` };
+      expect(classifyUserConflict(facts({ source: marked }))).toBe("needs-review");
+      expect(classifyUserConflict(facts({ source: marked, sameDirectory: true }))).toBe(
+        "same-directory",
+      );
+      expect(classifyUserConflict(facts({ source: marked, targetEmail: marked.email }))).toBe(
+        "same-email",
+      );
+    }
   });
 });
 

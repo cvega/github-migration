@@ -105,15 +105,23 @@ describe("Bitbucket Data Center identity evidence", () => {
           account("amy", { emailAddress: " ", active: true, type: "NORMAL" }),
           account("bo", { emailAddress: "\u00a0", active: true, type: "NORMAL" }),
           account("cy", { emailAddress: "\u200b", active: true, type: "NORMAL" }),
+          // Invisible without being whitespace or a format character: a filler and a selector.
+          account("dee", { emailAddress: "\u3164", active: true, type: "NORMAL" }),
+          account("eli", { emailAddress: "\u034f\ufe0f", active: true, type: "NORMAL" }),
         ]),
       "/repos/api/pull-requests": () =>
-        page([{ author: account("amy", { emailAddress: "amy@corp.example" }) }]),
+        page([
+          { author: account("amy", { emailAddress: "amy@corp.example" }) },
+          { author: account("dee", { emailAddress: "dee@corp.example" }) },
+        ]),
     });
     const found = await collector.list("PROF01/api");
     expect(found.users.map(({ login, email }) => [login, email])).toEqual([
       ["amy", "amy@corp.example"],
       ["bo", null],
       ["cy", null],
+      ["dee", "dee@corp.example"],
+      ["eli", null],
     ]);
   });
 
