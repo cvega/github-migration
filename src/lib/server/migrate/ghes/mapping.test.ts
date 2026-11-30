@@ -147,6 +147,11 @@ describe("GHES migration mapping", () => {
       ["team", `https://ghes.example/orgs/acme/teams/${secret}/..`, unrecognized],
       ["team", `https://ghes.example/${secret}/orgs/acme/teams/ops`, unrecognized],
       ["team", `https://ghes.example/orgs/acme/teams/ops#${secret}`, unrecognized],
+      // An authority parsing would rewrite is not plain, so its path is never read.
+      ["user", "https://%67hes.invalid/octocat", unrecognized],
+      ["user", "https://\uFF47hes.invalid/octocat", unrecognized],
+      ["user", "https://@ghes.invalid/octocat", unrecognized],
+      ["team", "https://%67hes.invalid/orgs/acme/teams/ops", unrecognized],
     ];
     // Each source is encoded, so an unnamed target falls back to the host-only display.
     const csv = targets

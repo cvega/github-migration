@@ -285,7 +285,9 @@ control characters, is refused and the whole CSV is not saved. Mappings
 shows a source URL of an unrecognized shape by its host only. A name is shown
 exactly as the URL spells it, never decoded or trimmed, so a name with a space,
 percent-encoding or `;` parameters, or one longer than 200 characters, is shown by
-host too; its decision still applies to its exact URL. Mannequin mappings use an exact mannequin login or node ID.
+host too, as is a URL whose host is percent-encoded or has credentials, and a GitLab
+name outside GitLab's current username or group rules; its decision still applies to
+its exact URL. Mannequin mappings use an exact mannequin login or node ID.
 GHES prepares the archive, queries conflicts, applies matching approved users and teams
 and rechecks before import. A team merge requires a saved decision. If a decision is
 missing, the run stops before import: save the indicated mapping, review the run status,

@@ -77,7 +77,7 @@ test("displays known Bitbucket and GitLab user and group shapes by name", () => 
     ],
     ["ghe-migrator:gitlab", "https://gitlab.example/alice", "alice"],
     ["ghe-migrator:gitlab", "https://gitlab.example/users/alice.b-c_d", "alice.b-c_d"],
-    ["ghe-migrator:gitlab", "https://gitlab.example/_legacy.name-1/", "_legacy.name-1"],
+    ["ghe-migrator:gitlab", "https://gitlab.example/legacy.name-1/", "legacy.name-1"],
     ["ghe-migrator:gitlab:team", "https://gitlab.example/groups/platform/ops", "platform/ops"],
     ["ghe-migrator:gitlab:team", "https://gitlab.example/groups/a/b_c/d.e-f/", "a/b_c/d.e-f"],
   ];
@@ -293,6 +293,106 @@ test("ordinary provider names up to their documented limits are shown exactly as
   }
 });
 
+test("an authority URL parsing would rewrite is unrecognized and shows only the parsed host", () => {
+  const cases: Array<[string, string, string]> = [
+    // Parsing decodes the escape, so the raw authority is not the host shown.
+    ["ghe-migrator:gitlab", "https://%67itlab.invalid/fixture", "gitlab.invalid"],
+    ["ghe-migrator:gitlab", "https://%67itlab.invalid/users/fixture", "gitlab.invalid"],
+    ["ghe-migrator:gitlab:team", "https://%67itlab.invalid/groups/fixture", "gitlab.invalid"],
+    ["ghe-migrator:bitbucket-server", "https://%62b.invalid/users/fixture", "bb.invalid"],
+    [
+      "ghe-migrator:bitbucket-server:team",
+      "https://%62b.invalid/admin/groups/view?name=ops#PROJ",
+      "bb.invalid",
+    ],
+    // Controls, full-width letters and empty credentials are rewritten or dropped too.
+    ["ghe-migrator:gitlab", "https://git\tlab.invalid/fixture", "gitlab.invalid"],
+    ["ghe-migrator:gitlab", "https://git\nlab.invalid/fixture", "gitlab.invalid"],
+    ["ghe-migrator:gitlab", "https://\uFF47itlab.invalid/fixture", "gitlab.invalid"],
+    ["ghe-migrator:gitlab", "https://:@gitlab.invalid/fixture", "gitlab.invalid"],
+    ["ghe-migrator:gitlab", "https://gitlab.invalid:/fixture", "gitlab.invalid"],
+  ];
+  for (const [kind, url, host] of cases) {
+    expect(URL.canParse(url)).toBe(true);
+    expect([url, ghesSourceDisplay(kind, url)]).toEqual([url, { label: host, recognized: false }]);
+    expect(ghesSourceName(kind, url)).toBeNull();
+    expect(exportedSourceIdentity(kind, url)).toEqual({
+      sourceIdentity: `ref:${sourceIdentityRef(kind, url)}`,
+      source: `${host} (${UNRECOGNIZED_IDENTITY_URL})`,
+    });
+  }
+  // A plain authority, with any letter case, port or IPv6 literal, is still read.
+  const plain: Array<[string, string]> = [
+    ["https://GitLab.invalid:8443/fixture", "fixture"],
+    ["http://[::1]:8080/users/fixture", "fixture"],
+  ];
+  for (const [url, label] of plain)
+    expect(ghesSourceDisplay("ghe-migrator:gitlab", url)).toEqual({ label, recognized: true });
+});
+
+test("GitLab usernames, top-level groups and subgroups follow their own documented rules", () => {
+  const user = "ghe-migrator:gitlab";
+  const group = "ghe-migrator:gitlab:team";
+  const base = "https://gitlab.invalid";
+  const unrecognized: Array<[string, string]> = [
+    // A username cannot end with a reserved file extension.
+    [user, `${base}/fixture.png`],
+    [user, `${base}/users/fixture.PNG`],
+    [user, `${base}/fixture.json`],
+    [user, `${base}/fixture.git`],
+    // Nor start with one of the listed routes and a dot, or be a top-level route.
+    [user, `${base}/dashboard.fixture`],
+    [user, `${base}/users/Help.fixture`],
+    [user, `${base}/admin`],
+    [user, `${base}/users/dashboard`],
+    [user, `${base}/Explore`],
+    [user, `${base}/robots.txt`],
+    [user, `${base}/users/health_check`],
+    // Every slug starts and ends with a letter or digit, without two specials in a row.
+    [user, `${base}/_fixture`],
+    [user, `${base}/fixture_`],
+    [user, `${base}/fixture-`],
+    [user, `${base}/fix__ture`],
+    [user, `${base}/fix.-ture`],
+    // A top-level group cannot be a top-level route.
+    [group, `${base}/groups/dashboard/inert-fixture`],
+    [group, `${base}/groups/help`],
+    [group, `${base}/groups/Admin/ops`],
+    [group, `${base}/groups/v2`],
+    [group, `${base}/groups/_ops/core`],
+    [group, `${base}/groups/ops/core_`],
+    [group, `${base}/groups/ops/a..b`],
+    [group, `${base}/groups/ops/core.atom`],
+    [group, `${base}/groups/ops/-`],
+    [group, `${base}/groups/`],
+    [group, `${base}/groups/${"g/".repeat(20)}g`],
+  ];
+  for (const [kind, url] of unrecognized) {
+    expect([url, ghesSourceDisplay(kind, url)]).toEqual([
+      url,
+      { label: "gitlab.invalid", recognized: false },
+    ]);
+    expect(ghesSourceName(kind, url)).toBeNull();
+  }
+  const recognized: Array<[string, string, string]> = [
+    // The extension and route-prefix rules are the username's alone.
+    [user, `${base}/fixturepng`, "fixturepng"],
+    [user, `${base}/jane.doe`, "jane.doe"],
+    [user, `${base}/dashboard-fixture`, "dashboard-fixture"],
+    [user, `${base}/helpdesk`, "helpdesk"],
+    [user, `${base}/root`, "root"],
+    [group, `${base}/groups/fixture.png`, "fixture.png"],
+    [group, `${base}/groups/dashboard.fixture/ops`, "dashboard.fixture/ops"],
+    // Below the top level, only `-` is reserved.
+    [group, `${base}/groups/platform/help`, "platform/help"],
+    [group, `${base}/groups/platform/dashboard/users`, "platform/dashboard/users"],
+    [group, `${base}/groups/platform/groups/`, "platform/groups"],
+    [group, `${base}/groups/${"g/".repeat(19)}g`, `${"g/".repeat(19)}g`],
+  ];
+  for (const [kind, url, label] of recognized)
+    expect([url, ghesSourceDisplay(kind, url)]).toEqual([url, { label, recognized: true }]);
+});
+
 test("audit records point at a GHES identity by ref and at a mannequin login directly", () => {
   const url = `https://gitlab.example/users/a?t=${SECRET}`;
   expect(sourceIdentityAuditId("ghe-migrator:gitlab", url)).toBe(
@@ -331,13 +431,13 @@ test("names only recognized source users and groups, for suggestions and reserve
       ["ghe-migrator:bitbucket-server", "https://bitbucket.example/users/j.smith"],
       ["ghe-migrator:bitbucket-server", "https://bitbucket.org/1f2e3d4c"],
       ["ghe-migrator:bitbucket-server:team", "https://bb.example/admin/groups/view?name=ops#P1"],
-      ["ghe-migrator:gitlab", "https://gitlab.example/users/admin"],
-      ["ghe-migrator:gitlab", "https://gitlab.example/admin"],
-      ["ghe-migrator:gitlab", "https://gitlab.example/users/admin?private_token=inert"],
+      ["ghe-migrator:gitlab", "https://gitlab.example/users/support"],
+      ["ghe-migrator:gitlab", "https://gitlab.example/support"],
+      ["ghe-migrator:gitlab", "https://gitlab.example/users/support?private_token=inert"],
       ["ghe-migrator:gitlab:team", "https://gitlab.example/groups/platform/release-team"],
       ["ghe-migrator:gitlab:team", "https://gitlab.example/projects/release"],
     ].map(([kind, url]) => ghesSourceName(kind!, url!)),
-  ).toEqual(["j.smith", null, "ops", "admin", "admin", null, "release-team", null]);
+  ).toEqual(["j.smith", null, "ops", "support", "support", null, "release-team", null]);
 });
 
 test("a CSV export writes a key raw only when its exact text is a canonical root provider shape", () => {
@@ -366,10 +466,9 @@ test("a CSV export writes a ref and no unvalidated text for every other GHES key
       `https://bb.example/${SECRET}/admin/groups/view?name=ops#PROJ`,
       "PROJ / ops",
     ],
-    // Authority text a parser normalizes: letter case, a default port, empty userinfo.
+    // Authority text a parser normalizes: letter case, a default port.
     ["ghe-migrator:gitlab", "https://GitLab.example/users/alice", "alice"],
     ["ghe-migrator:gitlab", "https://gitlab.example:443/users/alice", "alice"],
-    ["ghe-migrator:gitlab", "https://@gitlab.example/users/alice", "alice"],
   ];
   const unrecognized: Array<[string, string]> = [
     // Parsing removes dot segments, so the raw path is not a provider shape.
@@ -377,6 +476,8 @@ test("a CSV export writes a ref and no unvalidated text for every other GHES key
     ["ghe-migrator:gitlab", `https://gitlab.example/${SECRET}/%2e%2e/alice`],
     ["ghe-migrator:gitlab:team", `https://gitlab.example/groups/${SECRET}/../ops`],
     ["ghe-migrator:bitbucket-server", `https://bb.example/${SECRET}/./../users/dave`],
+    // Empty userinfo is authority text parsing drops, so the authority is not plain.
+    ["ghe-migrator:gitlab", "https://@gitlab.example/users/alice"],
     // An empty query, a backslash and encoded text are not plain components.
     ["ghe-migrator:gitlab", "https://gitlab.example/users/alice?"],
     ["ghe-migrator:gitlab", "https://gitlab.example\\users\\alice"],

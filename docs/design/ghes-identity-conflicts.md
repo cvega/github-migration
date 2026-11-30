@@ -166,20 +166,42 @@ unencoded and without meaning:
 | Bitbucket project key | a letter, then letters, digits, `_` or `-` (`Project.KEY_REGEXP`) | at most 128 (`Project.MAX_KEY_LENGTH`) |
 | Bitbucket group name | letters, digits, `._~@-` | at most 255, the user-directory limit; Bitbucket documents no group characters |
 | Bitbucket context path segment (never shown) | letters, digits, `._~-` | at most 255 |
-| GitLab username | letters, digits, `_`, `-`, `.`; not starting with `-` or `.`, not ending with `.`, `.git` or `.atom` | 2 to 255 |
-| GitLab group or subgroup path | the same | 1 to 255 each, at most 20 levels |
+| GitLab username | letters, digits, `_`, `-`, `.`; starting and ending with a letter or digit, no two of `_.-` in a row, not ending with `.git` or `.atom` | 2 to 255 |
+| GitLab top-level group | the same | 1 to 255 (GitLab documents no group length; the username limit is used) |
+| GitLab subgroup | the same | 1 to 255 each, at most 19 below the top-level group |
 
-No name may be only dots, and a GitLab name may not be a reserved route such
-as `users` or `groups`. GitLab's newer rule against consecutive special
-characters is not applied, because GitLab still serves older names. A name
-longer than 200 characters, or a URL with a percent escape, `+`, a matrix
-parameter (`;`, `=`), a space, non-ASCII text, a backslash, a dot segment, an
-empty or extra segment, query or fragment, shows only its host, such as
-`gitlab.example`, with `Unrecognized identity URL` beneath it, even when the
-provider allows that name. No part of an unrecognized path is shown, because
-any path segment can be an opaque token. A conflict is named by its GHES login
-or team slug only when the target URL is exactly `{origin}/{login}` or
-`{origin}/orgs/{org}/teams/{slug}`, read the same way.
+No name may be only dots. The URL's authority must itself be plain: an ASCII
+host of letters, digits, `.` and `-` or a bracketed IPv6 literal, and an
+optional numeric port. URL parsing decodes a percent escape in the host
+(`%67itlab.invalid` is `gitlab.invalid`), maps full-width letters, strips tabs
+and newlines and drops empty credentials, so a URL whose authority has any of
+these is unrecognized, whatever its path, and shows the parsed host.
+
+GitLab's reserved names apply by position. A username or top-level group may
+not be a top-level route, such as `users`, `groups`, `help` or `dashboard`
+(the full list in GitLab's reserved names, compared without letter case).
+Only usernames may not start with `admin.`, `dashboard.`, `explore.`,
+`groups.`, `health_check.`, `help.`, `projects.`, `public.` or `search.`, or
+end with `.` and a reserved file extension, such as `jon.png`. GitLab does not
+list those extensions, so the check uses the file extensions Rails registers
+by default (images, fonts, audio and video, `html`, `json`, `xml`, `txt`,
+`csv`, `pdf`, `zip` and the like, plus `git` and `atom`); a name ending in an
+extension GitLab adds beyond these may still be shown. Below the top level only
+`-` is reserved, so `/groups/platform/help` is `platform/help`. GitLab
+documents 20 subgroup levels without saying whether the top-level group
+counts, so a deeper path is shown by host. GitLab documents no exception for
+names created under older rules, such as a leading `_` or consecutive special
+characters, so those are shown by host too.
+
+A name longer than 200 characters, or a URL with a percent escape, `+`, a
+matrix parameter (`;`, `=`), a space, non-ASCII text, a backslash, a dot
+segment, an empty or extra segment, query or fragment, shows only its host,
+such as `gitlab.example`, with `Unrecognized identity URL` beneath it, even when
+the provider allows that name. Its decision still applies to its exact URL. No
+part of an unrecognized path is shown, because any path segment can be an
+opaque token. A conflict is named by its GHES login or team slug only when the
+target URL is exactly `{origin}/{login}` or `{origin}/orgs/{org}/teams/{slug}`
+with a plain authority, read the same way.
 
 The same group can be pending in two organizations, so pending rows are listed
 only for the selected destination (`target` and `org` in the address, which

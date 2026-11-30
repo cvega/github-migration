@@ -15,9 +15,10 @@ import { createHash } from "node:crypto";
  *
  * The display is built only from raw, validated components of known Bitbucket
  * and GitLab user and group URL shapes, checked against the key's exact text
- * and shown as written: nothing is trimmed, decoded or rebuilt. Anything else,
- * including percent-encoding, matrix parameters or an extra segment, shows only its
- * host with an unrecognized marker, never any part of its path. Forms refer to
+ * behind a plain raw authority and shown as written: nothing is trimmed,
+ * decoded or rebuilt. Anything else, including percent-encoding (in the host
+ * too), matrix parameters or an extra segment, shows only its parsed host with
+ * an unrecognized marker, never any part of its path. Forms refer to
  * a row by its ref, a one-way digest of the kind and key that the server
  * resolves again.
  */
@@ -95,8 +96,9 @@ interface RecognizedShape {
  * of this raw text, never anything URL parsing produced: parsing drops dot
  * segments (even encoded ones), tabs, newlines and an empty query, and reads
  * `\` as `/`, so the parsed path can differ from the stored key in exactly the
- * text a token would hide in. Null without a plain `http(s)://`
- * authority, so a backslash or a missing host never reaches a recognizer.
+ * text a token would hide in. Null unless the raw authority is itself plain,
+ * so a backslash, a missing host or anything parsing would rewrite in the
+ * authority never reaches a recognizer.
  */
 interface RawTarget {
   segments: string[];
@@ -104,7 +106,19 @@ interface RawTarget {
   fragment: string | null;
 }
 
-const RAW_WEB_URL = /^https?:\/\/[^/?#\\]+(\/[^?#]*)?(?:\?([^#]*))?(?:#(.*))?$/is;
+/**
+ * A plain raw authority: an ASCII host name of letters, digits, `.` and `-`,
+ * or a bracketed IPv6 literal, then an optional numeric port. Parsing decodes
+ * percent escapes (`%67itlab` is `gitlab`), maps Unicode and full-width text,
+ * strips tabs and newlines and drops empty credentials, so an authority with
+ * any of these, or with `@`, is not plain and its URL shows only the parsed
+ * host with the unrecognized marker.
+ */
+const RAW_AUTHORITY = "(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?";
+const RAW_WEB_URL = new RegExp(
+  `^https?://${RAW_AUTHORITY}(/[^?#]*)?(?:\\?([^#]*))?(?:#(.*))?$`,
+  "is",
+);
 
 /** The raw target of a URL, for recognizing a provider shape without parsing it. */
 export function rawUrlTarget(value: string): RawTarget | null {
@@ -148,23 +162,89 @@ function isPlain(pattern: RegExp, value: string | null | undefined): value is st
 }
 
 /**
- * GitLab usernames and group or subgroup paths: letters, digits, `_`, `-` and
- * `.`, at most 255 characters, not starting with `-` or `.`, and not ending
- * with `.`, `.git` or `.atom`. A username has at least 2 characters. GitLab
- * also refuses consecutive special characters in new names, but still serves
- * older ones, so that rule is not applied.
+ * GitLab names, from its username rules and its reserved names and slug rules
+ * (docs.gitlab.com/user/profile and /user/reserved_names). Every username and
+ * group or subgroup slug starts and ends with a letter or digit, contains only
+ * letters, digits, `_`, `.` and `-`, has no two special characters in a row,
+ * and does not end with `.git` or `.atom`. Older GitLab versions accepted
+ * names outside these rules (a leading `_`, a trailing `-`, `__`); the docs
+ * name no exception for them, so such a name is shown by host, and its
+ * decision still applies to its exact URL.
  */
-const GITLAB_PATH = /^[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,253}[A-Za-z0-9_-])?$/;
+const GITLAB_SLUG = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?$/;
+const GITLAB_CONSECUTIVE_SPECIALS = /[_.-]{2}/;
 const GITLAB_RESERVED_SUFFIX = /\.(?:git|atom)$/i;
-const GITLAB_RESERVED = new Set(["groups", "users", "api", "-", "explore", "help", "projects"]);
+/**
+ * GitLab documents no group or subgroup length; 255, its username limit, is
+ * the bound used. It documents 20 subgroup levels without saying whether the
+ * top-level group counts, so at most 19 subgroups below it are recognized.
+ */
+const GITLAB_MAX_NAME_LENGTH = 255;
+const GITLAB_MAX_SUBGROUPS = 19;
 
-function isGitlabPath(segment: string | undefined): segment is string {
+/**
+ * Names reserved for top-level groups, which GitLab's `TOP_LEVEL_ROUTES` also
+ * reserves as usernames. They are compared without letter case, so a variant
+ * GitLab might accept is shown by host rather than as a route name. Both lists
+ * are one string, so the icon generator, which collects quoted names, never
+ * mistakes a route such as `dashboard` for an icon.
+ */
+const GITLAB_TOP_LEVEL_ROUTES = new Set(
+  `- .well-known 404.html 422.html 500.html 502.html 503.html admin api
+  apple-touch-icon.png assets dashboard deploy.html explore favicon.ico favicon.png
+  files groups health_check help import jwt login oauth profile projects public
+  robots.txt s search sitemap sitemap.xml sitemap.xml.gz slash-command-logo.png
+  snippets unsubscribes uploads users v2`.split(/\s+/),
+);
+/** A username cannot start with one of these routes followed by `.`. */
+const GITLAB_USERNAME_ROUTE_PREFIX =
+  /^(?:admin|dashboard|explore|groups|health_check|help|projects|public|search)\./i;
+/**
+ * A username cannot end with `.` and a reserved file extension, such as
+ * `jon.png`. GitLab does not list them; these are the file extensions Rails
+ * registers by default, a bound that may miss an extension GitLab adds.
+ */
+const GITLAB_USERNAME_FILE_EXTENSIONS = `atom bmp css csv gif git gz htm html ico ics jpe jpeg
+  jpg js json m4a mp3 mp4 mpe mpeg mpg oga ogg otf pdf pjpeg png rss svg text tif tiff ttf
+  txt vcf vtt webm webp woff woff2 xhtml xml yaml yml zip`.split(/\s+/);
+const GITLAB_USERNAME_FILE_EXTENSION = new RegExp(
+  `\\.(?:${GITLAB_USERNAME_FILE_EXTENSIONS.join("|")})$`,
+  "i",
+);
+
+function isGitlabSlug(segment: string | undefined): segment is string {
   return (
     segment !== undefined &&
-    GITLAB_PATH.test(segment) &&
-    !GITLAB_RESERVED_SUFFIX.test(segment) &&
-    !GITLAB_RESERVED.has(segment)
+    segment.length <= GITLAB_MAX_NAME_LENGTH &&
+    GITLAB_SLUG.test(segment) &&
+    !GITLAB_CONSECUTIVE_SPECIALS.test(segment) &&
+    !GITLAB_RESERVED_SUFFIX.test(segment)
   );
+}
+
+function isTopLevelRoute(segment: string): boolean {
+  return GITLAB_TOP_LEVEL_ROUTES.has(segment.toLowerCase());
+}
+
+/** A username: a slug of at least 2 characters that is no top-level route or file name. */
+function isGitlabUsername(segment: string | undefined): segment is string {
+  return (
+    isGitlabSlug(segment) &&
+    segment.length >= 2 &&
+    !isTopLevelRoute(segment) &&
+    !GITLAB_USERNAME_ROUTE_PREFIX.test(segment) &&
+    !GITLAB_USERNAME_FILE_EXTENSION.test(segment)
+  );
+}
+
+/** A top-level group: a slug that is no top-level route. */
+function isGitlabRootGroup(segment: string | undefined): segment is string {
+  return isGitlabSlug(segment) && !isTopLevelRoute(segment);
+}
+
+/** A subgroup: any slug, since only `-` is reserved below the top level and no slug is `-`. */
+function isGitlabSubgroup(segment: string): boolean {
+  return isGitlabSlug(segment);
 }
 
 /** `[/{context}…]/users/{slug}[/]`; Bitbucket Data Center may serve under a context path. */
@@ -194,17 +274,17 @@ function gitlabUser({ segments, query, fragment }: RawTarget): RecognizedShape |
   const path = withoutTrailingSlash(segments);
   const login =
     path.length === 2 && path[0] === "users" ? path[1] : path.length === 1 ? path[0] : undefined;
-  if (!isGitlabPath(login) || login.length < 2) return null;
+  if (!isGitlabUsername(login)) return null;
   return { label: login, name: login, atRoot: true };
 }
 
 /** `/groups/{group}[/{subgroup}…][/]` at the instance root, shown as the full group path. */
 function gitlabGroup({ segments, query, fragment }: RawTarget): RecognizedShape | null {
   if (query !== null || fragment !== null) return null;
-  const [first, ...path] = withoutTrailingSlash(segments);
-  if (first !== "groups" || path.length === 0 || path.length > 20) return null;
-  if (!path.every(isGitlabPath)) return null;
-  return { label: path.join("/"), name: path.at(-1)!, atRoot: true };
+  const [first, root, ...subgroups] = withoutTrailingSlash(segments);
+  if (first !== "groups" || subgroups.length > GITLAB_MAX_SUBGROUPS) return null;
+  if (!isGitlabRootGroup(root) || !subgroups.every(isGitlabSubgroup)) return null;
+  return { label: [root, ...subgroups].join("/"), name: subgroups.at(-1) ?? root, atRoot: true };
 }
 
 const RECOGNIZERS: Record<string, (target: RawTarget) => RecognizedShape | null> = {
