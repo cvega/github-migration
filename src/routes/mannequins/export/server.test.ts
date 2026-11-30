@@ -351,6 +351,63 @@ describe("Mappings CSV export of keys whose raw text is not safe", () => {
   });
 });
 
+describe("Mappings CSV size limits", () => {
+  const kind = "ghe-migrator:gitlab";
+
+  test("500 mappings round-trip and a 501st pending row refuses the whole download", async () => {
+    saveIdentityMappings(
+      API,
+      "server-org",
+      kind,
+      Array.from({ length: 500 }, (_, i) => ({
+        sourceIdentity: `https://gitlab.example/users/u${i}`,
+        targetLogin: "mapped",
+      })),
+    );
+    const csv = await (await download("ghes", "server-org", kind)).text();
+    expect(await upload("ghes", "server-org", kind, csv)).toEqual({
+      success: "Saved 500 mapping(s).",
+    });
+    discoverIdentityMapping(API, "server-org", kind, "https://gitlab.example/users/pending");
+    await expect(download("ghes", "server-org", kind)).rejects.toMatchObject({ status: 413 });
+    expect(
+      getDb()
+        .query(
+          "SELECT count(*) AS n FROM audit_events WHERE action = 'migration.identity_mappings_exported'",
+        )
+        .get(),
+    ).toEqual({ n: 1 });
+  });
+
+  test("a 256 KiB export round-trips and one additional byte refuses the whole download", async () => {
+    const header = "source_identity,target_username,decision,source\n";
+    // Vary the host length so the complete serialized file lands exactly on the byte limit.
+    let remaining = 256 * 1024 - header.length;
+    const mappings = Array.from({ length: 500 }, (_, i) => {
+      const bytes = Math.floor(remaining / (500 - i));
+      remaining -= bytes;
+      const name = `u${i}`;
+      const prefix = "https://";
+      const suffix = `.example/users/${name}`;
+      const tail = `,mapped,map,${name}\n`;
+      const host = "a".repeat(bytes - prefix.length - suffix.length - tail.length);
+      return { sourceIdentity: prefix + host + suffix, targetLogin: "mapped" };
+    });
+    saveIdentityMappings(API, "server-org", kind, mappings);
+    const csv = await (await download("ghes", "server-org", kind)).text();
+    expect(new Blob([csv]).size).toBe(256 * 1024);
+    expect(await upload("ghes", "server-org", kind, csv)).toEqual({
+      success: "Saved 500 mapping(s).",
+    });
+    getDb()
+      .query(
+        "UPDATE migration_identity_mappings SET target_login = 'mapped2' WHERE source_identity = ?",
+      )
+      .run(mappings[0]!.sourceIdentity);
+    await expect(download("ghes", "server-org", kind)).rejects.toMatchObject({ status: 413 });
+  });
+});
+
 describe("Mappings CSV scope", () => {
   test("team exports belong to one organization and carry no decision column", async () => {
     const kind = "ghe-migrator:gitlab:team";
