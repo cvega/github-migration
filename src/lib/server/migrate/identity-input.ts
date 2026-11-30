@@ -1,5 +1,9 @@
 import { parse } from "csv-parse/sync";
-import { type GhesDecision, isReservedGhesLogin } from "$lib/migrate/ghes-decisions";
+import {
+  canKeepSeparate,
+  type GhesDecision,
+  isReservedGhesLogin,
+} from "$lib/migrate/ghes-decisions";
 import { getSourceProviderAdapter } from "$lib/source-provider";
 import { ghesSourceKey, MAX_SOURCE_IDENTITY_LENGTH } from "./source-identity";
 
@@ -105,21 +109,22 @@ export function validateIdentityInput(
 }
 
 /**
- * The target login or team slug for this decision. Only a GHES user or team
- * can be kept separate, and a kept-separate login cannot be one GitHub
- * reserves, because GHES would refuse to create it.
+ * The target login or team slug for this decision. Only a GHES user can be
+ * kept separate: ghe-migrator's documented team actions are `import` and
+ * `merge`, so no supported mapping creates a conflicting team under a new slug.
+ * A kept-separate login cannot be one GitHub reserves, because GHES would
+ * refuse to create it.
  */
 function validateTarget(kind: IdentitySourceKind, targetLogin: string, decision: GhesDecision) {
-  if (decision === "separate" && !kind.startsWith("ghe-migrator:"))
-    throw new Error("Only GHES users and teams can be kept separate.");
+  if (decision === "separate" && !canKeepSeparate(kind))
+    throw new Error(
+      kind.endsWith(":team")
+        ? "GHES teams can only be merged into an existing team."
+        : "Only GHES users can be kept separate.",
+    );
   if (kind.endsWith(":team")) {
-    if (!/^[a-z0-9][a-z0-9_-]{0,99}$/.test(targetLogin)) {
-      throw new Error(
-        decision === "separate"
-          ? "Enter a new GitHub team slug."
-          : "Enter the exact target GitHub team slug.",
-      );
-    }
+    if (!/^[a-z0-9][a-z0-9_-]{0,99}$/.test(targetLogin))
+      throw new Error("Enter the exact target GitHub team slug.");
   } else if (!/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/.test(targetLogin)) {
     throw new Error(
       decision === "separate"

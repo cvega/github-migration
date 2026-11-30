@@ -41,7 +41,7 @@ export const MIGRATE_DURABLE_TABLES = [
     name: "migration_identity_mappings",
     purpose: "Approved source-to-target identity decisions",
     notes:
-      "Scoped by target API, organization, source kind, and source identity; each decision maps to an existing GHES user or team or keeps it separate under a new name",
+      "Scoped by target API, organization, source kind, and source identity; each decision maps a user or merges a team into an existing one, or keeps a GHES user separate under a new login",
   },
 ] as const satisfies readonly DurableTableContract[];
 
@@ -106,8 +106,13 @@ const MIGRATE_DDL = `
     source_kind TEXT NOT NULL,
     source_identity TEXT NOT NULL,
     target_login TEXT,
-    -- 'map' attributes to or merges into target_login; 'separate' creates it anew (ghe-migrator rename).
-    decision TEXT NOT NULL DEFAULT 'map' CHECK (decision IN ('map', 'separate')),
+    -- 'map' attributes to or merges into target_login; 'separate' creates a new
+    -- suspended GHES user (ghe-migrator rename). ghe-migrator has no supported
+    -- action that creates a conflicting team, so only a GHES user may be separate.
+    decision TEXT NOT NULL DEFAULT 'map' CHECK (
+      decision = 'map' OR (decision = 'separate'
+        AND source_kind IN ('ghe-migrator:bitbucket-server', 'ghe-migrator:gitlab'))
+    ),
     status TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (target_api_url, target_org, source_kind, source_identity)

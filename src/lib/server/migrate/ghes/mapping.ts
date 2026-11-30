@@ -256,6 +256,25 @@ export function approvedBitbucketRecords(
   return stringify(records, { header: true, columns: Object.keys(records[0]!) });
 }
 
+/**
+ * The existing team slug an approved decision merges a reported team into.
+ * ghe-migrator's documented team actions are import and merge, never rename, so
+ * a team is only ever merged; storage refuses a separate team and this never
+ * sends one. Reported URLs can carry credentials, so these messages never include them.
+ */
+function mergedTeam(row: MappingRow, teams: ApprovedIdentities): string {
+  const team = approvedTarget(row, teams);
+  if (!team)
+    throw new Error(
+      "GHES team conflict has no approved team mapping: add an approved team mapping in Mappings before restarting.",
+    );
+  if (team.decision !== "map")
+    throw new Error(
+      "GHES team decision cannot be applied: a team can only be merged into an existing team. Edit it in Mappings before restarting.",
+    );
+  return team.target;
+}
+
 export function buildGhesMigrationMap(
   conflictsCsv: string,
   recordsCsv: string,
@@ -276,16 +295,8 @@ export function buildGhesMigrationMap(
       row.target_url = targetUrl(webUrl, user.target);
       row[actionColumn] = user.decision === "separate" ? "rename" : "map";
     } else if (row.model_name === "team") {
-      const team = approvedTarget(row, teamMappings);
-      // Reported URLs can carry credentials, so these invariant messages never include them.
-      if (!team) {
-        throw new Error(
-          "GHES team conflict has no approved team mapping: add an approved team mapping in Mappings before restarting.",
-        );
-      }
-      // Creating a team separately is ghe-migrator's rename; merging joins the existing team's access.
-      row.target_url = targetUrl(webUrl, "orgs", targetOrg, "teams", team.target);
-      row[actionColumn] = team.decision === "separate" ? "rename" : "merge";
+      row.target_url = targetUrl(webUrl, "orgs", targetOrg, "teams", mergedTeam(row, teamMappings));
+      row[actionColumn] = "merge";
     } else if (row.model_name === "user") {
       throw new Error(
         "GHES user conflict requires a target URL; add an approved user mapping in Mappings before restarting.",

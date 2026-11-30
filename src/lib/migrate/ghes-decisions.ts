@@ -1,15 +1,22 @@
 /**
  * What an administrator decides for a user or team that already exists on a
  * GHES target, shared by the Mappings page and the server. `map` attributes a
- * user to an existing account or merges a team into an existing team;
- * `separate` keeps it apart under a new login or slug, which ghe-migrator
- * applies as a `rename` (a new suspended user, or a new team).
+ * user to an existing account or merges a team into an existing team.
+ * `separate` keeps a user apart under a new login, which ghe-migrator applies
+ * as a `rename` (a new suspended user). Teams are only ever `map`:
+ * ghe-migrator's documented actions for a team are `import` and `merge`, and
+ * none of them creates a conflicting team under a chosen slug.
  */
 export const GHES_DECISIONS = ["map", "separate"] as const;
 export type GhesDecision = (typeof GHES_DECISIONS)[number];
 
 export function isGhesDecision(value: unknown): value is GhesDecision {
   return GHES_DECISIONS.some((decision) => decision === value);
+}
+
+/** Whether identities of this source kind may be kept separate: GHES users only, never teams. */
+export function canKeepSeparate(sourceKind: string): boolean {
+  return sourceKind === "ghe-migrator:bitbucket-server" || sourceKind === "ghe-migrator:gitlab";
 }
 
 /**
@@ -33,25 +40,21 @@ export function isReservedGhesLogin(login: string): boolean {
 }
 
 const MAX_LOGIN_LENGTH = 39;
-const MAX_TEAM_SLUG_LENGTH = 100;
 
 /**
- * The suggested login or slug for keeping `name` separate: `<name>-<source>`,
- * such as `jsmith-bitbucket`, reduced to characters GitHub accepts and
- * shortened so the suffix always fits. Null when nothing usable remains.
- * It is only a suggestion the administrator can change; it never decides.
+ * The suggested login for keeping a user separate: `<name>-<source>`, such as
+ * `jsmith-bitbucket`, reduced to characters GitHub accepts and shortened so the
+ * suffix always fits. Null when nothing usable remains. It is only a
+ * suggestion the administrator can change; it never decides.
  */
-export function suggestedSeparateName(
+export function suggestedSeparateLogin(
   name: string,
   source: "bitbucket" | "gitlab",
-  kind: "user" | "team",
 ): string | null {
-  const allowed = kind === "user" ? /[^A-Za-z0-9-]+/g : /[^a-z0-9_-]+/g;
-  const base = (kind === "user" ? name : name.toLowerCase())
-    .replace(allowed, "-")
+  const base = name
+    .replace(/[^A-Za-z0-9-]+/g, "-")
     .replace(/-{2,}/g, "-")
     .replace(/^[-_]+|-+$/g, "");
-  const limit = (kind === "user" ? MAX_LOGIN_LENGTH : MAX_TEAM_SLUG_LENGTH) - source.length - 1;
-  const stem = base.slice(0, limit).replace(/-+$/, "");
+  const stem = base.slice(0, MAX_LOGIN_LENGTH - source.length - 1).replace(/-+$/, "");
   return stem ? `${stem}-${source}` : null;
 }

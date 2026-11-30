@@ -1,5 +1,9 @@
 import { error } from "@sveltejs/kit";
-import { isReservedGhesLogin, suggestedSeparateName } from "$lib/migrate/ghes-decisions";
+import {
+  canKeepSeparate,
+  isReservedGhesLogin,
+  suggestedSeparateLogin,
+} from "$lib/migrate/ghes-decisions";
 import {
   isMannequinTargetAuthAvailable,
   mannequinTargetCredentialError,
@@ -25,21 +29,19 @@ function selectedOrganization(url: URL, organizations: string[]): string | null 
 type TargetProfile = ReturnType<typeof getMigrationTargetProfiles>[number];
 
 /**
- * What the editor may suggest for a GHES identity, from its recognized source
- * name only: the `<name>-<source>` login or slug to keep it separate, and
- * whether its login is one GitHub reserves. Anything unrecognized suggests nothing.
+ * What the editor may suggest for a GHES user, from its recognized source
+ * login only: the `<login>-<source>` login to keep it separate, and whether
+ * GitHub reserves its login. Teams are only merged, so they get neither, and
+ * anything unrecognized suggests nothing.
  */
 function ghesSuggestion(mapping: IdentityMapping) {
   const kind = mapping.sourceKind;
-  const name = kind.startsWith("ghe-migrator:")
-    ? ghesSourceName(kind, mapping.sourceIdentity)
-    : null;
+  const name = canKeepSeparate(kind) ? ghesSourceName(kind, mapping.sourceIdentity) : null;
   if (name === null) return { suggestedSeparate: null, reservedLogin: false };
-  const team = kind.endsWith(":team");
   const source = kind.includes("bitbucket") ? "bitbucket" : "gitlab";
   return {
-    suggestedSeparate: suggestedSeparateName(name, source, team ? "team" : "user"),
-    reservedLogin: !team && isReservedGhesLogin(name),
+    suggestedSeparate: suggestedSeparateLogin(name, source),
+    reservedLogin: isReservedGhesLogin(name),
   };
 }
 

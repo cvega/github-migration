@@ -37,7 +37,7 @@
 	function decisionText(row: (typeof data.identityMappings)[number]): string | null {
 		if (!isGhes(row.sourceKind) || row.targetLogin === null) return null;
 		const team = row.sourceKind.endsWith(":team");
-		if (row.decision === "separate") return team ? "Created separately as a new team" : "Kept separate as a new suspended user";
+		if (row.decision === "separate") return "Kept separate as a new suspended user";
 		return team ? "Merged into the existing team" : "Mapped to the existing user";
 	}
 	const rows = $derived(data.identityMappings.filter(m => m.sourceKind.endsWith(":team") === teams));
@@ -94,7 +94,7 @@
 			{#key rowEditor}
 				{#if isGhes(editing.sourceKind)}
 					{#if editing.reservedLogin}<p class="text-sm text-gray-400">{editing.sourceLabel} is reserved on GitHub, so it can only be mapped or kept separate.</p>{/if}
-					<DecisionFields team={teams} organization={editing.targetOrg} decision={pending ? null : editing.decision} targetLogin={editing.targetLogin}
+					<DecisionFields team={teams} decision={pending ? null : editing.decision} targetLogin={editing.targetLogin}
 						suggestedSeparate={editing.suggestedSeparate} focusOnOpen disabled={busy} />
 				{:else}
 					<label>{teams ? "Target team slug" : "Target username"}<input name="targetLogin" value={editing.targetLogin} required maxlength={teams ? 100 : 39} {@attach (input) => input.focus()} /></label>
@@ -129,7 +129,7 @@
 					{/if}
 					{#if !isGhes(sourceKind)}<label>{teams ? "Target team slug" : "Target username"}<input name="targetLogin" required maxlength={teams ? 100 : 39} /></label>{/if}</div>
 				{#if isGhes(sourceKind)}
-					{#key `${key(scope)}\0${sourceKind}`}<DecisionFields team={teams} organization={scope.organization} disabled={busy} />{/key}
+					{#key `${key(scope)}\0${sourceKind}`}<DecisionFields team={teams} disabled={busy} />{/key}
 				{/if}
 			{:else}
 				<label>CSV file<input type="file" name="csv" accept=".csv,text/csv" required /></label>

@@ -4,13 +4,14 @@
 	import { GHES_DECISIONS, type GhesDecision } from "$lib/migrate/ghes-decisions";
 
 	/**
-	 * The decision for one GHES user or team: map (merge, for a team) into an
-	 * existing name, or keep it separate under a new one. A pending identity
-	 * starts with no choice, so nobody is mapped by default.
+	 * The decision for one GHES user or team. A user is mapped to an existing
+	 * login or kept separate under a new one, and a pending user starts with no
+	 * choice, so nobody is mapped by default. A team can only be merged into an
+	 * existing team that the administrator names: ghe-migrator documents no
+	 * action that creates a conflicting team under a new slug.
 	 */
 	let {
 		team,
-		organization,
 		decision = null,
 		targetLogin = null,
 		suggestedSeparate = null,
@@ -18,7 +19,6 @@
 		disabled = false,
 	}: {
 		team: boolean;
-		organization: string;
 		decision?: GhesDecision | null;
 		targetLogin?: string | null;
 		suggestedSeparate?: string | null;
@@ -27,14 +27,12 @@
 	} = $props();
 
 	// The editor is keyed per row, so these start from the saved decision once and then belong to the form.
-	let choice = $state(untrack(() => decision));
+	let choice = $state(untrack(() => (team ? "map" : decision)));
 	let mapLogin = $state(untrack(() => (decision === "map" ? (targetLogin ?? "") : "")));
 	let separateLogin = $state(
 		untrack(() => (decision === "separate" ? (targetLogin ?? "") : (suggestedSeparate ?? ""))),
 	);
-	const labels = $derived(
-		team ? { map: "Merge into", separate: "Create separately" } : { map: "Map to", separate: "Keep separate" },
-	);
+	const labels = { map: "Map to", separate: "Keep separate" } as const;
 	// Focus moves in only once, when the editor opens; switching the choice keeps focus on the choice.
 	let focused = false;
 	function initialFocus(element: HTMLInputElement) {
@@ -44,25 +42,29 @@
 	}
 </script>
 
-<fieldset class="min-w-0" {disabled}>
-	<legend class="text-sm font-medium">Decision</legend>
-	<div class="decision-control">
-		{#each GHES_DECISIONS as option, index (option)}
-			<label class="decision-option">
-				<input
-					class="sr-only"
-					type="radio"
-					name="decision"
-					value={option}
-					required
-					bind:group={choice}
-					{@attach (input) => { if (index === 0 && choice === null) initialFocus(input); }}
-				/>
-				{labels[option]}
-			</label>
-		{/each}
-	</div>
-</fieldset>
+{#if team}
+	<input type="hidden" name="decision" value="map" />
+{:else}
+	<fieldset class="min-w-0" {disabled}>
+		<legend class="text-sm font-medium">Decision</legend>
+		<div class="decision-control">
+			{#each GHES_DECISIONS as option, index (option)}
+				<label class="decision-option">
+					<input
+						class="sr-only"
+						type="radio"
+						name="decision"
+						value={option}
+						required
+						bind:group={choice}
+						{@attach (input) => { if (index === 0 && choice === null) initialFocus(input); }}
+					/>
+					{labels[option]}
+				</label>
+			{/each}
+		</div>
+	</fieldset>
+{/if}
 {#if choice === "map"}
 	<label class="decision-field">{team ? "Existing team slug" : "Existing GHES username"}
 		<input name="targetLogin" bind:value={mapLogin} required maxlength={team ? 100 : 39} autocomplete="off" {disabled}
@@ -70,15 +72,16 @@
 	</label>
 	{#if team}
 		<p class="consequence"><Octicon name="alert" size={16} class="mt-0.5 shrink-0" />Members of this team get access to the imported repositories.</p>
+		<p class="hint">GHES can only merge this group into an existing team.</p>
 	{:else}
 		<p class="hint">Their history is attributed to this account.</p>
 	{/if}
 {:else if choice === "separate"}
-	<label class="decision-field">{team ? "New team slug" : "New login"}
-		<input name="targetLogin" bind:value={separateLogin} required maxlength={team ? 100 : 39} autocomplete="off" {disabled}
+	<label class="decision-field">New login
+		<input name="targetLogin" bind:value={separateLogin} required maxlength={39} autocomplete="off" {disabled}
 			{@attach (input) => initialFocus(input)} />
 	</label>
-	<p class="hint">{team ? `A new team is created in ${organization}.` : "Imported as a new suspended user."}</p>
+	<p class="hint">Imported as a new suspended user.</p>
 {/if}
 
 <style>

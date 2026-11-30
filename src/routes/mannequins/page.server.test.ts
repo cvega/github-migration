@@ -912,30 +912,66 @@ describe("GHES keep-separate decisions in Mappings", () => {
         decision: "map",
       },
       { sourceLabel: "gitlab.example/users/jsmith", suggestedSeparate: null, reservedLogin: false },
-      { sourceLabel: "platform/ops", suggestedSeparate: "ops-gitlab", reservedLogin: false },
+      // A team is only merged, so nothing suggests creating one separately.
+      { sourceLabel: "platform/ops", suggestedSeparate: null, reservedLogin: false },
     ]);
     expect(JSON.stringify(page)).not.toContain("inert");
   });
 
-  test("saves a pending user kept separate and a team created separately", async () => {
+  test("saves a pending user kept separate and merges a team, never creating one separately", async () => {
     const user = "https://gitlab.example/users/jsmith";
     const team = "https://gitlab.example/groups/ops";
     discoverIdentityMapping(api, "server-org", "ghe-migrator:gitlab", user);
     discoverIdentityMapping(api, "server-org", "ghe-migrator:gitlab:team", team);
+    const teamRow = {
+      ...scope,
+      sourceKind: "ghe-migrator:gitlab:team",
+      sourceRef: sourceIdentityRef("ghe-migrator:gitlab:team", team),
+    };
 
-    for (const [sourceKind, sourceIdentity, targetLogin] of [
-      ["ghe-migrator:gitlab", user, "jsmith-gitlab"],
-      ["ghe-migrator:gitlab:team", team, "ops-gitlab"],
-    ] as const) {
-      const saved = await post(actions.saveMappings, "saveMappings", {
+    expect(
+      await post(actions.saveMappings, "saveMappings", {
         ...scope,
-        sourceKind,
-        sourceRef: sourceIdentityRef(sourceKind, sourceIdentity),
+        sourceKind: "ghe-migrator:gitlab",
+        sourceRef: sourceIdentityRef("ghe-migrator:gitlab", user),
         decision: "separate",
-        targetLogin,
-      });
-      expect(saved).toMatchObject({ success: "Saved 1 mapping(s)." });
-    }
+        targetLogin: "jsmith-gitlab",
+      }),
+    ).toMatchObject({ success: "Saved 1 mapping(s)." });
+    // ghe-migrator documents no rename for teams, so a separate team is refused and nothing is saved.
+    expect(
+      await post(actions.saveMappings, "saveMappings", {
+        ...teamRow,
+        decision: "separate",
+        targetLogin: "ops-gitlab",
+      }),
+    ).toMatchObject({
+      status: 400,
+      data: { error: "GHES teams can only be merged into an existing team." },
+    });
+    expect(listIdentityMappings(api, "server-org")).toContainEqual(
+      expect.objectContaining({ sourceIdentity: team, targetLogin: null, status: "unmapped" }),
+    );
+    expect(
+      await post(actions.saveMappings, "saveMappings", {
+        ...teamRow,
+        decision: "map",
+        targetLogin: "ops",
+      }),
+    ).toMatchObject({ success: "Saved 1 mapping(s)." });
+    // A saved merge cannot be edited into a separate team either.
+    expect(
+      await post(actions.editMapping, "editMapping", {
+        ...teamRow,
+        previousLogin: "ops",
+        previousDecision: "map",
+        decision: "separate",
+        targetLogin: "ops-gitlab",
+      }),
+    ).toMatchObject({
+      status: 400,
+      data: { error: "GHES teams can only be merged into an existing team." },
+    });
     expect(
       listIdentityMappings(api, "server-org").map((row) => [
         row.sourceIdentity,
@@ -944,14 +980,14 @@ describe("GHES keep-separate decisions in Mappings", () => {
       ]),
     ).toEqual([
       [user, "jsmith-gitlab", "separate"],
-      [team, "ops-gitlab", "separate"],
+      [team, "ops", "map"],
     ]);
     const page = await load({
       url: new URL("http://localhost/mannequins?target=ghes&org=server-org"),
     } as never);
     expect(page?.identityMappings).toMatchObject([
       { targetLogin: "jsmith-gitlab", decision: "separate", status: "approved" },
-      { targetLogin: "ops-gitlab", decision: "separate", status: "approved" },
+      { targetLogin: "ops", decision: "map", status: "approved" },
     ]);
   });
 
@@ -992,7 +1028,7 @@ describe("GHES keep-separate decisions in Mappings", () => {
       }),
     ).toMatchObject({
       status: 400,
-      data: { error: "Only GHES users and teams can be kept separate." },
+      data: { error: "Only GHES users can be kept separate." },
     });
     expect(listIdentityMappings(api, "server-org")).toMatchObject([
       { targetLogin: null, status: "unmapped" },

@@ -1051,30 +1051,24 @@ describe("ghe-migrator output bytes at import", () => {
 });
 
 // Keep separate is ghe-migrator's rename: a user is imported as a new suspended
-// account under the chosen login, a team is created under the chosen slug.
+// account under the chosen login. ghe-migrator documents no rename for teams, so
+// a team is only ever merged and is never created separately.
 describe("GHES keep-separate decisions at import", () => {
-  const SEPARATE = {
-    user: (edition: Edition) => `jsmith-${edition.provider === "gitlab" ? "gitlab" : "bitbucket"}`,
-    team: (edition: Edition) =>
-      `project_admin_access-${edition.provider === "gitlab" ? "gitlab" : "bitbucket"}`,
-  };
-  const SEPARATE_URL = {
-    user: (name: string) => `https://ghes.example/${name}`,
-    team: (name: string) => `https://ghes.example/orgs/target/teams/${name}`,
-  };
+  const separateLogin = (edition: Edition) =>
+    `jsmith-${edition.provider === "gitlab" ? "gitlab" : "bitbucket"}`;
 
-  function keepSeparate(h: Harness, edition: Edition, kind: Kind, name: string): void {
+  function keepSeparate(h: Harness, edition: Edition, name: string): void {
     saveApprovedMapping({
       targetApiUrl: h.record.targetApiUrl,
       targetOrg: h.record.targetOrg,
-      sourceKind: sourceKind(edition, kind),
-      sourceIdentity: kind === "user" ? edition.user : edition.team,
+      sourceKind: sourceKind(edition, "user"),
+      sourceIdentity: edition.user,
       targetLogin: name,
       decision: "separate",
     });
   }
 
-  /** Records every map CSV and every name lookup; `taken` names already exist on GHES. */
+  /** Records every map CSV and every login lookup; `taken` logins already exist on GHES. */
   function observe(h: Harness, taken: ReadonlySet<string> = new Set()) {
     const maps: string[] = [];
     const lookups: string[] = [];
@@ -1083,35 +1077,29 @@ describe("GHES keep-separate decisions at import", () => {
       maps.push(csv);
       return EMPTY;
     };
-    h.source.targetNameExists = async (_config, target) => {
-      lookups.push(`${target.kind} ${target.organization}/${target.name}`);
-      return taken.has(target.name);
+    h.source.targetLoginExists = async (_config, login) => {
+      lookups.push(login);
+      return taken.has(login);
     };
     return { maps, lookups };
   }
 
-  const KEEP_CASES = EDITIONS.flatMap((edition) =>
-    (["user", "team"] as const).map((kind) => ({ edition, kind })),
-  );
-
-  test.each(KEEP_CASES)(
-    "$edition.name: a $kind kept separate is renamed to its chosen name and imported",
-    async ({ edition, kind }) => {
-      const h = harness(edition, `separate-${kind}`);
-      const name = SEPARATE[kind](edition);
-      keepSeparate(h, edition, kind, name);
+  test.each(EDITIONS)(
+    "$name: a user kept separate is renamed to the chosen login and imported",
+    async (edition) => {
+      const h = harness(edition, "separate-user");
+      const name = separateLogin(edition);
+      keepSeparate(h, edition, name);
       const { maps, lookups } = observe(h);
-      if (!edition.upfront) h.conflicts.push(`${HEADER}${conflictRow(edition, kind)}`);
+      if (!edition.upfront) h.conflicts.push(`${HEADER}${conflictRow(edition, "user")}`);
 
       const result = await h.run();
 
       expect(result.state).toBe("succeeded");
       expect(maps).toHaveLength(1);
-      expect(maps[0]).toContain(
-        `${kind},${kind === "user" ? edition.user : edition.team},${SEPARATE_URL[kind](name)},rename\n`,
-      );
-      // A kept-separate name is checked to be free; a mapped login is never looked up that way.
-      expect(lookups).toEqual([`${kind} target/${name}`]);
+      expect(maps[0]).toContain(`user,${edition.user},https://ghes.example/${name},rename\n`);
+      // A kept-separate login is checked to be free; a mapped login is never looked up that way.
+      expect(lookups).toEqual([name]);
       expect(h.calls.filter((call) => call.startsWith("ssh.import"))).toEqual([
         "ssh.import@importing",
       ]);
@@ -1119,23 +1107,42 @@ describe("GHES keep-separate decisions at import", () => {
     },
   );
 
-  test.each(KEEP_CASES)(
-    "$edition.name: a $kind kept separate under a name GHES already has stops with that name and no map or import",
-    async ({ edition, kind }) => {
-      const h = harness(edition, `separate-taken-${kind}`);
-      const name = SEPARATE[kind](edition);
-      keepSeparate(h, edition, kind, name);
+  test.each(EDITIONS)(
+    "$name: an approved team is merged, never renamed, and needs no name lookup",
+    async (edition) => {
+      const h = harness(edition, "team-merge");
+      approve(h, edition, "team", "project_admin_access");
+      const { maps, lookups } = observe(h);
+      if (!edition.upfront) h.conflicts.push(`${HEADER}${conflictRow(edition, "team")}`);
+
+      const result = await h.run();
+
+      expect(result.state).toBe("succeeded");
+      expect(maps.join("")).toContain(
+        `team,${edition.team},https://ghes.example/orgs/target/teams/project_admin_access,merge\n`,
+      );
+      expect(maps.join("")).not.toMatch(/^team,.*,rename$/m);
+      expect(lookups).toEqual([]);
+    },
+  );
+
+  test.each(EDITIONS)(
+    "$name: a user kept separate under a login GHES already has stops with that login and no map or import",
+    async (edition) => {
+      const h = harness(edition, "separate-taken-user");
+      const name = separateLogin(edition);
+      keepSeparate(h, edition, name);
       observe(h, new Set([name]));
-      if (!edition.upfront) h.conflicts.push(`${HEADER}${conflictRow(edition, kind)}`);
+      if (!edition.upfront) h.conflicts.push(`${HEADER}${conflictRow(edition, "user")}`);
 
       const result = await h.run();
 
       expect(result.state).toBe("failed");
       expect(result.failureReason).toBe(
-        `1 decision needed before GHES import ${GUID}: ${name} already exists ${SCOPE[kind]}. Nothing was imported. The prepared archive is kept on GHES.`,
+        `1 decision needed before GHES import ${GUID}: ${name} already exists ${SCOPE.user}. Nothing was imported. The prepared archive is kept on GHES.`,
       );
       expect(h.calls.filter((call) => /ssh\.(map|import)@/.test(call))).toEqual([]);
-      expect(decisionSteps(h.record.id)).toEqual([{ count: 1, names: [{ kind, name }] }]);
+      expect(decisionSteps(h.record.id)).toEqual([{ count: 1, names: [{ kind: "user", name }] }]);
       expect(getGhesImportJobByMigrationId(h.record.id)).toMatchObject({
         phase: "preparing",
         ghesImportId: GUID,
@@ -1176,7 +1183,7 @@ describe("GHES keep-separate decisions at import", () => {
       expect(sent).toContain(
         `team,${edition.team},https://ghes.example/orgs/target/teams/project_admin_access,merge\n`,
       );
-      expect(lookups).toEqual(["user target/alee-separate"]);
+      expect(lookups).toEqual(["alee-separate"]);
       expect(h.calls).toContain("source.verify jsmith@preparing");
     },
   );
@@ -1184,9 +1191,9 @@ describe("GHES keep-separate decisions at import", () => {
   test("a lookup that fails for another reason stops the run without a map or import", async () => {
     const edition = EDITIONS[0]!;
     const h = harness(edition, "separate-lookup-error");
-    keepSeparate(h, edition, "user", "jsmith-gitlab");
+    keepSeparate(h, edition, "jsmith-gitlab");
     observe(h);
-    h.source.targetNameExists = async () => {
+    h.source.targetLoginExists = async () => {
       throw Object.assign(new Error("GHES API unavailable"), { status: 502 });
     };
     h.conflicts.push(`${HEADER}${conflictRow(edition, "user")}`);
@@ -1246,7 +1253,7 @@ describe("GHES reserved logins at import", () => {
         mapped += csv;
         return EMPTY;
       };
-      h.source.targetNameExists = async () => false;
+      h.source.targetLoginExists = async () => false;
       h.conflicts.push(`${HEADER}user,${root},,rename\n`);
 
       const result = await h.run();

@@ -164,11 +164,10 @@ describe("GHES migration mapping", () => {
 });
 
 describe("GHES keep-separate decisions in the map", () => {
-  test("renames a user kept separate and a team created separately, beside a map and a merge", () => {
+  test("renames a user kept separate beside a map, and only ever merges a team", () => {
     const conflicts =
       `${header}user,https://gitlab.example/users/jsmith,https://ghes.example/jsmith,map\n` +
       `user,https://gitlab.example/users/alee,https://ghes.example/alee,map\n` +
-      `team,https://gitlab.example/groups/ops,https://ghes.example/orgs/org/teams/ops,merge\n` +
       `team,https://gitlab.example/groups/qa,https://ghes.example/orgs/org/teams/qa,merge\n`;
     const users = new Map([
       [
@@ -177,22 +176,43 @@ describe("GHES keep-separate decisions in the map", () => {
       ],
       ["https://gitlab.example/users/alee", { target: "alee", decision: "map" as const }],
     ]);
-    const teams = new Map([
-      [
-        "https://gitlab.example/groups/ops",
-        { target: "ops-gitlab", decision: "separate" as const },
-      ],
-      ["https://gitlab.example/groups/qa", { target: "qa", decision: "map" as const }],
-    ]);
+    const teams = mapped([["https://gitlab.example/groups/qa", "qa"]]);
     expect(
       buildGhesMigrationMap(conflicts, "", "https://ghes.example", "org", "repo", users, teams),
     ).toBe(
       "model_name,source_url,target_url,recommended_action\n" +
         "user,https://gitlab.example/users/jsmith,https://ghes.example/jsmith-gitlab,rename\n" +
         "user,https://gitlab.example/users/alee,https://ghes.example/alee,map\n" +
-        "team,https://gitlab.example/groups/ops,https://ghes.example/orgs/org/teams/ops-gitlab,rename\n" +
         "team,https://gitlab.example/groups/qa,https://ghes.example/orgs/org/teams/qa,merge\n",
     );
+  });
+
+  test("never sends a team as rename, which ghe-migrator does not support for teams", () => {
+    // Storage refuses a separate team; were one ever to reach the map, nothing is sent for it.
+    for (const [conflicts, records] of [
+      [
+        `${header}team,https://gitlab.example/groups/ops,https://ghes.example/orgs/org/teams/ops,merge\n`,
+        "",
+      ],
+      ["", `${header}team,https://bb/projects/P/groups/ops,,exported\n`],
+    ] as const)
+      expect(() =>
+        buildGhesMigrationMap(
+          conflicts,
+          records,
+          "https://ghes.example",
+          "org",
+          "repo",
+          new Map(),
+          mapped(
+            [
+              ["https://gitlab.example/groups/ops", "ops-gitlab"],
+              ["https://bb/projects/P/groups/ops", "ops-bitbucket"],
+            ],
+            "separate",
+          ),
+        ),
+      ).toThrow("a team can only be merged into an existing team");
   });
 
   test("a kept-separate decision counts as decided and keeps the Bitbucket record", () => {

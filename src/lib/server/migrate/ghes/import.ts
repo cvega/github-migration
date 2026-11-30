@@ -171,20 +171,13 @@ export interface ExporterGhesSourceAdapter {
   createWorker(config: GhesTargetConnectionConfig): ExporterWorker;
   createSshClient(config: GhesTargetConnectionConfig): GhesImportClient;
   verifyTargetUser?(config: GhesTargetConnectionConfig, login: string): Promise<void>;
-  /** Whether a user login, or a team slug in `organization`, already exists on GHES. */
-  targetNameExists?(config: GhesTargetConnectionConfig, target: GhesTargetName): Promise<boolean>;
+  /** Whether a user login already exists on GHES. */
+  targetLoginExists?(config: GhesTargetConnectionConfig, login: string): Promise<boolean>;
   localMappingRecords?(archivePath: string, signal?: AbortSignal): Promise<string>;
   fetchTargetCounts?: typeof fetchMigrationTargetCounts;
   sourceWasLocked?(migration: Migration, signal?: AbortSignal): Promise<boolean>;
   unlockSource?(migration: Migration): Promise<void>;
   wait(milliseconds: number, signal?: AbortSignal): Promise<void>;
-}
-
-/** A GHES user login, or a team slug in one organization, that a decision names. */
-interface GhesTargetName {
-  kind: "user" | "team";
-  organization: string;
-  name: string;
 }
 
 export interface GhesMigrationOptions {
@@ -604,7 +597,7 @@ function statusOf(error: unknown): unknown {
   return error instanceof Error && "status" in error ? error.status : undefined;
 }
 
-/** GHES lookups for decision targets, with one site-administrator client per run. */
+/** GHES user lookups for decision targets, with one site-administrator client per run. */
 function targetLookups(run: StartedImport) {
   let client: ReturnType<typeof createSingleClient> | undefined;
   const github = () =>
@@ -617,12 +610,11 @@ function targetLookups(run: StartedImport) {
       if (run.source.verifyTargetUser) return run.source.verifyTargetUser(run.config, login);
       await github().users.getByUsername({ username: login });
     },
-    /** Only a 404 proves a name is free; any other failure stops the run as it would before. */
-    async exists(target: GhesTargetName): Promise<boolean> {
-      if (run.source.targetNameExists) return run.source.targetNameExists(run.config, target);
+    /** Only a 404 proves a login is free; any other failure stops the run as it would before. */
+    async exists(login: string): Promise<boolean> {
+      if (run.source.targetLoginExists) return run.source.targetLoginExists(run.config, login);
       try {
-        if (target.kind === "user") await github().users.getByUsername({ username: target.name });
-        else await github().teams.getByName({ org: target.organization, team_slug: target.name });
+        await github().users.getByUsername({ username: login });
         return true;
       } catch (error) {
         if (statusOf(error) === 404) return false;
@@ -633,40 +625,31 @@ function targetLookups(run: StartedImport) {
 }
 
 /**
- * Checks each approved decision among the reported users and teams against
- * GHES: a mapped login must exist, and a kept-separate login or a separately
- * created team slug must not, since ghe-migrator would otherwise land the
- * import on an account or team nobody chose. Returns the separate names that
- * are taken, as decisions to make again. These are reads; nothing is written.
+ * Checks each approved user decision among the reported users against GHES: a
+ * mapped login must exist, and a kept-separate login must not, since
+ * ghe-migrator would otherwise land the import on an account nobody chose.
+ * Returns the separate logins that are taken, as decisions to make again.
+ * Teams are only ever merged, and the merge target is the administrator's
+ * explicit choice, so they need no lookup. These are reads; nothing is written.
  */
-function decisionVerifier(
-  run: StartedImport,
-  users: ApprovedIdentities,
-  teams: ApprovedIdentities,
-) {
+function decisionVerifier(run: StartedImport, users: ApprovedIdentities) {
   const lookups = targetLookups(run);
   const checked = new Map<string, boolean>();
-  const organization = run.migration.targetOrg;
-  return async (reported: {
-    users: ReadonlySet<string>;
-    teams: ReadonlySet<string>;
-  }): Promise<GhesPendingDecision[]> => {
+  return async (reported: ReadonlySet<string>): Promise<GhesPendingDecision[]> => {
     const taken: GhesPendingDecision[] = [];
-    for (const [kind, identities, approved] of [
-      ["user", reported.users, users],
-      ["team", reported.teams, teams],
-    ] as const) {
-      for (const identity of identities) {
-        const decision = approved.get(identity);
-        if (!decision || (kind === "team" && decision.decision === "map")) continue;
-        const key = `${kind}\0${decision.decision}\0${decision.target.toLowerCase()}`;
-        if (!checked.has(key)) {
-          const target = { kind, organization, name: decision.target };
-          if (decision.decision === "map") await lookups.verifyUser(decision.target);
-          checked.set(key, decision.decision === "separate" && (await lookups.exists(target)));
-        }
-        if (checked.get(key)) taken.push({ kind, sourceIdentity: identity, name: decision.target });
+    for (const identity of reported) {
+      const decision = users.get(identity);
+      if (!decision) continue;
+      const key = `${decision.decision}\0${decision.target.toLowerCase()}`;
+      if (!checked.has(key)) {
+        if (decision.decision === "map") await lookups.verifyUser(decision.target);
+        checked.set(
+          key,
+          decision.decision === "separate" && (await lookups.exists(decision.target)),
+        );
       }
+      if (checked.get(key))
+        taken.push({ kind: "user", sourceIdentity: identity, name: decision.target });
     }
     return taken;
   };
@@ -713,14 +696,12 @@ function requireExactRows(run: StartedImport, guid: string, csv: string, source:
   }
 }
 
-/** The storable keys of every user and team either CSV reports. */
-function reportedIdentities(conflicts: string, records: string) {
-  const reported = (kind: "user" | "team") =>
-    new Set([
-      ...getGhesIdentityConflicts(conflicts, kind),
-      ...getGhesIdentityConflicts(records, kind),
-    ]);
-  return { users: reported("user"), teams: reported("team") };
+/** The storable keys of every user either CSV reports. */
+function reportedUsers(conflicts: string, records: string): Set<string> {
+  return new Set([
+    ...getGhesIdentityConflicts(conflicts, "user"),
+    ...getGhesIdentityConflicts(records, "user"),
+  ]);
 }
 
 /** Applies one mapping CSV and returns the conflicts GHES reports afterwards. */
@@ -767,7 +748,7 @@ async function applyMappings(
   const users = approvedMappings(run.migration, sourceKind);
   const teams = approvedMappings(run.migration, `${sourceKind}:team`);
   if (upfront) records = approvedBitbucketRecords(records, users, teams);
-  const verifyDecisions = decisionVerifier(run, users, teams);
+  const verifyDecisions = decisionVerifier(run, users);
   const applied = new Set<string>();
   for (;;) {
     recordPendingIdentities(run, sourceKind, [conflicts, records]);
@@ -776,7 +757,7 @@ async function applyMappings(
       guid,
       getGhesPendingDecisions(conflicts, records, users, teams, sourceKind),
     );
-    const taken = await verifyDecisions(reportedIdentities(conflicts, records));
+    const taken = await verifyDecisions(reportedUsers(conflicts, records));
     run.signal?.throwIfAborted();
     stopForMissingDecisions(run, guid, taken);
     const { webUrl } = run.config.profile;

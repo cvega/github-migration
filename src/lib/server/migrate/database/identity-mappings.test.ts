@@ -245,19 +245,55 @@ test("records keep separate as its own decision and never replaces one by saving
 
 test("edits a decision only from the login and decision the editor showed", () => {
   const url = "https://ghes.example/api/v3";
-  const kind = "ghe-migrator:gitlab:team";
-  const ops = "https://gitlab.example/groups/ops";
-  saveIdentityMappings(url, "target", kind, [{ sourceIdentity: ops, targetLogin: "ops" }]);
-  const change = { sourceIdentity: ops, targetLogin: "ops-gitlab", decision: "separate" as const };
+  const kind = "ghe-migrator:gitlab";
+  const jsmith = "https://gitlab.example/users/jsmith";
+  saveIdentityMappings(url, "target", kind, [{ sourceIdentity: jsmith, targetLogin: "jsmith" }]);
+  const change = {
+    sourceIdentity: jsmith,
+    targetLogin: "jsmith-gitlab",
+    decision: "separate" as const,
+  };
   // A stale editor that still shows a separate decision changes nothing.
   expect(
-    editIdentityMapping(url, "target", kind, change, { login: "ops", decision: "separate" }),
+    editIdentityMapping(url, "target", kind, change, { login: "jsmith", decision: "separate" }),
   ).toBe(false);
-  expect(editIdentityMapping(url, "target", kind, change, { login: "ops", decision: "map" })).toBe(
-    true,
-  );
+  expect(
+    editIdentityMapping(url, "target", kind, change, { login: "jsmith", decision: "map" }),
+  ).toBe(true);
   expect(listIdentityMappings(url, "target")).toMatchObject([
-    { targetLogin: "ops-gitlab", decision: "separate", status: "approved" },
+    { targetLogin: "jsmith-gitlab", decision: "separate", status: "approved" },
+  ]);
+});
+
+test("stores a separate decision only for a GHES user, never a team or mannequin", () => {
+  const url = "https://ghes.example/api/v3";
+  // ghe-migrator has no supported action that creates a conflicting team under a new slug.
+  for (const [kind, identity] of [
+    ["ghe-migrator:gitlab:team", "https://gitlab.example/groups/ops"],
+    ["ghe-migrator:bitbucket-server:team", "https://bb.example/admin/groups/view?name=ops"],
+    ["mannequin-login", "alice"],
+  ] as const) {
+    expect(() =>
+      saveIdentityMappings(url, "target", kind, [
+        { sourceIdentity: identity, targetLogin: "ops-gitlab", decision: "separate" },
+      ]),
+    ).toThrow("CHECK constraint failed");
+    saveIdentityMappings(url, "target", kind, [{ sourceIdentity: identity, targetLogin: "ops" }]);
+    // An edit cannot turn a merge into a separate team either.
+    expect(() =>
+      editIdentityMapping(
+        url,
+        "target",
+        kind,
+        { sourceIdentity: identity, targetLogin: "ops-gitlab", decision: "separate" },
+        { login: "ops", decision: "map" },
+      ),
+    ).toThrow("CHECK constraint failed");
+  }
+  expect(listIdentityMappings(url, "target").map((row) => row.decision)).toEqual([
+    "map",
+    "map",
+    "map",
   ]);
 });
 

@@ -273,13 +273,15 @@ test("validates the login or slug a decision names", () => {
       decision: "separate",
     }),
   ).toThrow("Enter a valid new GitHub login.");
-  expect(() =>
-    validateIdentityInput("ghe-migrator:gitlab:team", {
-      sourceIdentity: "https://gitlab.example/groups/ops",
-      targetLogin: "Ops Team",
-      decision: "separate",
-    }),
-  ).toThrow("Enter a new GitHub team slug.");
+  // ghe-migrator can only import or merge a team, so no team is created separately, whatever its slug.
+  for (const [kind, sourceIdentity] of [
+    ["ghe-migrator:gitlab:team", "https://gitlab.example/groups/ops"],
+    ["ghe-migrator:bitbucket-server:team", "https://bb.example/admin/groups/view?name=ops"],
+  ] as const)
+    for (const targetLogin of ["ops-gitlab", "Ops Team"])
+      expect(() =>
+        validateIdentityInput(kind, { sourceIdentity, targetLogin, decision: "separate" }),
+      ).toThrow("GHES teams can only be merged into an existing team.");
   // Mannequins are attributed after a GHEC import; there is nothing to keep separate.
   expect(() =>
     validateIdentityInput("mannequin-login", {
@@ -287,5 +289,5 @@ test("validates the login or slug a decision names", () => {
       targetLogin: "alice-separate",
       decision: "separate",
     }),
-  ).toThrow("Only GHES users and teams can be kept separate.");
+  ).toThrow("Only GHES users can be kept separate.");
 });

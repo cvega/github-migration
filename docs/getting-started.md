@@ -256,11 +256,12 @@ import, not to the Bitbucket repository or the export archive, and checks
 for unresolved conflicts before import.
 For a GHES user, choose **Map to** an existing login or **Keep separate** to import
 the person as a new suspended user under a new login (suggested as `<login>-bitbucket`
-or `<login>-gitlab`). For a GHES team, choose **Merge into** an existing team, which
-gives its members access to the imported repositories, or **Create separately** under
-a new slug. Logins GitHub reserves, such as `admin` and `root`, can only be mapped or
-kept separate under another login. If the new login or slug already exists on GHES,
-the import stops before mapping and names it.
+or `<login>-gitlab`). A GHES team can only be merged into an existing team, which
+gives its members access to the imported repositories: `ghe-migrator` has no
+documented action that creates a conflicting team under a new slug. Logins GitHub
+reserves, such as `admin` and `root`, can only be mapped or kept separate under
+another login. If the new login already exists on GHES, the import stops before
+mapping and names it.
 Use the pencil on a saved user or team mapping to change its GitHub target or decision without
 changing the source identity. The trash button removes the saved mapping.
 For a manual Bitbucket team mapping, enter the **Bitbucket project key** and
