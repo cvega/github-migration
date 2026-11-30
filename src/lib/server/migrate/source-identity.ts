@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { getSourceProviderAdapter } from "$lib/source-provider";
 
 /**
  * Source identities have two forms that never mix.
@@ -14,8 +13,10 @@ import { getSourceProviderAdapter } from "$lib/source-provider";
  * a key only when its exact text is a canonical provider shape built from
  * plain characters (see `exportedSourceIdentity`).
  *
- * The display is built only from recognized, validated components of known
- * Bitbucket and GitLab user and group URL shapes. Anything else shows only its
+ * The display is built only from raw, validated components of known Bitbucket
+ * and GitLab user and group URL shapes, checked against the key's exact text
+ * and shown as written: nothing is trimmed, decoded or rebuilt. Anything else,
+ * including percent-encoding, matrix parameters or an extra segment, shows only its
  * host with an unrecognized marker, never any part of its path. Forms refer to
  * a row by its ref, a one-way digest of the kind and key that the server
  * resolves again.
@@ -77,77 +78,161 @@ function capped(text: string, limit = MAX_DISPLAY_LENGTH): string {
   return chars.length > limit ? `${chars.slice(0, limit - 1).join("")}…` : text;
 }
 
-function decoded(segment: string): string | null {
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return null;
-  }
+/**
+ * A recognized source URL: the text shown for it, the plain login or group
+ * name within that text, and whether its path is the provider shape at the
+ * instance root (a Bitbucket Data Center context path is not).
+ */
+interface RecognizedShape {
+  label: string;
+  name: string;
+  atRoot: boolean;
 }
 
 /**
- * A recognized name component: printable, bounded, and free of URL syntax, so
- * it cannot smuggle a credential, another URL, or layout-breaking text.
+ * The raw path segments, query and fragment of a URL, exactly as written,
+ * split at the first `?` and `#`. A display component is always a substring
+ * of this raw text, never anything URL parsing produced: parsing drops dot
+ * segments (even encoded ones), tabs, newlines and an empty query, and reads
+ * `\` as `/`, so the parsed path can differ from the stored key in exactly the
+ * text a token would hide in. Null without a plain `http(s)://`
+ * authority, so a backslash or a missing host never reaches a recognizer.
  */
-function safeComponent(value: string | null): string | null {
-  if (value === null || value.length === 0 || value !== value.trim()) return null;
-  if (Array.from(value).length > 100) return null;
-  return /[\p{C}/\\?#:%]/u.test(value) ? null : value;
+interface RawTarget {
+  segments: string[];
+  query: string | null;
+  fragment: string | null;
 }
 
-const GITLAB_PATH = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}$/;
+const RAW_WEB_URL = /^https?:\/\/[^/?#\\]+(\/[^?#]*)?(?:\?([^#]*))?(?:#(.*))?$/is;
+
+/** The raw target of a URL, for recognizing a provider shape without parsing it. */
+export function rawUrlTarget(value: string): RawTarget | null {
+  const match = RAW_WEB_URL.exec(value);
+  if (!match) return null;
+  return {
+    segments: match[1] === undefined ? [] : match[1].slice(1).split("/"),
+    query: match[2] ?? null,
+    fragment: match[3] ?? null,
+  };
+}
+
+/** The segments without one trailing slash, which a user or GitLab group URL may end with. */
+function withoutTrailingSlash(segments: string[]): string[] {
+  return segments.length > 1 && segments.at(-1) === "" ? segments.slice(0, -1) : segments;
+}
+
+/**
+ * Raw component allowlists. Each admits only characters a URL carries
+ * unencoded and without meaning, so nothing is decoded to show it: percent
+ * escapes, `+`, matrix parameters (`;`, `=`), `:` and other delimiters, spaces
+ * and non-ASCII text make the whole URL unrecognized. A provider name outside
+ * these sets is still a valid key; it is only shown by host.
+ *
+ * Bitbucket Data Center (`ApplicationUser`, `Project` constants): a user slug
+ * is at most 127 characters and must be URL-encoded where used; a project key
+ * matches `[a-zA-Z][a-zA-Z0-9_-]*` and is at most 128 characters. Bitbucket
+ * documents no group-name characters, and its user directories keep names of
+ * at most 255 characters.
+ */
+const BITBUCKET_SLUG = /^[A-Za-z0-9._~@-]{1,127}$/;
+const BITBUCKET_PROJECT_KEY = /^[A-Za-z][A-Za-z0-9_-]{0,127}$/;
+const BITBUCKET_GROUP = /^[A-Za-z0-9._~@-]{1,255}$/;
+/** A context path segment is never shown, but must be just as plain. */
+const CONTEXT_SEGMENT = /^[A-Za-z0-9._~-]{1,255}$/;
+/** `.` and `..` are dot segments that parsing removes, so no plain name is only dots. */
+const DOTS_ONLY = /^\.+$/;
+
+function isPlain(pattern: RegExp, value: string | null | undefined): value is string {
+  return value !== null && value !== undefined && pattern.test(value) && !DOTS_ONLY.test(value);
+}
+
+/**
+ * GitLab usernames and group or subgroup paths: letters, digits, `_`, `-` and
+ * `.`, at most 255 characters, not starting with `-` or `.`, and not ending
+ * with `.`, `.git` or `.atom`. A username has at least 2 characters. GitLab
+ * also refuses consecutive special characters in new names, but still serves
+ * older ones, so that rule is not applied.
+ */
+const GITLAB_PATH = /^[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,253}[A-Za-z0-9_-])?$/;
+const GITLAB_RESERVED_SUFFIX = /\.(?:git|atom)$/i;
 const GITLAB_RESERVED = new Set(["groups", "users", "api", "-", "explore", "help", "projects"]);
 
-function gitlabSegment(segment: string | undefined): string | null {
-  return segment && GITLAB_PATH.test(segment) && !GITLAB_RESERVED.has(segment) ? segment : null;
+function isGitlabPath(segment: string | undefined): segment is string {
+  return (
+    segment !== undefined &&
+    GITLAB_PATH.test(segment) &&
+    !GITLAB_RESERVED_SUFFIX.test(segment) &&
+    !GITLAB_RESERVED.has(segment)
+  );
 }
 
-function pathSegments(url: URL): string[] {
-  return url.pathname.replace(/\/$/, "").split("/").slice(1);
+/** `[/{context}…]/users/{slug}[/]`; Bitbucket Data Center may serve under a context path. */
+function bitbucketUser({ segments, query, fragment }: RawTarget): RecognizedShape | null {
+  if (query !== null || fragment !== null) return null;
+  const path = withoutTrailingSlash(segments);
+  const slug = path.at(-1);
+  const context = path.slice(0, -2);
+  if (path.at(-2) !== "users" || !isPlain(BITBUCKET_SLUG, slug)) return null;
+  if (!context.every((segment) => isPlain(CONTEXT_SEGMENT, segment))) return null;
+  return { label: slug, name: slug, atRoot: context.length === 0 };
 }
 
-/** `…/users/{slug}`; Bitbucket Data Center may serve under a context path. */
-function bitbucketUserName(url: URL): string | null {
-  if (url.search || url.hash) return null;
-  const match = /\/users\/([^/]+)\/?$/.exec(url.pathname);
-  return match ? safeComponent(decoded(match[1]!)) : null;
+/** `[/{context}…]/admin/groups/view?name={group}#{PROJECT}` → `PROJECT / group`. */
+function bitbucketGroup({ segments, query, fragment }: RawTarget): RecognizedShape | null {
+  const context = segments.slice(0, -3);
+  if (segments.length < 3 || segments.slice(-3).join("/") !== "admin/groups/view") return null;
+  if (!context.every((segment) => isPlain(CONTEXT_SEGMENT, segment))) return null;
+  const group = query?.startsWith("name=") ? query.slice("name=".length) : null;
+  if (!isPlain(BITBUCKET_GROUP, group) || !isPlain(BITBUCKET_PROJECT_KEY, fragment)) return null;
+  return { label: `${fragment} / ${group}`, name: group, atRoot: context.length === 0 };
 }
 
-/** `…/admin/groups/view?name={group}#{PROJECT}` → `PROJECT / group`. */
-function bitbucketGroupName(url: URL): string | null {
-  if (!/\/admin\/groups\/view$/.test(url.pathname)) return null;
-  const params = [...url.searchParams.keys()];
-  if (params.length !== 1 || params[0] !== "name") return null;
-  const group = safeComponent(url.searchParams.get("name"));
-  const project = decoded(url.hash.slice(1));
-  if (!group || !project || !getSourceProviderAdapter("bitbucket-server").isValidNamespace(project))
-    return null;
-  return `${project} / ${group}`;
+/** `/{username}[/]` or `/users/{username}[/]` at the instance root. */
+function gitlabUser({ segments, query, fragment }: RawTarget): RecognizedShape | null {
+  if (query !== null || fragment !== null) return null;
+  const path = withoutTrailingSlash(segments);
+  const login =
+    path.length === 2 && path[0] === "users" ? path[1] : path.length === 1 ? path[0] : undefined;
+  if (!isGitlabPath(login) || login.length < 2) return null;
+  return { label: login, name: login, atRoot: true };
 }
 
-/** `/{username}` or `/users/{username}` at the instance root. */
-function gitlabUserName(url: URL): string | null {
-  if (url.search || url.hash) return null;
-  const segments = pathSegments(url);
-  if (segments.length === 1) return gitlabSegment(segments[0]);
-  return segments.length === 2 && segments[0] === "users" ? gitlabSegment(segments[1]) : null;
-}
-
-/** `/groups/{group}[/{subgroup}…]` at the instance root, shown as the full group path. */
-function gitlabGroupName(url: URL): string | null {
-  if (url.search || url.hash) return null;
-  const [first, ...path] = pathSegments(url);
+/** `/groups/{group}[/{subgroup}…][/]` at the instance root, shown as the full group path. */
+function gitlabGroup({ segments, query, fragment }: RawTarget): RecognizedShape | null {
+  if (query !== null || fragment !== null) return null;
+  const [first, ...path] = withoutTrailingSlash(segments);
   if (first !== "groups" || path.length === 0 || path.length > 20) return null;
-  const names = path.map(gitlabSegment);
-  return names.every((name) => name !== null) ? names.join("/") : null;
+  if (!path.every(isGitlabPath)) return null;
+  return { label: path.join("/"), name: path.at(-1)!, atRoot: true };
 }
 
-const RECOGNIZERS: Record<string, (url: URL) => string | null> = {
-  "ghe-migrator:bitbucket-server": bitbucketUserName,
-  "ghe-migrator:bitbucket-server:team": bitbucketGroupName,
-  "ghe-migrator:gitlab": gitlabUserName,
-  "ghe-migrator:gitlab:team": gitlabGroupName,
+const RECOGNIZERS: Record<string, (target: RawTarget) => RecognizedShape | null> = {
+  "ghe-migrator:bitbucket-server": bitbucketUser,
+  "ghe-migrator:bitbucket-server:team": bitbucketGroup,
+  "ghe-migrator:gitlab": gitlabUser,
+  "ghe-migrator:gitlab:team": gitlabGroup,
 };
+
+/** The parsed HTTP(S) URL of a value, or null; it supplies only the host shown. */
+function parsedWebUrl(value: string): URL | null {
+  if (value.length > MAX_SOURCE_IDENTITY_LENGTH || !URL.canParse(value)) return null;
+  const url = new URL(value);
+  return url.protocol === "http:" || url.protocol === "https:" ? url : null;
+}
+
+/**
+ * The recognized shape of a value for its kind, read from its raw text. A URL
+ * with credentials, an unknown kind, any component outside its allowlist, an
+ * unexpected segment, query or fragment, or a name longer than a display line
+ * is unrecognized, rather than shown trimmed, decoded or cut short.
+ */
+function recognizedShape(kind: string, url: URL, value: string): RecognizedShape | null {
+  if (url.username || url.password) return null;
+  const target = rawUrlTarget(value);
+  const shape = target ? (RECOGNIZERS[kind]?.(target) ?? null) : null;
+  return shape && shape.label.length <= MAX_DISPLAY_LENGTH ? shape : null;
+}
 
 /**
  * The parsed host and port only. An unrecognized path is never shown, even in
@@ -163,29 +248,24 @@ function safeHost(url: URL): string {
  * A URL without a recognized shape for its kind shows only its host.
  */
 export function ghesSourceDisplay(kind: string, value: string): SourceIdentityDisplay {
-  const url =
-    value.length <= MAX_SOURCE_IDENTITY_LENGTH && URL.canParse(value) ? new URL(value) : null;
-  if (!url || (url.protocol !== "http:" && url.protocol !== "https:"))
-    return { label: UNRECOGNIZED_IDENTITY_URL, recognized: false };
-  const name = url.username || url.password ? null : (RECOGNIZERS[kind]?.(url) ?? null);
-  return name
-    ? { label: capped(name), recognized: true }
+  const url = parsedWebUrl(value);
+  if (!url) return { label: UNRECOGNIZED_IDENTITY_URL, recognized: false };
+  const shape = recognizedShape(kind, url, value);
+  return shape
+    ? { label: shape.label, recognized: true }
     : { label: safeHost(url), recognized: false };
 }
 
 /**
  * The plain source login or group name of a recognized GHES source URL: the
  * username of a user, the group name of a Bitbucket group, or the last path
- * part of a GitLab group. Null for anything unrecognized. Built from the same
- * validated parts as the display, so it is safe to show and suggest from.
+ * part of a GitLab group. Null for anything unrecognized. It is one of the
+ * same raw validated components as the display, so it is safe to show and
+ * suggest from.
  */
 export function ghesSourceName(kind: string, value: string): string | null {
-  const display = ghesSourceDisplay(kind, value);
-  if (!display.recognized) return null;
-  if (kind === "ghe-migrator:bitbucket-server:team")
-    return display.label.split(" / ").slice(1).join(" / ") || null;
-  if (kind === "ghe-migrator:gitlab:team") return display.label.split("/").at(-1) ?? null;
-  return display.label;
+  const url = parsedWebUrl(value);
+  return url ? (recognizedShape(kind, url, value)?.name ?? null) : null;
 }
 
 /** The safe display of any stored identity; mannequin logins and IDs are validated on input. */
@@ -202,59 +282,6 @@ export function sourceIdentityText(kind: string, identity: string): string {
     : `${label} (${UNRECOGNIZED_IDENTITY_URL})`;
 }
 
-/**
- * A key's export shape: a name from strictly validated raw components, and
- * whether the URL path is the provider shape at the instance root and nothing
- * else. Unlike the display, it reads the raw serialized path, query and
- * fragment, so percent-encoding and separators the display would decode or
- * tolerate make it unrecognized.
- */
-interface ExportShape {
-  name: string;
-  atRoot: boolean;
-}
-
-const BITBUCKET_EXPORT_SLUG = /^[A-Za-z0-9._~@-]{1,100}$/;
-const BITBUCKET_EXPORT_GROUP = /^\?name=((?:[A-Za-z0-9._~+-]|%20){1,300})$/;
-
-/** `/users/{slug}`; a Data Center context path is not shown, so it is not vouched for. */
-function bitbucketUserExport(url: URL): ExportShape | null {
-  if (url.search || url.hash) return null;
-  const match = /^(.*)\/users\/([^/]+)\/?$/.exec(url.pathname);
-  if (!match || !BITBUCKET_EXPORT_SLUG.test(match[2]!)) return null;
-  return { name: match[2]!, atRoot: match[1] === "" };
-}
-
-/** `/admin/groups/view?name={group}#{PROJECT}` with a plain group name; `+` and `%20` are spaces. */
-function bitbucketGroupExport(url: URL): ExportShape | null {
-  const match = /^(.*)\/admin\/groups\/view$/.exec(url.pathname);
-  const group = BITBUCKET_EXPORT_GROUP.exec(url.search)?.[1]?.replace(/\+|%20/g, " ");
-  const project = url.hash.slice(1);
-  if (!match || !group || group !== group.trim() || group.length > 100) return null;
-  if (!getSourceProviderAdapter("bitbucket-server").isValidNamespace(project)) return null;
-  return { name: `${project} / ${group}`, atRoot: match[1] === "" };
-}
-
-/** GitLab recognizers already require the root, plain ASCII segments, and no query or fragment. */
-function rootShape(name: string | null): ExportShape | null {
-  return name === null ? null : { name, atRoot: true };
-}
-
-const EXPORT_SHAPES: Record<string, (url: URL) => ExportShape | null> = {
-  "ghe-migrator:bitbucket-server": bitbucketUserExport,
-  "ghe-migrator:bitbucket-server:team": bitbucketGroupExport,
-  "ghe-migrator:gitlab": (url) => rootShape(gitlabUserName(url)),
-  "ghe-migrator:gitlab:team": (url) => rootShape(gitlabGroupName(url)),
-};
-
-/** The parsed HTTP(S) URL of a key, or null; credentials before the host never parse here. */
-function parsedGhesUrl(identity: string): URL | null {
-  if (identity.length > MAX_SOURCE_IDENTITY_LENGTH || !URL.canParse(identity)) return null;
-  const url = new URL(identity);
-  const web = url.protocol === "http:" || url.protocol === "https:";
-  return web && !url.username && !url.password ? url : null;
-}
-
 /** One row's source columns in a Mappings CSV export. */
 export interface ExportedSourceIdentity {
   /** The exact key, or `ref:` and the row's opaque ref. */
@@ -266,29 +293,26 @@ export interface ExportedSourceIdentity {
 /**
  * What a Mappings CSV export writes for a stored key, the one place a key is
  * deliberately handed to an administrator. A recognized display does not
- * prove the raw text is safe: URL parsing drops dot segments, decodes
- * percent-encoding and ignores an unshown context path, any of which can hide
- * a token. So a GHES key is written exactly only when its raw text is already
- * the canonical serialization of a root provider shape built from plain
- * characters, leaving nothing in it beyond the host and the validated name.
- * Every other GHES key is written as `ref:` and the opaque ref its row already
- * has, which import resolves back to the stored key only within the same
- * target, scope and kind. The source column is the strictly validated name,
- * or the host and the unrecognized marker; no other path, query or fragment
- * text is written. Mannequin logins and IDs are validated on input, shown
- * anyway, and written as they are.
+ * prove the whole key is safe to write: it leaves out a Bitbucket context
+ * path, and URL parsing lowercases the host and drops a default port, empty
+ * credentials or an empty query, any of which can hide a token in text the
+ * page never shows. So a GHES key is written exactly only when its raw text is
+ * a recognized root provider shape and already its own canonical
+ * serialization, leaving nothing in it beyond the host and the validated
+ * name. Every other GHES key is written as `ref:` and the opaque ref its row
+ * already has, which import resolves back to the stored key only within the
+ * same target, scope and kind. The source column is the same safe text as
+ * everywhere else: the recognized name, or the host and the unrecognized
+ * marker. Mannequin logins and IDs are validated on input, shown anyway, and
+ * written as they are.
  */
 export function exportedSourceIdentity(kind: string, identity: string): ExportedSourceIdentity {
-  if (!isGhesKind(kind))
-    return { sourceIdentity: identity, source: sourceIdentityText(kind, identity) };
-  const url = parsedGhesUrl(identity);
-  const shape = url ? (EXPORT_SHAPES[kind]?.(url) ?? null) : null;
+  const source = sourceIdentityText(kind, identity);
+  if (!isGhesKind(kind)) return { sourceIdentity: identity, source };
+  const url = parsedWebUrl(identity);
+  const shape = url ? recognizedShape(kind, url, identity) : null;
   const canonical = url && `${url.origin}${url.pathname}${url.search}${url.hash}` === identity;
-  const source = shape
-    ? capped(shape.name)
-    : url
-      ? `${safeHost(url)} (${UNRECOGNIZED_IDENTITY_URL})`
-      : UNRECOGNIZED_IDENTITY_URL;
   const exact = shape?.atRoot === true && canonical === true;
-  return { sourceIdentity: exact ? identity : `ref:${sourceIdentityRef(kind, identity)}`, source };
+  const sourceIdentity = exact ? identity : `ref:${sourceIdentityRef(kind, identity)}`;
+  return { sourceIdentity, source };
 }

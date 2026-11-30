@@ -154,10 +154,32 @@ name only for known URL shapes: a Bitbucket user (`…/users/{slug}`) by its
 username, a Bitbucket group (`…/admin/groups/view?name={group}#{project key}`)
 as `{project key} / {group}`, such as `PROF01 / project_admin_access`, a GitLab
 user (`/{username}` or `/users/{username}`) by username, and a GitLab group
-(`/groups/{path}`) by its full path. Each name part must be a plain name with no
-URL syntax. Any other URL shows only its host, such as `gitlab.example`, with
-`Unrecognized identity URL` beneath it. No part of an unrecognized path is
-shown, because any path segment can be an opaque token.
+(`/groups/{path}`) by its full path. The shape is checked against the key's
+exact text, not the parsed URL, and each name is shown exactly as written:
+nothing is trimmed, decoded or rebuilt. Every segment must be the expected one
+or a name within its allowlist, which admits only characters a URL carries
+unencoded and without meaning:
+
+| Part | Characters | Length |
+|---|---|---|
+| Bitbucket user slug | letters, digits, `._~@-` | at most 127 (`ApplicationUser.MAX_SLUG_LENGTH`) |
+| Bitbucket project key | a letter, then letters, digits, `_` or `-` (`Project.KEY_REGEXP`) | at most 128 (`Project.MAX_KEY_LENGTH`) |
+| Bitbucket group name | letters, digits, `._~@-` | at most 255, the user-directory limit; Bitbucket documents no group characters |
+| Bitbucket context path segment (never shown) | letters, digits, `._~-` | at most 255 |
+| GitLab username | letters, digits, `_`, `-`, `.`; not starting with `-` or `.`, not ending with `.`, `.git` or `.atom` | 2 to 255 |
+| GitLab group or subgroup path | the same | 1 to 255 each, at most 20 levels |
+
+No name may be only dots, and a GitLab name may not be a reserved route such
+as `users` or `groups`. GitLab's newer rule against consecutive special
+characters is not applied, because GitLab still serves older names. A name
+longer than 200 characters, or a URL with a percent escape, `+`, a matrix
+parameter (`;`, `=`), a space, non-ASCII text, a backslash, a dot segment, an
+empty or extra segment, query or fragment, shows only its host, such as
+`gitlab.example`, with `Unrecognized identity URL` beneath it, even when the
+provider allows that name. No part of an unrecognized path is shown, because
+any path segment can be an opaque token. A conflict is named by its GHES login
+or team slug only when the target URL is exactly `{origin}/{login}` or
+`{origin}/orgs/{org}/teams/{slug}`, read the same way.
 
 The same group can be pending in two organizations, so pending rows are listed
 only for the selected destination (`target` and `org` in the address, which
@@ -197,18 +219,15 @@ Invitations in progress are not exported.
   characters: `{origin}/users/{slug}` or
   `{origin}/admin/groups/view?name={group}#{PROJECT}` for Bitbucket, and
   `{origin}/{username}`, `{origin}/users/{username}` or
-  `{origin}/groups/{path}` for GitLab. A Bitbucket slug uses only letters,
-  digits and `._~@-`; a group name uses those characters, with `+` or `%20`
-  for a space, and no other percent-encoding. A recognized display alone is
-  not enough, because URL parsing removes dot segments, decodes
-  percent-encoding, lowercases the host and drops a default port, an empty
-  query and empty credentials, and the display leaves out a Bitbucket context
-  path; any of these can hide a token in text the page never shows. Every
+  `{origin}/groups/{path}` for GitLab, recognized as above. A recognized
+  display alone is not enough, because URL parsing lowercases the host and
+  drops a default port and empty credentials, and the display leaves out a
+  Bitbucket context path; any of these can hide a token in text the page
+  never shows. Every
   other GHES key is written as `ref:` and the row's opaque digest. Mannequin
   logins and node IDs are written as they are.
-- `source` is for people; import ignores it. It is the name built from those
-  same plain components, so it can differ from the page display. When there is
-  no such name it is `{host} (unrecognized identity URL)`: no path, query or
+- `source` is for people; import ignores it. It is the same text as the page
+  display. When there is no recognized name it is `{host} (unrecognized identity URL)`: no path, query or
   fragment text is written. A value that a spreadsheet would read as a formula
   (starting with `=`, `+`, `-`, `@`, tab or carriage return) is written with a
   leading `'`.

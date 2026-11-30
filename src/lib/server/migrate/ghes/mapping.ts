@@ -2,7 +2,12 @@ import { parse } from "csv-parse/sync";
 import { stringify } from "csv-stringify/sync";
 import { z } from "zod";
 import { type GhesDecision, isReservedGhesLogin } from "$lib/migrate/ghes-decisions";
-import { ghesSourceKey, ghesSourceName, sourceIdentityText } from "../source-identity";
+import {
+  ghesSourceKey,
+  ghesSourceName,
+  rawUrlTarget,
+  sourceIdentityText,
+} from "../source-identity";
 
 /** An approved decision for one exact source key: the GHES login or team slug and what to do with it. */
 export interface ApprovedIdentity {
@@ -184,13 +189,28 @@ export interface GhesPendingDecision {
 const GHES_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const GHES_TEAM_SLUG = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
 
-/** The login or team slug in a GHES target URL, when it is one GitHub could name. */
+/**
+ * The login or team slug in a GHES target URL, when its raw text is exactly
+ * `{origin}/{login}` or `{origin}/orgs/{org}/teams/{slug}` with names GitHub
+ * could give. Like a source URL, it is read without parsing the path, so no
+ * other segment, parameter, query or fragment text is ever shown.
+ */
 function ghesTargetName(targetUrl: string, kind: "user" | "team"): string | null {
+  const segments = ghesTargetSegments(targetUrl);
+  if (!segments) return null;
+  const [first = "", org = "", teams, slug = "", ...rest] = segments;
+  if (kind === "user") return segments.length === 1 && GHES_LOGIN.test(first) ? first : null;
+  const team = first === "orgs" && teams === "teams" && rest.length === 0;
+  return team && GHES_LOGIN.test(org) && GHES_TEAM_SLUG.test(slug) ? slug : null;
+}
+
+/** The raw path segments of a GHES target URL without credentials, query or fragment. */
+function ghesTargetSegments(targetUrl: string): string[] | null {
   if (!URL.canParse(targetUrl)) return null;
   const url = new URL(targetUrl);
-  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-  const name = url.pathname.replace(/\/$/, "").split("/").at(-1) ?? "";
-  return (kind === "user" ? GHES_LOGIN : GHES_TEAM_SLUG).test(name) ? name : null;
+  if (url.username || url.password) return null;
+  const target = rawUrlTarget(targetUrl);
+  return target && target.query === null && target.fragment === null ? target.segments : null;
 }
 
 /**

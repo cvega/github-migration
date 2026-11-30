@@ -282,7 +282,10 @@ group's project fragment: an approval applies only to that exact URL. Nothing is
 trimmed or normalized: letter case, an explicit `:443` port and percent-encoding are
 part of the key. A form value or CSV field with spaces at the start or end, or with
 control characters, is refused and the whole CSV is not saved. Mappings
-shows a source URL of an unrecognized shape by its host only. Mannequin mappings use an exact mannequin login or node ID.
+shows a source URL of an unrecognized shape by its host only. A name is shown
+exactly as the URL spells it, never decoded or trimmed, so a name with a space,
+percent-encoding or `;` parameters, or one longer than 200 characters, is shown by
+host too; its decision still applies to its exact URL. Mannequin mappings use an exact mannequin login or node ID.
 GHES prepares the archive, queries conflicts, applies matching approved users and teams
 and rechecks before import. A team merge requires a saved decision. If a decision is
 missing, the run stops before import: save the indicated mapping, review the run status,

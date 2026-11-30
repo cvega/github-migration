@@ -63,7 +63,8 @@ test("GitLab URLs that differ only in query or fragment are distinct keys and re
 test("displays known Bitbucket and GitLab user and group shapes by name", () => {
   const cases: [string, string, string][] = [
     ["ghe-migrator:bitbucket-server", "https://bb.example/users/j.smith", "j.smith"],
-    ["ghe-migrator:bitbucket-server", "https://bb.example/ctx/users/source%20user", "source user"],
+    ["ghe-migrator:bitbucket-server", "https://bb.example/ctx/users/j.smith@corp", "j.smith@corp"],
+    ["ghe-migrator:bitbucket-server", "https://bb.example/users/svc_build~2-x/", "svc_build~2-x"],
     [
       "ghe-migrator:bitbucket-server:team",
       "https://bb.example/admin/groups/view?name=project_admin_access#PROF01",
@@ -71,12 +72,14 @@ test("displays known Bitbucket and GitLab user and group shapes by name", () => 
     ],
     [
       "ghe-migrator:bitbucket-server:team",
-      "https://bb.example/ctx/admin/groups/view?name=Release%20Team#PRJ",
-      "PRJ / Release Team",
+      "https://bb.example/ctx/admin/groups/view?name=release-team.v2#prj_2",
+      "prj_2 / release-team.v2",
     ],
     ["ghe-migrator:gitlab", "https://gitlab.example/alice", "alice"],
     ["ghe-migrator:gitlab", "https://gitlab.example/users/alice.b-c_d", "alice.b-c_d"],
+    ["ghe-migrator:gitlab", "https://gitlab.example/_legacy.name-1/", "_legacy.name-1"],
     ["ghe-migrator:gitlab:team", "https://gitlab.example/groups/platform/ops", "platform/ops"],
+    ["ghe-migrator:gitlab:team", "https://gitlab.example/groups/a/b_c/d.e-f/", "a/b_c/d.e-f"],
   ];
   for (const [kind, url, label] of cases)
     expect(sourceIdentityDisplay(kind, url)).toEqual({ label, recognized: true });
@@ -153,6 +156,143 @@ test("unrecognized or rejected URLs show the host only, with the marker", () => 
   ).toBe(200);
 });
 
+test("a recognized shape is validated on its raw text, so parameters and encoding show the host only", () => {
+  const user = "ghe-migrator:bitbucket-server";
+  const group = "ghe-migrator:bitbucket-server:team";
+  const gitlab = "ghe-migrator:gitlab";
+  const gitlabGroup = "ghe-migrator:gitlab:team";
+  const view = "https://bb.example/admin/groups/view";
+  const cases: Array<[string, string]> = [
+    // Matrix parameters and other delimiters inside a component.
+    [user, `https://bb.example/users/alice;private_token=${SECRET}`],
+    [user, `https://bb.example/users/alice;${SECRET}`],
+    [user, `https://bb.example/users/alice,${SECRET}`],
+    [user, `https://bb.example/users/alice:${SECRET}`],
+    [user, `https://bb.example/users/alice!${SECRET}`],
+    [user, `https://bb.example/ctx;t=${SECRET}/users/alice`],
+    [group, `${view}?name=ops;t=${SECRET}#PROJ`],
+    [group, `${view};t=${SECRET}?name=ops#PROJ`],
+    [group, `${view}?name=ops#PROJ;t=${SECRET}`],
+    [gitlab, `https://gitlab.example/users/alice;t=${SECRET}`],
+    [gitlab, `https://gitlab.example/alice;${SECRET}`],
+    [gitlabGroup, `https://gitlab.example/groups/ops;t=${SECRET}/core`],
+    // Percent-encoding and form encoding, which would need decoding to show.
+    [user, `https://bb.example/users/%61lice${SECRET}`],
+    [user, `https://bb.example/users/alice%3B${SECRET}`],
+    [user, `https://bb.example/ctx%2F${SECRET}/users/alice`],
+    [group, `${view}?name=ops%3B${SECRET}#PROJ`],
+    [group, `${view}?name=ops+${SECRET}#PROJ`],
+    [group, `${view}?name=ops#PR%4FJ`],
+    [gitlab, `https://gitlab.example/users/%61lice`],
+    [gitlabGroup, `https://gitlab.example/groups/ops/%63ore`],
+    // Unexpected segments, queries, fragments and dot segments.
+    [user, `https://bb.example/users/alice/${SECRET}`],
+    [user, `https://bb.example/users/alice//`],
+    [user, `https://bb.example/../users/alice`],
+    [user, `https://bb.example/users/..`],
+    [user, `https://bb.example/users/alice#${SECRET}`],
+    [group, `${view}/?name=ops#PROJ`],
+    [group, `${view}?name=ops`],
+    [group, `${view}?name=ops&name=${SECRET}#PROJ`],
+    [group, `${view}?name=#PROJ`],
+    [group, `${view}?name=ops#~${SECRET}`],
+    [gitlab, `https://gitlab.example/users/alice/${SECRET}`],
+    [gitlab, `https://gitlab.example/users`],
+    [gitlab, `https://gitlab.example/groups`],
+    [gitlab, `https://gitlab.example/alice.git`],
+    [gitlab, `https://gitlab.example/alice.`],
+    [gitlab, `https://gitlab.example/-alice`],
+    [gitlab, `https://gitlab.example/.alice`],
+    [gitlab, `https://gitlab.example/a`],
+    [gitlabGroup, `https://gitlab.example/groups/ops//core`],
+    [gitlabGroup, `https://gitlab.example/groups/ops/./core`],
+    [gitlabGroup, `https://gitlab.example/groups/ops/core.atom`],
+    [gitlabGroup, `https://gitlab.example/groups/${"g/".repeat(21)}`],
+    // Text URL parsing would trim, strip or rewrite.
+    [gitlab, " https://gitlab.example/users/alice"],
+    [gitlab, "https://gitlab.example/users/alice "],
+    [gitlab, "https://gitlab.example/users/al\tice"],
+    [gitlab, "https://gitlab.example/users/al\nice"],
+    [gitlab, "https://gitlab.example/users\\alice"],
+    [gitlab, "https:gitlab.example/users/alice"],
+    [gitlab, "https:///gitlab.example/users/alice"],
+    [user, "https://bb.example/users/jörg"],
+    // Overlong components and names longer than one display line.
+    [user, `https://bb.example/users/${"a".repeat(128)}`],
+    [group, `${view}?name=ops#P${"K".repeat(128)}`],
+    [group, `${view}?name=${"g".repeat(256)}#P`],
+    [group, `${view}?name=${"g".repeat(190)}#PROJECT_KEY`],
+    [gitlab, `https://gitlab.example/${"a".repeat(201)}`],
+    [gitlabGroup, `https://gitlab.example/groups/${"a".repeat(256)}`],
+  ];
+  for (const [kind, url] of cases) {
+    const host = new URL(url).host;
+    expect([url, ghesSourceDisplay(kind, url)]).toEqual([url, { label: host, recognized: false }]);
+    expect(ghesSourceName(kind, url)).toBeNull();
+    const exported = exportedSourceIdentity(kind, url);
+    expect(exported).toEqual({
+      sourceIdentity: `ref:${sourceIdentityRef(kind, url)}`,
+      source: `${host} (${UNRECOGNIZED_IDENTITY_URL})`,
+    });
+    expect(`${sourceIdentityText(kind, url)} ${JSON.stringify(exported)}`).not.toContain(SECRET);
+  }
+});
+
+test("ordinary provider names up to their documented limits are shown exactly as written", () => {
+  const cases: Array<[string, string, string, string]> = [
+    ["ghe-migrator:bitbucket-server", "https://bb.example/users/admin", "admin", "admin"],
+    [
+      "ghe-migrator:bitbucket-server",
+      "https://bb.example/users/J_Smith-2",
+      "J_Smith-2",
+      "J_Smith-2",
+    ],
+    [
+      "ghe-migrator:bitbucket-server",
+      `https://bb.example/users/${"s".repeat(127)}`,
+      "s".repeat(127),
+      "s".repeat(127),
+    ],
+    [
+      "ghe-migrator:bitbucket-server:team",
+      `https://bb.example/bitbucket/admin/groups/view?name=stash-users#${"K".repeat(128)}`,
+      `${"K".repeat(128)} / stash-users`,
+      "stash-users",
+    ],
+    [
+      "ghe-migrator:bitbucket-server:team",
+      `https://bb.example/admin/groups/view?name=${"g".repeat(150)}#P`,
+      `P / ${"g".repeat(150)}`,
+      "g".repeat(150),
+    ],
+    [
+      "ghe-migrator:gitlab",
+      "https://gitlab.example/users/jane.doe_1-x",
+      "jane.doe_1-x",
+      "jane.doe_1-x",
+    ],
+    ["ghe-migrator:gitlab", "https://gitlab.example/ab", "ab", "ab"],
+    [
+      "ghe-migrator:gitlab",
+      `https://gitlab.example/${"a".repeat(200)}`,
+      "a".repeat(200),
+      "a".repeat(200),
+    ],
+    ["ghe-migrator:gitlab", "https://gitlab.example/gitops", "gitops", "gitops"],
+    ["ghe-migrator:gitlab:team", "https://gitlab.example/groups/q", "q", "q"],
+    [
+      "ghe-migrator:gitlab:team",
+      "https://gitlab.example/groups/Org_1/sub-group.x",
+      "Org_1/sub-group.x",
+      "sub-group.x",
+    ],
+  ];
+  for (const [kind, url, label, name] of cases) {
+    expect(ghesSourceDisplay(kind, url)).toEqual({ label, recognized: true });
+    expect(ghesSourceName(kind, url)).toBe(name);
+  }
+});
+
 test("audit records point at a GHES identity by ref and at a mannequin login directly", () => {
   const url = `https://gitlab.example/users/a?t=${SECRET}`;
   expect(sourceIdentityAuditId("ghe-migrator:gitlab", url)).toBe(
@@ -208,8 +348,8 @@ test("a CSV export writes a key raw only when its exact text is a canonical root
     ["ghe-migrator:bitbucket-server", "http://bb.example:7990/users/j.smith@corp", "j.smith@corp"],
     [
       "ghe-migrator:bitbucket-server:team",
-      "https://bb.example/admin/groups/view?name=dev%20team#P_1",
-      "P_1 / dev team",
+      "https://bb.example/admin/groups/view?name=dev-team#P_1",
+      "P_1 / dev-team",
     ],
   ];
   for (const [kind, key, source] of raw)
@@ -219,11 +359,6 @@ test("a CSV export writes a key raw only when its exact text is a canonical root
 test("a CSV export writes a ref and no unvalidated text for every other GHES key", () => {
   // Each key holds the inert marker where URL parsing or the display would hide or tolerate it.
   const refs: Array<[string, string, string]> = [
-    // Parsing removes dot segments, so the path shown is not the text stored.
-    ["ghe-migrator:gitlab", `https://gitlab.example/${SECRET}/../users/alice`, "alice"],
-    ["ghe-migrator:gitlab", `https://gitlab.example/${SECRET}/%2e%2e/alice`, "alice"],
-    ["ghe-migrator:gitlab:team", `https://gitlab.example/groups/${SECRET}/../ops`, "ops"],
-    ["ghe-migrator:bitbucket-server", `https://bb.example/${SECRET}/./../users/dave`, "dave"],
     // A context path or an unshown prefix is not part of the name.
     ["ghe-migrator:bitbucket-server", `https://bb.example/${SECRET}/users/dave`, "dave"],
     [
@@ -231,14 +366,25 @@ test("a CSV export writes a ref and no unvalidated text for every other GHES key
       `https://bb.example/${SECRET}/admin/groups/view?name=ops#PROJ`,
       "PROJ / ops",
     ],
-    // Text a parser normalizes: letter case, a default port, empty userinfo or query, backslashes.
+    // Authority text a parser normalizes: letter case, a default port, empty userinfo.
     ["ghe-migrator:gitlab", "https://GitLab.example/users/alice", "alice"],
     ["ghe-migrator:gitlab", "https://gitlab.example:443/users/alice", "alice"],
     ["ghe-migrator:gitlab", "https://@gitlab.example/users/alice", "alice"],
-    ["ghe-migrator:gitlab", "https://gitlab.example/users/alice?", "alice"],
-    ["ghe-migrator:gitlab", "https://gitlab.example\\users\\alice", "alice"],
   ];
   const unrecognized: Array<[string, string]> = [
+    // Parsing removes dot segments, so the raw path is not a provider shape.
+    ["ghe-migrator:gitlab", `https://gitlab.example/${SECRET}/../users/alice`],
+    ["ghe-migrator:gitlab", `https://gitlab.example/${SECRET}/%2e%2e/alice`],
+    ["ghe-migrator:gitlab:team", `https://gitlab.example/groups/${SECRET}/../ops`],
+    ["ghe-migrator:bitbucket-server", `https://bb.example/${SECRET}/./../users/dave`],
+    // An empty query, a backslash and encoded text are not plain components.
+    ["ghe-migrator:gitlab", "https://gitlab.example/users/alice?"],
+    ["ghe-migrator:gitlab", "https://gitlab.example\\users\\alice"],
+    [
+      "ghe-migrator:bitbucket-server:team",
+      "https://bb.example/admin/groups/view?name=dev%20team#P",
+    ],
+    ["ghe-migrator:bitbucket-server:team", "https://bb.example/admin/groups/view?name=dev+team#P"],
     ["ghe-migrator:bitbucket-server", `https://bb.example/users/a;private_token=${SECRET}`],
     ["ghe-migrator:bitbucket-server", `https://bb.example/users/%61${SECRET}`],
     ["ghe-migrator:bitbucket-server", `https://bb.example/users/dave?private_token=${SECRET}`],

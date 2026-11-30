@@ -794,7 +794,7 @@ describe("exact identity keys at import", () => {
 
     expect(result.state).toBe("failed");
     expect(result.failureReason).toBe(
-      `GHES import ${GUID} stopped at a malformed ghe-migrator mapping records record 3 for user jsmith: ` +
+      `GHES import ${GUID} stopped at a malformed ghe-migrator mapping records record 3 for user bitbucket.example (unrecognized identity URL): ` +
         "source_url has whitespace at the start or end. Nothing was imported. The prepared archive is kept on GHES.",
     );
     expect(h.calls.filter((call) => /ssh\.(map|import)@/.test(call))).toEqual([]);
@@ -813,7 +813,7 @@ describe("exact identity keys at import", () => {
 
     expect(result.state).toBe("failed");
     expect(result.failureReason).toContain(
-      "malformed ghe-migrator conflicts record 1 for user jsmith: source_url has control characters",
+      "malformed ghe-migrator conflicts record 1 for user gitlab.example (unrecognized identity URL): source_url has control characters",
     );
     expect(h.calls.filter((call) => call.startsWith("ssh.map@")).length).toBe(1);
     expect(h.calls.filter((call) => call.startsWith("ssh.import"))).toEqual([]);
