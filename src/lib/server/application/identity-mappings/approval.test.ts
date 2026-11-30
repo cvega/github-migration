@@ -52,8 +52,8 @@ function form(fields: Record<string, string> = {}): FormData {
   const values = {
     target: " ghes ",
     organization: " server-org ",
-    mannequinId: " M1 ",
-    targetLogin: " octocat ",
+    mannequinId: "M1",
+    targetLogin: "octocat",
     ...fields,
   };
   for (const [key, value] of Object.entries(values)) data.set(key, value);
@@ -70,6 +70,9 @@ describe("inviting a mapped identity", () => {
       "Choose a configured target organization.",
     ],
     ["an invalid mannequin ID", { mannequinId: "M 1" }, "The mannequin identifier is invalid."],
+    // The mannequin ID is the stored key, so it is refused rather than trimmed.
+    ["a padded mannequin ID", { mannequinId: " M1 " }, "The mannequin identifier is invalid."],
+    ["a padded login", { targetLogin: "octocat " }, "Enter a valid GitHub username."],
     ["an invalid login", { targetLogin: "-octocat" }, "Enter a valid GitHub username."],
   ])("rejects %s without inviting", async (_name, fields, error) => {
     const result = await inviteIdentity(locals, form(fields));
@@ -77,7 +80,7 @@ describe("inviting a mapped identity", () => {
     expect(invite).not.toHaveBeenCalled();
   });
 
-  test("returns the trimmed mannequin ID with every failure", async () => {
+  test("returns the mannequin ID with every failure", async () => {
     const result = await inviteIdentity(locals, form({ targetLogin: "" }));
     expect(result).toMatchObject({ status: 400, data: { mannequinId: "M1" } });
   });
@@ -104,7 +107,7 @@ describe("inviting a mapped identity", () => {
     expect(invite).not.toHaveBeenCalled();
   });
 
-  test("invites with the trimmed input and reports the login GitHub returns", async () => {
+  test("invites with the exact input and reports the login GitHub returns", async () => {
     answer({ outcome: "invitation sent", targetLogin: "Octocat" });
     expect(await inviteIdentity(locals, form())).toEqual({
       mannequinId: "M1",

@@ -29,10 +29,13 @@ import type { GhesImportJob, GhesImportJobPhase } from "./job";
 import {
   approvedBitbucketRecords,
   buildGhesMigrationMap,
+  checkGhesRows,
   countGhesAuditFailures,
+  type GhesCsvSource,
   type GhesPendingDecision,
   getGhesIdentityConflicts,
   getGhesPendingDecisions,
+  MalformedGhesRow,
 } from "./mapping";
 import { GhesMigratorBusyError, type GhesSshClient } from "./ssh";
 
@@ -76,11 +79,19 @@ const MAX_RECORDED_DECISIONS = 200;
 const MAX_REASON_DECISIONS = 5;
 
 /**
+ * A stop proven to come before any further map or import: every earlier
+ * ghe-migrator call completed and nothing was imported. The mapping
+ * checkpoint, the GUID and a source lock this run owns stay, so an explicit
+ * restart re-reads the same prepared archive.
+ */
+abstract class KnownPreImportStop extends GhesImportDiagnostic {}
+
+/**
  * Users or teams that GHES reports as existing and that have no approved
  * decision. Thrown only right after a completed conflicts read, with no map
  * or import in flight, so the outcome is known: nothing was imported.
  */
-class IdentityDecisionsNeeded extends GhesImportDiagnostic {
+class IdentityDecisionsNeeded extends KnownPreImportStop {
   constructor(
     readonly guid: string,
     readonly decisions: readonly GhesPendingDecision[],
@@ -97,6 +108,18 @@ class IdentityDecisionsNeeded extends GhesImportDiagnostic {
     const count = `${decisions.length} decision${decisions.length === 1 ? "" : "s"} needed`;
     super(
       `${count} before GHES import ${guid}: ${named.join("; ")}${more > 0 ? `; and ${more} more` : ""}. Nothing was imported. The prepared archive is kept on GHES.`,
+    );
+  }
+}
+/**
+ * ghe-migrator output with a row whose compared fields would have to be
+ * trimmed or cleaned to be used. The source URL is the exact mapping key, so
+ * the row is refused, named by line, type and safe display only.
+ */
+class MalformedRowStop extends KnownPreImportStop {
+  constructor(guid: string, malformed: MalformedGhesRow) {
+    super(
+      `GHES import ${guid} stopped at a malformed ghe-migrator ${malformed.row}. Nothing was imported. The prepared archive is kept on GHES.`,
     );
   }
 }
@@ -574,6 +597,15 @@ function stopForMissingDecisions(
   throw new IdentityDecisionsNeeded(guid, pending, host, run.migration.targetOrg);
 }
 
+/** Stops on ghe-migrator output that could be used only by rewriting a compared field. */
+function requireExactRows(run: StartedImport, guid: string, csv: string, source: GhesCsvSource) {
+  try {
+    checkGhesRows(csv, source, `ghe-migrator:${run.migration.sourceProvider}`);
+  } catch (error) {
+    throw error instanceof MalformedGhesRow ? new MalformedRowStop(guid, error) : error;
+  }
+}
+
 /** Applies one mapping CSV and returns the conflicts GHES reports afterwards. */
 async function applyMappingPass(
   run: StartedImport,
@@ -590,6 +622,7 @@ async function applyMappingPass(
   if (upfront) announce(run, "mapping", "Checking GHES for remaining conflicts");
   const conflicts = (await appliance.ssh.conflicts(guid)).stdout;
   run.signal?.throwIfAborted();
+  requireExactRows(run, guid, conflicts, "conflicts");
   return conflicts;
 }
 
@@ -612,6 +645,8 @@ async function applyMappings(
   let conflicts = upfront ? "" : (await appliance.ssh.conflicts(guid)).stdout;
   let records = await readMappingRecords(run, appliance, archivePath, guid, upfront);
   run.signal?.throwIfAborted();
+  requireExactRows(run, guid, conflicts, "conflicts");
+  requireExactRows(run, guid, records, "mapping records");
   const users = approvedMappings(run.migration, sourceKind);
   const teams = approvedMappings(run.migration, `${sourceKind}:team`);
   if (upfront) records = approvedBitbucketRecords(records, users, teams);
@@ -783,7 +818,7 @@ function classifyImportFailure(
   current: GhesImportJob | null,
   aborted: boolean,
 ): ImportFailure {
-  if (error instanceof IdentityDecisionsNeeded) {
+  if (error instanceof KnownPreImportStop) {
     // A proven pre-import stop, not an uncertain write: the mapping checkpoint
     // and GUID stay so an explicit restart re-reads conflicts for the same
     // prepared archive, and the appliance is released for other imports.
@@ -832,7 +867,7 @@ async function settleInterruptedImport(run: ImportRun, error: unknown): Promise<
   // The prepared archive is the export a restart from mapping imports, so a
   // source lock this run owns stays until that import finishes or fails for
   // another reason. Ownership is the saved observation; nothing else changes.
-  if (error instanceof IdentityDecisionsNeeded) run.sourceUnlockRequired = false;
+  if (error instanceof KnownPreImportStop) run.sourceUnlockRequired = false;
   const cause = await stopCancelledExporter(run, current, error);
   const failure = classifyImportFailure(cause, current, run.signal?.aborted === true);
   if (current) {

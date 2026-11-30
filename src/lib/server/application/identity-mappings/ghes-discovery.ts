@@ -6,8 +6,10 @@ import { discoverIdentityMapping } from "$lib/server/migrate/database/identity-m
 import { getGhesImportJobByMigrationId } from "$lib/server/migrate/database/import-jobs";
 import { getMigration } from "$lib/server/migrate/database/migrations";
 import {
+  checkGhesRows,
   getGhesIdentityConflicts,
   getGhesRejectedIdentities,
+  MalformedGhesRow,
 } from "$lib/server/migrate/ghes/mapping";
 import { GhesSshClient } from "$lib/server/migrate/ghes/ssh";
 
@@ -25,6 +27,8 @@ function recordConflicts(
   sourceProvider: string,
   conflicts: string,
 ): { users: number; teams: number; rejected: string[] } {
+  // A row that could be used only by trimming or cleaning it is refused before anything is recorded.
+  checkGhesRows(conflicts, "conflicts", `ghe-migrator:${sourceProvider}`);
   const counts = { users: 0, teams: 0 };
   const rejected: string[] = [];
   for (const [model, kind] of [
@@ -77,6 +81,9 @@ export async function discoverConflicts(formData: FormData) {
     const found = recordConflicts(target.apiUrl, organization, migration.sourceProvider, conflicts);
     return { success: discoveryResult(found) };
   } catch (error) {
+    // The malformed-row message names the row by line, type and safe display only.
+    if (error instanceof MalformedGhesRow)
+      return fail(502, { error: `Nothing was recorded. ${error.message}` });
     const reason = safeErrorReason(error, "Could not load GHES user conflicts");
     console.error("[mannequins]", reason);
     return fail(502, {

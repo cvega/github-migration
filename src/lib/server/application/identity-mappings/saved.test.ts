@@ -79,8 +79,8 @@ describe("saving identity mappings", () => {
         target: "ghec",
         organization: "cloud-org",
         sourceKind: "mannequin-id",
-        sourceIdentity: " M_1 ",
-        targetLogin: " octocat ",
+        sourceIdentity: "M_1",
+        targetLogin: "octocat",
       }),
       { authEnabled: true } as App.Locals,
     );
@@ -99,7 +99,7 @@ describe("saving identity mappings", () => {
       form({
         ...ghes,
         sourceKind: "ghe-migrator:bitbucket-server",
-        sourceUsername: " jane.doe ",
+        sourceUsername: "jane.doe",
         sourceIdentity: "https://ignored.example/users/x",
         targetLogin: "jane",
       }),
@@ -117,8 +117,8 @@ describe("saving identity mappings", () => {
       form({
         ...ghes,
         sourceKind: "ghe-migrator:bitbucket-server:team",
-        projectKey: " PRJ ",
-        groupName: " Release Team ",
+        projectKey: "PRJ",
+        groupName: "Release Team",
         targetLogin: "release-team",
       }),
       locals,
@@ -131,6 +131,58 @@ describe("saving identity mappings", () => {
         targetLogin: "release-team",
       },
     ]);
+  });
+
+  // Keys are stored exactly as entered, so a padded value is refused instead of trimmed.
+  test.each([
+    ["a padded mannequin ID", { sourceKind: "mannequin-id", sourceIdentity: " M_1 " }],
+    [
+      "a padded target login",
+      {
+        sourceKind: "mannequin-id",
+        sourceIdentity: "M_1",
+        targetLogin: "octocat ",
+      },
+    ],
+    [
+      "a padded GHES source URL",
+      {
+        sourceKind: "ghe-migrator:gitlab",
+        sourceIdentity: "https://gitlab.example.com/kim ",
+      },
+    ],
+    [
+      "a padded Bitbucket username",
+      {
+        sourceKind: "ghe-migrator:bitbucket-server",
+        sourceUsername: " jane.doe",
+      },
+    ],
+    [
+      "a padded Bitbucket group name",
+      {
+        sourceKind: "ghe-migrator:bitbucket-server:team",
+        projectKey: "PRJ",
+        groupName: "Release Team ",
+      },
+    ],
+    [
+      "a padded Bitbucket project key",
+      {
+        sourceKind: "ghe-migrator:bitbucket-server:team",
+        projectKey: " PRJ",
+        groupName: "Release Team",
+      },
+    ],
+  ])("refuses %s and saves nothing", async (_name, fields) => {
+    const result = await saveMappingInput(
+      form({ ...ghes, targetLogin: "octocat", ...fields }),
+      locals,
+    );
+    expect(result).toMatchObject({ status: 400 });
+    expect(JSON.stringify(result)).not.toContain("M_1");
+    expect(listIdentityMappings(GHES_API, "server-org")).toEqual([]);
+    expect(listIdentityMappings("https://api.github.com", "cloud-org")).toEqual([]);
   });
 
   test("uses the source identity field when no Bitbucket parts are sent", async () => {

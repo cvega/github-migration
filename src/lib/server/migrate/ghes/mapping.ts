@@ -21,9 +21,53 @@ function isMappingRow(row: unknown): row is MappingRow {
   return mappingRow.safeParse(row).success;
 }
 
-function parseRows(csv: string): MappingRow[] {
-  if (!csv.trim()) return [];
-  const rows: unknown = parse(csv, {
+/** Which ghe-migrator output a row came from, named in a malformed-row stop. */
+export type GhesCsvSource = "conflicts" | "mapping records" | "output";
+
+interface RowCheck {
+  source: GhesCsvSource;
+  /** The importer's user identity kind, so a user or team row is named by its safe display. */
+  sourceKind?: string;
+}
+
+/** The fields whose exact text is compared, matched or sent back to ghe-migrator. */
+const EXACT_COLUMNS = ["model_name", "source_url", "target_url", "recommended_action", "state"];
+const KNOWN_MODELS = new Set(["organization", "repository", "user", "team"]);
+
+function isExactText(value: string): boolean {
+  return value === value.trim() && !/\p{Cc}/u.test(value);
+}
+
+/** The record type and, for a user or team, the safe display of its source URL. */
+function rowName(row: MappingRow, sourceKind: string | undefined): string {
+  const model = KNOWN_MODELS.has(row.model_name) ? row.model_name : "unknown record type";
+  if (!sourceKind || (model !== "user" && model !== "team")) return model;
+  const kind = `${sourceKind}${model === "team" ? ":team" : ""}`;
+  return `${model} ${sourceIdentityText(kind, row.source_url)}`;
+}
+
+/**
+ * A ghe-migrator row that could be used only by rewriting it. Fields are never
+ * trimmed, because the source URL is the exact key a mapping is saved and
+ * matched against. The message names the output, record number, type and column,
+ * and the identity only by its safe display, never by the reported value.
+ */
+export class MalformedGhesRow extends Error {
+  /** `conflicts record 2 for user jsmith: source_url has …`, safe to show. */
+  readonly row: string;
+  /** `record` is the 1-based data record after the header, which embedded line breaks cannot shift. */
+  constructor(check: RowCheck, record: number, row: MappingRow, column: string) {
+    const defect = /\p{Cc}/u.test(row[column] ?? "")
+      ? "control characters"
+      : "whitespace at the start or end";
+    const named = `${check.source} record ${record} for ${rowName(row, check.sourceKind)}: ${column} has ${defect}`;
+    super(`Malformed ghe-migrator ${named}.`);
+    this.row = named;
+  }
+}
+
+function parseRecords(csv: string): unknown[] {
+  const records: unknown = parse(csv, {
     columns: (columns: string[]) => {
       if (!["model_name", "source_url", "target_url"].every((column) => columns.includes(column))) {
         throw new Error(MISSING_COLUMNS);
@@ -33,10 +77,35 @@ function parseRows(csv: string): MappingRow[] {
     bom: true,
     skip_empty_lines: true,
     relax_column_count: false,
-    trim: true,
   });
-  if (!Array.isArray(rows) || !rows.every(isMappingRow)) throw new Error(MISSING_COLUMNS);
-  return rows;
+  if (!Array.isArray(records)) throw new Error(MISSING_COLUMNS);
+  return records;
+}
+
+const EXACT_ROWS: RowCheck = { source: "output" };
+
+/**
+ * Parse ghe-migrator CSV without changing any field. Unless `check` is null, a
+ * row with whitespace at the edges or control characters in a compared column
+ * is refused rather than trimmed or skipped. Only the post-import failure
+ * count, which compares nothing, reads rows without that check.
+ */
+function parseRows(csv: string, check: RowCheck | null = EXACT_ROWS): MappingRow[] {
+  if (!csv.trim()) return [];
+  return parseRecords(csv).map((record, index) => {
+    if (!isMappingRow(record)) throw new Error(MISSING_COLUMNS);
+    const column = check && EXACT_COLUMNS.find((name) => !isExactText(record[name] ?? ""));
+    if (check && column) throw new MalformedGhesRow(check, index + 1, record, column);
+    return record;
+  });
+}
+
+/**
+ * Refuse ghe-migrator output that has a row which would have to be rewritten
+ * to be used, naming that row by its line, type and safe display only.
+ */
+export function checkGhesRows(csv: string, source: GhesCsvSource, sourceKind: string): void {
+  parseRows(csv, { source, sourceKind });
 }
 
 function targetUrl(webUrl: string, ...segments: string[]): string {
@@ -210,5 +279,5 @@ export function buildGhesMigrationMap(
 }
 
 export function countGhesAuditFailures(csv: string): number {
-  return parseRows(csv).length;
+  return parseRows(csv, null).length;
 }

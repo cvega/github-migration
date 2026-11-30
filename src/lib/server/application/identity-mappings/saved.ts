@@ -121,7 +121,8 @@ function formSourceIdentity(
   organization: string,
   sourceKind: IdentitySourceKind,
 ): string {
-  const field = (name: string) => String(data.get(name) ?? "").trim();
+  // Parts of a key are used as entered; padded parts are refused when the key is built.
+  const field = (name: string) => String(data.get(name) ?? "");
   if (data.has("sourceRef")) {
     const key = referencedIdentity(target.apiUrl, organization, sourceKind, data);
     if (key === null) throw new Error(STALE_ROW);

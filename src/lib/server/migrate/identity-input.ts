@@ -2,11 +2,22 @@ import { parse } from "csv-parse/sync";
 import { getSourceProviderAdapter } from "$lib/source-provider";
 import { ghesSourceKey, MAX_SOURCE_IDENTITY_LENGTH } from "./source-identity";
 
+/**
+ * Whether entered text can become part of an exact key as typed. Keys are
+ * never trimmed or cleaned, so text with whitespace at the edges is refused.
+ */
+function isPadded(value: string): boolean {
+  return value !== value.trim();
+}
+
+const PADDED = "has whitespace at the start or end; enter it exactly";
+
 export function bitbucketGroupIdentity(apiUrl: string, project: string, group: string): string {
   if (!apiUrl) throw new Error("Configure the Bitbucket source before adding a group mapping.");
   if (!getSourceProviderAdapter("bitbucket-server").isValidNamespace(project))
     throw new Error("Enter a valid Bitbucket project key.");
   if (!group || /[\p{Cc}]/u.test(group)) throw new Error("Enter a Bitbucket group name.");
+  if (isPadded(group)) throw new Error(`The Bitbucket group name ${PADDED}.`);
   return `${apiUrl.replace(/\/rest\/api\/1\.0$/, "")}/admin/groups/view?name=${encodeURIComponent(group)}#${encodeURIComponent(project)}`;
 }
 
@@ -14,6 +25,7 @@ export function bitbucketUserIdentity(apiUrl: string, username: string): string 
   if (!apiUrl) throw new Error("Configure the Bitbucket source before adding a user mapping.");
   if (!username || /^[.]{1,2}$/.test(username) || /[/\\?#\p{Cc}]/u.test(username))
     throw new Error("Enter a Bitbucket username, not a URL.");
+  if (isPadded(username)) throw new Error(`The Bitbucket username ${PADDED}.`);
   return `${apiUrl.replace(/\/rest\/api\/1\.0$/, "")}/users/${encodeURIComponent(username)}`;
 }
 
@@ -48,15 +60,17 @@ export function validateIdentityInput(
   kind: IdentitySourceKind,
   input: IdentityInput,
 ): IdentityInput {
-  const sourceIdentity = input.sourceIdentity.trim();
-  const targetLogin = input.targetLogin.trim();
+  // Both values are stored and compared exactly as entered, so neither is trimmed.
+  const { sourceIdentity, targetLogin } = input;
   if (
     !sourceIdentity ||
     sourceIdentity.length > MAX_SOURCE_IDENTITY_LENGTH ||
-    Array.from(sourceIdentity).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)
+    /\p{Cc}/u.test(sourceIdentity)
   ) {
     throw new Error("Source identity is empty, too long, or contains control characters.");
   }
+  if (isPadded(sourceIdentity)) throw new Error(`The source identity ${PADDED}.`);
+  if (isPadded(targetLogin)) throw new Error(`The target ${PADDED}.`);
   if (kind.startsWith("ghe-migrator:")) {
     validateGhesIdentity(sourceIdentity);
   } else if (kind === "mannequin-id" && !/^[a-zA-Z0-9_=-]{1,200}$/.test(sourceIdentity)) {
@@ -81,7 +95,12 @@ export function parseIdentityCsv(kind: IdentitySourceKind, csv: string): Identit
   const targetHeader = kind.endsWith(":team") ? "target_team_slug" : "target_username";
   let rows: string[][];
   try {
-    rows = parse(csv, { bom: true, skip_empty_lines: true, trim: true, relax_column_count: false });
+    // Fields are kept exactly; a padded value is refused by row, never trimmed.
+    rows = parse(csv, {
+      bom: true,
+      skip_empty_lines: true,
+      relax_column_count: false,
+    });
   } catch {
     throw new Error(`The CSV is malformed. Use source_identity,${targetHeader} as the header.`);
   }

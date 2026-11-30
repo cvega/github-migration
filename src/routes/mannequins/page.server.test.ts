@@ -501,6 +501,72 @@ describe("mannequin target selection", () => {
     ]);
   });
 
+  test("a Mappings CSV upload keeps exact key variants apart and refuses padded rows atomically", async () => {
+    const save = actions.saveMappings;
+    if (!save) throw new Error("Missing save action");
+    const api = "https://ghes.example.com/api/v3";
+    const kind = "ghe-migrator:gitlab";
+    const upload = (csv: string) => {
+      const data = new FormData();
+      data.set("target", "ghes");
+      data.set("organization", "server-org");
+      data.set("sourceKind", kind);
+      data.set("csv", new File([csv], "users.csv", { type: "text/csv" }));
+      return new Request("http://localhost/mannequins?/saveMappings", {
+        method: "POST",
+        body: data,
+      });
+    };
+    // Equal to a URL parser, distinct as keys: each is saved, listed and resolved by its own ref.
+    const variants = [
+      "https://gitlab.example/users/alice",
+      "https://GitLab.example/users/alice",
+      "https://gitlab.example/users/Alice",
+      "https://gitlab.example:443/users/alice",
+      "https://gitlab.example/users/%61lice",
+    ];
+    const csv = `source_identity,target_username\n${variants.map((url, i) => `${url},alice${i}`).join("\n")}\n`;
+    expect(await save({ request: upload(csv) } as never)).toMatchObject({
+      success: "Saved 5 mapping(s).",
+    });
+    const saved = () =>
+      Object.fromEntries(
+        listIdentityMappings(api, "server-org").map((row) => [row.sourceIdentity, row.targetLogin]),
+      );
+    expect(saved()).toEqual(Object.fromEntries(variants.map((url, i) => [url, `alice${i}`])));
+
+    const edited = await post(actions.editMapping, "editMapping", {
+      target: "ghes",
+      organization: "server-org",
+      sourceKind: kind,
+      sourceRef: sourceIdentityRef(kind, variants[3]!),
+      previousLogin: "alice3",
+      targetLogin: "alice-port",
+    });
+    expect(edited).toMatchObject({
+      success: expect.stringContaining("Mapping updated"),
+    });
+    expect(saved()).toMatchObject({
+      [variants[0]!]: "alice0",
+      [variants[3]!]: "alice-port",
+    });
+
+    // One padded row refuses the whole upload; nothing is trimmed and saved.
+    const padded = `source_identity,target_username\nhttps://gitlab.example/users/bob,bob\n"https://gitlab.example/users/alice ",alice9\n`;
+    const refused = await save({ request: upload(padded) } as never);
+    expect(refused).toMatchObject({
+      status: 400,
+      data: {
+        error: expect.stringContaining("CSV row 3: The source identity has whitespace"),
+      },
+    });
+    expect(JSON.stringify(refused)).not.toContain("gitlab.example");
+    expect(Object.keys(saved())).toEqual(
+      expect.not.arrayContaining(["https://gitlab.example/users/bob"]),
+    );
+    expect(Object.keys(saved())).toHaveLength(5);
+  });
+
   test("sends only unique, ready mannequin matches and tracks accepted claimants", async () => {
     saveIdentityMappings("https://api.github.com", "cloud-org", "mannequin-login", [
       { sourceIdentity: "alice", targetLogin: "target-a" },

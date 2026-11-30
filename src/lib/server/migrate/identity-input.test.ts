@@ -92,3 +92,91 @@ test("keeps an exact GHES source URL with its query and fragment as the key", ()
       validateIdentityInput("ghe-migrator:gitlab", { sourceIdentity, targetLogin: "alice" }),
     ).toThrow("exact HTTP(S) source URLs without credentials");
 });
+
+// URLs a URL parser would treat as equal; as keys they are distinct and kept exactly.
+const EXACT_VARIANTS = [
+  "https://gitlab.example/users/alice",
+  "https://GitLab.example/users/alice",
+  "https://gitlab.example/users/Alice",
+  "HTTPS://gitlab.example/users/alice",
+  "https://gitlab.example:443/users/alice",
+  "https://gitlab.example/users/%61lice",
+  "https://gitlab.example/users/caf%C3%A9",
+  "https://gitlab.example/users/café",
+];
+
+test("a Mappings CSV keeps case, explicit-port and encoding variants as separate exact keys", () => {
+  const csv = `source_identity,target_username\r\n${EXACT_VARIANTS.map((url, i) => `${url},user${i}`).join("\r\n")}\r\n`;
+  expect(parseIdentityCsv("ghe-migrator:gitlab", csv)).toEqual(
+    EXACT_VARIANTS.map((sourceIdentity, i) => ({
+      sourceIdentity,
+      targetLogin: `user${i}`,
+    })),
+  );
+  for (const sourceIdentity of EXACT_VARIANTS)
+    expect(
+      validateIdentityInput("ghe-migrator:gitlab", {
+        sourceIdentity,
+        targetLogin: "alice",
+      }),
+    ).toEqual({ sourceIdentity, targetLogin: "alice" });
+});
+
+test("a Mappings CSV refuses a padded or control-bearing field by row instead of trimming it", () => {
+  const header = "source_identity,target_username\n";
+  for (const [row, error] of [
+    [" https://gitlab.example/users/alice,alice", "CSV row 2: The source identity has whitespace"],
+    [
+      '"https://gitlab.example/users/alice ",alice',
+      "CSV row 2: The source identity has whitespace",
+    ],
+    ["https://gitlab.example/users/alice, alice", "CSV row 2: The target has whitespace"],
+    ['https://gitlab.example/users/alice,"alice\t"', "CSV row 2: The target has whitespace"],
+    [
+      '"https://gitlab.example/users/al\tice",alice',
+      "CSV row 2: Source identity is empty, too long, or contains control characters.",
+    ],
+    [
+      '"https://gitlab.example/users/alice\u0085",alice',
+      "CSV row 2: Source identity is empty, too long, or contains control characters.",
+    ],
+  ] as const)
+    expect(() => parseIdentityCsv("ghe-migrator:gitlab", `${header}${row}\n`)).toThrow(error);
+  expect(() =>
+    parseIdentityCsv(
+      "ghe-migrator:gitlab",
+      "source_identity, target_username\nhttps://a.example/u,a\n",
+    ),
+  ).toThrow("headers");
+  expect(() => parseIdentityCsv("mannequin-id", `${header} M_1,octocat\n`)).toThrow(
+    "CSV row 2: The source identity has whitespace",
+  );
+});
+
+test("entered keys and key parts are refused when padded, never trimmed", () => {
+  expect(() =>
+    validateIdentityInput("ghe-migrator:gitlab", {
+      sourceIdentity: "https://gitlab.example/users/alice ",
+      targetLogin: "alice",
+    }),
+  ).toThrow("The source identity has whitespace at the start or end");
+  expect(() =>
+    validateIdentityInput("mannequin-login", {
+      sourceIdentity: "alice",
+      targetLogin: " alice",
+    }),
+  ).toThrow("The target has whitespace at the start or end");
+  expect(() => bitbucketUserIdentity("https://bb.example/rest/api/1.0", "jane ")).toThrow(
+    "The Bitbucket username has whitespace",
+  );
+  expect(() =>
+    bitbucketGroupIdentity("https://bb.example/rest/api/1.0", "PRJ", " Release Team"),
+  ).toThrow("The Bitbucket group name has whitespace");
+  expect(() =>
+    bitbucketGroupIdentity("https://bb.example/rest/api/1.0", " PRJ", "Release Team"),
+  ).toThrow("Enter a valid Bitbucket project key.");
+  // Inner spaces are part of a Bitbucket group name and are kept, encoded, in the key.
+  expect(bitbucketGroupIdentity("https://bb.example/rest/api/1.0", "PRJ", "Release Team")).toBe(
+    "https://bb.example/admin/groups/view?name=Release%20Team#PRJ",
+  );
+});

@@ -64,8 +64,9 @@ function unsentInvitationFailure(
 
 export async function inviteIdentity(locals: App.Locals, formData: FormData) {
   const organization = String(formData.get("organization") ?? "").trim();
-  const mannequinId = String(formData.get("mannequinId") ?? "").trim();
-  const targetLogin = String(formData.get("targetLogin") ?? "").trim();
+  // The mannequin ID is the stored key and the login is compared, so neither is trimmed.
+  const mannequinId = String(formData.get("mannequinId") ?? "");
+  const targetLogin = String(formData.get("targetLogin") ?? "");
   const targetId = String(formData.get("target") ?? "").trim();
   const target = targetId ? getMigrationTargetProfile(targetId) : null;
   if (!target?.organizations.includes(organization)) {
@@ -99,8 +100,9 @@ export async function approveMapping(locals: App.Locals, formData: FormData) {
   const organization = String(formData.get("organization") ?? "").trim();
   const sourceKind = String(formData.get("sourceKind") ?? "").trim();
   // Forms post the row's opaque ref; the exact source key never leaves the server.
-  const sourceRef = String(formData.get("sourceRef") ?? "").trim();
-  const targetLogin = String(formData.get("targetLogin") ?? "").trim();
+  // Neither is trimmed: the ref must match exactly and a padded login is refused.
+  const sourceRef = String(formData.get("sourceRef") ?? "");
+  const targetLogin = String(formData.get("targetLogin") ?? "");
   const target = targetId ? getMigrationTargetProfile(targetId) : null;
   if (
     target?.platform !== "ghes" ||

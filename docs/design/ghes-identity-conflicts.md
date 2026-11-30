@@ -167,9 +167,12 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
   before export is never unarchived. Other failures keep their existing
   release.
 - The exact reported `source_url`, including its query and fragment, is the
-  key a mapping is recorded, saved and matched against. Nothing is normalized:
-  two URLs that differ only in query, fragment, group name or project key are
-  separate identities, and an approval applies only to its own exact URL. The
+  key a mapping is recorded, saved and matched against. Nothing is trimmed or
+  normalized: two URLs that differ only in query, fragment, group name, project
+  key, letter case (scheme, host or path), an explicit default port or
+  percent-encoding are separate identities, and an approval applies only to its
+  own exact URL. SQLite compares the key byte for byte. URL parsing is used only
+  to validate a key and to build its display, never to rewrite it. The
   key goes back to `ghe-migrator` in the mapping CSV and otherwise stays in
   SQLite. Page data, form fields, form results, events, failure reasons, audit
   records and logs carry only the display above; forms refer to a row by an
@@ -179,6 +182,21 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
   than 2048 characters. A rejected URL still stops the run and is named by its
   host and path only, but it is not recorded; manual discovery lists it the
   same way. Stored values that would be rejected are ignored when read.
+- `ghe-migrator` output is never trimmed. A conflicts or mapping-records row
+  whose `model_name`, `source_url`, `target_url` or action has whitespace at the
+  start or end, or control characters, stops the run before any further `map`
+  or import call: `GHES import {GUID} stopped at a malformed ghe-migrator
+  conflicts record {n} for user {display}: source_url has whitespace at the
+  start or end. Nothing was imported. The prepared archive is kept on GHES.`
+  The row is named by its record number, type and safe display only. Like a
+  decision stop it ends **Failed**, keeps the GUID, the mapping checkpoint and
+  a GitLab lock this run took, and records nothing from that output. Manual
+  discovery refuses the same output with `Nothing was recorded.` and the same
+  row name. The post-import failure audit only counts rows and is not checked.
+- In Mappings, a typed or CSV source identity, target, Bitbucket username or
+  group name with whitespace at the start or end or control characters is
+  refused, not trimmed. One such CSV row refuses the whole file, naming the
+  row number.
 - Any other stop during mapping keeps its existing handling. A conflict that
   remains after an approved mapping, an interrupted `map` call, and a repeated
   mapping still end in **Review required**.

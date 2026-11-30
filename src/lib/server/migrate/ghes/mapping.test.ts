@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { buildGhesMigrationMap, countGhesAuditFailures, getGhesPendingDecisions } from "./mapping";
+import { parse } from "csv-parse/sync";
+import {
+  approvedBitbucketRecords,
+  buildGhesMigrationMap,
+  checkGhesRows,
+  countGhesAuditFailures,
+  getGhesIdentityConflicts,
+  getGhesPendingDecisions,
+  MalformedGhesRow,
+} from "./mapping";
 
 const header = "model_name,source_url,target_url,state\n";
 
@@ -141,6 +150,86 @@ describe("GHES migration mapping", () => {
         "user,https://gitlab.example/users/alice?x=1,https://ghes.example/alice-ghes,map\n" +
         "team,https://bb.example/admin/groups/view?name=admins#P1,https://ghes.example/orgs/org/teams/p1-admins,merge\n" +
         "team,https://bb.example/admin/groups/view?name=ops#P2,https://ghes.example/orgs/org/teams/p2-ops,merge\n",
+    );
+  });
+});
+
+describe("exact ghe-migrator source keys", () => {
+  const conflictsHeader = "model_name,source_url,target_url,recommended_action\n";
+  const approved = "https://gitlab.example/users/alice";
+  const variants = [
+    "https://GitLab.example/users/alice",
+    "https://gitlab.example/users/Alice",
+    "HTTPS://gitlab.example/users/alice",
+    "https://gitlab.example:443/users/alice",
+    "https://gitlab.example/users/%61lice",
+  ];
+
+  test("an approval matches only its exact URL, never a case, port or encoding variant", () => {
+    const csv = `${conflictsHeader}${[approved, ...variants].map((url) => `user,${url},,map\n`).join("")}`;
+    const users = new Map([[approved, "alice"]]);
+    expect(
+      getGhesPendingDecisions(csv, "", users, new Map(), "ghe-migrator:gitlab").map(
+        (decision) => decision.sourceIdentity,
+      ),
+    ).toEqual(variants);
+    expect(getGhesIdentityConflicts(csv, "user")).toEqual([approved, ...variants]);
+  });
+
+  test("the map CSV sends each approved key back byte for byte, CSV quoting included", () => {
+    const quoted = 'https://gitlab.example/users/alice?a=1,2&b="x"';
+    const users = new Map([
+      [approved, "alice"],
+      [variants[3]!, "alice-port"],
+      [quoted, "alice-quoted"],
+    ]);
+    const csv =
+      conflictsHeader +
+      `user,${approved},,map\nuser,${variants[3]},,map\nuser,"${quoted.replaceAll('"', '""')}",,map\n`;
+    const output = buildGhesMigrationMap(csv, "", "https://ghes.example", "org", "repo", users);
+    const sent = parse(output, { columns: true }) as Record<string, string>[];
+    expect(sent.map((row) => [row.source_url, row.target_url])).toEqual([
+      [approved, "https://ghes.example/alice"],
+      [variants[3], "https://ghes.example/alice-port"],
+      [quoted, "https://ghes.example/alice-quoted"],
+    ]);
+  });
+
+  test("Bitbucket upfront records keep only exact approved keys", () => {
+    const records =
+      "model_name,source_url,target_url,state\n" +
+      "repository,https://bb.example/projects/P/repos/r,,exported\n" +
+      "user,https://bb.example/users/jane,,exported\n" +
+      "user,https://bb.example/users/Jane,,exported\n" +
+      "team,https://bb.example/admin/groups/view?name=Release%20Team#P,,exported\n" +
+      "team,https://bb.example/admin/groups/view?name=Release+Team#P,,exported\n";
+    const output = approvedBitbucketRecords(
+      records,
+      new Map([["https://bb.example/users/jane", "jane"]]),
+      new Map([["https://bb.example/admin/groups/view?name=Release%20Team#P", "release-team"]]),
+    );
+    expect(output).toContain("user,https://bb.example/users/jane,");
+    expect(output).not.toContain("users/Jane");
+    expect(output).toContain("name=Release%20Team#P");
+    expect(output).not.toContain("Release+Team");
+  });
+
+  test.each([
+    ["a leading space", "user, https://gitlab.example/users/alice,,map"],
+    ["a trailing space", 'user,"https://gitlab.example/users/alice ",,map'],
+    ["a no-break space", "user,https://gitlab.example/users/alice ,,map"],
+    ["a control character", 'user,"https://gitlab.example/users/al\u0007ice",,map'],
+  ])("refuses a source URL with %s instead of trimming it", (_name, row) => {
+    const csv = `${conflictsHeader}${row}\n`;
+    const users = new Map([[approved, "alice"]]);
+    for (const read of [
+      () => getGhesIdentityConflicts(csv, "user"),
+      () => getGhesPendingDecisions(csv, "", users, new Map(), "ghe-migrator:gitlab"),
+      () => buildGhesMigrationMap(csv, "", "https://ghes.example", "org", "repo", users),
+    ])
+      expect(read).toThrow(MalformedGhesRow);
+    expect(() => checkGhesRows(csv, "conflicts", "ghe-migrator:gitlab")).toThrow(
+      /^Malformed ghe-migrator conflicts record 1 for user .+: source_url has (whitespace at the start or end|control characters)\.$/,
     );
   });
 });

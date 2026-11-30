@@ -261,7 +261,10 @@ For a manual Bitbucket team mapping, enter the **Bitbucket project key** and
 in the source column and only the GitHub team slug in the destination column. The importer still
 matches the exact archive identity. User CSV header: `source_identity,target_username`. Team CSV header:
 `source_identity,target_team_slug`. Keep the exact source URL, including any query and a Bitbucket
-group's project fragment: an approval applies only to that exact URL. Mappings
+group's project fragment: an approval applies only to that exact URL. Nothing is
+trimmed or normalized: letter case, an explicit `:443` port and percent-encoding are
+part of the key. A form value or CSV field with spaces at the start or end, or with
+control characters, is refused and the whole CSV is not saved. Mappings
 shows a source URL of an unrecognized shape by host and path only. Mannequin mappings use an exact mannequin login or node ID.
 GHES prepares the archive, queries conflicts, applies matching approved users and teams
 and rechecks before import. A team merge requires a saved decision. If a decision is

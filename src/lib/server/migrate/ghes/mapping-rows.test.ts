@@ -10,7 +10,7 @@ import {
 } from "./mapping";
 
 describe("ghe-migrator CSV records", () => {
-  test("writes approved records back in the audit's own column order", () => {
+  test("writes approved records back verbatim in the audit's own column order", () => {
     const csv =
       "﻿source_url, notes ,model_name,target_url,state\n" +
       "https://old/org, kept ,organization,,pending\n" +
@@ -24,8 +24,9 @@ describe("ghe-migrator CSV records", () => {
       new Map([["https://old/groups/a", "team-a"]]),
     );
     expect(output).toBe(
-      "source_url,notes,model_name,target_url,state\n" +
-        "https://old/org,kept,organization,,pending\n" +
+      // Columns that are never compared are passed back exactly as GHES wrote them.
+      "source_url, notes ,model_name,target_url,state\n" +
+        "https://old/org, kept ,organization,,pending\n" +
         "https://old/org/repo,,repository,,pending\n" +
         "https://old/users/amy,,user,,pending\n" +
         "https://old/groups/a,,team,,pending\n",
@@ -40,8 +41,10 @@ describe("ghe-migrator CSV records", () => {
     expect(() => countGhesAuditFailures(`${header}repository,,x\n`)).toThrow(
       "ghe-migrator CSV is missing required mapping columns",
     );
-    expect(() => countGhesAuditFailures(`${header} ,a,x\n`)).toThrow(
-      "ghe-migrator CSV is missing required mapping columns",
+    // The post-import failure count compares nothing, so a padded row is still counted, never trimmed away.
+    expect(countGhesAuditFailures(`${header} ,a,x\n`)).toBe(1);
+    expect(() => getGhesIdentityConflicts(`${header} ,a,x\n`, "user")).toThrow(
+      "Malformed ghe-migrator output record 1 for unknown record type: model_name has whitespace at the start or end.",
     );
     expect(countGhesAuditFailures(`${header}repository,a,\n`)).toBe(1);
     expect(countGhesAuditFailures("  \n")).toBe(0);
