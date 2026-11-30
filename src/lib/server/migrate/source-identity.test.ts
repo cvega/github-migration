@@ -91,57 +91,66 @@ test("Bitbucket groups with the same name in two projects, or two names in one, 
   expect(labels).toEqual(["P1 / admins", "P2 / admins", "P1 / ops"]);
 });
 
-test("unrecognized or rejected URLs show host and path only, with the marker", () => {
+test("unrecognized or rejected URLs show the host only, with the marker", () => {
   const cases: [string, string, string][] = [
     // A query or fragment is not part of a known user shape, so it is never displayed.
     [
       "ghe-migrator:gitlab",
       `https://gitlab.example/users/alice?private_token=${SECRET}`,
-      "gitlab.example/users/alice",
+      "gitlab.example",
     ],
-    [
-      "ghe-migrator:gitlab",
-      `https://gitlab.example/users/alice#${SECRET}`,
-      "gitlab.example/users/alice",
-    ],
-    [
-      "ghe-migrator:gitlab",
-      `https://user:${SECRET}@gitlab.example/users/alice`,
-      "gitlab.example/users/alice",
-    ],
-    ["ghe-migrator:gitlab", "https://gitlab.example/a/b/c", "gitlab.example/a/b/c"],
-    ["ghe-migrator:gitlab:team", "https://gitlab.example/groups/a?x=1", "gitlab.example/groups/a"],
+    ["ghe-migrator:gitlab", `https://gitlab.example/users/alice#${SECRET}`, "gitlab.example"],
+    ["ghe-migrator:gitlab", `https://user:${SECRET}@gitlab.example/users/alice`, "gitlab.example"],
+    ["ghe-migrator:gitlab", "https://gitlab.example/a/b/c", "gitlab.example"],
+    ["ghe-migrator:gitlab:team", "https://gitlab.example/groups/a?x=1", "gitlab.example"],
     [
       "ghe-migrator:bitbucket-server:team",
       `https://bb.example/admin/groups/view?name=a&token=${SECRET}#P1`,
-      "bb.example/admin/groups/view",
+      "bb.example",
     ],
     [
       "ghe-migrator:bitbucket-server:team",
       "https://bb.example/admin/groups/view?name=a#bad/key",
-      "bb.example/admin/groups/view",
+      "bb.example",
     ],
     [
       "ghe-migrator:bitbucket-server:team",
       "https://bb.example/admin/groups/view?name=a%3Ab#P1",
-      "bb.example/admin/groups/view",
+      "bb.example",
     ],
-    [
-      "ghe-migrator:bitbucket-server",
-      "https://bb.example/users/%E0%A4%A",
-      "bb.example/users/%E0%A4%A",
-    ],
+    ["ghe-migrator:bitbucket-server", "https://bb.example/users/%E0%A4%A", "bb.example"],
     ["ghe-migrator:bitbucket-server", "https://bb.example:7990/", "bb.example:7990"],
+    // An opaque path segment can be a token: no part of an unrecognized path is shown.
+    ["ghe-migrator:gitlab", `https://gitlab.example/-/${SECRET}/users/alice`, "gitlab.example"],
+    ["ghe-migrator:gitlab", `https://gitlab.example/users/${SECRET}/x`, "gitlab.example"],
+    [
+      "ghe-migrator:gitlab:team",
+      `https://gitlab.example/groups/a/../${SECRET}%2F`,
+      "gitlab.example",
+    ],
+    ["ghe-migrator:bitbucket-server", `https://bb.example/${SECRET}/users/a%2F`, "bb.example"],
+    [
+      "ghe-migrator:bitbucket-server:team",
+      `https://bb.example/${SECRET}/admin/groups/view?name=a/b#P1`,
+      "bb.example",
+    ],
+    ["ghe-migrator:gitlab", `https://gitlab.example:8443/${SECRET}/x`, "gitlab.example:8443"],
+    ["ghe-migrator:unknown-provider", `https://h.example/${SECRET}`, "h.example"],
   ];
   for (const [kind, url, label] of cases) {
     expect(ghesSourceDisplay(kind, url)).toEqual({ label, recognized: false });
     expect(sourceIdentityText(kind, url)).toBe(`${label} (${UNRECOGNIZED_IDENTITY_URL})`);
     expect(sourceIdentityText(kind, url)).not.toContain(SECRET);
+    expect(sourceIdentityText(kind, url)).not.toContain("/");
   }
   for (const value of ["not a url", `javascript:${SECRET}`, `ftp://${SECRET}@h/x`])
     expect(sourceIdentityText("ghe-migrator:gitlab", value)).toBe(UNRECOGNIZED_IDENTITY_URL);
   const long = ghesSourceDisplay("ghe-migrator:gitlab", `https://g.example/${"a/".repeat(300)}`);
-  expect(Array.from(long.label).length).toBe(200);
+  expect(long).toEqual({ label: "g.example", recognized: false });
+  const host = `${"h".repeat(60)}.${"i".repeat(60)}.${"j".repeat(60)}.${"k".repeat(60)}.example`;
+  expect(
+    Array.from(ghesSourceDisplay("ghe-migrator:gitlab", `https://${host}/a/b`).label).length,
+  ).toBe(200);
 });
 
 test("audit records point at a GHES identity by ref and at a mannequin login directly", () => {

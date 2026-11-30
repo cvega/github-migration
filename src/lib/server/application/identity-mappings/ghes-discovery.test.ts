@@ -131,7 +131,7 @@ test("manual discovery records exact keys and names rejected URLs by safe displa
   expect(result).toEqual({
     success:
       "Found 1 GHES user and 1 team conflict(s). 2 reported URL(s) could not be recorded: " +
-      "gitlab.example/users/other (unrecognized identity URL); unrecognized identity URL.",
+      "gitlab.example (unrecognized identity URL); unrecognized identity URL.",
   });
   expect(JSON.stringify(result)).not.toContain("inert");
   // The exact reported URL is the key, its query included; it stays in SQLite.
@@ -174,7 +174,7 @@ test.each([
   [
     "a leading space",
     " https://gitlab.example/users/jsmith?private_token=inert-token",
-    "gitlab.example/users/jsmith (unrecognized identity URL)",
+    "gitlab.example (unrecognized identity URL)",
     "whitespace at the start or end",
   ],
   [
@@ -186,13 +186,13 @@ test.each([
   [
     "a trailing tab",
     '"https://gitlab.example/users/jsmith?private_token=inert-token\t"',
-    "gitlab.example/users/jsmith (unrecognized identity URL)",
+    "gitlab.example (unrecognized identity URL)",
     "control characters",
   ],
   [
     "an embedded control",
     '"https://gitlab.example/users/js\u0000mith?private_token=inert-token"',
-    "gitlab.example/users/js%00mith (unrecognized identity URL)",
+    "gitlab.example (unrecognized identity URL)",
     "control characters",
   ],
 ])(
