@@ -24,6 +24,7 @@ import {
 } from "../exporters/worker";
 import type { MigrationEventEmitter } from "../github/monitor";
 import { isMigrationRetirement } from "../runs/retirement";
+import { ghesExporterAliases } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
 import type { GhesImportJob, GhesImportJobPhase } from "./job";
 import {
@@ -511,20 +512,25 @@ async function prepareImport(
   return reloadJob(run.migration.id);
 }
 
-/** Approved decisions for one ghe-migrator identity kind, by exact source key. */
+/** Exact approvals win. An exporter spelling shared by conflicting choices needs its own decision. */
 function approvedMappings(migration: Migration, kind: string): Map<string, ApprovedIdentity> {
-  return new Map(
-    listIdentityMappings(migration.targetApiUrl, migration.targetOrg).flatMap((mapping) =>
-      mapping.status === "approved" && mapping.sourceKind === kind && mapping.targetLogin
-        ? [
-            [
-              mapping.sourceIdentity,
-              { target: mapping.targetLogin, decision: mapping.decision },
-            ] as const,
-          ]
-        : [],
-    ),
-  );
+  const exact = new Map<string, ApprovedIdentity>();
+  const aliases = new Map<string, ApprovedIdentity | null>();
+  for (const mapping of listIdentityMappings(migration.targetApiUrl, migration.targetOrg)) {
+    if (mapping.status !== "approved" || mapping.sourceKind !== kind || !mapping.targetLogin)
+      continue;
+    const choice = { target: mapping.targetLogin, decision: mapping.decision };
+    exact.set(mapping.sourceIdentity, choice);
+    for (const key of ghesExporterAliases(kind, migration.sourceApiUrl, mapping.sourceIdentity)) {
+      const prior = aliases.get(key);
+      const agrees =
+        prior === undefined ||
+        (prior?.target === choice.target && prior.decision === choice.decision);
+      aliases.set(key, agrees ? choice : null);
+    }
+  }
+  for (const [key, choice] of aliases) if (choice && !exact.has(key)) exact.set(key, choice);
+  return exact;
 }
 
 /**
@@ -575,21 +581,6 @@ async function readMappingRecords(
       safeErrorReason(error, "Using GHES mapping audit: archive metadata unavailable"),
     );
     return exactOutput(run, guid, appliance.ssh.mappingRecords(guid, true));
-  }
-}
-
-/** Records every conflicting user and team so Mappings lists it as pending until decided. */
-function recordPendingIdentities(run: StartedImport, sourceKind: string, csvs: string[]): void {
-  const { targetApiUrl, targetOrg } = run.migration;
-  for (const [kind, suffix] of [
-    ["user", ""],
-    ["team", ":team"],
-  ] as const) {
-    const kindOfIdentity = `${sourceKind}${suffix}`;
-    const identities = new Set(csvs.flatMap((csv) => getGhesIdentityConflicts(csv, kind)));
-    // Each key is the exact reported URL; a rejected URL still stops the run but is never persisted.
-    for (const identity of identities)
-      discoverIdentityMapping(targetApiUrl, targetOrg, kindOfIdentity, identity);
   }
 }
 
@@ -666,6 +657,12 @@ function stopForMissingDecisions(
   pending: readonly GhesPendingDecision[],
 ): void {
   if (pending.length === 0) return;
+  const { targetApiUrl, targetOrg, sourceProvider } = run.migration;
+  for (const { kind, sourceIdentity } of pending) {
+    if (sourceIdentity === null) continue;
+    const sourceKind = `ghe-migrator:${sourceProvider}${kind === "team" ? ":team" : ""}`;
+    discoverIdentityMapping(targetApiUrl, targetOrg, sourceKind, sourceIdentity);
+  }
   const count = pending.length;
   run.emit({
     migrationId: run.migration.id,
@@ -751,7 +748,6 @@ async function applyMappings(
   const verifyDecisions = decisionVerifier(run, users);
   const applied = new Set<string>();
   for (;;) {
-    recordPendingIdentities(run, sourceKind, [conflicts, records]);
     stopForMissingDecisions(
       run,
       guid,
