@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { Client } from "ssh2";
 import type { Migration } from "$lib/migrate/types";
 import { closeStore, initStore } from "$lib/server/core/db";
 import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
@@ -6,6 +7,14 @@ import { insertGhesImportJob } from "$lib/server/migrate/database/import-jobs";
 import { insertMigration } from "$lib/server/migrate/database/migrations";
 import { migrateStore } from "$lib/server/migrate/database/schema";
 import { GhesSshClient } from "$lib/server/migrate/ghes/ssh";
+import {
+  byteChannel,
+  bytesOf,
+  INVALID_UTF8,
+  MULTIBYTE_SPLITS,
+  splitAt,
+  utf8,
+} from "$lib/server/migrate/ghes/ssh-bytes.fixture";
 import { discoverConflicts } from "./ghes-discovery";
 
 const keys = [
@@ -199,6 +208,67 @@ test.each([
       },
     });
     expect(JSON.stringify(result)).not.toContain("inert-token");
+    expect(listIdentityMappings(api, "server-org")).toEqual([]);
+  },
+);
+
+/**
+ * Runs manual discovery with the real SSH client over an offline ssh2 stand-in
+ * that answers `ghe-migrator conflicts` with exactly these byte chunks.
+ */
+async function discoverOverBytes(stdout: Uint8Array[]) {
+  const migration = insertFailedImport();
+  const stubs = [
+    spyOn(Client.prototype, "connect").mockImplementation(function (this: Client) {
+      queueMicrotask(() => this.emit("ready"));
+      return this;
+    }),
+    spyOn(Client.prototype, "exec").mockImplementation(function (
+      this: Client,
+      _command: string,
+      callback: unknown,
+    ) {
+      (callback as (error: null, channel: unknown) => void)(null, byteChannel({ stdout }));
+      return this;
+    } as never),
+    spyOn(Client.prototype, "end").mockReturnValue(undefined as never),
+  ];
+  try {
+    const form = new FormData();
+    form.set("target", "ghes");
+    form.set("organization", "server-org");
+    form.set("migrationId", migration.id);
+    return await discoverConflicts(form);
+  } finally {
+    for (const stub of stubs) stub.mockRestore();
+  }
+}
+
+test.each(MULTIBYTE_SPLITS)(
+  "manual discovery records a URL with %s split after byte %i as the exact key",
+  async (char, offset) => {
+    const prefix = `${header}user,https://gitlab.example/users/j`;
+    const user = `https://gitlab.example/users/j${char}rg`;
+    const result = await discoverOverBytes(
+      splitAt(utf8(`${header}user,${user},,map\n`), utf8(prefix).length + offset),
+    );
+    expect(result).toEqual({ success: "Found 1 GHES user and 0 team conflict(s)." });
+    expect(listIdentityMappings(api, "server-org").map((row) => row.sourceIdentity)).toEqual([
+      user,
+    ]);
+  },
+);
+
+test.each(INVALID_UTF8)(
+  "manual discovery refuses conflicts with %s, recording nothing",
+  async (_defect, bytes) => {
+    const result = await discoverOverBytes([
+      bytesOf(`${header}user,https://gitlab.example/users/j`, bytes, "rg,,map\n"),
+    ]);
+    expect(result).toMatchObject({
+      status: 502,
+      data: { error: "Nothing was recorded. ghe-migrator conflicts output is not valid UTF-8" },
+    });
     expect(listIdentityMappings(api, "server-org")).toEqual([]);
   },
 );

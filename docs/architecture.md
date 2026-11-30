@@ -298,7 +298,8 @@ mannequins exist. Decisions are scoped to the target API, organization, source
 type, and exact source identity; unrelated source URLs and mannequin logins are
 not automatically equated. Source identities are stored and compared byte for
 byte; padded or control-bearing input and `ghe-migrator` rows are refused, not
-trimmed. Administrators can check user and membership readiness.
+trimmed, and invalid UTF-8 in `ghe-migrator` output, archive manifests or an
+uploaded CSV is refused rather than replaced. Administrators can check user and membership readiness.
 GHES imports performed with `ghe-migrator` discover user and team conflicts over
 SSH, list them as pending until an administrator maps them, and apply matching
 approved URLs after checking target users exist.

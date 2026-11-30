@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "csv-parse/sync";
 import { bitbucketArchiveRecords } from "./archive-records";
+import { bytesOf, INVALID_UTF8, utf8 } from "./ssh-bytes.fixture";
 
 let dir: string;
 beforeEach(async () => {
@@ -55,4 +56,46 @@ test("rejects ambiguous repository identity instead of returning a partial mappi
 test("rejects a manifest with a missing source URL", async () => {
   const path = await archive({ "users_1.json": '[{"name":"alice"}]' });
   await expect(bitbucketArchiveRecords(path)).rejects.toThrow("Missing source URL");
+});
+
+describe("manifest bytes", () => {
+  // Each URL becomes an exact source key, so bytes are decoded once per
+  // manifest and invalid UTF-8 is refused rather than replaced.
+  async function archiveOf(users: Uint8Array) {
+    const path = join(dir, "bytes.tar.gz");
+    const tar = new Bun.Archive({
+      "organizations_1.json": JSON.stringify([{ url: org }]),
+      "repositories_1.json": JSON.stringify([{ url: repo }]),
+      "users_1.json": users,
+    });
+    await Bun.write(path, Bun.gzipSync(await tar.bytes()));
+    return path;
+  }
+
+  test("keeps multibyte URLs that span the archive's stream chunks", async () => {
+    // Far larger than one gunzip or tar chunk, with two-, three- and
+    // four-byte characters at every alignment, so some straddle a boundary.
+    const urls = Array.from(
+      { length: 6000 },
+      (_, index) =>
+        `https://bitbucket.example/users/${[..."ö€漢😀"].slice(0, (index % 4) + 1).join("")}${index}`,
+    );
+    const rows = parse(
+      await bitbucketArchiveRecords(
+        await archiveOf(utf8(JSON.stringify(urls.map((url) => ({ url }))))),
+      ),
+      { columns: true },
+    ) as { model_name: string; source_url: string }[];
+    expect(rows.filter((row) => row.model_name === "user").map((row) => row.source_url)).toEqual(
+      urls,
+    );
+  });
+
+  test.each(INVALID_UTF8)("refuses a manifest with %s by name only", async (_defect, bytes) => {
+    const manifest = bytesOf('[{"url":"https://bitbucket.example/users/j', bytes, 'rg"}]');
+    const error = await bitbucketArchiveRecords(await archiveOf(manifest)).catch(
+      (caught: unknown) => caught,
+    );
+    expect((error as Error).message).toBe("Bitbucket users mapping manifest is not valid UTF-8");
+  });
 });

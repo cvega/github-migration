@@ -197,6 +197,22 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
   group name with whitespace at the start or end or control characters is
   refused, not trimmed. One such CSV row refuses the whole file, naming the
   row number.
+- Keys are UTF-8 text decoded once from all of their bytes, so a character
+  split across SSH data chunks or archive stream chunks stays intact. Invalid
+  UTF-8 is refused, never replaced:
+  - `ghe-migrator conflicts` or `audit -m` output with invalid bytes stops the
+    run like a malformed row: `GHES import {GUID} stopped: ghe-migrator
+    conflicts output is not valid UTF-8. Nothing was imported. The prepared
+    archive is kept on GHES.` (`mapping records` for the audit). Only a read
+    that exited successfully is checked, so the outcome is known. Manual
+    discovery refuses it with `Nothing was recorded.` and the same message.
+  - A Bitbucket archive manifest with invalid bytes is not used; the import
+    reads the GHES mapping audit instead, as for any unreadable manifest.
+  - An uploaded Mappings CSV with invalid bytes is refused with `The CSV file
+    is not valid UTF-8 text. Nothing was saved.` A leading BOM is still dropped.
+  - Messages name the command, manifest type or file only, never its bytes.
+    Other `ghe-migrator` output (prepare, import, unlock) is only logged or
+    searched, so invalid bytes there are replaced and do not change the result.
 - Any other stop during mapping keeps its existing handling. A conflict that
   remains after an approved mapping, an interrupted `map` call, and a repeated
   mapping still end in **Review required**.

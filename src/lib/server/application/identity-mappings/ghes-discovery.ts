@@ -11,7 +11,7 @@ import {
   getGhesRejectedIdentities,
   MalformedGhesRow,
 } from "$lib/server/migrate/ghes/mapping";
-import { GhesSshClient } from "$lib/server/migrate/ghes/ssh";
+import { GhesOutputEncodingError, GhesSshClient } from "$lib/server/migrate/ghes/ssh";
 
 /** At most this many rejected URLs are named, by safe display only, in the result. */
 const MAX_NAMED_REJECTIONS = 5;
@@ -51,6 +51,17 @@ function discoveryResult(found: ReturnType<typeof recordConflicts>): string {
   return `${summary} ${found.rejected.length} reported URL(s) could not be recorded: ${named}${more > 0 ? `; and ${more} more` : ""}.`;
 }
 
+/** The 502 result for a failed discovery, naming only causes our code wrote. */
+function discoveryFailure(error: unknown) {
+  // The malformed-row message names the row by line, type and safe display
+  // only; the encoding message names the command only, never its bytes.
+  if (error instanceof MalformedGhesRow || error instanceof GhesOutputEncodingError)
+    return fail(502, { error: `Nothing was recorded. ${error.message}` });
+  const reason = safeErrorReason(error, "Could not load GHES user conflicts");
+  console.error("[mannequins]", reason);
+  return fail(502, { error: reason });
+}
+
 export async function discoverConflicts(formData: FormData) {
   const targetId = String(formData.get("target") ?? "").trim();
   const organization = String(formData.get("organization") ?? "").trim();
@@ -81,14 +92,7 @@ export async function discoverConflicts(formData: FormData) {
     const found = recordConflicts(target.apiUrl, organization, migration.sourceProvider, conflicts);
     return { success: discoveryResult(found) };
   } catch (error) {
-    // The malformed-row message names the row by line, type and safe display only.
-    if (error instanceof MalformedGhesRow)
-      return fail(502, { error: `Nothing was recorded. ${error.message}` });
-    const reason = safeErrorReason(error, "Could not load GHES user conflicts");
-    console.error("[mannequins]", reason);
-    return fail(502, {
-      error: reason,
-    });
+    return discoveryFailure(error);
   } finally {
     ssh?.disconnect();
   }

@@ -141,6 +141,22 @@ function formSourceIdentity(
   return String(data.get("sourceIdentity") ?? "");
 }
 
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+
+/**
+ * The uploaded CSV as text. Its fields become exact keys, so invalid UTF-8 is
+ * refused instead of replaced; a leading BOM is dropped, as File#text did.
+ * The message never includes the file's contents.
+ */
+async function uploadedCsvText(file: File): Promise<string> {
+  const bytes = await file.arrayBuffer();
+  try {
+    return strictUtf8.decode(bytes);
+  } catch {
+    throw new Error("The CSV file is not valid UTF-8 text. Nothing was saved.");
+  }
+}
+
 /**
  * Every mapping in a nonempty uploaded CSV, or else the single mapping in the form.
  * Returns null for a CSV over the size limit and throws for invalid input.
@@ -153,7 +169,9 @@ async function submittedMappings(
 ): Promise<IdentityInput[] | null> {
   const file = data.get("csv");
   if (file instanceof File && file.size > 0) {
-    return file.size > MAX_CSV_BYTES ? null : parseIdentityCsv(sourceKind, await file.text());
+    return file.size > MAX_CSV_BYTES
+      ? null
+      : parseIdentityCsv(sourceKind, await uploadedCsvText(file));
   }
   return [
     validateIdentityInput(sourceKind, {

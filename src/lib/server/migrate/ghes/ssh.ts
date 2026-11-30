@@ -29,44 +29,94 @@ export class GhesMigratorBusyError extends Error {
   }
 }
 
+/** ghe-migrator output whose stdout carries the exact source URL keys of users and teams. */
+export type GhesExactOutput = "conflicts" | "mapping records";
+
+/**
+ * A completed ghe-migrator read whose stdout is not valid UTF-8. Replacing the
+ * bytes would change the exact keys mappings are matched and saved by, so the
+ * output is refused. The message names the command only, never its bytes.
+ */
+export class GhesOutputEncodingError extends Error {
+  constructor(readonly output: GhesExactOutput) {
+    super(`ghe-migrator ${output} output is not valid UTF-8`);
+  }
+}
+
+// Both keep a leading BOM, as Buffer#toString did; the CSV parser handles it.
+const replacingUtf8 = new TextDecoder("utf-8", { ignoreBOM: true });
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/**
+ * Decodes a whole stream once, so a character split across SSH data chunks
+ * stays intact. Exact output refuses invalid bytes; other output (logs, GUIDs,
+ * errors) replaces them, so an import's result never depends on its log text.
+ */
+function decodeOutput(chunks: readonly Buffer[], exact?: GhesExactOutput): string {
+  const bytes = Buffer.concat(chunks);
+  if (!exact) return replacingUtf8.decode(bytes);
+  try {
+    return strictUtf8.decode(bytes);
+  } catch {
+    throw new GhesOutputEncodingError(exact);
+  }
+}
+
+/** The result of a closed channel, or the error its exit status and output name. */
+function channelResult(
+  command: string,
+  exitCode: number | null,
+  stdoutChunks: readonly Buffer[],
+  stderrChunks: readonly Buffer[],
+  exact?: GhesExactOutput,
+): GhesCommandResult {
+  const stdout = decodeOutput(stdoutChunks);
+  const stderr = decodeOutput(stderrChunks);
+  if (
+    exitCode !== null &&
+    command.startsWith("ghe-migrator ") &&
+    /ghe-migrator already running\b/i.test(`${stdout}\n${stderr}`)
+  ) {
+    throw new GhesMigratorBusyError();
+  }
+  if (exitCode !== 0)
+    throw new Error(stderr.trim() || stdout.trim() || `GHES command exited ${exitCode}`);
+  // Only a completed read is checked, so an encoding error is a known outcome.
+  return { stdout: exact ? decodeOutput(stdoutChunks, exact) : stdout, stderr };
+}
+
 function collectChannel(
   channel: ClientChannel,
   command: string,
   input?: string,
+  exact?: GhesExactOutput,
 ): Promise<GhesCommandResult> {
   return new Promise((resolve, reject) => {
-    let stdout = "";
-    let stderr = "";
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
     let bytes = 0;
     let exitCode: number | null = null;
-    const append = (current: string, chunk: Buffer): string => {
+    const append = (chunks: Buffer[], chunk: Buffer): void => {
       bytes += chunk.byteLength;
       if (bytes > MAX_COMMAND_OUTPUT) {
         channel.close();
         reject(new Error(`GHES command output exceeded ${MAX_COMMAND_OUTPUT} bytes`));
-        return current;
+        return;
       }
-      return current + chunk.toString("utf8");
+      chunks.push(chunk);
     };
-    channel.on("data", (chunk: Buffer) => {
-      stdout = append(stdout, chunk);
-    });
-    channel.stderr.on("data", (chunk: Buffer) => {
-      stderr = append(stderr, chunk);
-    });
+    channel.on("data", (chunk: Buffer) => append(stdout, chunk));
+    channel.stderr.on("data", (chunk: Buffer) => append(stderr, chunk));
     channel.on("exit", (code: number | null) => {
       exitCode = code;
     });
     channel.on("error", reject);
     channel.on("close", () => {
-      if (
-        exitCode !== null &&
-        command.startsWith("ghe-migrator ") &&
-        /ghe-migrator already running\b/i.test(`${stdout}\n${stderr}`)
-      ) {
-        reject(new GhesMigratorBusyError());
-      } else if (exitCode === 0) resolve({ stdout, stderr });
-      else reject(new Error(stderr.trim() || stdout.trim() || `GHES command exited ${exitCode}`));
+      try {
+        resolve(channelResult(command, exitCode, stdout, stderr, exact));
+      } catch (error) {
+        reject(error);
+      }
     });
     channel.end(input);
   });
@@ -261,13 +311,17 @@ export class GhesSshClient {
   }
 
   conflicts(guid: string): Promise<GhesCommandResult> {
-    return this.#exec(`ghe-migrator conflicts -g ${requireGuid(guid)}`);
+    return this.#exec(`ghe-migrator conflicts -g ${requireGuid(guid)}`, undefined, "conflicts");
   }
   mappingRecords(guid: string, includeIdentities = false): Promise<GhesCommandResult> {
     const models = includeIdentities
       ? "organization,repository,user,team"
       : "organization,repository";
-    return this.#exec(`ghe-migrator audit -m ${models} -g ${requireGuid(guid)}`);
+    return this.#exec(
+      `ghe-migrator audit -m ${models} -g ${requireGuid(guid)}`,
+      undefined,
+      "mapping records",
+    );
   }
   map(guid: string, csv: string): Promise<GhesCommandResult> {
     return this.#exec(`ghe-migrator map -i /dev/stdin -g ${requireGuid(guid)}`, csv);
@@ -289,9 +343,13 @@ export class GhesSshClient {
     return this.#exec(`rm -f -- ${quote(remotePath)}`);
   }
 
-  async #exec(command: string, input?: string): Promise<GhesCommandResult> {
+  async #exec(
+    command: string,
+    input?: string,
+    exact?: GhesExactOutput,
+  ): Promise<GhesCommandResult> {
     return this.#bounded(async () =>
-      collectChannel(await this.#openChannel(command), command, input),
+      collectChannel(await this.#openChannel(command), command, input, exact),
     );
   }
 

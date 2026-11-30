@@ -25,11 +25,22 @@ import { migrateStore } from "../database/schema";
 import type { ExporterWorker } from "../exporters/worker";
 import { activeMigrationRuns } from "../runs/active";
 import { createMigrationRunFinisher } from "../runs/finish";
+import { bitbucketArchiveRecords } from "./archive-records";
 import {
   type ExporterGhesSourceAdapter,
   type GhesImportClient,
   runExporterGhesMigration,
 } from "./import";
+import { GhesSshClient } from "./ssh";
+import {
+  type ByteOutput,
+  byteConnection,
+  bytesOf,
+  INVALID_UTF8,
+  MULTIBYTE_SPLITS,
+  splitAt,
+  utf8,
+} from "./ssh-bytes.fixture";
 
 const GUID = "migration-guid-123";
 const HEADER = "model_name,source_url,target_url,recommended_action\n";
@@ -809,6 +820,200 @@ describe("exact identity keys at import", () => {
       phase: "mapping",
       ghesImportId: GUID,
     });
+    expect(hasUnreconciledGhesImport(h.record.id)).toBe(false);
+  });
+});
+
+describe("ghe-migrator output bytes at import", () => {
+  // Conflicts and mapping records come through the real SSH client over a
+  // fake connection, so the bytes reach the importer exactly as GHES sent them.
+  const gitlab = EDITIONS[0]!;
+  const bitbucket = EDITIONS[2]!;
+  const UNREADABLE = (output: string) =>
+    `GHES import ${GUID} stopped: ghe-migrator ${output} output is not valid UTF-8. ` +
+    "Nothing was imported. The prepared archive is kept on GHES.";
+
+  /** Routes conflicts (and, when given, mapping records) through byte-level SSH. */
+  async function overBytes(
+    h: Harness,
+    conflicts: ByteOutput[],
+    records?: ByteOutput,
+  ): Promise<void> {
+    const client = new GhesSshClient(
+      { remoteDirectory: "/remote" } as never,
+      byteConnection((command) =>
+        command.startsWith("ghe-migrator audit -m")
+          ? (records ?? { stdout: [] })
+          : (conflicts.shift() ?? { stdout: [utf8(HEADER)] }),
+      ) as never,
+    );
+    await client.connect();
+    h.ssh.conflicts = (guid) => client.conflicts(guid);
+    if (records)
+      h.ssh.mappingRecords = (guid, identities) => client.mappingRecords(guid, identities);
+  }
+
+  function keys(h: Harness): [string, string][] {
+    return listIdentityMappings(h.record.targetApiUrl, h.record.targetOrg).map(
+      ({ sourceIdentity, status }) => [sourceIdentity, status],
+    );
+  }
+
+  function settle(h: Harness, result: Migration): void {
+    const registration = activeMigrationRuns.claim(h.record.id);
+    if (!registration) throw new Error("Migration run could not be claimed");
+    createMigrationRunFinisher(() => {}).settleResult(h.record.id, registration.token, result);
+  }
+
+  test.each(MULTIBYTE_SPLITS)(
+    "GitLab: a user URL with %s split after byte %i is recorded as the exact key",
+    async (char, offset) => {
+      const h = harness(gitlab, "split-key");
+      const user = `https://gitlab.example/users/j${char}rg`;
+      const prefix = `${HEADER}user,https://gitlab.example/users/j`;
+      const csv = `${HEADER}user,${user},${TARGET.user},map\n`;
+      await overBytes(h, [{ stdout: splitAt(utf8(csv), utf8(prefix).length + offset) }]);
+
+      const result = await h.run();
+
+      expect(result.failureReason).toStartWith(`1 decision needed before GHES import ${GUID}`);
+      expect(keys(h)).toEqual([[user, "unmapped"]]);
+      expect(h.calls.filter((call) => /ssh\.(map|import)@/.test(call))).toEqual([]);
+    },
+  );
+
+  test.each(INVALID_UTF8)(
+    "GitLab: conflicts with %s stop as known, keeping GUID, checkpoint and lock",
+    async (_defect, bytes) => {
+      const h = harness(gitlab, "invalid-conflicts");
+      const lock = withGitLabLock(h, false);
+      const tokened = "https://gitlab.example/users/j";
+      await overBytes(h, [
+        {
+          stdout: [
+            bytesOf(`${HEADER}user,${tokened}`, bytes, "rg?private_token=inert-token,,map\n"),
+          ],
+        },
+      ]);
+
+      const result = await h.run();
+
+      expect(result.state).toBe("failed");
+      expect(result.failureReason).toBe(UNREADABLE("conflicts"));
+      expect(h.calls.filter((call) => /ssh\.(map|import)@/.test(call))).toEqual([]);
+      expect(keys(h)).toEqual([]);
+      expect(decisionSteps(h.record.id)).toEqual([]);
+      expect(getGhesImportJobByMigrationId(h.record.id)).toMatchObject({
+        phase: "preparing",
+        ghesImportId: GUID,
+        failureReason: result.failureReason,
+      });
+      // The prepared archive is what a restart imports, so the lock this run took stays.
+      expect(lock).toEqual(["observe"]);
+      const shown = JSON.stringify([getEvents(h.record.id), result]);
+      expect(shown).not.toContain("inert-token");
+      expect(shown).not.toContain("users/j");
+      settle(h, result);
+      expect(getMigration(h.record.id)?.state).toBe("failed");
+      expect(isGhesSlotHeld()).toBe(false);
+      expect(requiresManualImportReview(h.record.id)).toBe(false);
+    },
+  );
+
+  test("GitLab: a restart after unreadable conflicts re-reads them and imports the same archive", async () => {
+    const h = harness(gitlab, "invalid-restart");
+    const lock = withGitLabLock(h, false);
+    await overBytes(h, [
+      { stdout: [bytesOf(`${HEADER}user,https://gitlab.example/users/j`, [0x80], ",,map\n")] },
+      { stdout: splitAt(utf8(HEADER), 3) },
+    ]);
+    expect((await h.run()).failureReason).toBe(UNREADABLE("conflicts"));
+    h.calls.length = 0;
+
+    const result = await h.run();
+
+    expect(result.state).toBe("succeeded");
+    expect(h.calls.filter((call) => /ssh\.(upload|prepare|import)/.test(call))).toEqual([
+      "ssh.import@importing",
+    ]);
+    // The lock taken for the export is released once, after the import that used it.
+    expect(lock).toEqual(["observe", "unlock"]);
+  });
+
+  test("Bitbucket: invalid bytes in upfront mapping records stop before any map", async () => {
+    const h = harness(bitbucket, "invalid-records");
+    approve(h, bitbucket, "user", "jsmith");
+    const records = bytesOf(
+      "model_name,source_url,target_url,state\n",
+      `organization,${bitbucket.organization},,exported\n`,
+      `repository,${bitbucket.repository},,exported\n`,
+      "user,https://bitbucket.example/users/jsmit",
+      [0xff],
+      ",,exported\n",
+    );
+    await overBytes(h, [], { stdout: [records] });
+
+    const result = await h.run();
+
+    expect(result.state).toBe("failed");
+    expect(result.failureReason).toBe(UNREADABLE("mapping records"));
+    expect(h.calls.filter((call) => /ssh\.(map|import)@/.test(call))).toEqual([]);
+    // The approved exact key is unchanged and nothing from the output is recorded.
+    expect(keys(h)).toEqual([[bitbucket.user, "approved"]]);
+  });
+
+  test("Bitbucket: an archive manifest with invalid bytes falls back to the GHES audit", async () => {
+    const h = harness(bitbucket, "invalid-archive");
+    approve(h, bitbucket, "user", "jsmith");
+    approve(h, bitbucket, "team", "project_admin_access");
+    const tar = new Bun.Archive({
+      "organizations_1.json": JSON.stringify([{ url: bitbucket.organization }]),
+      "repositories_1.json": JSON.stringify([{ url: bitbucket.repository }]),
+      "users_1.json": bytesOf('[{"url":"https://bitbucket.example/users/jsmit', [0xff], '"}]'),
+    });
+    writeFileSync(join(scratch, "invalid-archive.tar.gz"), Bun.gzipSync(await tar.bytes()));
+    h.source.localMappingRecords = bitbucketArchiveRecords;
+
+    const result = await h.run();
+
+    expect(result.state).toBe("succeeded");
+    expect(h.calls).toContain("ssh.mappingRecords@preparing");
+    const events = JSON.stringify(getEvents(h.record.id));
+    expect(events).toContain('"Using GHES mapping audit: archive metadata unavailable"');
+    // Nothing replaced from the manifest reaches events or keys.
+    expect(events).not.toContain("\uFFFD");
+    expect(keys(h)).toEqual(
+      expect.arrayContaining([
+        [bitbucket.user, "approved"],
+        [bitbucket.team, "approved"],
+      ]),
+    );
+  });
+
+  test("GitLab: invalid bytes after a mapping pass stop before import at mapping", async () => {
+    const h = harness(gitlab, "invalid-late");
+    await overBytes(h, [
+      {
+        stdout: [
+          utf8(`${HEADER}organization,${gitlab.organization},https://ghes.example/target,map\n`),
+        ],
+      },
+      {
+        stdout: [bytesOf(`${HEADER}user,https://gitlab.example/users/j`, [0xc0, 0xaf], ",,map\n")],
+      },
+    ]);
+
+    const result = await h.run();
+
+    expect(result.state).toBe("failed");
+    expect(result.failureReason).toBe(UNREADABLE("conflicts"));
+    expect(h.calls.filter((call) => call.startsWith("ssh.map@")).length).toBe(1);
+    expect(h.calls.filter((call) => call.startsWith("ssh.import"))).toEqual([]);
+    expect(getGhesImportJobByMigrationId(h.record.id)).toMatchObject({
+      phase: "mapping",
+      ghesImportId: GUID,
+    });
+    expect(keys(h)).toEqual([]);
     expect(hasUnreconciledGhesImport(h.record.id)).toBe(false);
   });
 });

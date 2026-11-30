@@ -37,7 +37,12 @@ import {
   getGhesPendingDecisions,
   MalformedGhesRow,
 } from "./mapping";
-import { GhesMigratorBusyError, type GhesSshClient } from "./ssh";
+import {
+  type GhesCommandResult,
+  GhesMigratorBusyError,
+  GhesOutputEncodingError,
+  type GhesSshClient,
+} from "./ssh";
 
 const EXPORT_POLL_INTERVAL_MS = 5_000;
 const exportTimeoutMs = config.timeouts.ghesExportMs;
@@ -120,6 +125,18 @@ class MalformedRowStop extends KnownPreImportStop {
   constructor(guid: string, malformed: MalformedGhesRow) {
     super(
       `GHES import ${guid} stopped at a malformed ghe-migrator ${malformed.row}. Nothing was imported. The prepared archive is kept on GHES.`,
+    );
+  }
+}
+/**
+ * A conflicts or mapping-records read that completed but whose output is not
+ * valid UTF-8. Replacing bytes would change the exact source URL keys, so
+ * nothing from it is matched or recorded and no further map or import runs.
+ */
+class UnreadableOutputStop extends KnownPreImportStop {
+  constructor(guid: string, error: GhesOutputEncodingError) {
+    super(
+      `GHES import ${guid} stopped: ${error.message}. Nothing was imported. The prepared archive is kept on GHES.`,
     );
   }
 }
@@ -500,6 +517,25 @@ function approvedMappings(migration: Migration, kind: string): Map<string, strin
   );
 }
 
+/**
+ * The stdout of a completed exact read; undecodable output ends the run as a
+ * known stop. A cancellation that arrived meanwhile wins, as it does over a
+ * malformed row, which is checked only after the abort check.
+ */
+async function exactOutput(
+  run: StartedImport,
+  guid: string,
+  read: Promise<GhesCommandResult>,
+): Promise<string> {
+  try {
+    return (await read).stdout;
+  } catch (error) {
+    if (!(error instanceof GhesOutputEncodingError)) throw error;
+    run.signal?.throwIfAborted();
+    throw new UnreadableOutputStop(guid, error);
+  }
+}
+
 async function readMappingRecords(
   run: StartedImport,
   appliance: Appliance,
@@ -508,7 +544,8 @@ async function readMappingRecords(
   upfront: boolean,
 ): Promise<string> {
   const readLocal = run.source.localMappingRecords?.bind(run.source);
-  if (!upfront || !readLocal) return (await appliance.ssh.mappingRecords(guid, upfront)).stdout;
+  if (!upfront || !readLocal)
+    return exactOutput(run, guid, appliance.ssh.mappingRecords(guid, upfront));
   const start = performance.now();
   try {
     const timeout = AbortSignal.timeout(LOCAL_MAPPING_TIMEOUT_MS);
@@ -527,7 +564,7 @@ async function readMappingRecords(
       "mapping",
       safeErrorReason(error, "Using GHES mapping audit: archive metadata unavailable"),
     );
-    return (await appliance.ssh.mappingRecords(guid, true)).stdout;
+    return exactOutput(run, guid, appliance.ssh.mappingRecords(guid, true));
   }
 }
 
@@ -620,7 +657,7 @@ async function applyMappingPass(
   await appliance.ssh.map(guid, mapping);
   run.signal?.throwIfAborted();
   if (upfront) announce(run, "mapping", "Checking GHES for remaining conflicts");
-  const conflicts = (await appliance.ssh.conflicts(guid)).stdout;
+  const conflicts = await exactOutput(run, guid, appliance.ssh.conflicts(guid));
   run.signal?.throwIfAborted();
   requireExactRows(run, guid, conflicts, "conflicts");
   return conflicts;
@@ -642,7 +679,7 @@ async function applyMappings(
   const ghesRoute = getSourceProviderAdapter(run.source.provider).ghes;
   const upfront = ghesRoute.status !== "unsupported" && ghesRoute.mappingsUpfront;
   const sourceKind = `ghe-migrator:${run.migration.sourceProvider}`;
-  let conflicts = upfront ? "" : (await appliance.ssh.conflicts(guid)).stdout;
+  let conflicts = upfront ? "" : await exactOutput(run, guid, appliance.ssh.conflicts(guid));
   let records = await readMappingRecords(run, appliance, archivePath, guid, upfront);
   run.signal?.throwIfAborted();
   requireExactRows(run, guid, conflicts, "conflicts");
