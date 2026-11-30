@@ -29,10 +29,20 @@ import type { GhesImportJob, GhesImportJobPhase } from "./job";
 import {
   approvedBitbucketRecords,
   buildGhesMigrationMap,
+  checkGhesRows,
   countGhesAuditFailures,
-  getGhesUserConflicts,
+  type GhesCsvSource,
+  type GhesPendingDecision,
+  getGhesIdentityConflicts,
+  getGhesPendingDecisions,
+  MalformedGhesRow,
 } from "./mapping";
-import { GhesMigratorBusyError, type GhesSshClient } from "./ssh";
+import {
+  type GhesCommandResult,
+  GhesMigratorBusyError,
+  GhesOutputEncodingError,
+  type GhesSshClient,
+} from "./ssh";
 
 const EXPORT_POLL_INTERVAL_MS = 5_000;
 const exportTimeoutMs = config.timeouts.ghesExportMs;
@@ -67,6 +77,69 @@ function emitImportStep(
 }
 export class GhesImportDiagnostic extends Error {}
 class ExportFailedError extends GhesImportDiagnostic {}
+
+/** At most this many names are kept with a stop; the count is always exact. */
+const MAX_RECORDED_DECISIONS = 200;
+/** At most this many names are written into the one-line failure reason. */
+const MAX_REASON_DECISIONS = 5;
+
+/**
+ * A stop proven to come before any further map or import: every earlier
+ * ghe-migrator call completed and nothing was imported. The mapping
+ * checkpoint, the GUID and a source lock this run owns stay, so an explicit
+ * restart re-reads the same prepared archive.
+ */
+abstract class KnownPreImportStop extends GhesImportDiagnostic {}
+
+/**
+ * Users or teams that GHES reports as existing and that have no approved
+ * decision. Thrown only right after a completed conflicts read, with no map
+ * or import in flight, so the outcome is known: nothing was imported.
+ */
+class IdentityDecisionsNeeded extends KnownPreImportStop {
+  constructor(
+    readonly guid: string,
+    readonly decisions: readonly GhesPendingDecision[],
+    host: string,
+    organization: string,
+  ) {
+    const named = decisions
+      .slice(0, MAX_REASON_DECISIONS)
+      .map(
+        ({ kind, name }) =>
+          `${name} already exists ${kind === "team" ? `in ${organization}` : `on ${host}`}`,
+      );
+    const more = decisions.length - named.length;
+    const count = `${decisions.length} decision${decisions.length === 1 ? "" : "s"} needed`;
+    super(
+      `${count} before GHES import ${guid}: ${named.join("; ")}${more > 0 ? `; and ${more} more` : ""}. Nothing was imported. The prepared archive is kept on GHES.`,
+    );
+  }
+}
+/**
+ * ghe-migrator output with a row whose compared fields would have to be
+ * trimmed or cleaned to be used. The source URL is the exact mapping key, so
+ * the row is refused, named by line, type and safe display only.
+ */
+class MalformedRowStop extends KnownPreImportStop {
+  constructor(guid: string, malformed: MalformedGhesRow) {
+    super(
+      `GHES import ${guid} stopped at a malformed ghe-migrator ${malformed.row}. Nothing was imported. The prepared archive is kept on GHES.`,
+    );
+  }
+}
+/**
+ * A conflicts or mapping-records read that completed but whose output is not
+ * valid UTF-8. Replacing bytes would change the exact source URL keys, so
+ * nothing from it is matched or recorded and no further map or import runs.
+ */
+class UnreadableOutputStop extends KnownPreImportStop {
+  constructor(guid: string, error: GhesOutputEncodingError) {
+    super(
+      `GHES import ${guid} stopped: ${error.message}. Nothing was imported. The prepared archive is kept on GHES.`,
+    );
+  }
+}
 class ReconciliationRequiredError extends GhesImportDiagnostic {}
 /** The admitted route no longer matches configuration; saved checkpoints stay exactly as they are. */
 class RouteConfigurationChangedError extends ReconciliationRequiredError {}
@@ -444,6 +517,25 @@ function approvedMappings(migration: Migration, kind: string): Map<string, strin
   );
 }
 
+/**
+ * The stdout of a completed exact read; undecodable output ends the run as a
+ * known stop. A cancellation that arrived meanwhile wins, as it does over a
+ * malformed row, which is checked only after the abort check.
+ */
+async function exactOutput(
+  run: StartedImport,
+  guid: string,
+  read: Promise<GhesCommandResult>,
+): Promise<string> {
+  try {
+    return (await read).stdout;
+  } catch (error) {
+    if (!(error instanceof GhesOutputEncodingError)) throw error;
+    run.signal?.throwIfAborted();
+    throw new UnreadableOutputStop(guid, error);
+  }
+}
+
 async function readMappingRecords(
   run: StartedImport,
   appliance: Appliance,
@@ -452,7 +544,8 @@ async function readMappingRecords(
   upfront: boolean,
 ): Promise<string> {
   const readLocal = run.source.localMappingRecords?.bind(run.source);
-  if (!upfront || !readLocal) return (await appliance.ssh.mappingRecords(guid, upfront)).stdout;
+  if (!upfront || !readLocal)
+    return exactOutput(run, guid, appliance.ssh.mappingRecords(guid, upfront));
   const start = performance.now();
   try {
     const timeout = AbortSignal.timeout(LOCAL_MAPPING_TIMEOUT_MS);
@@ -471,23 +564,30 @@ async function readMappingRecords(
       "mapping",
       safeErrorReason(error, "Using GHES mapping audit: archive metadata unavailable"),
     );
-    return (await appliance.ssh.mappingRecords(guid, true)).stdout;
+    return exactOutput(run, guid, appliance.ssh.mappingRecords(guid, true));
   }
 }
 
-/** Records every conflicting user for review and confirms each approved login exists on GHES. */
-function targetUserVerifier(run: StartedImport, sourceKind: string, users: Map<string, string>) {
+/** Records every conflicting user and team so Mappings lists it as pending until decided. */
+function recordPendingIdentities(run: StartedImport, sourceKind: string, csvs: string[]): void {
+  const { targetApiUrl, targetOrg } = run.migration;
+  for (const [kind, suffix] of [
+    ["user", ""],
+    ["team", ":team"],
+  ] as const) {
+    const kindOfIdentity = `${sourceKind}${suffix}`;
+    const identities = new Set(csvs.flatMap((csv) => getGhesIdentityConflicts(csv, kind)));
+    // Each key is the exact reported URL; a rejected URL still stops the run but is never persisted.
+    for (const identity of identities)
+      discoverIdentityMapping(targetApiUrl, targetOrg, kindOfIdentity, identity);
+  }
+}
+
+/** Confirms each approved login among the conflicting users exists on GHES. */
+function targetUserVerifier(run: StartedImport, users: Map<string, string>) {
   const verified = new Set<string>();
   let client: ReturnType<typeof createSingleClient> | undefined;
   return async (identities: ReadonlySet<string>): Promise<void> => {
-    for (const identity of identities) {
-      discoverIdentityMapping(
-        run.migration.targetApiUrl,
-        run.migration.targetOrg,
-        sourceKind,
-        identity,
-      );
-    }
     for (const identity of identities) {
       const login = users.get(identity);
       if (!login || verified.has(login)) continue;
@@ -504,6 +604,45 @@ function targetUserVerifier(run: StartedImport, sourceKind: string, users: Map<s
   };
 }
 
+/**
+ * Ends the run before any further map or import when a conflicting user or
+ * team has no approved decision. Every earlier ghe-migrator call completed, so
+ * this is a known outcome; the step event carries the names for the detail page.
+ */
+function stopForMissingDecisions(
+  run: StartedImport,
+  guid: string,
+  pending: readonly GhesPendingDecision[],
+): void {
+  if (pending.length === 0) return;
+  const count = pending.length;
+  run.emit({
+    migrationId: run.migration.id,
+    eventType: "step",
+    phase: null,
+    payload: {
+      message: `${count} name${count === 1 ? "" : "s"} already exist${count === 1 ? "s" : ""} on GHES without a decision`,
+      executorPhase: "mapping",
+      identityDecisions: {
+        count,
+        names: pending.slice(0, MAX_RECORDED_DECISIONS).map(({ kind, name }) => ({ kind, name })),
+      },
+    },
+    createdAt: new Date().toISOString(),
+  });
+  const host = new URL(run.config.profile.webUrl).host;
+  throw new IdentityDecisionsNeeded(guid, pending, host, run.migration.targetOrg);
+}
+
+/** Stops on ghe-migrator output that could be used only by rewriting a compared field. */
+function requireExactRows(run: StartedImport, guid: string, csv: string, source: GhesCsvSource) {
+  try {
+    checkGhesRows(csv, source, `ghe-migrator:${run.migration.sourceProvider}`);
+  } catch (error) {
+    throw error instanceof MalformedGhesRow ? new MalformedRowStop(guid, error) : error;
+  }
+}
+
 /** Applies one mapping CSV and returns the conflicts GHES reports afterwards. */
 async function applyMappingPass(
   run: StartedImport,
@@ -518,8 +657,9 @@ async function applyMappingPass(
   await appliance.ssh.map(guid, mapping);
   run.signal?.throwIfAborted();
   if (upfront) announce(run, "mapping", "Checking GHES for remaining conflicts");
-  const conflicts = (await appliance.ssh.conflicts(guid)).stdout;
+  const conflicts = await exactOutput(run, guid, appliance.ssh.conflicts(guid));
   run.signal?.throwIfAborted();
+  requireExactRows(run, guid, conflicts, "conflicts");
   return conflicts;
 }
 
@@ -539,17 +679,28 @@ async function applyMappings(
   const ghesRoute = getSourceProviderAdapter(run.source.provider).ghes;
   const upfront = ghesRoute.status !== "unsupported" && ghesRoute.mappingsUpfront;
   const sourceKind = `ghe-migrator:${run.migration.sourceProvider}`;
-  let conflicts = upfront ? "" : (await appliance.ssh.conflicts(guid)).stdout;
+  let conflicts = upfront ? "" : await exactOutput(run, guid, appliance.ssh.conflicts(guid));
   let records = await readMappingRecords(run, appliance, archivePath, guid, upfront);
   run.signal?.throwIfAborted();
+  requireExactRows(run, guid, conflicts, "conflicts");
+  requireExactRows(run, guid, records, "mapping records");
   const users = approvedMappings(run.migration, sourceKind);
   const teams = approvedMappings(run.migration, `${sourceKind}:team`);
   if (upfront) records = approvedBitbucketRecords(records, users, teams);
-  const verifyTargetUsers = targetUserVerifier(run, sourceKind, users);
+  const verifyTargetUsers = targetUserVerifier(run, users);
   const applied = new Set<string>();
   for (;;) {
+    recordPendingIdentities(run, sourceKind, [conflicts, records]);
+    stopForMissingDecisions(
+      run,
+      guid,
+      getGhesPendingDecisions(conflicts, records, users, teams, sourceKind),
+    );
     await verifyTargetUsers(
-      new Set([...getGhesUserConflicts(conflicts), ...getGhesUserConflicts(records)]),
+      new Set([
+        ...getGhesIdentityConflicts(conflicts, "user"),
+        ...getGhesIdentityConflicts(records, "user"),
+      ]),
     );
     run.signal?.throwIfAborted();
     const { webUrl } = run.config.profile;
@@ -704,6 +855,12 @@ function classifyImportFailure(
   current: GhesImportJob | null,
   aborted: boolean,
 ): ImportFailure {
+  if (error instanceof KnownPreImportStop) {
+    // A proven pre-import stop, not an uncertain write: the mapping checkpoint
+    // and GUID stay so an explicit restart re-reads conflicts for the same
+    // prepared archive, and the appliance is released for other imports.
+    return { state: "failed", reason: error.message, keepsPhase: true };
+  }
   const uncertain = uncertainApplianceStep(error, current);
   const ambiguous =
     uncertain ||
@@ -744,6 +901,10 @@ async function settleInterruptedImport(run: ImportRun, error: unknown): Promise<
     return settled(run.migration, "reconciliation_required", RETIRED_REASON);
   }
   const current = getGhesImportJobByMigrationId(run.migration.id);
+  // The prepared archive is the export a restart from mapping imports, so a
+  // source lock this run owns stays until that import finishes or fails for
+  // another reason. Ownership is the saved observation; nothing else changes.
+  if (error instanceof KnownPreImportStop) run.sourceUnlockRequired = false;
   const cause = await stopCancelledExporter(run, current, error);
   const failure = classifyImportFailure(cause, current, run.signal?.aborted === true);
   if (current) {

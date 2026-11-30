@@ -257,7 +257,10 @@ the destination organization. The importer rechecks conflicts after each map
 and applies the same mapping policy. A team merge requires an approved mapping
 to a target team slug; a GHES recommendation is not sufficient.
 Repeated unresolved mappings or more than three mapping passes stop for
-operator review before import.
+operator review before import. A conflicting user or team with no approved
+mapping is not an uncertain write: the run fails before import naming each one,
+records them as pending in Mappings, and keeps the GUID and mapping checkpoint
+so an explicit restart re-reads conflicts for the same prepared archive.
 How operators are asked for these decisions, before export and at scale, is
 specified in [GHES identity and team conflicts](design/ghes-identity-conflicts.md).
 
@@ -293,9 +296,14 @@ Remove is a server form and does not require JavaScript.
 Dashboard administrators can save mappings manually or import a CSV before accounts and
 mannequins exist. Decisions are scoped to the target API, organization, source
 type, and exact source identity; unrelated source URLs and mannequin logins are
-not automatically equated. Administrators can check user and membership readiness.
-GHES imports performed with `ghe-migrator` discover user conflicts over SSH and
-apply matching approved URLs after checking target users exist.
+not automatically equated. Source identities are stored and compared byte for
+byte; padded or control-bearing input and `ghe-migrator` rows are refused, not
+trimmed, and invalid UTF-8 in `ghe-migrator` output, archive manifests, an
+uploaded CSV or a Mappings form field is refused rather than replaced, as is text
+with an unpaired UTF-16 surrogate. Administrators can check user and membership readiness.
+GHES imports performed with `ghe-migrator` discover user and team conflicts over
+SSH, list them as pending until an administrator maps them, and apply matching
+approved URLs after checking target users exist.
 
 For mannequin attribution, the workspace matches IDs or unique logins across
 the complete organization list and sends invitations only to active members.

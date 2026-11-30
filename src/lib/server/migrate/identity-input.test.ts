@@ -3,18 +3,27 @@ import {
   bitbucketGroupIdentity,
   bitbucketUserIdentity,
   parseIdentityCsv,
-  sourceIdentityLabel,
   validateIdentityInput,
 } from "./identity-input";
+import { sourceIdentityDisplay } from "./source-identity";
 
-test("Bitbucket group mappings display distinct project keys for the same group", () => {
+const label = (kind: string, identity: string) => sourceIdentityDisplay(kind, identity).label;
+
+test("Bitbucket group mappings display the group under distinct project keys", () => {
   const kind = "ghe-migrator:bitbucket-server:team";
   for (const key of ["TEST", "PROF01"]) {
     const id = bitbucketGroupIdentity("https://bb.example/context/rest/api/1.0", key, "group&a");
     expect(id).toBe(`https://bb.example/context/admin/groups/view?name=group%26a#${key}`);
-    expect(sourceIdentityLabel(kind, id)).toBe(key);
-    expect(sourceIdentityLabel(kind, id.split("#")[0]!)).toBe("group&a");
-    expect(sourceIdentityLabel("ghe-migrator:gitlab:team", id)).toBe(id);
+    expect(sourceIdentityDisplay(kind, id)).toEqual({
+      label: `${key} / group&a`,
+      recognized: true,
+    });
+    // A group URL without its project, or under another kind, is not a known shape.
+    expect(sourceIdentityDisplay(kind, id.split("#")[0]!)).toEqual({
+      label: "bb.example/context/admin/groups/view",
+      recognized: false,
+    });
+    expect(label("ghe-migrator:gitlab:team", id)).toBe("bb.example/context/admin/groups/view");
   }
   expect(() => bitbucketGroupIdentity("https://bb.example", "invalid/key", "group")).toThrow(
     "project key",
@@ -26,8 +35,8 @@ test("manual Bitbucket user mappings keep the archive URL but display the source
   const kind = "ghe-migrator:bitbucket-server";
   const identity = bitbucketUserIdentity(base, "source user");
   expect(identity).toBe("https://bb.example/context/users/source%20user");
-  expect(sourceIdentityLabel(kind, identity)).toBe("source user");
-  expect(sourceIdentityLabel(kind, "http://bitbucket:7990/users/admin")).toBe("admin");
+  expect(label(kind, identity)).toBe("source user");
+  expect(label(kind, "http://bitbucket:7990/users/admin")).toBe("admin");
   expect(() => bitbucketUserIdentity(base, "../alice")).toThrow("username");
 });
 
@@ -67,4 +76,166 @@ test("rejects malformed, ambiguous, or unsafe input", () => {
       targetLogin: "alice",
     }),
   ).toThrow("without credentials");
+});
+
+test("keeps an exact GHES source URL with its query and fragment as the key", () => {
+  for (const sourceIdentity of [
+    "https://gitlab.example/users/alice?view=1",
+    "https://gitlab.example/users/alice#x",
+    "https://bb.example/admin/groups/view?name=a&extra=1#P",
+  ])
+    expect(
+      validateIdentityInput("ghe-migrator:gitlab", { sourceIdentity, targetLogin: "alice" }),
+    ).toEqual({ sourceIdentity, targetLogin: "alice" });
+  for (const sourceIdentity of ["ftp://gitlab.example/users/a", "not a url"])
+    expect(() =>
+      validateIdentityInput("ghe-migrator:gitlab", { sourceIdentity, targetLogin: "alice" }),
+    ).toThrow("exact HTTP(S) source URLs without credentials");
+});
+
+// URLs a URL parser would treat as equal; as keys they are distinct and kept exactly.
+const EXACT_VARIANTS = [
+  "https://gitlab.example/users/alice",
+  "https://GitLab.example/users/alice",
+  "https://gitlab.example/users/Alice",
+  "HTTPS://gitlab.example/users/alice",
+  "https://gitlab.example:443/users/alice",
+  "https://gitlab.example/users/%61lice",
+  "https://gitlab.example/users/caf%C3%A9",
+  "https://gitlab.example/users/café",
+];
+
+test("a Mappings CSV keeps case, explicit-port and encoding variants as separate exact keys", () => {
+  const csv = `source_identity,target_username\r\n${EXACT_VARIANTS.map((url, i) => `${url},user${i}`).join("\r\n")}\r\n`;
+  expect(parseIdentityCsv("ghe-migrator:gitlab", csv)).toEqual(
+    EXACT_VARIANTS.map((sourceIdentity, i) => ({
+      sourceIdentity,
+      targetLogin: `user${i}`,
+    })),
+  );
+  for (const sourceIdentity of EXACT_VARIANTS)
+    expect(
+      validateIdentityInput("ghe-migrator:gitlab", {
+        sourceIdentity,
+        targetLogin: "alice",
+      }),
+    ).toEqual({ sourceIdentity, targetLogin: "alice" });
+});
+
+test("a Mappings CSV refuses a padded or control-bearing field by row instead of trimming it", () => {
+  const header = "source_identity,target_username\n";
+  for (const [row, error] of [
+    [" https://gitlab.example/users/alice,alice", "CSV row 2: The source identity has whitespace"],
+    [
+      '"https://gitlab.example/users/alice ",alice',
+      "CSV row 2: The source identity has whitespace",
+    ],
+    ["https://gitlab.example/users/alice, alice", "CSV row 2: The target has whitespace"],
+    ['https://gitlab.example/users/alice,"alice\t"', "CSV row 2: The target has whitespace"],
+    [
+      '"https://gitlab.example/users/al\tice",alice',
+      "CSV row 2: Source identity is empty, too long, or contains control characters.",
+    ],
+    [
+      '"https://gitlab.example/users/alice\u0085",alice',
+      "CSV row 2: Source identity is empty, too long, or contains control characters.",
+    ],
+  ] as const)
+    expect(() => parseIdentityCsv("ghe-migrator:gitlab", `${header}${row}\n`)).toThrow(error);
+  expect(() =>
+    parseIdentityCsv(
+      "ghe-migrator:gitlab",
+      "source_identity, target_username\nhttps://a.example/u,a\n",
+    ),
+  ).toThrow("headers");
+  expect(() => parseIdentityCsv("mannequin-id", `${header} M_1,octocat\n`)).toThrow(
+    "CSV row 2: The source identity has whitespace",
+  );
+});
+
+test("entered keys and key parts are refused when padded, never trimmed", () => {
+  expect(() =>
+    validateIdentityInput("ghe-migrator:gitlab", {
+      sourceIdentity: "https://gitlab.example/users/alice ",
+      targetLogin: "alice",
+    }),
+  ).toThrow("The source identity has whitespace at the start or end");
+  expect(() =>
+    validateIdentityInput("mannequin-login", {
+      sourceIdentity: "alice",
+      targetLogin: " alice",
+    }),
+  ).toThrow("The target has whitespace at the start or end");
+  expect(() => bitbucketUserIdentity("https://bb.example/rest/api/1.0", "jane ")).toThrow(
+    "The Bitbucket username has whitespace",
+  );
+  expect(() =>
+    bitbucketGroupIdentity("https://bb.example/rest/api/1.0", "PRJ", " Release Team"),
+  ).toThrow("The Bitbucket group name has whitespace");
+  expect(() =>
+    bitbucketGroupIdentity("https://bb.example/rest/api/1.0", " PRJ", "Release Team"),
+  ).toThrow("Enter a valid Bitbucket project key.");
+  // Inner spaces are part of a Bitbucket group name and are kept, encoded, in the key.
+  expect(bitbucketGroupIdentity("https://bb.example/rest/api/1.0", "PRJ", "Release Team")).toBe(
+    "https://bb.example/admin/groups/view?name=Release%20Team#PRJ",
+  );
+});
+
+test("entered keys, key parts and targets with an unpaired surrogate are refused by field name only", () => {
+  const lone = "\uD800";
+  const refusals: [() => unknown, string][] = [
+    [
+      () =>
+        validateIdentityInput("ghe-migrator:gitlab", {
+          sourceIdentity: `https://gitlab.example/users/inert-marker${lone}`,
+          targetLogin: "alice",
+        }),
+      "The source identity is not well-formed Unicode text; enter it exactly.",
+    ],
+    [
+      () =>
+        validateIdentityInput("mannequin-login", {
+          sourceIdentity: "alice",
+          targetLogin: `alice${lone}`,
+        }),
+      "The target is not well-formed Unicode text; enter it exactly.",
+    ],
+    [
+      // encodeURIComponent would otherwise throw an unnamed URIError here.
+      () => bitbucketUserIdentity("https://bb.example/rest/api/1.0", `inert-marker${lone}`),
+      "The Bitbucket username is not well-formed Unicode text; enter it exactly.",
+    ],
+    [
+      () => bitbucketGroupIdentity("https://bb.example/rest/api/1.0", "PRJ", `inert-marker${lone}`),
+      "The Bitbucket project key or group name is not well-formed Unicode text; enter it exactly.",
+    ],
+  ];
+  for (const [refuse, message] of refusals) {
+    let error: unknown;
+    try {
+      refuse();
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(message);
+  }
+  // A CSV row is refused with its row number and the same named defect.
+  expect(() =>
+    parseIdentityCsv(
+      "ghe-migrator:gitlab",
+      `source_identity,target_username\nhttps://gitlab.example/users/a${lone},alice\n`,
+    ),
+  ).toThrow("The CSV text is not well-formed Unicode. Nothing was saved.");
+  // A valid pair and an authentic U+FFFD stay part of the exact key.
+  for (const name of ["j😀rg", "j�rg"])
+    expect(
+      validateIdentityInput("ghe-migrator:gitlab", {
+        sourceIdentity: `https://gitlab.example/users/${name}`,
+        targetLogin: "alice",
+      }).sourceIdentity,
+    ).toBe(`https://gitlab.example/users/${name}`);
+  expect(bitbucketUserIdentity("https://bb.example/rest/api/1.0", "j�rg")).toBe(
+    "https://bb.example/users/j%EF%BF%BDrg",
+  );
 });

@@ -473,7 +473,12 @@ describe("GHES import execution", () => {
       expect(calls).toEqual(
         blocked ? ["local", "audit", "map", "conflicts"] : ["local", "map", "conflicts", "import"],
       );
-      expect(result.state).toBe(blocked ? "reconciliation_required" : "succeeded");
+      // The unapproved team is a missing decision, named; nothing was imported.
+      expect(result.state).toBe(blocked ? "failed" : "succeeded");
+      if (blocked)
+        expect(result.failureReason).toBe(
+          "1 decision needed before GHES import migration-guid-123: bb/unknown (unrecognized identity URL) already exists in target. Nothing was imported. The prepared archive is kept on GHES.",
+        );
       expect(getGhesImportJobByMigrationId(sibling.id)).toBeNull();
     },
   );
@@ -849,7 +854,8 @@ describe("GHES import execution", () => {
         expect(listIdentityMappings(record.targetApiUrl, record.targetOrg)).toMatchObject([
           { status: "unmapped", sourceIdentity: "https://gitlab.example/users/alice" },
         ]);
-        expect(result.state).toBe("reconciliation_required");
+        expect(result.state).toBe("failed");
+        expect(result.failureReason).toContain("1 decision needed before GHES import");
         expect(calls).toEqual(["map-org"]);
       } else {
         expect(result.failureReason).toContain("migration-guid-123 reached");

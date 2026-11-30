@@ -1,0 +1,175 @@
+import { expect, test } from "bun:test";
+import {
+  ghesSourceDisplay,
+  ghesSourceKey,
+  isStorableSourceIdentity,
+  sourceIdentityAuditId,
+  sourceIdentityDisplay,
+  sourceIdentityRef,
+  sourceIdentityText,
+  UNRECOGNIZED_IDENTITY_URL,
+} from "./source-identity";
+
+// Inert credential markers: redaction is asserted against these, never real tokens.
+const SECRET = "inert-secret-marker";
+
+test("a reported URL is its own key, query and fragment included, with nothing normalized", () => {
+  for (const raw of [
+    "https://gitlab.example/users/alice",
+    "https://gitlab.example/users/alice?private_token=inert-secret-marker",
+    "https://gitlab.example/users/alice?b=2&a=1",
+    "https://gitlab.example/users/alice/#frag",
+    "https://bb.example/admin/groups/view?name=group%26a#PROF01",
+    "HTTPS://GitLab.Example:443/users/Alice",
+  ])
+    expect(ghesSourceKey(raw)).toBe(raw);
+});
+
+test("rejects URLs that cannot be stored as a key", () => {
+  for (const raw of [
+    "",
+    "not a url",
+    "javascript:alert(1)",
+    "ftp://gitlab.example/users/a",
+    `https://user:${SECRET}@gitlab.example/users/a`,
+    `https://${SECRET}@gitlab.example/users/a`,
+    " https://gitlab.example/users/a",
+    "https://gitlab.example/users/a\u0007",
+    `https://gitlab.example/${"a".repeat(2048)}`,
+  ])
+    expect(ghesSourceKey(raw)).toBeNull();
+  expect(isStorableSourceIdentity("ghe-migrator:gitlab", "https://u:p@g.example/a")).toBe(false);
+  // Mannequin identities are validated on input and are not URLs.
+  expect(isStorableSourceIdentity("mannequin-login", "ghost")).toBe(true);
+});
+
+test("GitLab URLs that differ only in query or fragment are distinct keys and refs", () => {
+  const kind = "ghe-migrator:gitlab";
+  const urls = [
+    "https://gitlab.example/users/alice",
+    "https://gitlab.example/users/alice?x=1",
+    "https://gitlab.example/users/alice?x=2",
+    "https://gitlab.example/users/alice#x",
+  ];
+  expect(new Set(urls.map(ghesSourceKey)).size).toBe(urls.length);
+  expect(new Set(urls.map((url) => sourceIdentityRef(kind, url))).size).toBe(urls.length);
+  // The same URL under another kind is another identity.
+  expect(sourceIdentityRef(kind, urls[0]!)).not.toBe(sourceIdentityRef(`${kind}:team`, urls[0]!));
+  for (const url of urls) expect(sourceIdentityRef(kind, url)).toMatch(/^[0-9a-f]{64}$/);
+});
+
+test("displays known Bitbucket and GitLab user and group shapes by name", () => {
+  const cases: [string, string, string][] = [
+    ["ghe-migrator:bitbucket-server", "https://bb.example/users/j.smith", "j.smith"],
+    ["ghe-migrator:bitbucket-server", "https://bb.example/ctx/users/source%20user", "source user"],
+    [
+      "ghe-migrator:bitbucket-server:team",
+      "https://bb.example/admin/groups/view?name=project_admin_access#PROF01",
+      "PROF01 / project_admin_access",
+    ],
+    [
+      "ghe-migrator:bitbucket-server:team",
+      "https://bb.example/ctx/admin/groups/view?name=Release%20Team#PRJ",
+      "PRJ / Release Team",
+    ],
+    ["ghe-migrator:gitlab", "https://gitlab.example/alice", "alice"],
+    ["ghe-migrator:gitlab", "https://gitlab.example/users/alice.b-c_d", "alice.b-c_d"],
+    ["ghe-migrator:gitlab:team", "https://gitlab.example/groups/platform/ops", "platform/ops"],
+  ];
+  for (const [kind, url, label] of cases)
+    expect(sourceIdentityDisplay(kind, url)).toEqual({ label, recognized: true });
+});
+
+test("Bitbucket groups with the same name in two projects, or two names in one, display apart", () => {
+  const kind = "ghe-migrator:bitbucket-server:team";
+  const base = "https://bb.example/admin/groups/view";
+  const labels = [`${base}?name=admins#P1`, `${base}?name=admins#P2`, `${base}?name=ops#P1`].map(
+    (url) => sourceIdentityText(kind, url),
+  );
+  expect(labels).toEqual(["P1 / admins", "P2 / admins", "P1 / ops"]);
+});
+
+test("unrecognized or rejected URLs show host and path only, with the marker", () => {
+  const cases: [string, string, string][] = [
+    // A query or fragment is not part of a known user shape, so it is never displayed.
+    [
+      "ghe-migrator:gitlab",
+      `https://gitlab.example/users/alice?private_token=${SECRET}`,
+      "gitlab.example/users/alice",
+    ],
+    [
+      "ghe-migrator:gitlab",
+      `https://gitlab.example/users/alice#${SECRET}`,
+      "gitlab.example/users/alice",
+    ],
+    [
+      "ghe-migrator:gitlab",
+      `https://user:${SECRET}@gitlab.example/users/alice`,
+      "gitlab.example/users/alice",
+    ],
+    ["ghe-migrator:gitlab", "https://gitlab.example/a/b/c", "gitlab.example/a/b/c"],
+    ["ghe-migrator:gitlab:team", "https://gitlab.example/groups/a?x=1", "gitlab.example/groups/a"],
+    [
+      "ghe-migrator:bitbucket-server:team",
+      `https://bb.example/admin/groups/view?name=a&token=${SECRET}#P1`,
+      "bb.example/admin/groups/view",
+    ],
+    [
+      "ghe-migrator:bitbucket-server:team",
+      "https://bb.example/admin/groups/view?name=a#bad/key",
+      "bb.example/admin/groups/view",
+    ],
+    [
+      "ghe-migrator:bitbucket-server:team",
+      "https://bb.example/admin/groups/view?name=a%3Ab#P1",
+      "bb.example/admin/groups/view",
+    ],
+    [
+      "ghe-migrator:bitbucket-server",
+      "https://bb.example/users/%E0%A4%A",
+      "bb.example/users/%E0%A4%A",
+    ],
+    ["ghe-migrator:bitbucket-server", "https://bb.example:7990/", "bb.example:7990"],
+  ];
+  for (const [kind, url, label] of cases) {
+    expect(ghesSourceDisplay(kind, url)).toEqual({ label, recognized: false });
+    expect(sourceIdentityText(kind, url)).toBe(`${label} (${UNRECOGNIZED_IDENTITY_URL})`);
+    expect(sourceIdentityText(kind, url)).not.toContain(SECRET);
+  }
+  for (const value of ["not a url", `javascript:${SECRET}`, `ftp://${SECRET}@h/x`])
+    expect(sourceIdentityText("ghe-migrator:gitlab", value)).toBe(UNRECOGNIZED_IDENTITY_URL);
+  const long = ghesSourceDisplay("ghe-migrator:gitlab", `https://g.example/${"a/".repeat(300)}`);
+  expect(Array.from(long.label).length).toBe(200);
+});
+
+test("audit records point at a GHES identity by ref and at a mannequin login directly", () => {
+  const url = `https://gitlab.example/users/a?t=${SECRET}`;
+  expect(sourceIdentityAuditId("ghe-migrator:gitlab", url)).toBe(
+    `ref:${sourceIdentityRef("ghe-migrator:gitlab", url)}`,
+  );
+  expect(sourceIdentityAuditId("mannequin-login", "ghost")).toBe("ghost");
+  expect(sourceIdentityDisplay("mannequin-login", "ghost")).toEqual({
+    label: "ghost",
+    recognized: true,
+  });
+});
+
+test("an unpaired surrogate is not a key, while valid pairs and an authentic U+FFFD are kept", () => {
+  // URL parsing would accept each of these by rewriting the surrogate as U+FFFD.
+  for (const raw of [
+    "https://gitlab.example/users/a\uD800",
+    "https://gitlab.example/users/a\uDC00b",
+    "https://gitlab.example/users/a\uDE00\uD83D",
+    "https://gitlab.example/users/a?t=\uD83D",
+  ]) {
+    expect(URL.canParse(raw)).toBe(true);
+    expect(ghesSourceKey(raw)).toBeNull();
+    expect(isStorableSourceIdentity("ghe-migrator:gitlab", raw)).toBe(false);
+  }
+  for (const raw of [
+    "https://gitlab.example/users/a😀",
+    "https://gitlab.example/users/a�",
+    "https://gitlab.example/users/a%EF%BF%BD",
+  ])
+    expect(ghesSourceKey(raw)).toBe(raw);
+});

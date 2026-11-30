@@ -452,15 +452,15 @@ describe("stored migration reads", () => {
   test("reads identity decisions in source order and guards saved targets", () => {
     const api = "https://api.github.com";
     saveIdentityMappings(api, "acme", "ghe-migrator:gitlab", [
-      { sourceIdentity: "zed", targetLogin: "Zed-Cloud" },
-      { sourceIdentity: "amy", targetLogin: "amy-cloud" },
+      { sourceIdentity: "https://source/users/zed", targetLogin: "Zed-Cloud" },
+      { sourceIdentity: "https://source/users/amy", targetLogin: "amy-cloud" },
     ]);
     expect(listIdentityMappings(api, "ACME")).toEqual([
       {
         targetApiUrl: api,
         targetOrg: "acme",
         sourceKind: "ghe-migrator:gitlab",
-        sourceIdentity: "amy",
+        sourceIdentity: "https://source/users/amy",
         targetLogin: "amy-cloud",
         status: "approved",
       },
@@ -468,25 +468,25 @@ describe("stored migration reads", () => {
         targetApiUrl: api,
         targetOrg: "acme",
         sourceKind: "ghe-migrator:gitlab",
-        sourceIdentity: "zed",
+        sourceIdentity: "https://source/users/zed",
         targetLogin: "Zed-Cloud",
         status: "approved",
       },
     ]);
     saveIdentityMappings(api, "acme", "ghe-migrator:gitlab", [
-      { sourceIdentity: "zed", targetLogin: "zed-cloud" },
+      { sourceIdentity: "https://source/users/zed", targetLogin: "zed-cloud" },
     ]);
     expect(() =>
       saveIdentityMappings(api, "acme", "ghe-migrator:gitlab", [
-        { sourceIdentity: "zed", targetLogin: "other" },
+        { sourceIdentity: "https://source/users/zed", targetLogin: "other" },
       ]),
     ).toThrow("A different target is already saved for zed.");
     getDb().run(
-      "UPDATE migration_identity_mappings SET status = 'invitation_sent' WHERE source_identity = 'amy'",
+      "UPDATE migration_identity_mappings SET status = 'invitation_sent' WHERE source_identity = 'https://source/users/amy'",
     );
     expect(() =>
       saveIdentityMappings(api, "acme", "ghe-migrator:gitlab", [
-        { sourceIdentity: "amy", targetLogin: "amy-cloud" },
+        { sourceIdentity: "https://source/users/amy", targetLogin: "amy-cloud" },
       ]),
     ).toThrow("An invitation for amy is already in progress or sent.");
   });

@@ -11,6 +11,22 @@ const models = {
   teams: "team",
 } as const;
 
+// A leading BOM is kept, as Buffer#toString did, so JSON.parse still refuses it.
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/**
+ * The manifest text, decoded once from all of its bytes. Each item URL becomes
+ * an exact source key, so invalid UTF-8 is refused rather than replaced; the
+ * message names the manifest type only, never its contents.
+ */
+function manifestText(chunks: readonly Buffer[], name: string): string {
+  try {
+    return strictUtf8.decode(Buffer.concat(chunks));
+  } catch {
+    throw new Error(`Bitbucket ${name} mapping manifest is not valid UTF-8`);
+  }
+}
+
 /** Read only this export's root mapping manifests; never extract or buffer Git objects. */
 export async function bitbucketArchiveRecords(path: string, signal?: AbortSignal): Promise<string> {
   const tar = extract();
@@ -37,10 +53,17 @@ export async function bitbucketArchiveRecords(path: string, signal?: AbortSignal
         if (!Buffer.isBuffer(chunk)) throw new Error("Unexpected non-binary archive data");
         chunks.push(chunk);
       }
-      const manifest: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const manifest: unknown = JSON.parse(manifestText(chunks, name));
       if (!Array.isArray(manifest)) throw new Error("Invalid Bitbucket mapping manifest");
       for (const item of manifest) {
-        if (typeof item?.url !== "string" || !URL.canParse(item.url))
+        if (typeof item?.url !== "string")
+          throw new Error("Missing source URL in Bitbucket mapping manifest");
+        // JSON.parse turns a "\ud800" escape into a lone surrogate, which URL
+        // parsing, SQLite and the map CSV would each turn into U+FFFD. The URL
+        // is the exact key, so it is refused before any parsing or matching.
+        if (!item.url.isWellFormed())
+          throw new Error(`Bitbucket ${name} mapping manifest has a malformed Unicode source URL`);
+        if (!URL.canParse(item.url))
           throw new Error("Missing source URL in Bitbucket mapping manifest");
         rows.push({
           model_name: models[name as keyof typeof models],

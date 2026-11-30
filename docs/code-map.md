@@ -83,7 +83,7 @@ Shared by the GHES executors:
 | [`application/adapters/source-providers.ts`](../src/lib/server/application/adapters/source-providers.ts) | Provider adapters: the one place provider-specific rules live |
 | [`source/gitlab/`](../src/lib/server/source/gitlab) | GitLab client, pagination rules, discovery, profile metrics, archives |
 | [`source/bitbucket/`](../src/lib/server/source/bitbucket) | Bitbucket Data Center and Cloud clients, discovery, archives |
-| [`core/http/`](../src/lib/server/core/http) | The shared HTTP core: paging, retries, Link headers, request options |
+| [`core/http/`](../src/lib/server/core/http) | The shared HTTP core: paging, retries, Link headers, request options, exact form text |
 | [`profile/`](../src/lib/server/profile) | Profile runs, collection and analysis |
 
 ## Config, auth and errors

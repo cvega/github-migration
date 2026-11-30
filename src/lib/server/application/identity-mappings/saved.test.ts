@@ -2,6 +2,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { listAuditEvents } from "$lib/server/core/auth/audit";
 import { closeStore, initStore } from "$lib/server/core/db";
 import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
+import {
+  bytesOf,
+  INVALID_UTF8,
+  MULTIBYTE_SPLITS,
+  splitAt,
+  utf8,
+} from "$lib/server/migrate/ghes/ssh-bytes.fixture";
 import { DOMAIN_STORES } from "$lib/server/schemas";
 import { saveMappingInput } from "./saved";
 
@@ -79,8 +86,8 @@ describe("saving identity mappings", () => {
         target: "ghec",
         organization: "cloud-org",
         sourceKind: "mannequin-id",
-        sourceIdentity: " M_1 ",
-        targetLogin: " octocat ",
+        sourceIdentity: "M_1",
+        targetLogin: "octocat",
       }),
       { authEnabled: true } as App.Locals,
     );
@@ -99,7 +106,7 @@ describe("saving identity mappings", () => {
       form({
         ...ghes,
         sourceKind: "ghe-migrator:bitbucket-server",
-        sourceUsername: " jane.doe ",
+        sourceUsername: "jane.doe",
         sourceIdentity: "https://ignored.example/users/x",
         targetLogin: "jane",
       }),
@@ -117,8 +124,8 @@ describe("saving identity mappings", () => {
       form({
         ...ghes,
         sourceKind: "ghe-migrator:bitbucket-server:team",
-        projectKey: " PRJ ",
-        groupName: " Release Team ",
+        projectKey: "PRJ",
+        groupName: "Release Team",
         targetLogin: "release-team",
       }),
       locals,
@@ -131,6 +138,58 @@ describe("saving identity mappings", () => {
         targetLogin: "release-team",
       },
     ]);
+  });
+
+  // Keys are stored exactly as entered, so a padded value is refused instead of trimmed.
+  test.each([
+    ["a padded mannequin ID", { sourceKind: "mannequin-id", sourceIdentity: " M_1 " }],
+    [
+      "a padded target login",
+      {
+        sourceKind: "mannequin-id",
+        sourceIdentity: "M_1",
+        targetLogin: "octocat ",
+      },
+    ],
+    [
+      "a padded GHES source URL",
+      {
+        sourceKind: "ghe-migrator:gitlab",
+        sourceIdentity: "https://gitlab.example.com/kim ",
+      },
+    ],
+    [
+      "a padded Bitbucket username",
+      {
+        sourceKind: "ghe-migrator:bitbucket-server",
+        sourceUsername: " jane.doe",
+      },
+    ],
+    [
+      "a padded Bitbucket group name",
+      {
+        sourceKind: "ghe-migrator:bitbucket-server:team",
+        projectKey: "PRJ",
+        groupName: "Release Team ",
+      },
+    ],
+    [
+      "a padded Bitbucket project key",
+      {
+        sourceKind: "ghe-migrator:bitbucket-server:team",
+        projectKey: " PRJ",
+        groupName: "Release Team",
+      },
+    ],
+  ])("refuses %s and saves nothing", async (_name, fields) => {
+    const result = await saveMappingInput(
+      form({ ...ghes, targetLogin: "octocat", ...fields }),
+      locals,
+    );
+    expect(result).toMatchObject({ status: 400 });
+    expect(JSON.stringify(result)).not.toContain("M_1");
+    expect(listIdentityMappings(GHES_API, "server-org")).toEqual([]);
+    expect(listIdentityMappings("https://api.github.com", "cloud-org")).toEqual([]);
   });
 
   test("uses the source identity field when no Bitbucket parts are sent", async () => {
@@ -226,6 +285,47 @@ describe("saving identity mappings", () => {
     expect(result).toMatchObject({
       status: 400,
       data: { error: "CSV files must be 256 KiB or smaller." },
+    });
+  });
+
+  describe("uploaded CSV bytes", () => {
+    // Uploaded fields become exact keys, so the file is decoded once from all
+    // of its bytes and invalid UTF-8 is refused instead of replaced.
+    const header = "source_identity,target_username\n";
+    const upload = (parts: Uint8Array<ArrayBuffer>[]) =>
+      saveMappingInput(
+        form({ ...ghes, sourceKind: "ghe-migrator:gitlab", csv: new File(parts, "users.csv") }),
+        locals,
+      );
+
+    test.each(MULTIBYTE_SPLITS)(
+      "saves a URL with %s split after byte %i of it as the exact key",
+      async (char, offset) => {
+        const prefix = `\uFEFF${header}https://gitlab.example/users/j`;
+        const user = `https://gitlab.example/users/j${char}rg`;
+        const bytes = utf8(`\uFEFF${header}${user},alice\n`);
+
+        expect(await upload(splitAt(bytes, utf8(prefix).length + offset))).toEqual({
+          success: "Saved 1 mapping(s).",
+        });
+        // The leading BOM is dropped, as before; nothing else changes.
+        expect(listIdentityMappings(GHES_API, "server-org").map((m) => m.sourceIdentity)).toEqual([
+          user,
+        ]);
+      },
+    );
+
+    test.each(INVALID_UTF8)("refuses a file with %s, saving nothing", async (_defect, bytes) => {
+      const result = await upload([
+        bytesOf(`${header}https://gitlab.example/users/j`, bytes, "rg,alice\n"),
+      ]);
+
+      expect(result).toMatchObject({
+        status: 400,
+        data: { error: "The CSV file is not valid UTF-8 text. Nothing was saved." },
+      });
+      expect(listIdentityMappings(GHES_API, "server-org")).toEqual([]);
+      expect(listAuditEvents()).toEqual([]);
     });
   });
 });

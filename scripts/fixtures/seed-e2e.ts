@@ -154,6 +154,47 @@ db.query(`INSERT INTO ghes_import_jobs (id, migration_id, phase, ghes_import_id,
   startedAt,
 );
 
+// A GHES import that stopped before import because names already exist on GHES
+// without a decision. Batched, so single-mode Bitbucket-to-GHES statistics stay empty.
+const decisionsAt = completedAt;
+const decisionsReason =
+  "3 decisions needed before GHES import fixture-decisions-guid: jsmith already exists on ghes.example; project_admin_access already exists in bitbucket-migration-test; and 1 more. Nothing was imported. The prepared archive is kept on GHES.";
+db.query(`INSERT INTO migrations (id, source_provider, source_api_url, source_org, source_repo,
+  target_org, target_repo, target_platform, target_profile_id, target_api_url, state, started_at,
+  completed_at, elapsed_seconds, failure_reason, batch_id)
+  VALUES ('seed-ghes-decisions', 'bitbucket-server', 'https://bitbucket.invalid', 'PLATFORM', ?,
+    'bitbucket-migration-test', ?, 'ghes', 'enterprise', 'https://ghes.example/api/v3', 'failed',
+    ?, ?, 42, ?, 'seed-ghes-decisions-batch')`).run(
+  `payments-${"ledger-".repeat(6)}service`,
+  `payments-${"ledger-".repeat(6)}service`,
+  decisionsAt,
+  decisionsAt,
+  decisionsReason,
+);
+db.query(`INSERT INTO ghes_import_jobs (id, migration_id, phase, ghes_import_id, failure_reason,
+  created_at, updated_at) VALUES ('decisions-job', 'seed-ghes-decisions', 'mapping',
+  'fixture-decisions-guid', ?, ?, ?)`).run(decisionsReason, decisionsAt, decisionsAt);
+const decisionEvent = db.prepare(`INSERT INTO events (migration_id, event_type, payload, created_at)
+  VALUES ('seed-ghes-decisions', 'step', ?, ?)`);
+for (const payload of [
+  { message: "Preparing archive on GHES", executorPhase: "preparing" },
+  { message: "Applying mappings on GHES for this repository's import", executorPhase: "mapping" },
+  {
+    message: "3 names already exist on GHES without a decision",
+    executorPhase: "mapping",
+    identityDecisions: {
+      count: 3,
+      names: [
+        { kind: "user", name: "jsmith" },
+        { kind: "team", name: "project_admin_access" },
+        { kind: "user", name: `release-${"automation-".repeat(8)}bot` },
+      ],
+    },
+  },
+]) {
+  decisionEvent.run(JSON.stringify(payload), decisionsAt);
+}
+
 db.prepare(
   `INSERT INTO migrations (
      id, source_api_url, source_org, source_repo,

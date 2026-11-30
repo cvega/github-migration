@@ -515,6 +515,67 @@ describe("migration detail: header and presentation", () => {
     expect(controller.failureView).toBe("recorded");
   });
 
+  test("names the users and teams a GHES import stopped for", () => {
+    const ghes = migration({
+      state: "failed",
+      sourceProvider: "bitbucket-server",
+      targetProfileId: "ghes",
+      targetPlatform: "ghes",
+      targetApiUrl: "https://ghes.example/api/v3",
+      targetOrg: "bitbucket-migration-test",
+      failureReason: "2 decisions needed",
+    });
+    const stop = event(2, "step", {
+      message: "Names already exist on GHES without a decision",
+      executorPhase: "mapping",
+      identityDecisions: {
+        count: 3,
+        names: [
+          { kind: "user", name: "jsmith" },
+          { kind: "team", name: "project_admin_access" },
+        ],
+      },
+    });
+    const { controller, state } = detailFixture(
+      pageData({ migration: ghes, events: [step(1), stop] }),
+    );
+    controller.followMigration();
+    expect(controller.decisionsNeeded?.count).toBe(3);
+    expect(controller.statusLabel).toBe("Failed: 3 decisions needed");
+    expect(controller.decisionLines).toEqual([
+      "jsmith already exists on ghes.example.",
+      "project_admin_access already exists in bitbucket-migration-test.",
+    ]);
+    expect(controller.mappingsUrl).toBe("/mannequins?target=ghes&org=bitbucket-migration-test");
+    expect(controller.failureView).toBeNull();
+    expect(controller.primaryAction).toBe("restart");
+
+    const single = event(2, "step", {
+      message: "Names already exist on GHES without a decision",
+      identityDecisions: { count: 1, names: [{ kind: "user", name: "jsmith" }] },
+    });
+    state.data = pageData({ migration: ghes, events: [single] });
+    controller.followMigration();
+    expect(controller.statusLabel).toBe("Failed: 1 decision needed");
+
+    // A later attempt, another state, or a scoped page shows the ordinary failure.
+    state.data = pageData({
+      migration: ghes,
+      events: [stop, event(3, "restart", { message: "Restarted", previousState: "failed" })],
+    });
+    controller.followMigration();
+    expect(controller.decisionsNeeded).toBeNull();
+    expect(controller.statusLabel).toBe("Failed");
+    expect(controller.decisionLines).toEqual([]);
+    expect(controller.failureView).toBe("recorded");
+    state.data = pageData({ migration: { ...ghes, state: "running" }, events: [stop] });
+    controller.followMigration();
+    expect(controller.decisionsNeeded).toBeNull();
+    state.data = pageData({ migration: ghes, events: [stop], scoped: true });
+    controller.followMigration();
+    expect(controller.decisionsNeeded).toBeNull();
+  });
+
   test("tracks the count-refresh form submission", async () => {
     const { controller } = detailFixture();
     const after = controller.enhanceCountsRefresh({} as never) as (input: {

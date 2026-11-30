@@ -102,17 +102,136 @@ instance and teams per organization, with the decision, who approved it, and
 the group it came from. Team conflicts appear here as pending, the same as
 users.
 
+A pending row shows `Needs a decision` in place of the GitHub user or team and
+a `Map {source}` action that saves an approved mapping. Until keep separate
+exists, mapping is the only decision offered there. Sources are shown by
+name only for known URL shapes: a Bitbucket user (`…/users/{slug}`) by its
+username, a Bitbucket group (`…/admin/groups/view?name={group}#{project key}`)
+as `{project key} / {group}`, such as `PROF01 / project_admin_access`, a GitLab
+user (`/{username}` or `/users/{username}`) by username, and a GitLab group
+(`/groups/{path}`) by its full path. Each name part must be a plain name with no
+URL syntax. Any other URL shows only its host and path, such as
+`gitlab.example/users/jsmith`, with `Unrecognized identity URL` beneath it.
+
+The same group can be pending in two organizations, so pending rows are listed
+only for the selected destination (`target` and `org` in the address, which
+`Open in Mappings` sets). Every row shows its `{GHES host}/{organization}` under
+the source, and the editor names it as `In {GHES host}/{organization}`. Other
+organizations with pending names are linked above the list as
+`{GHES host}/{organization} ({count})`. Approved mappings stay listed for every
+organization.
+
 ### Migration detail, when a decision is still missing at import
 
 If GHES reports a conflict the preflight did not, the run ends **Failed**, not
 **Review required**.
 
-- Status line: `Failed: {n} decisions needed`, followed by
-  `Nothing was imported. The prepared archive is kept on GHES.`
-- One page-level alert naming each identity and the conflict, for example
-  `project_admin_access already exists in bitbucket-migration-test.`
-- Actions: `Open in Mappings` and `Restart from mapping`. There is no remote
-  status confirmation dialog for this state.
+- Status line: `Failed: {n} decisions needed` (`1 decision needed` for one),
+  followed by `Nothing was imported. The prepared archive is kept on GHES.`
+- One page-level alert headed `{n} names already exist on GHES`, naming each
+  identity and the conflict: `jsmith already exists on {GHES host}.` for a
+  user and `project_admin_access already exists in bitbucket-migration-test.`
+  for a team. The name is the existing GHES login or team slug, or, when GHES
+  reports none, the source's display from Mappings, with `(unrecognized
+  identity URL)` after an unrecognized one. At most 200
+  names are listed, followed by `And {m} more.`; the count stays exact. The
+  alert ends with `Decide each one in Mappings, then restart from mapping.`
+- Actions: `Open in Mappings` (the migration's target and organization) and
+  `Restart from mapping`. There is no remote status confirmation dialog for
+  this state.
+- The recorded failure reason, shown in lists, reads `{n} decisions needed
+  before GHES import {GUID}: {name} already exists on {host}; {name} already
+  exists in {org}. Nothing was imported. The prepared archive is kept on
+  GHES.`, naming at most five and ending the list with `and {m} more`.
+- The event log records `{n} names already exist on GHES without a decision`.
+- Operators with scoped access see the ordinary failure without names;
+  Mappings is an administrator page.
+
+#### Behavior
+
+- The stop applies to every GHES edition. Bitbucket applies approved mappings
+  first and stops on the conflicts GHES reports afterwards; GitLab stops on the
+  first conflicts read or on conflicts revealed by a mapping pass. In both,
+  every earlier `ghe-migrator` call has completed, so the outcome is known and
+  no import call is made.
+- The GUID and the mapping checkpoint are kept. `Restart from mapping` reuses
+  the prepared archive and re-reads conflicts for that GUID; it does not
+  export, transfer or prepare again.
+- The appliance is released for other imports. A failed migration still holds
+  the rest of a serialized batch until it is resolved.
+- Each conflicting user and team is recorded as pending in Mappings.
+- A GitLab project that this run archived for export stays archived through the
+  stop and through `Restart from mapping`, because the prepared archive is the
+  export that restart imports. It is unarchived once, when that import
+  finishes or fails for another reason. A project that was already archived
+  before export is never unarchived. Other failures keep their existing
+  release.
+- The exact reported `source_url`, including its query and fragment, is the
+  key a mapping is recorded, saved and matched against. Nothing is trimmed or
+  normalized: two URLs that differ only in query, fragment, group name, project
+  key, letter case (scheme, host or path), an explicit default port or
+  percent-encoding are separate identities, and an approval applies only to its
+  own exact URL. SQLite compares the key byte for byte. URL parsing is used only
+  to validate a key and to build its display, never to rewrite it. The
+  key goes back to `ghe-migrator` in the mapping CSV and otherwise stays in
+  SQLite. Page data, form fields, form results, events, failure reasons, audit
+  records and logs carry only the display above; forms refer to a row by an
+  opaque digest that the server resolves again.
+- A reported URL is rejected as a key when it is not HTTP(S), has credentials
+  before the host, has control characters or surrounding space, or is longer
+  than 2048 characters. A rejected URL still stops the run and is named by its
+  host and path only, but it is not recorded; manual discovery lists it the
+  same way. Stored values that would be rejected are ignored when read.
+- `ghe-migrator` output is never trimmed. A conflicts or mapping-records row
+  whose `model_name`, `source_url`, `target_url` or action has whitespace at the
+  start or end, or control characters, stops the run before any further `map`
+  or import call: `GHES import {GUID} stopped at a malformed ghe-migrator
+  conflicts record {n} for user {display}: source_url has whitespace at the
+  start or end. Nothing was imported. The prepared archive is kept on GHES.`
+  The row is named by its record number, type and safe display only. Like a
+  decision stop it ends **Failed**, keeps the GUID, the mapping checkpoint and
+  a GitLab lock this run took, and records nothing from that output. Manual
+  discovery refuses the same output with `Nothing was recorded.` and the same
+  row name. The post-import failure audit only counts rows and is not checked.
+- In Mappings, a typed or CSV source identity, target, Bitbucket username or
+  group name with whitespace at the start or end or control characters is
+  refused, not trimmed. One such CSV row refuses the whole file, naming the
+  row number.
+- Keys are UTF-8 text decoded once from all of their bytes, so a character
+  split across SSH data chunks or archive stream chunks stays intact. Invalid
+  UTF-8 is refused, never replaced:
+  - `ghe-migrator conflicts` or `audit -m` output with invalid bytes stops the
+    run like a malformed row: `GHES import {GUID} stopped: ghe-migrator
+    conflicts output is not valid UTF-8. Nothing was imported. The prepared
+    archive is kept on GHES.` (`mapping records` for the audit). Only a read
+    that exited successfully is checked, so the outcome is known. Manual
+    discovery refuses it with `Nothing was recorded.` and the same message.
+  - A Bitbucket archive manifest with invalid bytes is not used; the import
+    reads the GHES mapping audit instead, as for any unreadable manifest.
+  - An uploaded Mappings CSV with invalid bytes is refused with `The CSV file
+    is not valid UTF-8 text. Nothing was saved.` A leading BOM is still dropped.
+  - A Mappings form (save, edit, remove, approve, invite, check, apply or
+    discover), URL-encoded or multipart, whose text fields would not decode
+    exactly from their bytes is refused before anything is saved or looked up:
+    `The form has text that is not valid UTF-8. Nothing was changed.` This
+    covers invalid bytes and a multipart field whose leading U+FEFF would be
+    dropped. An authentic U+FFFD is kept as text. File parts keep the CSV rule
+    above.
+  - Messages name the command, manifest type or file only, never its bytes.
+    Other `ghe-migrator` output (prepare, import, unlock) is only logged or
+    searched, so invalid bytes there are replaced and do not change the result.
+- A key is never text with an unpaired UTF-16 surrogate, which URL parsing,
+  CSV parsing, SQLite and the map CSV would each silently rewrite as U+FFFD.
+  A Bitbucket archive manifest URL decoded from a lone `\ud800`-style JSON
+  escape makes that manifest unusable, so the import reads the GHES mapping
+  audit instead. `ghe-migrator` output with one stops the run as a malformed
+  `conflicts output` (or `mapping records output`) without naming a row.
+  Mappings refuses such a source identity, target, Bitbucket username or
+  group name, or CSV text, by field name only. Escaped surrogate pairs and an
+  authentic U+FFFD are kept exactly.
+- Any other stop during mapping keeps its existing handling. A conflict that
+  remains after an approved mapping, an interrupted `map` call, and a repeated
+  mapping still end in **Review required**.
 
 ## Wording rules
 

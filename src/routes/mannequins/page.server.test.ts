@@ -1,12 +1,25 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { closeStore, initStore } from "$lib/server/core/db";
+import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import {
   discoverIdentityMapping,
   listIdentityMappings,
   saveIdentityMappings,
 } from "$lib/server/migrate/database/identity-mappings";
-import { migrateStore } from "$lib/server/migrate/database/schema";
+import { sourceIdentityRef } from "$lib/server/migrate/source-identity";
+import { DOMAIN_STORES } from "$lib/server/schemas";
 import { actions, load } from "./+page.server";
+
+type Action = NonNullable<(typeof actions)[keyof typeof actions]>;
+
+async function post(action: Action | undefined, name: string, fields: Record<string, string>) {
+  if (!action) throw new Error(`Missing ${name} action`);
+  const body = new FormData();
+  for (const [key, value] of Object.entries(fields)) body.set(key, value);
+  return action({
+    request: new Request(`http://localhost/mannequins?/${name}`, { method: "POST", body }),
+    locals: { authEnabled: false },
+  } as never);
+}
 
 const keys = [
   "GH_TARGET_PAT",
@@ -22,7 +35,7 @@ const keys = [
 const original = new Map(keys.map((key) => [key, process.env[key]]));
 
 beforeEach(() => {
-  initStore(":memory:", [migrateStore]);
+  initStore(":memory:", [...DOMAIN_STORES]);
   for (const key of keys) delete process.env[key];
   process.env.GH_TARGET_ORG = "cloud-org";
   process.env.GH_TARGET_PAT = "cloud-token";
@@ -139,7 +152,10 @@ describe("mannequin target selection", () => {
       data.set("target", "ghes");
       data.set("organization", "server-org");
       data.set("sourceKind", "ghe-migrator:bitbucket-server");
-      data.set("sourceIdentity", "http://bitbucket:7990/users/admin");
+      data.set(
+        "sourceRef",
+        sourceIdentityRef("ghe-migrator:bitbucket-server", "http://bitbucket:7990/users/admin"),
+      );
       data.set("targetLogin", "octocat");
       const approve = actions.approve;
       if (!approve) throw new Error("Missing GHES mapping action");
@@ -156,6 +172,191 @@ describe("mannequin target selection", () => {
     } finally {
       fetchMock.mockRestore();
     }
+  });
+
+  test("lists GHES users and teams found without a decision and maps them", async () => {
+    const api = "https://ghes.example.com/api/v3";
+    const team = "https://bitbucket.example/admin/groups/view?name=project_admin_access#PROF01";
+    discoverIdentityMapping(
+      api,
+      "server-org",
+      "ghe-migrator:bitbucket-server",
+      "https://bitbucket.example/users/jsmith",
+    );
+    discoverIdentityMapping(api, "server-org", "ghe-migrator:bitbucket-server:team", team);
+    // Unmapped mannequins stay on the attribution flow; they are not pending GHES decisions.
+    discoverIdentityMapping(api, "server-org", "mannequin-login", "ghost");
+
+    const page = await load({
+      url: new URL("http://localhost/mannequins?target=ghes&org=server-org"),
+    } as never);
+    expect(page?.identityMappings).toMatchObject([
+      {
+        sourceKind: "ghe-migrator:bitbucket-server",
+        sourceLabel: "jsmith",
+        targetLogin: null,
+        status: "unmapped",
+      },
+      {
+        sourceKind: "ghe-migrator:bitbucket-server:team",
+        sourceRef: sourceIdentityRef("ghe-migrator:bitbucket-server:team", team),
+        sourceLabel: "PROF01 / project_admin_access",
+        sourceRecognized: true,
+        targetLogin: null,
+        status: "unmapped",
+      },
+    ]);
+    // Page data carries only the safe display and the opaque ref, never the source key.
+    expect(JSON.stringify(page)).not.toContain("bitbucket.example");
+
+    const save = actions.saveMappings;
+    if (!save) throw new Error("Missing save action");
+    const data = new FormData();
+    data.set("target", "ghes");
+    data.set("organization", "server-org");
+    data.set("sourceKind", "ghe-migrator:bitbucket-server:team");
+    data.set("sourceRef", sourceIdentityRef("ghe-migrator:bitbucket-server:team", team));
+    data.set("targetLogin", "project_admin_access");
+    const result = await save({
+      request: new Request("http://localhost/mannequins?/saveMappings", {
+        method: "POST",
+        body: data,
+      }),
+    } as never);
+    expect(result).toMatchObject({ success: "Saved 1 mapping(s)." });
+    expect(listIdentityMappings(api, "server-org")).toContainEqual(
+      expect.objectContaining({
+        sourceIdentity: team,
+        targetLogin: "project_admin_access",
+        status: "approved",
+      }),
+    );
+  });
+
+  test("scopes pending decisions to the selected organization when two share a team", async () => {
+    process.env.GHES_TARGET_ORG = "server-org,other-org";
+    const api = "https://ghes.example.com/api/v3";
+    const team = "https://bitbucket.example/admin/groups/view?name=project_admin_access#PROF01";
+    for (const org of ["server-org", "other-org"])
+      discoverIdentityMapping(api, org, "ghe-migrator:bitbucket-server:team", team);
+    saveIdentityMappings(api, "other-org", "ghe-migrator:bitbucket-server", [
+      { sourceIdentity: "https://bitbucket.example/users/alice", targetLogin: "alice" },
+    ]);
+
+    const page = await load({
+      url: new URL("http://localhost/mannequins?target=ghes&org=server-org"),
+    } as never);
+    // Only the selected destination's pending rows; approved rows keep their organization.
+    expect(page?.identityMappings).toMatchObject([
+      { targetOrg: "server-org", sourceLabel: "PROF01 / project_admin_access", status: "unmapped" },
+      { targetOrg: "other-org", sourceLabel: "alice", status: "approved" },
+    ]);
+    expect(page?.identityMappings).toHaveLength(2);
+    expect(page?.pendingElsewhere).toEqual([
+      { target: "ghes", organization: "other-org", host: "ghes.example.com", count: 1 },
+    ]);
+
+    const save = actions.saveMappings;
+    if (!save) throw new Error("Missing save action");
+    const data = new FormData();
+    data.set("target", "ghes");
+    data.set("organization", "server-org");
+    data.set("sourceKind", "ghe-migrator:bitbucket-server:team");
+    data.set("sourceRef", sourceIdentityRef("ghe-migrator:bitbucket-server:team", team));
+    data.set("targetLogin", "server-admins");
+    await save({
+      request: new Request("http://localhost/mannequins?/saveMappings", {
+        method: "POST",
+        body: data,
+      }),
+    } as never);
+    expect(listIdentityMappings(api, "server-org")).toMatchObject([
+      { sourceIdentity: team, targetLogin: "server-admins", status: "approved" },
+    ]);
+    expect(listIdentityMappings(api, "other-org")).toContainEqual(
+      expect.objectContaining({ sourceIdentity: team, targetLogin: null, status: "unmapped" }),
+    );
+  });
+
+  test("keeps exact GHES source keys out of page data, form results and audit records", async () => {
+    const api = "https://ghes.example.com/api/v3";
+    const kind = "ghe-migrator:gitlab";
+    // Inert markers stand in for provider tokens the exact key may carry.
+    const plain = "https://gitlab.example/users/alice";
+    const tokened = `${plain}?private_token=inert-token-1`;
+    const variant = `${plain}?private_token=inert-token-2`;
+    for (const key of [plain, tokened, variant])
+      discoverIdentityMapping(api, "server-org", kind, key);
+
+    const page = await load({
+      url: new URL("http://localhost/mannequins?target=ghes&org=server-org"),
+    } as never);
+    expect(page?.identityMappings).toMatchObject([
+      { sourceLabel: "alice", sourceRecognized: true, sourceRef: sourceIdentityRef(kind, plain) },
+      { sourceLabel: "gitlab.example/users/alice", sourceRecognized: false },
+      { sourceLabel: "gitlab.example/users/alice", sourceRecognized: false },
+    ]);
+    expect(JSON.stringify(page)).not.toMatch(/inert-token|private_token/);
+
+    const scope = { target: "ghes", organization: "server-org", sourceKind: kind };
+    const saved = await post(actions.saveMappings, "saveMappings", {
+      ...scope,
+      sourceRef: sourceIdentityRef(kind, tokened),
+      targetLogin: "alice-one",
+    });
+    expect(saved).toMatchObject({ success: "Saved 1 mapping(s)." });
+    // Only the exact key the ref names was approved; the query variant stays pending.
+    const status = () =>
+      Object.fromEntries(
+        listIdentityMappings(api, "server-org").map((row) => [row.sourceIdentity, row.targetLogin]),
+      );
+    expect(status()).toEqual({ [plain]: null, [tokened]: "alice-one", [variant]: null });
+
+    const edited = await post(actions.editMapping, "editMapping", {
+      ...scope,
+      sourceRef: sourceIdentityRef(kind, tokened),
+      previousLogin: "alice-one",
+      targetLogin: "alice-two",
+    });
+    expect(edited).toMatchObject({ success: expect.stringContaining("Mapping updated") });
+    const conflict = await post(actions.saveMappings, "saveMappings", {
+      ...scope,
+      sourceRef: sourceIdentityRef(kind, tokened),
+      targetLogin: "someone-else",
+    });
+    expect(conflict).toMatchObject({
+      status: 400,
+      data: {
+        error:
+          "A different target is already saved for gitlab.example/users/alice (unrecognized identity URL).",
+      },
+    });
+    const removed = await post(actions.removeMapping, "removeMapping", {
+      ...scope,
+      sourceRef: sourceIdentityRef(kind, variant),
+    });
+    expect(removed).toMatchObject({ success: expect.stringContaining("Mapping removed") });
+    expect(status()).toEqual({ [plain]: null, [tokened]: "alice-two" });
+
+    // A ref from another kind, a removed row, or a raw key never resolves.
+    for (const sourceRef of [
+      sourceIdentityRef(`${kind}:team`, tokened),
+      sourceIdentityRef(kind, variant),
+      tokened,
+    ]) {
+      const stale = await post(actions.editMapping, "editMapping", {
+        ...scope,
+        sourceRef,
+        previousLogin: "alice-two",
+        targetLogin: "alice-three",
+      });
+      expect(stale).toMatchObject({ status: 409 });
+    }
+    const rows = getDb().query("SELECT resource_id, metadata FROM audit_events").all();
+    expect(rows).toHaveLength(3);
+    expect(JSON.stringify([saved, edited, conflict, removed, rows])).not.toMatch(
+      /inert-token|private_token/,
+    );
   });
 
   test("rejects unknown targets and organizations from another target", async () => {
@@ -300,6 +501,72 @@ describe("mannequin target selection", () => {
     ]);
   });
 
+  test("a Mappings CSV upload keeps exact key variants apart and refuses padded rows atomically", async () => {
+    const save = actions.saveMappings;
+    if (!save) throw new Error("Missing save action");
+    const api = "https://ghes.example.com/api/v3";
+    const kind = "ghe-migrator:gitlab";
+    const upload = (csv: string) => {
+      const data = new FormData();
+      data.set("target", "ghes");
+      data.set("organization", "server-org");
+      data.set("sourceKind", kind);
+      data.set("csv", new File([csv], "users.csv", { type: "text/csv" }));
+      return new Request("http://localhost/mannequins?/saveMappings", {
+        method: "POST",
+        body: data,
+      });
+    };
+    // Equal to a URL parser, distinct as keys: each is saved, listed and resolved by its own ref.
+    const variants = [
+      "https://gitlab.example/users/alice",
+      "https://GitLab.example/users/alice",
+      "https://gitlab.example/users/Alice",
+      "https://gitlab.example:443/users/alice",
+      "https://gitlab.example/users/%61lice",
+    ];
+    const csv = `source_identity,target_username\n${variants.map((url, i) => `${url},alice${i}`).join("\n")}\n`;
+    expect(await save({ request: upload(csv) } as never)).toMatchObject({
+      success: "Saved 5 mapping(s).",
+    });
+    const saved = () =>
+      Object.fromEntries(
+        listIdentityMappings(api, "server-org").map((row) => [row.sourceIdentity, row.targetLogin]),
+      );
+    expect(saved()).toEqual(Object.fromEntries(variants.map((url, i) => [url, `alice${i}`])));
+
+    const edited = await post(actions.editMapping, "editMapping", {
+      target: "ghes",
+      organization: "server-org",
+      sourceKind: kind,
+      sourceRef: sourceIdentityRef(kind, variants[3]!),
+      previousLogin: "alice3",
+      targetLogin: "alice-port",
+    });
+    expect(edited).toMatchObject({
+      success: expect.stringContaining("Mapping updated"),
+    });
+    expect(saved()).toMatchObject({
+      [variants[0]!]: "alice0",
+      [variants[3]!]: "alice-port",
+    });
+
+    // One padded row refuses the whole upload; nothing is trimmed and saved.
+    const padded = `source_identity,target_username\nhttps://gitlab.example/users/bob,bob\n"https://gitlab.example/users/alice ",alice9\n`;
+    const refused = await save({ request: upload(padded) } as never);
+    expect(refused).toMatchObject({
+      status: 400,
+      data: {
+        error: expect.stringContaining("CSV row 3: The source identity has whitespace"),
+      },
+    });
+    expect(JSON.stringify(refused)).not.toContain("gitlab.example");
+    expect(Object.keys(saved())).toEqual(
+      expect.not.arrayContaining(["https://gitlab.example/users/bob"]),
+    );
+    expect(Object.keys(saved())).toHaveLength(5);
+  });
+
   test("sends only unique, ready mannequin matches and tracks accepted claimants", async () => {
     saveIdentityMappings("https://api.github.com", "cloud-org", "mannequin-login", [
       { sourceIdentity: "alice", targetLogin: "target-a" },
@@ -400,5 +667,127 @@ describe("mannequin target selection", () => {
     } finally {
       fetchMock.mockRestore();
     }
+  });
+});
+
+describe("exact Mappings form text", () => {
+  const api = "https://ghes.example.com/api/v3";
+  const MESSAGE = "The form has text that is not valid UTF-8. Nothing was changed.";
+  const scope = "target=ghes&organization=server-org&sourceKind=ghe-migrator%3Agitlab";
+
+  function raw(name: string, body: BodyInit, contentType: string) {
+    const action = actions[name as keyof typeof actions];
+    if (!action) throw new Error(`Missing ${name} action`);
+    return action({
+      request: new Request(`http://localhost/mannequins?/${name}`, {
+        method: "POST",
+        body,
+        headers: { "content-type": contentType },
+      }),
+      locals: { authEnabled: false },
+    } as never);
+  }
+
+  const urlencoded = (name: string, body: string) =>
+    raw(name, body, "application/x-www-form-urlencoded");
+
+  test.each(Object.keys(actions))(
+    "%s refuses replacement-decoded form text by name only",
+    async (name) => {
+      const result = await urlencoded(
+        name,
+        `${scope}&sourceIdentity=https%3A%2F%2Fgitlab.example%2Fusers%2Finert-marker%FF&targetLogin=alice`,
+      );
+      expect(result).toMatchObject({ status: 400, data: { error: MESSAGE } });
+      expect(JSON.stringify(result)).not.toContain("inert-marker");
+      expect(listIdentityMappings(api, "server-org")).toEqual([]);
+    },
+  );
+
+  test("a URL-encoded save keeps an authentic U+FFFD and refuses malformed bytes", async () => {
+    for (const bytes of ["%FF", "%C3", "%ED%A0%80", "%C0%AF", "%E2%82"])
+      expect(
+        await urlencoded(
+          "saveMappings",
+          `${scope}&sourceIdentity=https%3A%2F%2Fgitlab.example%2Fusers%2Fj${bytes}rg&targetLogin=jorg`,
+        ),
+      ).toMatchObject({ status: 400, data: { error: MESSAGE } });
+    expect(listIdentityMappings(api, "server-org")).toEqual([]);
+
+    expect(
+      await urlencoded(
+        "saveMappings",
+        `${scope}&sourceIdentity=https%3A%2F%2Fgitlab.example%2Fusers%2Fj%EF%BF%BDrg&targetLogin=jorg`,
+      ),
+    ).toMatchObject({ success: "Saved 1 mapping(s)." });
+    expect(listIdentityMappings(api, "server-org")).toMatchObject([
+      { sourceIdentity: "https://gitlab.example/users/j�rg", targetLogin: "jorg" },
+    ]);
+  });
+
+  function multipart(identity: Uint8Array, csv?: Uint8Array) {
+    const part = (name: string, value: Uint8Array | string) =>
+      Buffer.concat([
+        Buffer.from(`--b0\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n`),
+        Buffer.from(value),
+        Buffer.from("\r\n"),
+      ]);
+    const file = csv
+      ? Buffer.concat([
+          Buffer.from(
+            '--b0\r\nContent-Disposition: form-data; name="csv"; filename="m.csv"\r\nContent-Type: text/csv\r\n\r\n',
+          ),
+          Buffer.from(csv),
+          Buffer.from("\r\n"),
+        ])
+      : Buffer.alloc(0);
+    const body = Buffer.concat([
+      part("target", "ghes"),
+      part("organization", "server-org"),
+      part("sourceKind", "ghe-migrator:gitlab"),
+      part("sourceIdentity", identity),
+      part("targetLogin", "jorg"),
+      file,
+      Buffer.from("--b0--\r\n"),
+    ]);
+    return raw("saveMappings", body, "multipart/form-data; boundary=b0");
+  }
+
+  test("a multipart save refuses malformed or BOM-stripped text and keeps exact text", async () => {
+    const url = (...bytes: number[]) =>
+      Buffer.concat([
+        Buffer.from("https://gitlab.example/users/j"),
+        Buffer.from(bytes),
+        Buffer.from("rg"),
+      ]);
+    for (const identity of [
+      url(0xff),
+      url(0xed, 0xa0, 0x80),
+      url(0xe2, 0x82),
+      // The platform would drop this leading U+FEFF and save a different key.
+      Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), url(0x6f)]),
+    ])
+      expect(await multipart(identity)).toMatchObject({ status: 400, data: { error: MESSAGE } });
+    expect(listIdentityMappings(api, "server-org")).toEqual([]);
+
+    expect(await multipart(url(0xef, 0xbf, 0xbd))).toMatchObject({
+      success: "Saved 1 mapping(s).",
+    });
+    expect(listIdentityMappings(api, "server-org")).toMatchObject([
+      { sourceIdentity: "https://gitlab.example/users/j�rg", targetLogin: "jorg" },
+    ]);
+  });
+
+  test("a CSV file part keeps its own strict decoding", async () => {
+    const csv = Buffer.concat([
+      Buffer.from("source_identity,target_username\nhttps://gitlab.example/users/j"),
+      Buffer.from([0xff]),
+      Buffer.from("rg,jorg\n"),
+    ]);
+    expect(await multipart(Buffer.from("https://gitlab.example/users/a"), csv)).toMatchObject({
+      status: 400,
+      data: { error: "The CSV file is not valid UTF-8 text. Nothing was saved." },
+    });
+    expect(listIdentityMappings(api, "server-org")).toEqual([]);
   });
 });

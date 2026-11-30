@@ -3,6 +3,7 @@ import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import {
   editIdentityMapping,
+  findIdentityMappingByRef,
   removeIdentityMapping,
   saveIdentityMappings,
 } from "$lib/server/migrate/database/identity-mappings";
@@ -15,7 +16,23 @@ import {
   parseIdentityCsv,
   validateIdentityInput,
 } from "$lib/server/migrate/identity-input";
+import { sourceIdentityAuditId } from "$lib/server/migrate/source-identity";
 import { getBitbucketServerSourceConfig } from "$lib/server/source/bitbucket/config";
+
+const STALE_ROW = "The mapping changed or was removed. Reload before editing.";
+
+/** The stored key a form's opaque `sourceRef` names; forms never carry the key itself. */
+function referencedIdentity(
+  targetApiUrl: string,
+  organization: string,
+  sourceKind: string,
+  data: FormData,
+): string | null {
+  const ref = String(data.get("sourceRef") ?? "");
+  return (
+    findIdentityMappingByRef(targetApiUrl, organization, sourceKind, ref)?.sourceIdentity ?? null
+  );
+}
 
 export function editSavedMapping(data: FormData, locals: App.Locals) {
   const targetId = String(data.get("target") ?? "");
@@ -24,10 +41,12 @@ export function editSavedMapping(data: FormData, locals: App.Locals) {
   const sourceKind = String(data.get("sourceKind") ?? "");
   if (!target?.organizations.includes(organization) || !isIdentitySourceKind(sourceKind))
     return fail(400, { error: "Choose a configured target and saved mapping." });
+  const sourceIdentity = referencedIdentity(target.apiUrl, organization, sourceKind, data);
+  if (sourceIdentity === null) return fail(409, { error: STALE_ROW });
   let mapping: ReturnType<typeof validateIdentityInput>;
   try {
     mapping = validateIdentityInput(sourceKind, {
-      sourceIdentity: String(data.get("sourceIdentity") ?? ""),
+      sourceIdentity,
       targetLogin: String(data.get("targetLogin") ?? ""),
     });
   } catch (error) {
@@ -35,11 +54,11 @@ export function editSavedMapping(data: FormData, locals: App.Locals) {
   }
   const previous = String(data.get("previousLogin") ?? "");
   if (!editIdentityMapping(target.apiUrl, organization, sourceKind, mapping, previous))
-    return fail(409, { error: "The mapping changed or was removed. Reload before editing." });
+    return fail(409, { error: STALE_ROW });
   recordOperatorAuditEvent(locals, {
     action: "migration.identity_mapping_edited",
     resourceType: "migration_identity",
-    resourceId: mapping.sourceIdentity,
+    resourceId: sourceIdentityAuditId(sourceKind, mapping.sourceIdentity),
     metadata: {
       targetProfileId: target.id,
       organization,
@@ -56,17 +75,20 @@ export function removeSavedMapping(data: FormData, locals: App.Locals) {
   const target = targetId ? getMigrationTargetProfile(targetId) : null;
   const organization = String(data.get("organization") ?? "").trim();
   const sourceKind = String(data.get("sourceKind") ?? "");
-  const sourceIdentity = String(data.get("sourceIdentity") ?? "");
   if (!target?.organizations.includes(organization) || !isIdentitySourceKind(sourceKind)) {
     return fail(400, { error: "Choose a configured target and saved mapping." });
   }
-  if (!removeIdentityMapping(target.apiUrl, organization, sourceKind, sourceIdentity)) {
+  const sourceIdentity = referencedIdentity(target.apiUrl, organization, sourceKind, data);
+  if (
+    sourceIdentity === null ||
+    !removeIdentityMapping(target.apiUrl, organization, sourceKind, sourceIdentity)
+  ) {
     return fail(409, { error: "The mapping no longer exists or cannot be removed." });
   }
   recordOperatorAuditEvent(locals, {
     action: "migration.identity_mapping_removed",
     resourceType: "migration_identity",
-    resourceId: sourceIdentity,
+    resourceId: sourceIdentityAuditId(sourceKind, sourceIdentity),
     metadata: { targetProfileId: target.id, organization, sourceKind },
   });
   return { success: "Mapping removed. Existing GitHub invitations are unchanged." };
@@ -89,9 +111,23 @@ function isMappingScope(
   );
 }
 
-/** The form's source identity; Bitbucket parts are turned into the exact identity URL. */
-function formSourceIdentity(data: FormData, sourceKind: IdentitySourceKind): string {
-  const field = (name: string) => String(data.get(name) ?? "").trim();
+/**
+ * The form's source identity: the stored key a pending row's ref names, the
+ * exact identity URL built from Bitbucket parts, or the entered identity.
+ */
+function formSourceIdentity(
+  data: FormData,
+  target: MappingTarget,
+  organization: string,
+  sourceKind: IdentitySourceKind,
+): string {
+  // Parts of a key are used as entered; padded parts are refused when the key is built.
+  const field = (name: string) => String(data.get(name) ?? "");
+  if (data.has("sourceRef")) {
+    const key = referencedIdentity(target.apiUrl, organization, sourceKind, data);
+    if (key === null) throw new Error(STALE_ROW);
+    return key;
+  }
   if (sourceKind === "ghe-migrator:bitbucket-server:team" && data.has("projectKey")) {
     return bitbucketGroupIdentity(
       getBitbucketServerSourceConfig().apiUrl,
@@ -105,21 +141,41 @@ function formSourceIdentity(data: FormData, sourceKind: IdentitySourceKind): str
   return String(data.get("sourceIdentity") ?? "");
 }
 
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+
+/**
+ * The uploaded CSV as text. Its fields become exact keys, so invalid UTF-8 is
+ * refused instead of replaced; a leading BOM is dropped, as File#text did.
+ * The message never includes the file's contents.
+ */
+async function uploadedCsvText(file: File): Promise<string> {
+  const bytes = await file.arrayBuffer();
+  try {
+    return strictUtf8.decode(bytes);
+  } catch {
+    throw new Error("The CSV file is not valid UTF-8 text. Nothing was saved.");
+  }
+}
+
 /**
  * Every mapping in a nonempty uploaded CSV, or else the single mapping in the form.
  * Returns null for a CSV over the size limit and throws for invalid input.
  */
 async function submittedMappings(
   data: FormData,
+  target: MappingTarget,
+  organization: string,
   sourceKind: IdentitySourceKind,
 ): Promise<IdentityInput[] | null> {
   const file = data.get("csv");
   if (file instanceof File && file.size > 0) {
-    return file.size > MAX_CSV_BYTES ? null : parseIdentityCsv(sourceKind, await file.text());
+    return file.size > MAX_CSV_BYTES
+      ? null
+      : parseIdentityCsv(sourceKind, await uploadedCsvText(file));
   }
   return [
     validateIdentityInput(sourceKind, {
-      sourceIdentity: formSourceIdentity(data, sourceKind),
+      sourceIdentity: formSourceIdentity(data, target, organization, sourceKind),
       targetLogin: String(data.get("targetLogin") ?? ""),
     }),
   ];
@@ -134,7 +190,7 @@ export async function saveMappingInput(data: FormData, locals: App.Locals) {
     return fail(400, { error: "Choose a configured target, organization, and identity type." });
   }
   try {
-    const mappings = await submittedMappings(data, sourceKind);
+    const mappings = await submittedMappings(data, target, organization, sourceKind);
     if (!mappings) return fail(400, { error: "CSV files must be 256 KiB or smaller." });
     saveIdentityMappings(target.apiUrl, organization, sourceKind, mappings);
     recordOperatorAuditEvent(locals, {

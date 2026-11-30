@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { getDb, queryAll, queryOne } from "$lib/server/core/db";
 import type { IdentityInput, IdentitySourceKind } from "../identity-input";
+import {
+  isStorableSourceIdentity,
+  sourceIdentityRef,
+  sourceIdentityText,
+} from "../source-identity";
 
 export interface IdentityMapping {
   targetApiUrl: string;
@@ -57,7 +62,26 @@ export function listIdentityMappings(targetApiUrl: string, targetOrg: string): I
     targetApiUrl,
     targetOrg,
   );
-  return rows.map(mapRow);
+  // A GHES key that could not have been recorded, such as one with credentials, is neither shown nor applied.
+  return rows
+    .filter((row) => isStorableSourceIdentity(row.source_kind, row.source_identity))
+    .map(mapRow);
+}
+
+/** The stored mapping a form's opaque ref names in this scope, or null when it is gone. */
+export function findIdentityMappingByRef(
+  targetApiUrl: string,
+  targetOrg: string,
+  sourceKind: string,
+  sourceRef: string,
+): IdentityMapping | null {
+  return (
+    listIdentityMappings(targetApiUrl, targetOrg).find(
+      (mapping) =>
+        mapping.sourceKind === sourceKind &&
+        sourceIdentityRef(mapping.sourceKind, mapping.sourceIdentity) === sourceRef,
+    ) ?? null
+  );
 }
 
 export function discoverIdentityMapping(
@@ -66,6 +90,9 @@ export function discoverIdentityMapping(
   sourceKind: string,
   sourceIdentity: string,
 ): void {
+  // The exact reported URL is the key; one with credentials in its authority is never persisted.
+  if (!isStorableSourceIdentity(sourceKind, sourceIdentity))
+    throw new TypeError("Refusing to record an unsafe GHES source identity");
   getDb()
     .prepare(
       `INSERT INTO migration_identity_mappings
@@ -134,11 +161,13 @@ export function saveIdentityMappings(
         current?.target_login &&
         current.target_login.toLowerCase() !== mapping.targetLogin.toLowerCase()
       ) {
-        throw new Error(`A different target is already saved for ${mapping.sourceIdentity}.`);
+        throw new Error(
+          `A different target is already saved for ${sourceIdentityText(sourceKind, mapping.sourceIdentity)}.`,
+        );
       }
       if (current && !["unmapped", "approved"].includes(current.status)) {
         throw new Error(
-          `An invitation for ${mapping.sourceIdentity} is already in progress or sent.`,
+          `An invitation for ${sourceIdentityText(sourceKind, mapping.sourceIdentity)} is already in progress or sent.`,
         );
       }
       save.run(

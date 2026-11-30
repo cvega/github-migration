@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { closeStore, initStore } from "$lib/server/core/db";
+import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import { sourceIdentityRef } from "../source-identity";
 import {
   approveIdentityMapping,
   beginIdentityInvitation,
   discoverIdentityMapping,
+  findIdentityMappingByRef,
   listIdentityMappings,
   markIdentityInvitationSent,
   rejectIdentityInvitation,
+  removeIdentityMapping,
   saveIdentityMappings,
 } from "./identity-mappings";
 import { migrateStore } from "./schema";
@@ -75,4 +78,84 @@ test("prevents duplicate or uncertain invitation submissions", () => {
   expect(beginIdentityInvitation(mapping)).toBe(true);
   markIdentityInvitationSent(mapping);
   expect(beginIdentityInvitation(mapping)).toBe(false);
+});
+
+test("stores and lists only safe GHES source identities", () => {
+  const api = "https://ghes.example/api/v3";
+  const unsafe = "https://inert-user:inert-secret@source/users/alice?private_token=inert-token";
+  expect(() => discoverIdentityMapping(api, "target", "ghe-migrator:gitlab", unsafe)).toThrow(
+    "an unsafe GHES source identity",
+  );
+  expect(() =>
+    discoverIdentityMapping(api, "target", "ghe-migrator:gitlab:team", "ftp://source/groups/a"),
+  ).toThrow("an unsafe GHES source identity");
+  // A value stored before this check is dropped at the read boundary, not shown or applied.
+  const insert = getDb().prepare(
+    `INSERT INTO migration_identity_mappings
+     (target_api_url, target_org, source_kind, source_identity, target_login, status, updated_at)
+     VALUES (?, 'target', ?, ?, ?, ?, '2026-01-01T00:00:00.000Z')`,
+  );
+  insert.run(api, "ghe-migrator:gitlab", unsafe, "octocat", "approved");
+  insert.run(
+    api,
+    "ghe-migrator:gitlab:team",
+    `${"https://source/groups/a"}#x\u0007`,
+    null,
+    "unmapped",
+  );
+  insert.run(api, "ghe-migrator:gitlab", "https://source/users/bob", null, "unmapped");
+  insert.run(api, "mannequin-login", "ghost", "octocat", "approved");
+  expect(listIdentityMappings(api, "target").map((mapping) => mapping.sourceIdentity)).toEqual([
+    "https://source/users/bob",
+    "ghost",
+  ]);
+});
+
+test("stores, approves and looks up case, explicit-port and encoding variants as separate keys", () => {
+  const scope = ["https://ghes.example/api/v3", "target"] as const;
+  const kind = "ghe-migrator:gitlab";
+  const variants = [
+    "https://gitlab.example/users/alice",
+    "https://GitLab.example/users/alice",
+    "https://gitlab.example/users/Alice",
+    "https://gitlab.example:443/users/alice",
+    "https://gitlab.example/users/%61lice",
+    "https://gitlab.example/users/caf%C3%A9",
+    "https://gitlab.example/users/café",
+    "https://gitlab.example/users/café",
+  ];
+  for (const identity of variants) discoverIdentityMapping(...scope, kind, identity);
+  approveIdentityMapping({
+    targetApiUrl: scope[0],
+    targetOrg: scope[1],
+    sourceKind: kind,
+    sourceIdentity: variants[0]!,
+    targetLogin: "alice",
+  });
+  saveIdentityMappings(...scope, kind, [{ sourceIdentity: variants[1]!, targetLogin: "Alice2" }]);
+
+  const listed = listIdentityMappings(...scope);
+  expect(listed.map((mapping) => mapping.sourceIdentity).sort()).toEqual([...variants].sort());
+  const byKey = new Map(listed.map((mapping) => [mapping.sourceIdentity, mapping]));
+  expect(byKey.get(variants[0]!)).toMatchObject({
+    status: "approved",
+    targetLogin: "alice",
+  });
+  expect(byKey.get(variants[1]!)).toMatchObject({
+    status: "approved",
+    targetLogin: "Alice2",
+  });
+  for (const identity of variants.slice(2))
+    expect(byKey.get(identity)).toMatchObject({
+      status: "unmapped",
+      targetLogin: null,
+    });
+  // Each ref resolves only its own exact key.
+  for (const identity of variants) {
+    const ref = sourceIdentityRef(kind, identity);
+    expect(findIdentityMappingByRef(...scope, kind, ref)?.sourceIdentity).toBe(identity);
+  }
+  expect(removeIdentityMapping(...scope, kind, "https://gitlab.example/users/ALICE")).toBe(false);
+  expect(removeIdentityMapping(...scope, kind, variants[2]!)).toBe(true);
+  expect(listIdentityMappings(...scope)).toHaveLength(variants.length - 1);
 });
