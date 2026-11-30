@@ -306,3 +306,31 @@ test("refuses a stored decision outside map and separate", () => {
     ),
   ).toThrow("CHECK constraint failed");
 });
+
+test("team merges and GHEC mannequin mappings stay scoped to one organization", () => {
+  const ghes = "https://ghes.example/api/v3";
+  const team = "https://bb.example/admin/groups/view?name=ops#PROF01";
+  discoverIdentityMapping(ghes, "first", "ghe-migrator:bitbucket-server:team", team);
+  discoverIdentityMapping(ghes, "second", "ghe-migrator:bitbucket-server:team", team);
+  saveIdentityMappings(ghes, "first", "ghe-migrator:bitbucket-server:team", [
+    { sourceIdentity: team, targetLogin: "first-ops" },
+  ]);
+  saveIdentityMappings("https://api.github.com", "cloud", "mannequin-login", [
+    { sourceIdentity: "ghost", targetLogin: "octocat" },
+  ]);
+  // The same group merges into a team of each organization's own choosing.
+  expect(listIdentityMappings(ghes, "first")).toMatchObject([
+    { sourceIdentity: team, targetLogin: "first-ops", status: "approved" },
+  ]);
+  expect(listIdentityMappings(ghes, "second")).toMatchObject([
+    { sourceIdentity: team, targetLogin: null, status: "unmapped" },
+  ]);
+  expect(listIdentityMappings("https://api.github.com", "cloud")).toMatchObject([
+    { sourceIdentity: "ghost", targetLogin: "octocat" },
+  ]);
+  expect(listIdentityMappings("https://api.github.com", "other")).toEqual([]);
+  expect(removeIdentityMapping(ghes, "second", "ghe-migrator:bitbucket-server:team", team)).toBe(
+    true,
+  );
+  expect(listIdentityMappings(ghes, "first")).toHaveLength(1);
+});

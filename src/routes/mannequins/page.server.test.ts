@@ -1076,3 +1076,53 @@ describe("GHES keep-separate decisions in Mappings", () => {
     expect(JSON.stringify(audit)).toContain('\\"decision\\":\\"separate\\"');
   });
 });
+
+describe("organization-scoped Mappings", () => {
+  function upload(target: string, organization: string, sourceKind: string, csv: string) {
+    const body = new FormData();
+    body.set("target", target);
+    body.set("organization", organization);
+    body.set("sourceKind", sourceKind);
+    body.set("csv", new File([csv], "mappings.csv", { type: "text/csv" }));
+    const save = actions.saveMappings;
+    if (!save) throw new Error("Missing save action");
+    return save({
+      request: new Request("http://localhost/mannequins?/saveMappings", { method: "POST", body }),
+      locals: { authEnabled: false },
+    } as never);
+  }
+
+  test("a GHEC mannequin CSV saves map decisions for its own organization only", async () => {
+    process.env.GH_TARGET_ORG = "cloud-org,cloud-two";
+    expect(
+      await upload(
+        "ghec",
+        "cloud-org",
+        "mannequin-login",
+        "source_identity,target_username\nghost,octocat\n",
+      ),
+    ).toMatchObject({ success: "Saved 1 mapping(s)." });
+    expect(listIdentityMappings("https://api.github.com", "cloud-org")).toMatchObject([
+      { sourceKind: "mannequin-login", sourceIdentity: "ghost", targetLogin: "octocat" },
+    ]);
+    expect(listIdentityMappings("https://api.github.com", "cloud-two")).toEqual([]);
+  });
+
+  test("a GHES team CSV merges into a team of one organization only", async () => {
+    process.env.GHES_TARGET_ORG = "server-org,other-org";
+    const api = "https://ghes.example.com/api/v3";
+    const team = "https://gitlab.example/groups/ops";
+    expect(
+      await upload(
+        "ghes",
+        "server-org",
+        "ghe-migrator:gitlab:team",
+        `source_identity,target_team_slug\n${team},server-ops\n`,
+      ),
+    ).toMatchObject({ success: "Saved 1 mapping(s)." });
+    expect(listIdentityMappings(api, "server-org")).toMatchObject([
+      { sourceIdentity: team, targetLogin: "server-ops" },
+    ]);
+    expect(listIdentityMappings(api, "other-org")).toEqual([]);
+  });
+});
