@@ -258,6 +258,8 @@ and applies the same mapping policy. A team merge requires an approved mapping
 to a target team slug; a GHES recommendation is not sufficient.
 Repeated unresolved mappings or more than three mapping passes stop for
 operator review before import.
+How operators are asked for these decisions, before export and at scale, is
+specified in [GHES identity and team conflicts](design/ghes-identity-conflicts.md).
 
 After the imported repository is unlocked on GHES, resource counts are read
 through the target's REST and GraphQL APIs and persisted with the result.
