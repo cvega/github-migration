@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GHES names: mockups</title>
+<style>
+  :root {
+    --canvas: #0d1117; --surface: #151b23; --control: #212830; --inset: #010409;
+    --border: #3d444d; --border-muted: #2a313c;
+    --fg: #f0f6fc; --muted: #9198a1;
+    --accent: #4493f8; --accent-muted: rgba(56,139,253,.15);
+    --success: #3fb950; --success-btn: #238636;
+    --attention: #d29922; --attention-muted: rgba(187,128,9,.15);
+    --danger: #f85149;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--canvas); color: var(--fg);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
+  .label { color: var(--muted); font-size: 12px; margin: 32px 24px 8px; }
+  .screen { width: 1280px; padding: 24px; background: var(--canvas); }
+  .screen.narrow { width: 390px; padding: 16px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
+  h2 { font-size: 16px; font-weight: 600; margin: 0; }
+  .path { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 16px; }
+  .path .arrow { color: var(--accent); }
+  .meta { color: var(--muted); }
+  .surface { background: var(--surface); border: 1px solid var(--border-muted); border-radius: 8px; padding: 20px 24px; margin-top: 16px; }
+  .status { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .dot.wait { border: 2px solid var(--accent); }
+  .dot.ok { background: var(--success); }
+  .dot.run { background: var(--accent); }
+  .rule { border: 0; border-top: 1px solid var(--border-muted); margin: 16px 0; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 6px;
+    border: 1px solid var(--border); background: var(--control); color: var(--fg); font: inherit; font-weight: 500; white-space: nowrap; }
+  .btn.primary { background: var(--success-btn); border-color: rgba(240,246,252,.1); color: #fff; }
+  .btn.sm { height: 28px; font-size: 12px; padding: 0 10px; }
+  .btn.link { background: none; border: 0; color: var(--accent); padding: 0; height: auto; }
+  .row-actions { display: flex; gap: 8px; align-items: center; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; padding: 8px 8px; border-bottom: 1px solid var(--border-muted); }
+  td { padding: 10px 8px; border-bottom: 1px solid var(--border-muted); vertical-align: middle; }
+  td.blocks { color: var(--muted); white-space: nowrap; }
+  .src b { font-weight: 600; } .src small { display: block; color: var(--muted); font-size: 12px; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .seg span { padding: 4px 10px; font-size: 12px; background: var(--control); border-right: 1px solid var(--border); white-space: nowrap; }
+  .seg span:last-child { border-right: 0; }
+  .seg span.on { background: var(--accent-muted); color: var(--accent); font-weight: 600; }
+  .input { height: 28px; border: 1px solid var(--border); border-radius: 6px; background: var(--inset); padding: 0 8px; display: flex; align-items: center; font-size: 12px; min-width: 170px; }
+  .input.empty { color: var(--muted); }
+  .amber { color: var(--attention); font-size: 12px; margin-top: 4px; }
+  .cb { width: 14px; height: 14px; border: 1px solid var(--border); border-radius: 3px; display: inline-block; vertical-align: middle; background: var(--inset); }
+  .cb.on { background: var(--accent); border-color: var(--accent); position: relative; }
+  .cb.on::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  .toolbar { display: flex; justify-content: space-between; align-items: center; margin: 12px 0 4px; gap: 12px; }
+  .search { width: 260px; }
+  .dock { display: flex; justify-content: space-between; align-items: center; margin-top: 16px; padding: 12px 24px; background: var(--surface); border: 1px solid var(--border-muted); border-radius: 8px; }
+  .flash { border: 1px solid rgba(46,160,67,.4); background: rgba(46,160,67,.1); border-radius: 6px; padding: 10px 14px; margin-top: 16px; }
+  .note { border: 1px solid rgba(56,139,253,.4); background: var(--accent-muted); border-radius: 6px; padding: 10px 14px; margin-top: 16px; display: flex; justify-content: space-between; align-items: center; }
+  .counts { display: flex; gap: 24px; margin-top: 12px; }
+  .counts div b { font-size: 18px; display: block; }
+  .more { color: var(--muted); padding: 10px 8px; }
+  .card-row { padding: 12px 0; border-bottom: 1px solid var(--border-muted); }
+  .card-row .line { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; }
+  .option { display: flex; gap: 10px; align-items: flex-start; }
+</style>
+</head>
+<body>
+
+<!-- 1. Single migration, waiting -->
+<div class="label">1 · Migration detail: waiting for names (single repository)</div>
+<section class="screen" id="s1">
+  <div class="path">PROF01/api <span class="arrow">→</span> bitbucket-migration-test/api</div>
+  <div class="status"><span class="dot wait"></span><b>Waiting for names: 2 need a mapping</b><span class="meta">· Nothing was imported. The prepared archive is kept on GHES.</span></div>
+  <div class="surface">
+    <div class="toolbar" style="margin-top:0">
+      <h2>Names needed</h2>
+      <div class="row-actions"><span class="btn sm">Use the same name for selected</span><span class="btn sm">Export names (CSV)</span></div>
+    </div>
+    <table>
+      <tr><th style="width:28px"><span class="cb on"></span></th><th>Source</th><th>On ghes.example</th><th>Decision</th><th>Target</th><th>Blocks</th></tr>
+      <tr><td><span class="cb on"></span></td><td class="src"><b>ops-bot</b><small>User</small></td><td>ops-bot</td>
+        <td><span class="seg"><span class="on">Map to</span><span>Keep separate</span></span></td><td><div class="input">ops-bot</div></td><td class="blocks">1 repository</td></tr>
+      <tr><td><span class="cb on"></span></td><td class="src"><b>PROF01 / project_admin_access</b><small>Team</small></td><td>project_admin_access</td>
+        <td><span class="seg"><span class="on">Merge into</span></span></td><td><div class="input">project_admin_access</div><div class="amber">Merging into this team gives its members access to the imported repositories.</div></td><td class="blocks">1 repository</td></tr>
+    </table>
+    <div class="dock" style="margin:16px -24px -20px; border-radius:0 0 8px 8px; border-width:1px 0 0">
+      <span class="meta">2 of 2 decided · saved to Mappings for ghes.example</span>
+      <div class="row-actions"><span class="btn">Cancel migration</span><span class="btn primary">Continue</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- 2. Batch, many names -->
+<div class="label">2 · Batch detail: one list for the whole batch, each name once</div>
+<section class="screen" id="s2">
+  <h1>Batch: PROF01 → bitbucket-migration-test</h1>
+  <div class="meta">40 repositories · ghes.example</div>
+  <div class="counts">
+    <div><b>31</b><span class="meta">Imported</span></div>
+    <div><b>6</b><span class="meta">Waiting for names</span></div>
+    <div><b>3</b><span class="meta">Running</span></div>
+  </div>
+  <div class="surface">
+    <div class="toolbar" style="margin-top:0">
+      <div><h2>Names needed</h2><span class="meta">214 names block 6 repositories. Other repositories keep running.</span></div>
+      <div class="row-actions"><span class="btn sm">Export names (CSV)</span></div>
+    </div>
+    <div class="toolbar">
+      <div class="row-actions"><div class="input empty search">Filter names</div><span class="meta">12 selected</span><span class="btn sm">Use the same name for selected</span></div>
+      <span class="meta">Show: <b style="color:var(--fg)">Undecided (202)</b> · Decided (12) · All</span>
+    </div>
+    <table>
+      <tr><th style="width:28px"><span class="cb"></span></th><th>Source</th><th>On ghes.example</th><th>Decision</th><th>Target</th><th>Blocks</th></tr>
+      <tr><td><span class="cb on"></span></td><td class="src"><b>mlopez</b><small>User</small></td><td>mlopez</td>
+        <td><span class="seg"><span class="on">Map to</span><span>Keep separate</span></span></td><td><div class="input">mlopez</div></td><td class="blocks">6 repositories</td></tr>
+      <tr><td><span class="cb on"></span></td><td class="src"><b>tnguyen</b><small>User</small></td><td>tnguyen</td>
+        <td><span class="seg"><span class="on">Map to</span><span>Keep separate</span></span></td><td><div class="input">tnguyen</div></td><td class="blocks">4 repositories</td></tr>
+      <tr><td><span class="cb"></span></td><td class="src"><b>jsmith</b><small>User</small></td><td>jsmith</td>
+        <td><span class="seg"><span>Map to</span><span class="on">Keep separate</span></span></td><td><div class="input">jsmith-bitbucket</div></td><td class="blocks">2 repositories</td></tr>
+      <tr><td><span class="cb"></span></td><td class="src"><b>admin</b><small>User · reserved login on GitHub</small></td><td>admin</td>
+        <td><span class="seg"><span>Map to</span><span>Keep separate</span></span></td><td><div class="input empty">Choose a decision</div></td><td class="blocks">1 repository</td></tr>
+      <tr><td><span class="cb"></span></td><td class="src"><b>PROF01 / project_admin_access</b><small>Team</small></td><td>project_admin_access</td>
+        <td><span class="seg"><span>Merge into</span></span></td><td><div class="input empty">Choose a decision</div><div class="amber">Merging into this team gives its members access to the imported repositories.</div></td><td class="blocks">6 repositories</td></tr>
+    </table>
+    <div class="more">and 197 more · page 1 of 9</div>
+  </div>
+  <div class="dock">
+    <span class="meta">12 of 214 decided · Continue saves them and resumes 2 repositories now</span>
+    <span class="btn primary">Continue</span>
+  </div>
+</section>
+
+<!-- 3. After a partial continue -->
+<div class="label">3 · After Continue with part of the list decided</div>
+<section class="screen" id="s3">
+  <h1>Batch: PROF01 → bitbucket-migration-test</h1>
+  <div class="flash">Saved 12 mappings. Resumed 2 repositories. 202 names still need a mapping.</div>
+  <div class="counts">
+    <div><b>31</b><span class="meta">Imported</span></div>
+    <div><b>4</b><span class="meta">Waiting for names</span></div>
+    <div><b>5</b><span class="meta">Running</span></div>
+  </div>
+  <div class="surface">
+    <div class="toolbar" style="margin-top:0">
+      <div><h2>Names needed</h2><span class="meta">202 names block 4 repositories.</span></div>
+      <div class="row-actions"><span class="btn sm">Export names (CSV)</span></div>
+    </div>
+    <span class="meta">The table continues with the undecided names, as in 2.</span>
+  </div>
+</section>
+
+<!-- 4. Launch with Prepare only, then Ready to import -->
+<div class="label">4 · Launch option, then a batch that prepared and stopped</div>
+<section class="screen" id="s4">
+  <div class="dock" style="margin-top:0">
+    <label class="option"><span class="cb on" style="margin-top:3px"></span>
+      <span><b>Prepare only, stop before import</b><br><span class="meta">Export and prepare every repository, then list every name that needs a mapping. Nothing is imported until you continue.</span></span></label>
+    <span class="btn primary">Prepare 40 repositories</span>
+  </div>
+  <div style="height:24px"></div>
+  <h1>Batch: PROF01 → bitbucket-migration-test</h1>
+  <div class="counts">
+    <div><b>34</b><span class="meta">Ready to import</span></div>
+    <div><b>6</b><span class="meta">Waiting for names</span></div>
+    <div><b>0</b><span class="meta">Imported</span></div>
+  </div>
+  <div class="surface">
+    <div class="toolbar" style="margin-top:0">
+      <div><h2>Names needed</h2><span class="meta">214 names block 6 repositories. Decide them here, then continue the whole batch.</span></div>
+      <div class="row-actions"><span class="btn sm">Export names (CSV)</span></div>
+    </div>
+    <span class="meta">Same table as 2.</span>
+  </div>
+  <div class="dock">
+    <span class="meta">0 of 214 decided · Continue imports the 34 ready repositories; the other 6 keep waiting</span>
+    <span class="btn primary">Continue import</span>
+  </div>
+</section>
+
+<!-- 5. Mappings banner -->
+<div class="label">5 · Mappings: waiting runs are surfaced at the top</div>
+<section class="screen" id="s5">
+  <h1>Mappings</h1>
+  <div class="meta">ghes.example · bitbucket-migration-test</div>
+  <div class="note"><span><b>6 repositories are waiting for names.</b> <span class="meta">214 names need a mapping.</span></span><span class="btn sm">Resolve names</span></div>
+  <div class="surface"><span class="meta">The existing Mappings list, Export CSV and Import CSV, unchanged.</span></div>
+</section>
+
+<!-- 6. Mobile -->
+<div class="label">6 · Names needed at 390px</div>
+<section class="screen narrow" id="s6">
+  <div class="status" style="margin-top:0"><span class="dot wait"></span><b>Waiting for names: 214</b></div>
+  <div class="meta">6 repositories wait. Nothing was imported.</div>
+  <div style="margin-top:12px" class="row-actions"><span class="btn sm">Same name for selected</span><span class="btn sm">Export CSV</span></div>
+  <div class="card-row"><div><span class="cb on"></span> <b>mlopez</b> <span class="meta">· user · 6 repos</span></div>
+    <div class="line"><span class="seg"><span class="on">Map to</span><span>Keep separate</span></span><div class="input" style="min-width:120px">mlopez</div></div></div>
+  <div class="card-row"><div><span class="cb"></span> <b>PROF01 / project_admin_access</b> <span class="meta">· team · 6 repos</span></div>
+    <div class="line"><span class="seg"><span>Merge into</span></span><div class="input empty" style="min-width:120px">Choose</div></div>
+    <div class="amber">Merging gives this team's members access to the imported repositories.</div></div>
+  <div class="dock" style="padding:12px"><span class="meta">12 of 214 decided</span><span class="btn primary">Continue</span></div>
+</section>
+
+</body>
+</html>

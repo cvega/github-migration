@@ -1,60 +1,192 @@
 # GHES identity and team conflicts
 
-Map users and teams up front in Mappings; the import stop is a backstop for names nobody mapped.
+How the dashboard maps people and teams into GitHub Enterprise Server. It
+applies to every route into GHES (Bitbucket Data Center, Bitbucket Cloud,
+GitLab self-managed and GitLab.com), because every one of them ends in
+`ghe-migrator`. Routes into GHEC use mannequins and are out of scope.
 
-During migration review, the proposed preflight checks source user names and
-group names for the selected GHES destination. A matching name alone cannot
-identify the person who owns an account or decide who should gain team access.
-User decisions apply across the GHES instance. Team decisions apply within
-the target organization. Review saves each choice as an ordinary mapping.
+## Principles
 
-## Review before launch
+1. **Mappings is the single source of truth.** Users are mapped once per GHES
+   instance, teams once per organization. Every decision made anywhere is
+   saved there and reused by every later run.
+2. **Map up front.** The intended path is: fill in Mappings, then migrate. A
+   run whose names are all mapped never pauses.
+3. **`ghe-migrator` is the check.** After `prepare`, `ghe-migrator conflicts`
+   is the complete list of names that already exist on GHES. The dashboard does
+   not predict that list from provider APIs before export; the provider part of
+   a route only produces the archive.
+4. **A missing mapping pauses, it never fails or guesses.** Nothing is
+   imported, the prepared archive stays on GHES, and the run continues from
+   mapping once the names are decided.
+5. **Decide each name once.** A name that blocks several repositories in a
+   batch is listed and decided once, and the decision resumes all of them.
 
-Place the name check after repository mappings and before source handling.
-Use the following states for both single-repository and batch review.
+## Flow
 
-### Names need a decision
+| Step | What happens | Same for every provider |
+|---|---|---|
+| 1. Map up front | Operator adds users and teams in Mappings, by hand or with Import CSV | Yes |
+| 2. Export | Provider exporter produces the archive | No: BBS exporter, gl-exporter or the Bitbucket Cloud archive builder |
+| 3. Prepare | Archive is uploaded and `ghe-migrator prepare` runs | Yes |
+| 4. Resolve | `ghe-migrator conflicts` is read; each name that exists on GHES is matched to Mappings (exact key first, then the exporter-spelling match from #247) | Yes |
+| 5a. All mapped | Mapping rows are applied and `import` runs | Yes |
+| 5b. Some unmapped | The repository moves to **Waiting for names**; nothing is imported | Yes |
+| 6. Continue | Operator decides the names in **Names needed**; every repository waiting only on those names resumes from mapping | Yes |
 
-Show `<n> names need a decision before launch`. List only the undecided names,
-one per row, under `Source name`, `On GHES`, and `Decision`. Show the source
-identity and the matching GHES login or team slug using the safe display rules
-from Mappings.
+A name that does not exist on GHES is not a conflict: `ghe-migrator` imports
+it as a new suspended user (or new team) and the operator is never asked.
 
-- For a user, offer `Map to <existing name>` and `Keep separate`, with neither
-  selected. Mapping attributes the person's history to that account. Keeping
-  the user separate uses a new login for a suspended user.
-- For a team, offer `Merge` with the line `Merging into this team gives its members access to the imported repositories.`
-- Limit hints to observable facts. Flag a reserved name or a username that
-  matches the GitLab bot username pattern. A hint never selects a decision.
+## Waiting for names
 
-When other conflicting names already have decisions, show
-`<m> other names are decided`. Link to the selected destination with
-`Open in Mappings`. If the operator attempts to launch while any name still
-needs a decision, show `Decide <n> names first` above the launch button.
-Launch zero repositories, including those whose names are already decided.
+A new migration state, `awaiting_mappings`, labeled **Waiting for names**.
 
-### All names decided
+- Entered from the mapping phase when one or more conflicting users or teams
+  have no mapping, including a kept-separate login that already exists on GHES
+  (see Behavior). It is reached only after every earlier `ghe-migrator` call
+  completed, so the remote outcome is known and no import call was made.
+- It is not terminal and not a failure. The GUID, the mapping checkpoint and
+  any source lock the run holds (for example a GitLab project archived for this
+  export) are kept.
+- It releases the GHES appliance. A serialized batch continues with its other
+  repositories; a waiting repository does not hold the batch.
+- It records each blocking name, by the opaque digest of its Mappings row, so
+  the dashboard knows which repositories each name blocks.
+- It leaves the state only by **Continue** (resume from mapping, which re-reads
+  conflicts for the GUID and does not export, transfer or prepare again) or by
+  **Cancel**, which ends the run as **Cancelled** and keeps the archive on
+  GHES.
+- Recovery after a server restart leaves a waiting run waiting; it makes no
+  `ghe-migrator` call.
+- Adding a mapping in Mappings does not resume anything by itself; the
+  operator chooses Continue.
 
-When every conflicting name has a saved decision, replace the rows with
-`<n> names already exist on <host>, all decided` and `Review in Mappings`.
-Launch can proceed.
+Status line: `Waiting for names: {n} need a mapping` (`1 needs a mapping`),
+followed by `Nothing was imported. The prepared archive is kept on GHES.`
+The event log records `{n} names already exist on GHES without a mapping`.
 
-### No conflicts
+## Names needed
 
-Omit the section when the check succeeds and finds zero conflicts.
+The one place to resolve waiting runs. It appears in three places, always with
+the same content and actions:
 
-### Check unavailable
+- the migration detail of a waiting run (its own names);
+- the batch detail, when any repository in the batch is waiting (the union of
+  their names);
+- the top of Mappings for the selected destination, when any run for that
+  destination is waiting.
 
-Say that the name check is unavailable and offer `Check again` to retry for
-the selected destination. The operator can still launch. The import-time
-mapping check remains the backstop
-for conflicts the preflight could not check.
+Each name appears once, however many repositories it blocks.
 
-## Existing behavior
+| Column | Content |
+|---|---|
+| Source | The source display from Mappings (`jsmith`, `PROF01 / project_admin_access`) |
+| On GHES | The existing GHES login or team slug that `ghe-migrator` reported |
+| Decision | Users: `Map to` or `Keep separate`. Teams: `Merge into` only |
+| Target | Pre-filled with the existing login or slug for `Map to` and `Merge into`; `<login>-<source>` for `Keep separate` |
+| Blocks | `{k} repositories` |
+
+- **Use the same name for selected** sets `Map to` (users) or `Merge into`
+  (teams) with the pre-filled target for every selected row. Select all is
+  available. No row is decided until the operator chooses.
+- A team row keeps the amber line `Merging into this team gives its members
+  access to the imported repositories.`
+- **Continue** validates and saves every decided row as an ordinary mapping
+  (the same rules and checks as Mappings), then resumes every waiting
+  repository whose blocking names are now all mapped. Rows left undecided stay
+  listed; their repositories keep waiting. The result reads `Saved {n}
+  mappings. Resumed {r} repositories.` and, when some remain,
+  `{m} names still need a mapping.`
+- A save that conflicts with a different saved decision (an edit by someone
+  else) is refused for that row only, with the existing Mappings message; other
+  rows still save.
+- **Export names (CSV)** downloads exactly these rows in the Mappings CSV
+  format with empty targets; Import CSV in Mappings saves them, then Continue
+  resumes. This is for very long lists only; the table is the main path.
+- Names needed is an administrator surface, like Mappings. Operators with
+  scoped access see the waiting state and count, but no names, and are told an
+  administrator must complete the mapping.
+
+## Prepare only
+
+A launch option for a batch or a single repository into GHES:
+**Prepare only, stop before import**.
+
+- Each repository runs export and `prepare`, reads conflicts, and then stops
+  at **Waiting for names**, even when every name is already mapped (with zero
+  names, the status reads `Ready to import`).
+- The batch's Names needed lists every unmapped name across all its
+  repositories, so the whole list is resolved in one sitting before anything is
+  imported.
+- **Continue** resumes the whole batch from mapping. It works the same way as
+  for a run that paused on its own.
+- This is the way to know every name before any import, and it works for every
+  provider because it uses `ghe-migrator`'s own output.
+
+## Mockups
+
+Rendered from [`mockups/ghes-names.html`](mockups/ghes-names.html). Wording
+in this spec wins over the pictures; Migration Workbench decides the final
+visual treatment.
+
+| State | Picture |
+|---|---|
+| Single repository waiting | ![Waiting for names](mockups/ghes-names-1-waiting.png) |
+| Batch, each name once | ![Names needed for a batch](mockups/ghes-names-2-batch-names.png) |
+| After a partial Continue | ![After Continue](mockups/ghes-names-3-after-continue.png) |
+| Prepare only | ![Prepare only](mockups/ghes-names-4-prepare-only.png) |
+| Mappings banner | ![Mappings banner](mockups/ghes-names-5-mappings-banner.png) |
+| 390px | ![Names needed at 390px](mockups/ghes-names-6-mobile.png) |
+
+## Not in scope
+
+- Predicting names from provider APIs before export.
+- A pre-launch warning or review-step name section.
+- Evidence groups, group approvals or automatic decisions.
+- Creating a separate team for a team conflict. `ghe-migrator` documents only
+  `merge` for teams.
+- A per-destination setting that treats a same-name match as mapped. It can
+  be added later as an explicit option; the default stays: wait.
+
+## Delivery
+
+Each issue delivers a working piece and stays well under the AGENTS.md split
+limit. All three touch sensitive paths, so they run in order, each after the
+previous one merges.
+
+1. **Waiting for names.** The `awaiting_mappings` state, the blocking-name
+   record, appliance release, batch continuation, recovery, Cancel, and a
+   Continue action on the migration detail that resumes from mapping (no table
+   yet: the operator decides in Mappings, then continues). Replaces the current
+   `Failed: {n} decisions needed` stop. DDL change: bump the migrate domain
+   version.
+2. **Names needed.** The table, bulk "Use the same name", Continue across a
+   batch, the Mappings banner and Export names (CSV).
+3. **Prepare only.** The launch option and `Ready to import`.
+
+### Acceptance
+
+1. Bitbucket DC, Bitbucket Cloud and GitLab each have an end-to-end test using
+   recorded `ghe-migrator conflicts` output: a name mapped up front never
+   pauses; an unmapped name pauses with zero import calls; deciding it and
+   choosing Continue imports without a new export or prepare.
+2. A batch of three repositories sharing one unmapped user pauses all three
+   and the user appears once in Names needed; one decision resumes all three;
+   a fourth repository with no conflicts finished meanwhile.
+3. A server restart while waiting leaves the run waiting with no
+   `ghe-migrator` call.
+4. Prepare only on a two-repository batch imports nothing until Continue.
+5. Screenshots at 1280×800 and 390×844 for: waiting detail, Names needed with
+   users and a team, partial Continue, Prepare only ready.
+
+## Reference
+
+The rules below are already implemented and stay as they are, except where
+they now say pause or Continue in place of the earlier failed stop.
 
 ### Mappings
 
-Decisions made in review are ordinary mappings. Mappings lists users per GHES
+Decisions made in Names needed are ordinary mappings. Mappings lists users per GHES
 instance and teams per organization, with the saved decision. Team conflicts appear here as pending, the same as
 users.
 
@@ -225,45 +357,7 @@ the page. Its response is `no-store`, and the audit record
 `migration.identity_mappings_exported` keeps only the scope and counts (rows,
 pending rows and rows written by ref), never a key or display.
 
-
-### Migration detail, when a decision is still missing at import
-
-If GHES reports a conflict the preflight did not, the run ends **Failed**, not
-**Review required**.
-
-- Status line: `Failed: {n} decisions needed` (`1 decision needed` for one),
-  followed by `Nothing was imported. The prepared archive is kept on GHES.`
-- One page-level alert headed `{n} names already exist on GHES`, naming each
-  identity and the conflict: `jsmith already exists on {GHES host}.` for a
-  user and `project_admin_access already exists in bitbucket-migration-test.`
-  for a team, or `admin is reserved on {GHES host}.` for a user whose source
-  login, or the GHES login it was reported against, is reserved. The name is
-  the existing GHES login or team slug, or, when GHES
-  reports none, the source's display from Mappings, with `(unrecognized
-  identity URL)` after an unrecognized one. At most 200
-  names are listed, followed by `And {m} more.`; the count stays exact. The
-  alert ends with `Decide each one in Mappings, then restart from mapping.`
-- Actions: `Open in Mappings` (the migration's target and organization) and
-  `Restart from mapping`. There is no remote status confirmation dialog for
-  this state.
-- The recorded failure reason, shown in lists, reads `{n} decisions needed
-  before GHES import {GUID}: {name} already exists on {host}; {name} already
-  exists in {org}. Nothing was imported. The prepared archive is kept on
-  GHES.`, naming at most five and ending the list with `and {m} more`.
-- The event log records `{n} names already exist on GHES without a decision`.
-- A kept-separate login that already exists
-  on GHES stops the same way, before any `map` or import call, naming the
-  chosen name: `jsmith-bitbucket already exists on {GHES host}.` The decision
-  stays approved; the administrator edits it in Mappings and restarts from
-  mapping. Because a user decision covers the instance, this also happens when
-  an earlier import already created that suspended user and a later import
-  reports the same person: the toolkit cannot tell that account from someone
-  else's, so it stops rather than guess, and the administrator edits the
-  decision to `Map to` the login the earlier import created.
-- Operators with scoped access see the ordinary failure without names;
-  Mappings is an administrator page.
-
-#### Behavior
+### Import-time mapping rules
 
 - Keep separate is `ghe-migrator`'s `rename`, which it documents for users.
   The mapping CSV sends a kept-separate user as `rename` to
@@ -277,19 +371,26 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
   the run like any other mapping-phase failure, before the `map` call.
 - `ghe-migrator` reports a reserved login as a conflict with no target, so an
   undecided one stops like any other missing decision, in every edition.
-- The stop applies to every GHES edition. Bitbucket applies approved mappings
-  first and stops on the conflicts GHES reports afterwards; GitLab stops on the
-  first conflicts read or on conflicts revealed by a mapping pass. In both,
+- The pause applies to every GHES edition. Bitbucket applies approved mappings
+  first and pauses on the conflicts GHES reports afterwards; GitLab pauses on
+  the first conflicts read or on conflicts revealed by a mapping pass. In both,
   every earlier `ghe-migrator` call has completed, so the outcome is known and
   no import call is made.
-- The GUID and the mapping checkpoint are kept. `Restart from mapping` reuses
-  the prepared archive and re-reads conflicts for that GUID; it does not
-  export, transfer or prepare again.
-- The appliance is released for other imports. A failed migration still holds
-  the rest of a serialized batch until it is resolved.
+- A kept-separate login that already exists on GHES pauses the same way,
+  before any `map` or import call, naming the chosen login. The decision stays
+  saved; the administrator edits it and continues. Because a user decision
+  covers the instance, this also happens when an earlier import already created
+  that suspended user: the toolkit cannot tell that account from someone
+  else's, so it waits rather than guess, and the administrator edits the
+  decision to `Map to` the login the earlier import created.
+- The GUID and the mapping checkpoint are kept. Continue reuses the prepared
+  archive and re-reads conflicts for that GUID; it does not export, transfer
+  or prepare again.
+- The appliance is released for other imports, and a waiting repository does
+  not hold the rest of a serialized batch.
 - Each conflicting user and team is recorded as pending in Mappings.
 - A GitLab project that this run archived for export stays archived through the
-  stop and through `Restart from mapping`, because the prepared archive is the
+  wait and through Continue, because the prepared archive is the
   export that restart imports. It is unarchived once, when that import
   finishes or fails for another reason. A project that was already archived
   before export is never unarchived. Other failures keep their existing
@@ -310,7 +411,7 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
   opaque digest that the server resolves again.
 - A reported URL is rejected as a key when it is not HTTP(S), has credentials
   before the host, has control characters or surrounding space, or is longer
-  than 2048 characters. A rejected URL still stops the run and is named by its
+  than 2048 characters. A rejected URL still pauses the run and is named by its
   host only, but it is not recorded; manual discovery lists it the
   same way. Stored values that would be rejected are ignored when read.
 - `ghe-migrator` output is never trimmed. A conflicts or mapping-records row
@@ -363,21 +464,3 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
 - Any other stop during mapping keeps its existing handling. A conflict that
   remains after an approved mapping, an interrupted `map` call, and a repeated
   mapping still end in **Review required**.
-
-### Source collection for review
-
-The backend collector takes the repositories admitted for one source instance,
-namespace and destination. Callers must authorize the selection before collecting
-and keep results within that destination's mapping scope. For Bitbucket Cloud,
-the archive writes users for pull request authors across all states and writes
-no teams. Review uses the same repository traversal and exact account URLs as
-the archive. An empty collection is complete only after every selected
-repository was read successfully. A failed or incomplete read makes the whole
-selection unavailable.
-
-Bitbucket Data Center adds historical pull request actors, expands directory
-groups and generates access teams. GitLab adds historical issue and merge
-request actors, the export user and permission-derived teams. Their repository
-membership APIs cannot establish the full archive identity set. Both editions
-return unavailable without partial identities. Review should show the
-unavailable state for these results. Import-time conflict handling still applies.
