@@ -15,12 +15,41 @@ type EditionId =
   | "bitbucket-cloud";
 type NormalizeOptions = { allowInsecureHttp?: boolean };
 
+/**
+ * What an edition's API can report about one source user for a GHES name
+ * preflight. A field an edition cannot report is missing evidence for every
+ * one of its users, so none of them is ever proposed a map.
+ */
+interface IdentityEvidenceFields {
+  /** The edition's name in evidence text, such as `No email in Bitbucket Cloud`. */
+  name: string;
+  email: boolean;
+  /** Whether the account is active, deactivated or blocked. */
+  active: boolean;
+  /** Whether the account is a bot or service account. */
+  bot: boolean;
+}
+
+/**
+ * The evidence each edition with a GHES route declares. Bitbucket Cloud never
+ * returns another account's email. GitLab reports an email only when it is
+ * public or the token may read it, so a user can still have none.
+ */
+const IDENTITY_EVIDENCE: Partial<Record<EditionId, IdentityEvidenceFields>> = {
+  "gitlab-com": { name: "GitLab.com", email: true, active: true, bot: true },
+  "gitlab-self-managed": { name: "GitLab self-managed", email: true, active: true, bot: true },
+  "bitbucket-dc": { name: "Bitbucket Data Center", email: true, active: true, bot: true },
+  "bitbucket-cloud": { name: "Bitbucket Cloud", email: false, active: true, bot: true },
+};
+
 export interface SourceEdition {
   id: EditionId;
   hosting: "cloud" | "self-hosted";
   support: { status: "supported" } | { status: "unsupported" | "paused"; reason: string };
   authMethods: readonly ("pat" | "github-app" | "basic" | "bearer-token")[];
   minimumVersion: string | null;
+  /** Null for an edition with no GHES route, which has no name preflight. */
+  identityEvidence: IdentityEvidenceFields | null;
   matchesApiUrl(url: URL): boolean;
   normalizeApiUrl(raw: string, options?: NormalizeOptions): string;
 }
@@ -74,6 +103,7 @@ function edition(
     support,
     authMethods,
     minimumVersion: null,
+    identityEvidence: IDENTITY_EVIDENCE[id] ?? null,
     matchesApiUrl,
     normalizeApiUrl(raw, options = {}) {
       const url = parseSourceApiUrl(raw, {

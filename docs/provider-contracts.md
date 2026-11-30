@@ -14,6 +14,19 @@ bounded collection; they do not orchestrate migration lifecycles.
 - Invalid or cross-provider payloads fail before persistence.
 - API-call accounting includes every actual paginated request and profile-collection request.
 
+## GHES name preflight
+
+Profiling stores counts, never member identities, emails or account state. The
+[GHES name preflight](design/ghes-identity-conflicts.md#what-the-preflight-reads)
+is a separate read at the review stage of a GHES migration: each provider's
+identity collector lists the users and groups one repository brings and reports
+an email, an active state and a bot or service flag where its edition can.
+Each edition declares those fields in `src/lib/source/editions.ts`. A field the
+source does not report stays missing; it is never treated as a measured "no".
+Listings are bounded, and a cut-short or refused listing marks the result
+incomplete. The offline fixtures and what they assume are recorded in
+[the preflight assumptions](../src/lib/server/application/identity-mappings/preflight-assumptions.md).
+
 ## GitLab
 
 The client sends a private token to the configured GitLab API and percent-

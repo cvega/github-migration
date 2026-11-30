@@ -1,0 +1,379 @@
+// The GHES name preflight, for every edition that reaches GHES. Each edition's
+// real collector reads a canned copy of its API, the GHES directory is an
+// in-process fixture, and decisions land in a real in-memory store. Nothing
+// reaches a provider or an appliance.
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import type { IdentityPreflight } from "$lib/migrate/ghes-evidence";
+import { listAuditEvents } from "$lib/server/core/auth/audit";
+import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import { setSameDirectory } from "$lib/server/migrate/database/identity-groups";
+import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
+import { GhesUserExportError } from "$lib/server/migrate/ghes/user-export";
+import { sourceIdentityRef } from "$lib/server/migrate/source-identity";
+import { DOMAIN_STORES } from "$lib/server/schemas";
+import { __setIdentityPreflightDependenciesForTests, runIdentityPreflight } from "./preflight";
+import { approveIdentityGroup, decideIdentity } from "./preflight-decisions";
+import {
+  EDITION_ENV_KEYS,
+  EDITION_FIXTURES,
+  type EditionFixture,
+  type SourcePerson,
+} from "./preflight-editions.fixture";
+
+const GHES_API = "https://ghes.example/api/v3";
+const admin = { authEnabled: true, user: { id: "u1", username: "casey" } } as App.Locals;
+const saved = new Map(EDITION_ENV_KEYS.map((key) => [key, process.env[key]]));
+let restore: (() => void) | undefined;
+let logged: ReturnType<typeof spyOn<Console, "error">>;
+
+beforeEach(() => {
+  logged = spyOn(console, "error").mockImplementation(() => {});
+  initStore(":memory:", [...DOMAIN_STORES]);
+  // The signed-in administrator whose name each approval records.
+  getDb().run(`INSERT INTO app_users (id, username, password_hash, role, created_at, updated_at)
+    VALUES ('u1', 'casey', 'inert', 'admin', '2026-01-01', '2026-01-01')`);
+  for (const key of EDITION_ENV_KEYS) delete process.env[key];
+});
+afterEach(() => {
+  logged.mockRestore();
+  restore?.();
+  restore = undefined;
+  closeStore();
+  for (const [key, value] of saved) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
+
+const person = (login: string, extra: Partial<SourcePerson> = {}): SourcePerson => ({
+  login,
+  email: `${login}@corp.example`,
+  active: true,
+  bot: false,
+  ...extra,
+});
+const PEOPLE = [
+  person("jsmith"),
+  person("alee", { active: false }),
+  person("mlopez", { email: "m.lopez@corp.example" }),
+  person("newhire"),
+];
+
+interface Setup {
+  people?: SourcePerson[];
+  groups?: string[];
+  teams?: string[];
+  /** Logins that exist on GHES, by fixture login; everyone but `newhire` unless given. */
+  onGhes?: string[];
+}
+
+/** Makes `edition` the configured source and serves it and the GHES directory in-process. */
+function serve(edition: EditionFixture, setup: Setup = {}) {
+  Object.assign(process.env, edition.env);
+  const people = setup.people ?? PEOPLE;
+  const { collector, requests } = edition.collector(people, setup.groups ?? ["release_managers"]);
+  const onGhes = setup.onGhes ?? ["jsmith", "alee", "mlopez"];
+  restore = __setIdentityPreflightDependenciesForTests({
+    collector: () => collector,
+    readDirectory: async () => ({
+      users: people
+        .filter((candidate) => onGhes.includes(candidate.login))
+        .map((candidate) => ({
+          login: edition.login(candidate),
+          // mlopez has another address on GHES, so the two sides disagree.
+          email:
+            candidate.login === "mlopez" ? "mlopez@contractor.example" : (candidate.email ?? null),
+        })),
+      teams: setup.teams ?? ["release_managers"],
+    }),
+  });
+  return { requests };
+}
+
+function request(edition: EditionFixture, overrides: Record<string, unknown> = {}) {
+  return {
+    sourceProvider: edition.provider,
+    targetProfileId: "ghes",
+    targetOrg: "target",
+    repos: [edition.repository],
+    ...overrides,
+  };
+}
+
+async function check(edition: EditionFixture, overrides: Record<string, unknown> = {}) {
+  const { data, init } = await runIdentityPreflight(admin, request(edition, overrides));
+  if ("error" in data) throw new Error(`preflight refused: ${data.error} (${init?.status})`);
+  return data;
+}
+
+function summary(preflight: IdentityPreflight) {
+  return preflight.groups.map(({ group, approvedBy, identities }) => ({
+    group,
+    approvedBy,
+    names: identities.map(({ sourceLabel, decision }) => [sourceLabel, decision?.target ?? null]),
+  }));
+}
+
+const DATA_CENTER = EDITION_FIXTURES.find((edition) => edition.name === "Bitbucket Data Center");
+if (!DATA_CENTER) throw new Error("Missing Data Center fixture");
+const bbdc: EditionFixture = DATA_CENTER;
+
+describe.each(EDITION_FIXTURES)("$name preflight", (edition) => {
+  const cloud = edition.name === "Bitbucket Cloud";
+
+  test("groups each name that already exists on GHES and records it as pending", async () => {
+    serve(edition);
+    const preflight = await check(edition);
+    expect(preflight).toMatchObject({
+      targetProfileId: "ghes",
+      host: "ghes.example",
+      organization: "target",
+      complete: true,
+    });
+    const groups = Object.fromEntries(
+      preflight.groups.map(({ group, identities }) => [group, identities.length]),
+    );
+    // Cloud reports no email and names people by UUID, so nothing can be proposed for them.
+    expect(groups).toEqual(
+      cloud
+        ? { "needs-review": 3 }
+        : { deactivated: 1, "same-email": 1, "needs-review": 1, teams: 1 },
+    );
+    // Someone who is not on GHES is no conflict, and nothing is decided by the check.
+    const stored = listIdentityMappings(GHES_API, "target");
+    expect(stored).toHaveLength(cloud ? 3 : 4);
+    expect(stored.every((row) => row.status === "unmapped" && row.targetLogin === null)).toBe(true);
+    expect(stored.map((row) => row.sourceIdentity)).toContain(edition.userKey(PEOPLE[0]!));
+    expect(preflight.repositories).toEqual([
+      { source: edition.repository, refs: expect.arrayContaining([]) },
+    ]);
+    expect(preflight.repositories[0]?.refs).toHaveLength(stored.length);
+  });
+
+  test("returns safe names and opaque refs, never a source key or a credential", async () => {
+    serve(edition);
+    const preflight = await check(edition);
+    const body = JSON.stringify(preflight);
+    for (const row of listIdentityMappings(GHES_API, "target")) {
+      expect(body).not.toContain(row.sourceIdentity);
+      expect(body).toContain(sourceIdentityRef(row.sourceKind, row.sourceIdentity));
+    }
+    for (const [key, value] of Object.entries(edition.env))
+      if (/PAT|PASSWORD|TOKEN$|PRIVATE_KEY/.test(key)) expect(body).not.toContain(value);
+  });
+
+  test("records an audit event with counts and no names", async () => {
+    serve(edition);
+    await check(edition);
+    const [event] = listAuditEvents();
+    expect(event).toMatchObject({
+      action: "migration.identity_preflight_run",
+      resourceId: "target",
+      actorUsername: "casey",
+    });
+    expect(JSON.stringify(event)).not.toMatch(/jsmith|alee|mlopez/);
+  });
+
+  test("a failed source read fails the check, records nothing and names no provider detail", async () => {
+    serve(edition);
+    restore?.();
+    restore = __setIdentityPreflightDependenciesForTests({
+      collector: () => ({
+        list: () => Promise.reject(new Error("provider detail with inert-marker")),
+        complete: (user) => Promise.resolve(user),
+      }),
+      readDirectory: async () => ({ users: [], teams: [] }),
+    });
+    const { data, init } = await runIdentityPreflight(admin, request(edition));
+    expect(init?.status).toBe(502);
+    expect(data).toEqual({ error: "Could not compare source names with GHES." });
+    // The log names the failure by kind only, never the provider's own text.
+    expect(logged.mock.calls).toEqual([["[identity-preflight]", "Name check failed"]]);
+    expect(listIdentityMappings(GHES_API, "target")).toEqual([]);
+    expect(listAuditEvents()).toEqual([]);
+  });
+});
+
+describe("approved groups", () => {
+  test("a new member of an approved group inherits its decision, naming who approved the group", async () => {
+    serve(bbdc, { people: [person("jsmith")] });
+    const first = await check(bbdc);
+    expect(summary(first)).toEqual([
+      { group: "same-email", approvedBy: null, names: [["jsmith", null]] },
+      { group: "teams", approvedBy: null, names: [["PROF01 / release_managers", null]] },
+    ]);
+    approveIdentityGroup(admin, {
+      targetProfileId: "ghes",
+      targetOrg: "target",
+      group: "same-email",
+    });
+
+    // A later batch brings another person the same evidence puts in that group.
+    restore?.();
+    serve(bbdc, { people: [person("jsmith"), person("pkumar")], onGhes: ["jsmith", "pkumar"] });
+    const later = await check(bbdc);
+    expect(summary(later)).toEqual([
+      {
+        group: "same-email",
+        approvedBy: "casey",
+        names: [
+          ["jsmith", "jsmith"],
+          ["pkumar", "pkumar"],
+        ],
+      },
+      { group: "teams", approvedBy: null, names: [["PROF01 / release_managers", null]] },
+    ]);
+    expect(later.groups[0]?.identities[1]?.decision).toEqual({
+      decision: "map",
+      target: "pkumar",
+      approvedBy: "casey",
+    });
+  });
+
+  test("an override stays: later evidence neither regroups nor redecides it", async () => {
+    serve(bbdc, { people: [person("jsmith")] });
+    const [group] = (await check(bbdc)).groups;
+    const jsmith = group?.identities[0];
+    decideIdentity(admin, {
+      targetProfileId: "ghes",
+      targetOrg: "target",
+      sourceKind: jsmith?.sourceKind,
+      sourceRef: jsmith?.ref,
+      decision: "separate",
+      targetLogin: "jsmith-contractor",
+    });
+    approveIdentityGroup(admin, {
+      targetProfileId: "ghes",
+      targetOrg: "target",
+      group: "same-email",
+    });
+    const later = await check(bbdc);
+    expect(summary(later)[0]).toEqual({
+      group: "same-email",
+      approvedBy: "casey",
+      names: [["jsmith", "jsmith-contractor"]],
+    });
+  });
+
+  test("same directory proposes a map only after an administrator turns it on", async () => {
+    serve(bbdc, { people: [person("mlopez")], groups: [] });
+    expect(summary(await check(bbdc))).toEqual([
+      { group: "needs-review", approvedBy: null, names: [["mlopez", null]] },
+    ]);
+    setSameDirectory(GHES_API, true, "casey");
+    const later = await check(bbdc);
+    expect(summary(later)).toEqual([
+      { group: "same-directory", approvedBy: null, names: [["mlopez", null]] },
+    ]);
+    expect(later.groups[0]?.identities[0]?.proposedTarget).toBe("mlopez");
+  });
+
+  test("a keep-separate login that is taken on GHES is not proposed", async () => {
+    serve(bbdc, {
+      people: [person("alee", { active: false }), person("alee-bitbucket")],
+      onGhes: ["alee", "alee-bitbucket"],
+      groups: [],
+    });
+    const preflight = await check(bbdc);
+    const alee = preflight.groups.flatMap((group) =>
+      group.identities.filter((identity) => identity.sourceLabel === "alee").map(() => group.group),
+    );
+    expect(alee).toEqual(["needs-review"]);
+  });
+
+  test("a reserved login is a conflict even when nobody holds it on GHES", async () => {
+    serve(bbdc, { people: [person("admin")], onGhes: [], groups: [] });
+    const preflight = await check(bbdc);
+    expect(preflight.groups).toMatchObject([
+      {
+        group: "service-reserved",
+        identities: [
+          {
+            sourceLabel: "admin",
+            existing: null,
+            reservedLogin: true,
+            proposedTarget: "admin-bitbucket",
+            evidence: [
+              "Reserved login on GitHub",
+              "admin@corp.example against no email on ghes.example",
+            ],
+          },
+        ],
+      },
+    ]);
+  });
+});
+
+describe("what a preflight may reach", () => {
+  test("lists each repository once and reads evidence only for names that conflict", async () => {
+    const gitlab = EDITION_FIXTURES[0]!;
+    const { requests } = serve(gitlab);
+    await check(gitlab, { repos: [gitlab.repository, gitlab.repository] });
+    expect(requests.filter((path) => path.endsWith("/members/all"))).toHaveLength(1);
+    // Three of the four members exist on GHES; the fourth costs no request.
+    expect(requests.filter((path) => path.includes("/users/"))).toHaveLength(3);
+  });
+
+  test.each([
+    [
+      "a GHEC target",
+      { targetProfileId: "ghec" },
+      "Choose a configured GHES target and organization.",
+    ],
+    [
+      "an organization that is not configured",
+      { targetOrg: "elsewhere" },
+      "Choose a configured GHES target and organization.",
+    ],
+    [
+      "a repository outside the configured project",
+      { repos: ["OTHER/project"] },
+      /PROF01|scope|configured/i,
+    ],
+    ["a GitHub source", { sourceProvider: "github", repos: ["acme/widget"] }, /./],
+    [
+      "no repositories",
+      { repos: undefined, items: [{ sourceRepo: "PROF01/project", targetRepo: "project" }] },
+      "repos must contain at least one org/repo entry",
+    ],
+    ["an invalid body", { repos: "PROF01/project" }, /./],
+  ])("refuses %s before reading anything", async (_name, overrides, message) => {
+    const { requests } = serve(bbdc);
+    process.env.GH_TARGET_ORG = "cloud-org";
+    try {
+      const { data, init } = await runIdentityPreflight(admin, request(bbdc, overrides));
+      expect(init?.status).toBe(400);
+      expect("error" in data ? data.error : "").toMatch(message);
+    } finally {
+      delete process.env.GH_TARGET_ORG;
+    }
+    expect(requests).toEqual([]);
+    expect(listIdentityMappings(GHES_API, "target")).toEqual([]);
+  });
+
+  test("an unreadable GHES export fails the check by its own safe message", async () => {
+    serve(bbdc);
+    restore?.();
+    restore = __setIdentityPreflightDependenciesForTests({
+      collector: () => bbdc.collector(PEOPLE).collector,
+      readDirectory: () =>
+        Promise.reject(new GhesUserExportError("GHES user export listed no users")),
+    });
+    const { data, init } = await runIdentityPreflight(admin, request(bbdc));
+    expect(init?.status).toBe(502);
+    expect(data).toEqual({ error: "GHES user export listed no users" });
+  });
+
+  test("an incomplete source listing is reported, not hidden", async () => {
+    serve(bbdc);
+    restore?.();
+    restore = __setIdentityPreflightDependenciesForTests({
+      collector: () => ({
+        list: async () => ({ users: [], groups: [], complete: false }),
+        complete: async (user) => user,
+      }),
+      readDirectory: async () => ({ users: [{ login: "jsmith", email: null }], teams: [] }),
+    });
+    expect(await check(bbdc)).toMatchObject({ groups: [], complete: false });
+  });
+});

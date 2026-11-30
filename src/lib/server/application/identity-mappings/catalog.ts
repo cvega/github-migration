@@ -4,11 +4,13 @@ import {
   isReservedGhesLogin,
   suggestedSeparateLogin,
 } from "$lib/migrate/ghes-decisions";
+import { evidenceGroupRule } from "$lib/migrate/ghes-evidence";
 import {
   isMannequinTargetAuthAvailable,
   mannequinTargetCredentialError,
 } from "$lib/server/application/mannequins";
 import { getMigrationTargetProfile, getMigrationTargetProfiles } from "$lib/server/core/targets";
+import { getSameDirectory } from "$lib/server/migrate/database/identity-groups";
 import {
   type IdentityMapping,
   listInstanceIdentityMappings,
@@ -35,7 +37,7 @@ type TargetProfile = ReturnType<typeof getMigrationTargetProfiles>[number];
  * GitHub reserves its login. Teams are only merged, so they get neither, and
  * anything unrecognized suggests nothing.
  */
-function ghesSuggestion(mapping: IdentityMapping) {
+export function ghesSuggestion(mapping: Pick<IdentityMapping, "sourceKind" | "sourceIdentity">) {
   const kind = mapping.sourceKind;
   const name = canKeepSeparate(kind) ? ghesSourceName(kind, mapping.sourceIdentity) : null;
   if (name === null) return { suggestedSeparate: null, reservedLogin: false };
@@ -68,6 +70,9 @@ function mappingRow(profile: TargetProfile, organization: string, mapping: Ident
     targetLogin: mapping.targetLogin,
     decision: mapping.decision,
     status: mapping.status,
+    approvedBy: mapping.approvedBy,
+    // The evidence group a name preflight put this identity in, in the words the review stage uses.
+    evidenceGroup: mapping.evidenceGroup ? evidenceGroupRule(mapping.evidenceGroup).label : null,
     ...ghesSuggestion(mapping),
   };
 }
@@ -183,6 +188,8 @@ export function identityMappingSummary(url: URL) {
     targetOrganizations,
     organization,
     targetAuthReady,
+    // Null for a GHEC target, which has mannequins and no name preflight.
+    sameDirectory: target.platform === "ghes" ? getSameDirectory(target.apiUrl) : null,
     error: credentialError,
   };
 }

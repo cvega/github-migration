@@ -41,7 +41,19 @@ export const MIGRATE_DURABLE_TABLES = [
     name: "migration_identity_mappings",
     purpose: "Approved source-to-target identity decisions",
     notes:
-      "Scoped by target API, source kind, and source identity, and by organization for team merges and mannequins; a GHES user decision applies to the whole instance. Each decision maps a user or merges a team into an existing one, or keeps a GHES user separate under a new login",
+      "Scoped by target API, source kind, and source identity, and by organization for team merges and mannequins; a GHES user decision applies to the whole instance. Each decision maps a user or merges a team into an existing one, or keeps a GHES user separate under a new login, and records who approved it and the evidence group a name preflight put it in",
+  },
+  {
+    name: "ghes_identity_group_approvals",
+    purpose: "Administrator approvals of GHES evidence groups",
+    notes:
+      "One row per group per GHES instance, and per organization for the team group; names who approved it, so later members of the group inherit its proposed decision",
+  },
+  {
+    name: "ghes_identity_settings",
+    purpose: "Per-instance GHES name preflight settings",
+    notes:
+      "Whether an administrator said the source and the instance share one directory, and who set it",
   },
 ] as const satisfies readonly DurableTableContract[];
 
@@ -115,10 +127,39 @@ const MIGRATE_DDL = `
     ),
     status TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    -- The evidence group a GHES name preflight put this identity in and the
+    -- login or slug that group proposes. Both stay NULL for an identity no
+    -- preflight has seen. A proposal decides nothing until it is approved.
+    evidence_group TEXT CHECK (evidence_group IS NULL OR evidence_group IN
+      ('service-reserved', 'deactivated', 'same-email', 'same-directory', 'needs-review', 'teams')),
+    proposed_login TEXT,
+    -- The administrator who approved the decision; NULL while it is undecided.
+    approved_by TEXT,
     PRIMARY KEY (target_api_url, target_org, source_kind, source_identity),
     -- A GHES user decision applies to the whole instance and is stored with an
     -- empty organization; a team merge or mannequin mapping names its organization.
     CHECK ((target_org = '') = (source_kind IN ('ghe-migrator:bitbucket-server', 'ghe-migrator:gitlab')))
+  );
+
+  CREATE TABLE IF NOT EXISTS ghes_identity_group_approvals (
+    target_api_url TEXT NOT NULL,
+    -- Empty for a user group, whose decisions cover the instance; the team
+    -- group is approved per organization, because a merge grants access there.
+    target_org TEXT NOT NULL COLLATE NOCASE,
+    -- Needs review proposes nothing, so it can never be approved as a group.
+    evidence_group TEXT NOT NULL CHECK (evidence_group IN
+      ('service-reserved', 'deactivated', 'same-email', 'same-directory', 'teams')),
+    approved_by TEXT NOT NULL,
+    approved_at TEXT NOT NULL,
+    PRIMARY KEY (target_api_url, target_org, evidence_group),
+    CHECK ((target_org = '') = (evidence_group <> 'teams'))
+  );
+
+  CREATE TABLE IF NOT EXISTS ghes_identity_settings (
+    target_api_url TEXT PRIMARY KEY,
+    same_directory INTEGER NOT NULL DEFAULT 0 CHECK (same_directory IN (0, 1)),
+    updated_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS migration_batch_items (
@@ -194,7 +235,7 @@ export function pruneTerminalMigrationHistory(
 /** Migrate domain store descriptor — see `$lib/server/schemas`. */
 export const migrateStore: DomainStore = {
   domain: "migrate",
-  version: 13,
+  version: 14,
   tables: MIGRATE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(MIGRATE_DDL)).immediate();

@@ -3,6 +3,7 @@
 	import { getSourceProviderAdapter } from "$lib/source-provider";
 	import LaunchConfirm from "./LaunchConfirm.svelte";
 	import MappingReview from "./MappingReview.svelte";
+	import NameConflicts from "./NameConflicts.svelte";
 	import SourceHandling from "./SourceHandling.svelte";
 	import type { NewMigrationController } from "./workflow.svelte";
 
@@ -11,23 +12,39 @@
 	const capabilities = $derived(
 		getSourceProviderAdapter(controller.sourceProvider || "github").capabilities,
 	);
+	const plan = $derived(controller.launchPlan);
+	/** Ready only when every listed repository launches and its names were checked. */
+	const allReady = $derived(plan.waiting.length === 0 && plan.status === "");
+	const heading = $derived(
+		plan.waiting.length === 0
+			? "Ready to launch"
+			: plan.blocked
+				? "Names need a decision"
+				: `Ready to launch ${plan.repositories.length} of ${controller.reviewModel.repositoryCount}`,
+	);
 
 </script>
 
-<section class="overflow-hidden rounded-md border border-gray-700 border-t-2 border-t-green-500 bg-gray-950">
+<section
+	class="overflow-hidden rounded-md border border-gray-700 border-t-2 bg-gray-950 {allReady
+		? 'border-t-green-500'
+		: 'border-t-gray-600'}"
+>
 	<header
 		class="flex flex-col gap-5 border-b border-gray-700 bg-gray-900/55 px-5 py-5 sm:flex-row sm:items-center sm:justify-between lg:px-7 lg:py-6"
 	>
 		<div class="flex min-w-0 items-start gap-3">
 			<span
-				class="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-green-500/15 text-green-400"
+				class="flex h-10 w-10 shrink-0 items-center justify-center rounded-md {allReady
+					? 'bg-green-500/15 text-green-400'
+					: 'bg-gray-800 text-gray-300'}"
 			>
-				<Octicon name="check-circle-fill" size={24} />
+				<Octicon name={allReady ? "check-circle-fill" : "people"} size={24} />
 			</span>
 			<div class="min-w-0">
 				<div class="flex flex-wrap items-center gap-2">
-					<h2 class="text-lg font-semibold text-gray-50">Ready to launch</h2>
-					<span class="text-xs font-medium text-green-400">All checks passed</span>
+					<h2 class="text-lg font-semibold text-gray-50">{heading}</h2>
+					{#if allReady}<span class="text-xs font-medium text-green-400">All checks passed</span>{/if}
 				</div>
 				<p class="mt-1 text-sm text-gray-400">
 					Review the route and repository destination before starting.
@@ -136,9 +153,16 @@
 					</p>
 				{/if}
 			</section>
+
+			<NameConflicts {controller} />
 		</div>
 
-		<aside class="border-t border-gray-700 bg-gray-900/35 px-5 py-6 lg:border-l lg:border-t-0 lg:px-6">
+		<!-- The launch form holds only the launch settings; the dock's launch button submits it. Name decisions above are forms of their own. -->
+		<form
+			id="launch-form"
+			onsubmit={(event) => controller.handleSubmit(event)}
+			class="border-t border-gray-700 bg-gray-900/35 px-5 py-6 lg:border-l lg:border-t-0 lg:px-6"
+		>
 			<h3 class="text-base font-semibold text-gray-100">Launch settings</h3>
 			<p class="mt-1 text-xs text-gray-500">Execution behavior and current availability.</p>
 
@@ -175,9 +199,16 @@
 					<p class="pt-1 text-sm leading-5 text-gray-300">{controller.reviewModel.queueMessage}</p>
 				</div>
 			</div>
-		</aside>
+		</form>
 	</div>
 
+	{#if controller.launched}
+		<p role="status" class="border-t border-gray-700 px-5 py-3 text-sm text-gray-300 lg:px-7">
+			Launched {controller.launched.count}
+			{controller.launched.count === 1 ? "repository" : "repositories"}.
+			<a class="text-blue-400 hover:underline" href={controller.launched.href}>Open the batch</a>
+		</p>
+	{/if}
 	<footer
 		class="flex flex-col-reverse gap-3 border-t border-gray-700 bg-gray-900/45 px-5 py-4 sm:flex-row sm:items-center sm:justify-between lg:px-7"
 	>
@@ -189,23 +220,29 @@
 			<Octicon name="chevron-left" size={16} />
 			Back
 		</button>
-		<button
-			type="submit"
-			disabled={controller.submitting || !controller.readyForSubmission}
-			class="inline-flex h-10 items-center justify-center gap-2 rounded-md px-5 text-sm font-semibold text-white shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 {controller
-				.form.state.migrationMode === 'production'
-				? 'bg-amber-600 hover:bg-amber-500'
-				: 'bg-green-600 hover:bg-green-500'}"
-		>
-			{#if controller.submitting}
-				Starting...
-			{:else}
-				<Octicon name="rocket" size={16} />
-				{controller.reviewModel.launchLabel}
+		<div class="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">
+			{#if plan.status}
+				<p role="status" class="min-w-0 text-sm text-gray-300 sm:text-right">{plan.status}</p>
 			{/if}
-		</button>
+			<button
+				type="submit"
+				form="launch-form"
+				disabled={controller.submitting || !controller.readyForSubmission || plan.blocked}
+				class="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-md px-5 text-sm font-semibold text-white shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 {controller
+					.form.state.migrationMode === 'production'
+					? 'bg-amber-600 hover:bg-amber-500'
+					: 'bg-green-600 hover:bg-green-500'}"
+			>
+				{#if controller.submitting}
+					Starting...
+				{:else}
+					<Octicon name="rocket" size={16} />
+					{plan.label}
+				{/if}
+			</button>
+		</div>
 	</footer>
 </section>
 
 <MappingReview bind:open={repositoryReviewOpen} mappings={controller.reviewModel.allRepositoryMappings} />
-<LaunchConfirm bind:open={controller.productionConfirmationOpen} repositoryCount={controller.reviewModel.repositoryCount} submitting={controller.submitting} error={controller.error} onConfirm={() => controller.confirmProductionLaunch()} />
+<LaunchConfirm bind:open={controller.productionConfirmationOpen} repositoryCount={plan.repositories.length} submitting={controller.submitting} error={controller.error} onConfirm={() => controller.confirmProductionLaunch()} />

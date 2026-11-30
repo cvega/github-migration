@@ -57,10 +57,19 @@ export default defineConfig({
       BITBUCKET_SERVER_USERNAME: "fixture",
       BITBUCKET_SERVER_PASSWORD: "fixture",
       BITBUCKET_SERVER_PROJECT_KEYS: "",
-      // A GHES target with no credentials, so Mappings can list GHES decisions offline.
+      // A GHES target that Mappings lists offline and the wizard can select for
+      // Bitbucket. Every value is an inert placeholder: ghes.example never
+      // resolves, and the tests answer the name check and the launch in the browser.
       GHES_TARGET_ID: "enterprise",
       GHES_TARGET_API_URL: "https://ghes.example/api/v3",
       GHES_TARGET_ORG: "bitbucket-migration-test",
+      GHES_TARGET_ADMIN_USERNAME: "fixture-admin",
+      GHES_TARGET_ADMIN_PAT: "fixture",
+      GHES_TARGET_SSH_PRIVATE_KEY: "-----BEGIN FIXTURE PLACEHOLDER-----",
+      GHES_TARGET_SSH_HOST_KEY_SHA256: "fixture",
+      EXPORTER_ARCHIVE_VOLUME: "fixture-archives",
+      BBS_EXPORTER_IMAGE: "fixture/bbs-exporter",
+      ARCHIVE_DIR: "/tmp/gh-migrate-e2e-archives",
       PLAYWRIGHT_TEST: "1",
     },
     url: `http://${host}:${port}`,

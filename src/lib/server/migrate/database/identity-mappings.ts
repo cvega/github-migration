@@ -4,6 +4,7 @@ import {
   type GhesDecision,
   isInstanceWideDecision,
 } from "$lib/migrate/ghes-decisions";
+import { EVIDENCE_GROUPS, type EvidenceGroup } from "$lib/migrate/ghes-evidence";
 import { getDb, queryAll, queryOne } from "$lib/server/core/db";
 import type { IdentityInput, IdentitySourceKind } from "../identity-input";
 import {
@@ -22,6 +23,12 @@ export interface IdentityMapping {
   /** Mannequin mappings are always `map`; only GHES identities may be kept separate. */
   decision: GhesDecision;
   status: "unmapped" | "approved" | "invitation_pending" | "invitation_sent";
+  /** The evidence group a GHES name preflight put this identity in; null when none has seen it. */
+  evidenceGroup: EvidenceGroup | null;
+  /** The login or slug that group proposes; it decides nothing until approved. */
+  proposedLogin: string | null;
+  /** The administrator who approved the decision; null while undecided or for older rows. */
+  approvedBy: string | null;
 }
 
 const IDENTITY_MAPPING_STATUSES = [
@@ -42,6 +49,9 @@ const identityMappingRow = z
     target_login: z.string().nullable(),
     decision: z.enum(GHES_DECISIONS),
     status: mappingStatus,
+    evidence_group: z.enum(EVIDENCE_GROUPS).nullable(),
+    proposed_login: z.string().nullable(),
+    approved_by: z.string().nullable(),
   })
   .describe("identity mapping");
 
@@ -75,6 +85,9 @@ function mapRow(row: z.output<typeof identityMappingRow>): IdentityMapping {
     targetLogin: row.target_login,
     decision: row.decision,
     status: row.status,
+    evidenceGroup: row.evidence_group,
+    proposedLogin: row.proposed_login,
+    approvedBy: row.approved_by,
   };
 }
 
@@ -82,7 +95,8 @@ function mapRow(row: z.output<typeof identityMappingRow>): IdentityMapping {
 function storedMappings(targetApiUrl: string, organizations: string[]): IdentityMapping[] {
   const rows = queryAll(
     getDb().prepare(
-      `SELECT target_api_url, target_org, source_kind, source_identity, target_login, decision, status
+      `SELECT target_api_url, target_org, source_kind, source_identity, target_login, decision,
+              status, evidence_group, proposed_login, approved_by
        FROM migration_identity_mappings
        WHERE target_api_url = ? AND target_org IN (${organizations.map(() => "?").join(", ")})
        ORDER BY source_kind, source_identity`,
@@ -170,17 +184,19 @@ export function approvePendingIdentityMapping(mapping: {
   sourceKind: string;
   sourceIdentity: string;
   targetLogin: string;
+  approvedBy?: string | null;
 }): boolean {
   return (
     getDb()
       .prepare(
         `UPDATE migration_identity_mappings
-         SET target_login = ?, decision = 'map', status = 'approved', updated_at = ?
+         SET target_login = ?, decision = 'map', status = 'approved', approved_by = ?, updated_at = ?
          WHERE target_api_url = ? AND target_org = ? AND source_kind = ? AND source_identity = ?
          AND status = 'unmapped' AND target_login IS NULL`,
       )
       .run(
         mapping.targetLogin,
+        mapping.approvedBy ?? null,
         new Date().toISOString(),
         mapping.targetApiUrl,
         storedScope(mapping.sourceKind, mapping.targetOrg),
@@ -190,11 +206,35 @@ export function approvePendingIdentityMapping(mapping: {
   );
 }
 
+/**
+ * Saving never silently replaces a decision; changing one is an explicit edit.
+ * Throws when a different target or decision is saved, or an invitation is underway.
+ */
+function refuseReplacement(
+  sourceKind: IdentitySourceKind,
+  mapping: IdentityInput,
+  current: z.output<typeof savedDecisionRow> | null,
+): void {
+  if (!current) return;
+  const name = sourceIdentityText(sourceKind, mapping.sourceIdentity);
+  const changed = current.target_login
+    ? current.target_login.toLowerCase() !== mapping.targetLogin.toLowerCase()
+      ? "target"
+      : current.decision !== (mapping.decision ?? "map")
+        ? "decision"
+        : null
+    : null;
+  if (changed) throw new Error(`A different ${changed} is already saved for ${name}.`);
+  if (!["unmapped", "approved"].includes(current.status))
+    throw new Error(`An invitation for ${name} is already in progress or sent.`);
+}
+
 export function saveIdentityMappings(
   targetApiUrl: string,
   targetOrg: string,
   sourceKind: IdentitySourceKind,
   mappings: IdentityInput[],
+  approvedBy: string | null = null,
 ): void {
   const db = getDb();
   const find = db.prepare(
@@ -203,11 +243,12 @@ export function saveIdentityMappings(
   );
   const save = db.prepare(
     `INSERT INTO migration_identity_mappings
-     (target_api_url, target_org, source_kind, source_identity, target_login, decision, status, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'approved', ?)
+     (target_api_url, target_org, source_kind, source_identity, target_login, decision, status,
+      approved_by, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'approved', ?, ?)
      ON CONFLICT (target_api_url, target_org, source_kind, source_identity)
      DO UPDATE SET target_login = excluded.target_login, decision = excluded.decision,
-       status = 'approved', updated_at = excluded.updated_at`,
+       status = 'approved', approved_by = excluded.approved_by, updated_at = excluded.updated_at`,
   );
   const scope = storedScope(sourceKind, targetOrg);
   db.transaction(() => {
@@ -220,24 +261,7 @@ export function saveIdentityMappings(
         sourceKind,
         mapping.sourceIdentity,
       );
-      // Saving never silently replaces a decision; changing one is an explicit edit.
-      const changed = current?.target_login
-        ? current.target_login.toLowerCase() !== mapping.targetLogin.toLowerCase()
-          ? "target"
-          : current.decision !== (mapping.decision ?? "map")
-            ? "decision"
-            : null
-        : null;
-      if (changed) {
-        throw new Error(
-          `A different ${changed} is already saved for ${sourceIdentityText(sourceKind, mapping.sourceIdentity)}.`,
-        );
-      }
-      if (current && !["unmapped", "approved"].includes(current.status)) {
-        throw new Error(
-          `An invitation for ${sourceIdentityText(sourceKind, mapping.sourceIdentity)} is already in progress or sent.`,
-        );
-      }
+      refuseReplacement(sourceKind, mapping, current);
       save.run(
         targetApiUrl,
         scope,
@@ -245,6 +269,7 @@ export function saveIdentityMappings(
         mapping.sourceIdentity,
         mapping.targetLogin,
         mapping.decision ?? "map",
+        approvedBy,
         new Date().toISOString(),
       );
     }
@@ -257,18 +282,21 @@ export function editIdentityMapping(
   sourceKind: IdentitySourceKind,
   mapping: IdentityInput,
   previous: { login: string; decision: GhesDecision },
+  approvedBy: string | null = null,
 ): boolean {
   // The row must still hold the decision the editor showed, so a concurrent change is never overwritten.
   return (
     getDb()
       .prepare(
-        `UPDATE migration_identity_mappings SET target_login = ?, decision = ?, updated_at = ?
+        `UPDATE migration_identity_mappings
+       SET target_login = ?, decision = ?, approved_by = ?, updated_at = ?
        WHERE target_api_url = ? AND target_org = ? AND source_kind = ? AND source_identity = ?
        AND status = 'approved' AND target_login = ? AND decision = ?`,
       )
       .run(
         mapping.targetLogin,
         mapping.decision ?? "map",
+        approvedBy,
         new Date().toISOString(),
         targetApiUrl,
         storedScope(sourceKind, targetOrg),

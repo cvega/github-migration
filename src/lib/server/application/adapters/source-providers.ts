@@ -19,11 +19,18 @@ import {
 import { normalizeGitHubApiUrl } from "$lib/server/core/github";
 import { getBitbucketSftpIssues } from "$lib/server/source/bitbucket/archive";
 import { normalizeBitbucketServerApiUrl } from "$lib/server/source/bitbucket/client";
-import { getActiveBitbucketSourceConfig } from "$lib/server/source/bitbucket/config";
+import { bitbucketCloudIdentityCollector } from "$lib/server/source/bitbucket/cloud-identity-evidence";
+import {
+  getActiveBitbucketSourceConfig,
+  getBitbucketServerSourceClient,
+} from "$lib/server/source/bitbucket/config";
+import { bitbucketIdentityCollector } from "$lib/server/source/bitbucket/identity-evidence";
 import { getGitLabArchiveStorageIssues } from "$lib/server/source/gitlab/archive";
 import { normalizeGitLabApiUrl } from "$lib/server/source/gitlab/client";
-import { getGitLabSourceConfig } from "$lib/server/source/gitlab/config";
+import { getGitLabSourceClient, getGitLabSourceConfig } from "$lib/server/source/gitlab/config";
+import { gitLabIdentityCollector } from "$lib/server/source/gitlab/identity-evidence";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
+import type { SourceIdentityCollector } from "$lib/source/identity-evidence";
 import type { SourceProvider } from "$lib/source-provider";
 
 /** Archive transport that a GHEC migration from this source needs configured first. */
@@ -55,6 +62,11 @@ export interface ServerSourceProviderAdapter {
   ghecArchive: GhecArchiveTransport | null;
   /** GHES execution settings that are missing or invalid; null when GHES is not an execution route. */
   ghesConfigIssues: ((targetProfileId: string) => ConfigIssue[]) | null;
+  /**
+   * Reads the users and groups a repository brings to a GHES import, with the
+   * evidence this source's edition reports; null when GHES is not a route.
+   */
+  identityCollector: (() => SourceIdentityCollector) | null;
 }
 
 const PUBLIC_GITHUB_API_URL = "https://api.github.com";
@@ -78,6 +90,7 @@ const github: ServerSourceProviderAdapter = {
       : "Source API URL must match the server-configured source when using server credentials",
   ghecArchive: null,
   ghesConfigIssues: null,
+  identityCollector: null,
 };
 
 const gitlab: ServerSourceProviderAdapter = {
@@ -96,6 +109,7 @@ const gitlab: ServerSourceProviderAdapter = {
     issues: getGitLabArchiveStorageIssues,
   },
   ghesConfigIssues: (targetProfileId) => getGhesTargetConfigIssues(targetProfileId, "gitlab"),
+  identityCollector: () => gitLabIdentityCollector(getGitLabSourceClient()),
 };
 
 const bitbucketServer: ServerSourceProviderAdapter = {
@@ -139,6 +153,10 @@ const bitbucketServer: ServerSourceProviderAdapter = {
     config.sources.bitbucket.edition() === "cloud"
       ? getGhesArchiveConfigIssues(targetProfileId)
       : getGhesTargetConfigIssues(targetProfileId, "bitbucket-server"),
+  identityCollector: () =>
+    config.sources.bitbucket.edition() === "cloud"
+      ? bitbucketCloudIdentityCollector()
+      : bitbucketIdentityCollector(getBitbucketServerSourceClient()),
 };
 
 const SERVER_SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, ServerSourceProviderAdapter> = {

@@ -464,6 +464,9 @@ describe("stored migration reads", () => {
         targetLogin: "amy-cloud",
         decision: "map",
         status: "approved",
+        evidenceGroup: null,
+        proposedLogin: null,
+        approvedBy: null,
       },
       {
         targetApiUrl: api,
@@ -473,6 +476,9 @@ describe("stored migration reads", () => {
         targetLogin: "Zed-Cloud",
         decision: "map",
         status: "approved",
+        evidenceGroup: null,
+        proposedLogin: null,
+        approvedBy: null,
       },
     ]);
     saveIdentityMappings(api, "acme", "ghe-migrator:gitlab", [

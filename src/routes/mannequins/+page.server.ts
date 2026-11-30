@@ -6,6 +6,7 @@ import {
   applyMappings,
   checkMappings,
 } from "$lib/server/application/identity-mappings/mannequin-actions";
+import { saveSameDirectory } from "$lib/server/application/identity-mappings/preflight-decisions";
 import {
   editSavedMapping,
   removeSavedMapping,
@@ -43,6 +44,7 @@ export const actions: Actions = {
   editMapping: mappingAction(editSavedMapping),
   removeMapping: mappingAction(removeSavedMapping),
   saveMappings: mappingAction(saveMappingInput),
+  sameDirectory: mappingAction(saveSameDirectory),
   checkMappings: mappingAction(checkMappings),
   applyMappings: mappingAction(applyMappings),
   discover: mappingAction(discoverConflicts),

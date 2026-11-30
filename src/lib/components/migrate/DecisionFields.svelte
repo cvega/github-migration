@@ -15,6 +15,7 @@
 		decision = null,
 		targetLogin = null,
 		suggestedSeparate = null,
+		suggestedMap = null,
 		focusOnOpen = false,
 		disabled = false,
 	}: {
@@ -22,13 +23,17 @@
 		decision?: GhesDecision | null;
 		targetLogin?: string | null;
 		suggestedSeparate?: string | null;
+		/** The existing GHES login or team slug a preflight found, offered once `Map to` is chosen. */
+		suggestedMap?: string | null;
 		focusOnOpen?: boolean;
 		disabled?: boolean;
 	} = $props();
 
 	// The editor is keyed per row, so these start from the saved decision once and then belong to the form.
 	let choice = $state(untrack(() => (team ? "map" : decision)));
-	let mapLogin = $state(untrack(() => (decision === "map" ? (targetLogin ?? "") : "")));
+	let mapLogin = $state(
+		untrack(() => (decision === "map" ? (targetLogin ?? "") : (suggestedMap ?? ""))),
+	);
 	let separateLogin = $state(
 		untrack(() => (decision === "separate" ? (targetLogin ?? "") : (suggestedSeparate ?? ""))),
 	);

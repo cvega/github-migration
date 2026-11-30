@@ -20,6 +20,7 @@ import {
 } from "$lib/server/migrate/identity-input";
 import { sourceIdentityAuditId } from "$lib/server/migrate/source-identity";
 import { getBitbucketServerSourceConfig } from "$lib/server/source/bitbucket/config";
+import { approverName } from "./approver";
 
 const STALE_ROW = "The mapping changed or was removed. Reload before editing.";
 
@@ -71,7 +72,8 @@ export function editSavedMapping(data: FormData, locals: App.Locals) {
   } catch (error) {
     return fail(400, { error: error instanceof Error ? error.message : "Invalid mapping." });
   }
-  if (!editIdentityMapping(target.apiUrl, organization, sourceKind, mapping, previous))
+  const approvedBy = approverName(locals);
+  if (!editIdentityMapping(target.apiUrl, organization, sourceKind, mapping, previous, approvedBy))
     return fail(409, { error: STALE_ROW });
   recordOperatorAuditEvent(locals, {
     action: "migration.identity_mapping_edited",
@@ -219,7 +221,7 @@ export async function saveMappingInput(data: FormData, locals: App.Locals) {
     const submitted = await submittedMappings(data, target, organization, sourceKind);
     if (!submitted) return fail(400, { error: "CSV files must be 256 KiB or smaller." });
     const { mappings, undecided } = submitted;
-    saveIdentityMappings(target.apiUrl, organization, sourceKind, mappings);
+    saveIdentityMappings(target.apiUrl, organization, sourceKind, mappings, approverName(locals));
     recordOperatorAuditEvent(locals, {
       action: "migration.identity_mappings_saved",
       resourceType: "migration_identity",

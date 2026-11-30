@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import {
+  applyGroupProposals,
+  approveEvidenceGroup,
+  recordPreflightIdentity,
+} from "$lib/server/migrate/database/identity-groups";
+import {
   discoverIdentityMapping,
   listIdentityMappings,
   saveIdentityMappings,
@@ -1215,5 +1220,64 @@ describe("organization-scoped Mappings", () => {
       { sourceIdentity: team, targetLogin: "server-ops" },
     ]);
     expect(listIdentityMappings(api, "other-org")).toEqual([]);
+  });
+});
+
+describe("evidence groups on Mappings", () => {
+  const api = "https://ghes.example.com/api/v3";
+  const key = "https://bitbucket.example/users/jsmith";
+  type Loaded = { identityMappings: Record<string, unknown>[]; sameDirectory: unknown };
+  const loadPage = async (target: string) =>
+    (await load({
+      url: new URL(`http://localhost/mannequins?target=${target}`),
+    } as never)) as unknown as Loaded;
+
+  test("lists who approved a decision and the group it came from, never the source key", async () => {
+    recordPreflightIdentity({
+      targetApiUrl: api,
+      targetOrg: "server-org",
+      sourceKind: "ghe-migrator:bitbucket-server",
+      sourceIdentity: key,
+      group: "same-email",
+      proposedLogin: "jsmith",
+    });
+    const pending = await loadPage("ghes");
+    expect(pending.identityMappings).toMatchObject([
+      {
+        sourceLabel: "jsmith",
+        targetLogin: null,
+        approvedBy: null,
+        evidenceGroup: "Same login and same email",
+      },
+    ]);
+    approveEvidenceGroup(api, "server-org", "same-email", "casey");
+    applyGroupProposals(api, "server-org", "same-email", "casey");
+    const decided = await loadPage("ghes");
+    expect(decided.identityMappings).toMatchObject([
+      {
+        targetLogin: "jsmith",
+        decision: "map",
+        approvedBy: "casey",
+        evidenceGroup: "Same login and same email",
+      },
+    ]);
+    expect(JSON.stringify(decided)).not.toContain(key);
+  });
+
+  test("turns same directory on for the GHES instance; a GHEC target has no such statement", async () => {
+    expect((await loadPage("ghes")).sameDirectory).toEqual({ enabled: false, updatedBy: null });
+    expect((await loadPage("ghec")).sameDirectory).toBeNull();
+    const result = await post(actions.sameDirectory, "sameDirectory", {
+      target: "ghes",
+      sameDirectory: "on",
+    });
+    expect(result).toEqual({
+      success:
+        "Same directory is on for ghes.example.com. Approve the group in review before it maps anyone.",
+    });
+    expect((await loadPage("ghes")).sameDirectory).toEqual({
+      enabled: true,
+      updatedBy: "an unauthenticated administrator",
+    });
   });
 });

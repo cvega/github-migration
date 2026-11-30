@@ -2,8 +2,8 @@
 	import { onMount, tick } from "svelte";
 	import { enhance } from "$app/forms";
 	import { page } from "$app/state";
+	import DecisionFields from "$lib/components/migrate/DecisionFields.svelte";
 	import Octicon from "$lib/components/Octicon.svelte";
-	import DecisionFields from "./DecisionFields.svelte";
 
 	let { data, form } = $props();
 	type RowEditor = { row: (typeof data.identityMappings)[number]; trigger: HTMLButtonElement };
@@ -44,7 +44,12 @@
 		if (row.decision === "separate") return "Kept separate as a new suspended user";
 		return team ? "Merged into the existing team" : "Mapped to the existing user";
 	}
+	/** Who approved a saved decision and the evidence group it came from, when either is recorded. */
+	function approval(row: (typeof data.identityMappings)[number]): string {
+		return [row.approvedBy && `Approved by ${row.approvedBy}`, row.evidenceGroup].filter(Boolean).join(" · ");
+	}
 	const rows = $derived(data.identityMappings.filter(m => m.sourceKind.endsWith(":team") === teams));
+	const targetHost = $derived(new URL(data.target.webUrl).host);
 	const attributionScopes = $derived(data.scopes.filter(s => data.identityMappings.some(m =>
 		m.targetId === s.target && m.targetOrg === s.organization && m.sourceKind.startsWith("mannequin-"))));
 	async function closeEditor() {
@@ -170,6 +175,15 @@
 			{#each data.pendingElsewhere as other, index (`${other.target}/${other.organization ?? ""}`)}{index > 0 ? ", " : " "}<a class="break-all text-blue-400 hover:underline" href={`?${new URLSearchParams(other.organization ? { target: other.target, org: other.organization } : { target: other.target })}`}>{place({ host: other.host, targetOrg: other.organization })} ({other.count})</a>{/each}.
 		</p>
 	{/if}
+	{#if data.sameDirectory && !teams}
+		<!-- One statement per GHES instance; it only lets review propose a map, which still waits for approval. -->
+		<form method="POST" action={action("sameDirectory")} use:enhance={submit} class="flex flex-wrap items-center gap-3 border-y border-gray-800 py-3 text-sm">
+			<input type="hidden" name="target" value={data.target.id} />
+			<p class="mr-auto min-w-0 basis-64 grow"><span class="font-medium">Same directory on {targetHost}: {data.sameDirectory.enabled ? "On" : "Off"}</span>{#if data.sameDirectory.updatedBy}<span class="text-gray-400"> · set by {data.sameDirectory.updatedBy}</span>{/if}
+				<span class="block text-[13px] text-gray-400">Turn this on only when source accounts and {targetHost} accounts come from one directory, so the same login is the same person. Review then proposes a map for them, which still needs approval.</span></p>
+			<button type="submit" name="sameDirectory" value={data.sameDirectory.enabled ? "off" : "on"} disabled={!interactive || busy} class="secondary">{data.sameDirectory.enabled ? "Turn off" : "Turn on"}</button>
+		</form>
+	{/if}
 	{#if form?.error || form?.success}<p role="status" class="text-sm {form.error ? 'text-red-400' : 'text-green-400'}">{form.error ?? form.success}</p>{/if}
 	<div class="overflow-hidden rounded-md border border-gray-700">
 		<div class="hidden grid-cols-[1fr_1fr_5rem] gap-4 bg-gray-900 px-4 py-2 text-sm text-gray-400 sm:grid"><span>Source {teams ? "group or team" : "user"}</span><span>GitHub {kind}</span></div>
@@ -177,9 +191,9 @@
 			<div class="grid items-center gap-2 border-t border-gray-800 px-4 py-3 sm:grid-cols-[1fr_1fr_5rem] sm:gap-4">
 				<span class="min-w-0"><span class="block break-words font-mono text-sm">{row.sourceLabel}</span>{#if !row.sourceRecognized}<span class="block text-[13px] text-gray-400">Unrecognized identity URL</span>{/if}{#if row.reservedLogin}<span class="block text-[13px] text-gray-400">Reserved login on GitHub</span>{/if}<span class="block break-all text-[13px] text-gray-400">{place(row)}</span></span>
 				{#if row.targetLogin === null}
-					<span class="text-sm text-gray-400">Needs a decision</span>
+					<span class="min-w-0"><span class="block text-sm text-gray-400">Needs a decision</span>{#if row.evidenceGroup}<span class="block text-[13px] text-gray-400">{row.evidenceGroup}</span>{/if}</span>
 				{:else}
-					<span class="min-w-0"><span class="block break-words font-mono text-sm">{teams ? "" : "@"}{row.targetLogin}</span>{#if decisionText(row)}<span class="block text-[13px] text-gray-400">{decisionText(row)}</span>{/if}</span>
+					<span class="min-w-0"><span class="block break-words font-mono text-sm">{teams ? "" : "@"}{row.targetLogin}</span>{#if decisionText(row)}<span class="block text-[13px] text-gray-400">{decisionText(row)}</span>{/if}{#if approval(row)}<span class="block break-words text-[13px] text-gray-400">{approval(row)}</span>{/if}</span>
 				{/if}
 				<form method="POST" action={action("removeMapping")} use:enhance={submit} class="flex gap-2 sm:justify-end">
 					<input type="hidden" name="target" value={row.targetId} /><input type="hidden" name="organization" value={row.organization} /><input type="hidden" name="sourceKind" value={row.sourceKind} /><input type="hidden" name="sourceRef" value={row.sourceRef} />

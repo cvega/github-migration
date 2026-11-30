@@ -37,6 +37,9 @@ checks apply regardless of whether a link is visible.
 | `GET` | `/api/migrate/batches/:id` | Read a batch summary and paginated members |
 | `DELETE` | `/api/migrate/batches/:id` | Request cancellation for active batch members |
 | `POST` | `/api/migrate/batches/:id/restart` | Restart eligible batch members |
+| `POST` | `/api/migrate/identity-preflight` | Check which users and groups of the listed repositories already exist on a GHES target, and group them by evidence |
+| `POST` | `/api/migrate/identity-preflight/approvals` | Approve one evidence group for a GHES instance, or the team group for one organization |
+| `POST` | `/api/migrate/identity-preflight/decisions` | Decide or override one name that already exists on GHES |
 | `GET` | `/api/migrate/:id` | Read migration detail and persisted events |
 | `DELETE` | `/api/migrate/:id` | Request migration cancellation |
 | `GET` | `/api/migrate/:id/events` | Replay and stream one migration's events |

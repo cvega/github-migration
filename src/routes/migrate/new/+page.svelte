@@ -29,13 +29,16 @@
 		</div>
 	{/if}
 
-	<form onsubmit={(event) => controller.handleSubmit(event)}>
-		{#if controller.stage === "route"}
-			<Route {controller} />
-		{:else if controller.stage === "configure"}
-			<Configuration {controller} />
-		{:else}
-			<Readiness {controller} />
-		{/if}
-	</form>
+	{#if controller.stage === "review"}
+		<!-- Review owns its launch form, so the name decisions inside it can be forms of their own. -->
+		<Readiness {controller} />
+	{:else}
+		<form onsubmit={(event) => controller.handleSubmit(event)}>
+			{#if controller.stage === "route"}
+				<Route {controller} />
+			{:else}
+				<Configuration {controller} />
+			{/if}
+		</form>
+	{/if}
 </div>

@@ -82,40 +82,134 @@ conflict into exactly one group, in this order:
 
 A proposed decision applies only after an administrator approves the group.
 One approval per group per GHES instance covers later batches; new members of
-an approved group inherit its decision until someone overrides them.
+an approved group inherit its decision until someone overrides them. The team
+group is approved per organization, because a merge grants access inside it.
+The first approval stands and names the administrator who gave it. Needs review
+proposes nothing, so it has no approval.
+
+### What the preflight reads
+
+The check runs when review opens for a GHES destination, with the server's own
+credentials and only for repositories the same launch would be admitted for. It
+writes nothing to the source or to GHES.
+
+| Side | Read | Used for |
+|---|---|---|
+| GHES | The site-admin SSH utility `ghe-user-csv -o` | Every login and its email |
+| GHES | `GET /orgs/{org}/teams` with the site administrator token | Team slugs of the target organization |
+| GitLab self-managed, GitLab.com | `GET /projects/:id/members/all`, `GET /projects/:id`, and `GET /users/:id` for a member whose login exists on GHES | Members with their state; the project's group and the groups it is shared with; the bot flag and an email |
+| Bitbucket Data Center | Repository and project `permissions/users` and `permissions/groups`, and pull-request authors, reviewers and participants | Users with email, active flag and account type; groups |
+| Bitbucket Cloud | Pull-request authors, and `GET /2.0/users/{uuid}` for an author whose login exists on GHES | The users the Cloud archive holds, with account type and status |
+
+A name is a conflict when its login is a GHES login (without letter case) or a
+reserved login, or when a group's slug is a team in the organization. The slug
+is the group name in lower case with each run of characters outside `a-z`,
+`0-9` and `_` replaced by one hyphen; a GitLab group is named by the last part
+of its path. The mapping key is the source URL the archive reports: GitLab's own
+`web_url`, `{origin}/users/{slug}` and
+`{origin}/admin/groups/view?name={group}#{PROJECT}` for Bitbucket Data Center,
+and `https://bitbucket.org/{account UUID}` for Bitbucket Cloud.
+
+Each edition declares which fields its API can report:
+
+| Edition | Email | Active state | Bot or service |
+|---|---|---|---|
+| GitLab self-managed | When public or readable by the token | `state` | `bot` on the user record |
+| GitLab.com | When public or readable by the token | `state` | `bot` on the user record |
+| Bitbucket Data Center | `emailAddress` | `active` | `type` (`SERVICE` or `NORMAL`) |
+| Bitbucket Cloud | Never | `account_status` | `type` (`app_user` or `user`) |
+
+A field the source did not report for a person is missing evidence, whether the
+edition never reports it or this account has none. Grouping is strict about it:
+
+- A map is proposed only for an account the source reports as a person and as
+  active. Without either field the person needs review, with same directory on
+  or off. A missing email alone still maps by directory, which is what that
+  statement is for.
+- Same login and same email needs an email from both sides; they compare
+  without letter case. Bitbucket Cloud reports no email, so none of its people
+  is ever in that group.
+- Keep separate is proposed only when a login can be suggested, could be saved,
+  and is not already a GHES login. Otherwise the account needs review. A
+  Bitbucket Cloud account is named by its UUID, so it never gets a suggestion.
+- A state or account type the provider adds later is not reported, never
+  assumed active or a person.
+
+A listing that is cut short (20 pages of GitLab members or Cloud pull requests,
+1,000 Bitbucket pull requests) or refused (a Bitbucket permission list needs
+administrator access) leaves the result incomplete, and the section says so.
+The import stop below remains the backstop for any name the check did not see.
+
+### Same directory
+
+`Same directory on {GHES host}: Off` is a statement on Mappings for the selected
+GHES target, with `Turn on` and, once set, who set it. The line beneath reads
+`Turn this on only when source accounts and {GHES host} accounts come from one
+directory, so the same login is the same person. Review then proposes a map for
+them, which still needs approval.` Turning it off withdraws the group's
+approval and returns its pending members to review, so turning it on again
+proposes nothing until the group is approved afresh. Saved decisions stay.
 
 ## Where it appears
 
 ### Review stage of a migration or batch
 
 A **Name conflicts on GHES** section sits after repository mappings and before
-source handling. It is absent when there are no conflicts.
+source handling. It is absent when there are no conflicts, and for a GHEC
+destination, which has no name check.
 
-- Heading line: `{n} names already exist on {GHES host}`, with the guidance
-  `User decisions apply to this GHES instance. Team decisions apply to {org}.`
-- One plain row per group: group name, count, proposed decision, and either a
-  check with `Approved by {name}` or an `Approve` action. Opening a group lists
-  its identities and lets an administrator override one.
+- Heading line: `{n} names already exist on {GHES host}` (`1 name already
+  exists` for one), with the guidance `User decisions apply to this GHES
+  instance. Team decisions apply to {org}.`
+- One plain row per group: group name, count, proposed decision (`Keep
+  separate`, `Map`, `Merge`, or `None: decide each`), and either a check with
+  `Approved by {name}` or an `Approve` action. Opening a group lists its
+  identities, each with its evidence and either `{proposal}: {login or slug}`
+  with `Decide`, or its saved decision, `Approved by {name}` and `Override`.
+  Override opens the same control with the saved decision selected, and applies
+  only if the row still holds the decision it showed.
 - The needs-review identities follow as rows: source identity, the evidence
   from both sides (`j.smith@corp.example` against `jsmith@contractor.example`,
   or `No email in Bitbucket Cloud`), and a two-option segmented control. No
-  option is preselected for a person in this group.
-- `Export CSV` and `Import CSV` actions belong to the section header.
+  option is preselected for a person in this group; the field and `Save
+  decision` appear once one is chosen. `Map to` offers the existing GHES login.
+- Evidence lines say what the source reports: `Reserved login on GitHub`, `Bot
+  or service account in {source}`, `Deactivated in Bitbucket` or `Blocked in
+  GitLab`, and, for a missing field, `Account type not reported by {edition}`,
+  `Active state not reported by {edition}` or `No email in {edition}`. A GHES
+  account without an email reads `{email} against no email on {GHES host}`.
+- `Export CSV`, `Import CSV` and `Check again` actions belong to the section
+  header. Export downloads the instance's user decisions for this source;
+  import opens Mappings in a new tab, so the review is kept; check again reads
+  both sides once more.
 - Team rows state the consequence in one line: `Members of this team get access
   to the imported repositories.`
+- While the check runs the section's place reads `Checking names on {GHES
+  host}`. If it cannot run, it reads `Could not check names on {GHES host}:
+  {reason}` with `Check again`, and the launch is not blocked: the import still
+  stops on any name without a decision, before anything is imported. An
+  incomplete listing reads `A source listing was cut short, so some names may
+  be missing. The import stops if one needs a decision.`
 
 The action dock shows `Launch {n} repositories` when some repositories are
-ready, with the status text `{m} wait for {k} undecided names`. When nothing is
-ready, the launch action stays in place, and the status text says what to
-decide. Repositories whose identities are all decided may launch; the rest wait
-in the batch.
+ready, with the status text `{m} wait for {k} undecided names` (`1 waits for 1
+undecided name`). When nothing is ready, the launch action stays in place,
+disabled, and the status text says what to decide: `Decide {k} names to
+launch`. Repositories whose identities are all decided may launch. The rest
+stay listed on review: after a partial launch the page stays there with
+`Launched {n} repositories.` and `Open the batch`, and deciding the remaining
+names launches them as a further batch. When every repository is ready the
+launch keeps its usual wording. The stage title reads `Ready to launch`,
+`Ready to launch {n} of {total}` or `Names need a decision`.
 
 ### Mappings
 
 Decisions made in review are ordinary mappings. Mappings lists users per GHES
 instance and teams per organization, with the decision, who approved it, and
-the group it came from. Team conflicts appear here as pending, the same as
-users.
+the group it came from, as one line under the decision: `Approved by {name} ·
+{group}`. A pending row shows its group under `Needs a decision`. A decision
+saved before approvals were recorded names nobody. Team conflicts appear here
+as pending, the same as users.
 
 A pending row shows `Needs a decision` in place of the GitHub user or team and
 a `Decide {source}` action. The editor, headed `Decide {source}`, has a

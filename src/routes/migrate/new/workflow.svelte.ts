@@ -14,9 +14,12 @@ import {
   validateRepositoriesStep,
   validateSourceAccessStep,
 } from "./configure-step";
+import { type NameCheckRequest, NameConflicts } from "./name-conflicts.svelte";
 import {
+  buildLaunchPlan,
   buildMigrationReviewModel,
   buildSubmissionPlan,
+  type LaunchPlan,
   type MigrationReviewModel,
   type SubmissionPlan,
 } from "./review-step";
@@ -47,8 +50,10 @@ import {
 
 export { parseRepositories } from "./configure-step";
 export {
+  buildLaunchPlan,
   buildMigrationReviewModel,
   buildSubmissionPlan,
+  type LaunchPlan,
   type MigrationRepositoryMapping,
   type MigrationReviewModel,
   type SubmissionPlan,
@@ -117,12 +122,17 @@ export class NewMigrationController {
   submitting = $state(false);
   error = $state("");
   productionConfirmationOpen = $state(false);
+  /** The batch a partial launch started, while the rest of the list still waits. */
+  launched = $state<{ count: number; href: string } | null>(null);
 
   readonly form: ReturnType<typeof createMigrationForm>;
+  /** Names the listed repositories bring that already exist on a GHES destination. */
+  readonly names: NameConflicts;
   readonly #fetch: typeof fetch;
 
   constructor(private readonly options: NewMigrationControllerOptions) {
     this.#fetch = options.fetch ?? fetch;
+    this.names = new NameConflicts(this.#fetch);
     this.form = createMigrationForm(() => ({
       sourceEnvApp: this.sourceEnvApp,
       sourceEnvPat: this.sourceEnvPat,
@@ -457,6 +467,48 @@ export class NewMigrationController {
     });
   }
 
+  /** The repositories the review stage lists: the one repository, or the valid batch list. */
+  private get reviewRepositories(): string[] {
+    return this.mode === "single" ? [this.effectiveSourceRepo] : this.validRepos;
+  }
+
+  /** The host of the selected destination, as the name check names it. */
+  get targetHost(): string {
+    const webUrl = this.selectedTargetProfile?.webUrl;
+    return webUrl && URL.canParse(webUrl) ? new URL(webUrl).host : "";
+  }
+
+  /** The name check for this review, or null for a destination that has none. */
+  private get nameCheckRequest(): NameCheckRequest | null {
+    if (!this.selectedTargetIsGhes || !this.sourceProvider) return null;
+    return {
+      sourceProvider: this.sourceProvider,
+      sourceApiUrl: this.sourceApiUrl || undefined,
+      targetProfileId: this.targetProfileId,
+      targetOrg: this.targetOrg,
+      repos: this.reviewRepositories,
+    };
+  }
+
+  /** What the launch action starts now; repositories with undecided names wait. */
+  get launchPlan(): LaunchPlan {
+    return buildLaunchPlan({
+      repositories: this.reviewRepositories,
+      label: this.reviewModel.launchLabel,
+      check: this.names.check,
+      host: this.targetHost,
+    });
+  }
+
+  /** Checks names when review opens. Only a GHES destination has names to decide before import. */
+  private checkNames(): void {
+    if (this.stage !== "review") return;
+    this.launched = null;
+    const request = this.nameCheckRequest;
+    if (request) void this.names.run(request);
+    else this.names.clear();
+  }
+
   private setWorkflowPosition(position: MigrationWorkflowPosition): void {
     this.stage = position.stage;
     this.configurationStep = position.configurationStep;
@@ -472,6 +524,7 @@ export class NewMigrationController {
     this.issues = this.validateStep(step);
     if (this.issues.length > 0) return false;
     this.setWorkflowPosition(nextWorkflowPosition(this.workflowPosition));
+    this.checkNames();
     return true;
   }
 
@@ -589,7 +642,7 @@ export class NewMigrationController {
       sourceRepo: this.effectiveSourceRepo,
       targetOrg: this.targetOrg,
       targetRepo: this.derivedTargetRepo,
-      repositories: this.validRepos,
+      repositories: this.launchPlan.repositories,
     });
   }
 
@@ -604,6 +657,10 @@ export class NewMigrationController {
       this.error = "No valid repositories to migrate. Each line should be in org/repo format.";
       return;
     }
+    if (this.launchPlan.blocked) {
+      this.error = `${this.launchPlan.status}.`;
+      return;
+    }
     this.submitting = true;
     try {
       await this.launch(this.submissionPlan(sourceProvider));
@@ -614,8 +671,13 @@ export class NewMigrationController {
     }
   }
 
-  /** Send the launch request and open the created migration or batch. */
+  /**
+   * Send the launch request and open the created migration or batch. After a
+   * partial launch the page stays on review instead: the waiting repositories
+   * remain listed, so deciding their names and launching again starts them.
+   */
   private async launch(plan: SubmissionPlan): Promise<void> {
+    const { repositories, waiting } = this.launchPlan;
     const response = await this.#fetch(plan.endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -627,6 +689,13 @@ export class NewMigrationController {
     }
     const id = createdId(await response.json());
     if (!id) throw new Error("Migration response did not include an ID");
-    await this.options.navigate(plan.destination(id));
+    if (waiting.length === 0) {
+      await this.options.navigate(plan.destination(id));
+      return;
+    }
+    this.launched = { count: repositories.length, href: plan.destination(id) };
+    this.productionConfirmationOpen = false;
+    this.repoInput = waiting.join("\n");
+    this.names.keep(waiting);
   }
 }

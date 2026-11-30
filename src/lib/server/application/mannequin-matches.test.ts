@@ -19,6 +19,9 @@ test("matches IDs and unique logins but blocks ambiguous or duplicate decisions"
     targetLogin: "alice",
     decision: "map",
     status: "approved",
+    evidenceGroup: null,
+    proposedLogin: null,
+    approvedBy: null,
   });
   const byLogin = mapping("mannequin-login", "alice");
   const byId = mapping("mannequin-id", "M1");

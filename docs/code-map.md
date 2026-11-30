@@ -108,6 +108,9 @@ Routes call these and nothing below them. Each folder holds one use case per fil
 | [`application/migrations/`](../src/lib/server/application/migrations) | Submitting, restarting, confirming and cancelling migrations, batches, history, detail, statistics and event streams |
 | [`application/profiles/`](../src/lib/server/application/profiles) | Profile queue, runs, detail, reports and events |
 | [`application/identity-mappings/`](../src/lib/server/application/identity-mappings) | Mannequins, saved identity mappings and GHES user discovery |
+| [`application/identity-mappings/preflight.ts`](../src/lib/server/application/identity-mappings/preflight.ts), [`preflight-conflicts.ts`](../src/lib/server/application/identity-mappings/preflight-conflicts.ts), [`preflight-decisions.ts`](../src/lib/server/application/identity-mappings/preflight-decisions.ts) | GHES name preflight: evidence groups, group approvals and single decisions |
+| [`migrate/database/identity-groups.ts`](../src/lib/server/migrate/database/identity-groups.ts), [`migrate/ghes/user-export.ts`](../src/lib/server/migrate/ghes/user-export.ts) | Recorded evidence groups and approvals; the GHES user export |
+| [`lib/migrate/ghes-evidence.ts`](../src/lib/migrate/ghes-evidence.ts), [`lib/source/identity-evidence.ts`](../src/lib/source/identity-evidence.ts) | Client-safe group rules and the provider-neutral evidence a collector reports |
 | [`application/dashboard/`](../src/lib/server/application/dashboard) | Home page summary, status, metrics and onboarding |
 | [`application/operation-result.ts`](../src/lib/server/application/operation-result.ts) | The result shape services return to routes |
 

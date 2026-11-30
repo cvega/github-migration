@@ -13,6 +13,7 @@ import {
   type IdentityMapping,
 } from "$lib/server/migrate/database/identity-mappings";
 import { sourceIdentityAuditId } from "$lib/server/migrate/source-identity";
+import { approverName } from "./approver";
 
 const LOGIN_PATTERN = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
 const NODE_ID_PATTERN = /^[a-zA-Z0-9_=-]{1,200}$/;
@@ -160,6 +161,7 @@ export async function approveMapping(locals: App.Locals, formData: FormData) {
     sourceKind,
     sourceIdentity: mapping.sourceIdentity,
     targetLogin: user.login,
+    approvedBy: approverName(locals),
   });
   // A decision recorded during the lookup wins; nothing is written or audited for this approval.
   if (!approved) return fail(409, { sourceRef, error: STALE_APPROVAL });

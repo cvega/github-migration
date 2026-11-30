@@ -1,4 +1,6 @@
 /** The review stage: the readiness summary and the request that launches the work. */
+import { preflightReadiness } from "$lib/migrate/ghes-evidence";
+import type { NameCheck } from "./name-conflicts.svelte";
 
 export interface MigrationRepositoryMapping {
   source: string;
@@ -11,7 +13,7 @@ export interface MigrationReviewModel {
   allRepositoryMappings: MigrationRepositoryMapping[];
   repositoryMappings: MigrationRepositoryMapping[];
   additionalRepositoryCount: number;
-  launchLabel: "Start migration" | "Start batch migration";
+  launchLabel: string;
   queueMessage: string;
 }
 
@@ -95,5 +97,69 @@ export function buildSubmissionPlan(options: SubmissionPlanOptions): SubmissionP
       targetOrg: options.targetOrg,
     },
     destination: (id) => `/migrate/batches/${id}`,
+  };
+}
+
+/** What the launch action starts now, and what keeps the rest waiting. */
+export interface LaunchPlan {
+  /** The repositories this launch starts: those whose names on GHES are all decided. */
+  repositories: string[];
+  /** Repositories that stay in the list until their names are decided. */
+  waiting: string[];
+  label: string;
+  /** Why repositories wait or what is still being checked; empty when there is nothing to say. */
+  status: string;
+  /** True while nothing may launch: the check is running, or every repository waits. */
+  blocked: boolean;
+}
+
+interface LaunchPlanOptions {
+  repositories: string[];
+  /** The launch wording when every repository launches. */
+  label: string;
+  check: NameCheck;
+  /** The GHES host whose names are checked. */
+  host: string;
+}
+
+function plural(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+/**
+ * Only repositories whose names are all decided launch; the rest wait in the
+ * list. A check that could not run does not block: the import still stops on
+ * any name without a decision, before anything is imported.
+ */
+export function buildLaunchPlan(options: LaunchPlanOptions): LaunchPlan {
+  const { repositories, label, check, host } = options;
+  const all = { repositories, waiting: [], label, status: "", blocked: false };
+  if (check.status === "none") return all;
+  if (check.status === "checking")
+    return { ...all, status: `Checking names on ${host}`, blocked: true };
+  if (check.status === "failed")
+    return {
+      ...all,
+      status: `Names on ${host} were not checked. The import stops if a name needs a decision.`,
+    };
+  const readiness = preflightReadiness(check.preflight);
+  const waiting = repositories.filter((repository) => readiness.waiting.includes(repository));
+  if (waiting.length === 0) return all;
+  const ready = repositories.filter((repository) => !waiting.includes(repository));
+  const names = plural(readiness.undecided, "name", "names");
+  if (ready.length === 0)
+    return {
+      ...all,
+      repositories: [],
+      waiting,
+      status: `Decide ${names} to launch`,
+      blocked: true,
+    };
+  return {
+    repositories: ready,
+    waiting,
+    label: `Launch ${plural(ready.length, "repository", "repositories")}`,
+    status: `${waiting.length} ${waiting.length === 1 ? "waits" : "wait"} for ${readiness.undecided} undecided ${readiness.undecided === 1 ? "name" : "names"}`,
+    blocked: false,
   };
 }

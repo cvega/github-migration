@@ -339,6 +339,13 @@ export class GhesSshClient {
   unlock(guid: string): Promise<GhesCommandResult> {
     return this.#exec(`ghe-migrator unlock -g ${requireGuid(guid)}`);
   }
+  /**
+   * Every user on the instance, as the site-admin `ghe-user-csv` utility prints
+   * them. A read that runs beside an import: nothing on GHES changes.
+   */
+  userExport(): Promise<GhesCommandResult> {
+    return this.#exec("ghe-user-csv -o");
+  }
   removeArchive(remotePath: string): Promise<GhesCommandResult> {
     return this.#exec(`rm -f -- ${quote(remotePath)}`);
   }

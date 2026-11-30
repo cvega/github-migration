@@ -126,6 +126,10 @@ test("saves keep-separate and merge decisions from the keyboard and refuses a re
 	await page.keyboard.press("Enter");
 	await expect(page.getByRole("status")).toHaveText("Saved 1 mapping(s).");
 	await expect(page.getByText("@jsmith-bitbucket", { exact: true })).toBeVisible();
+	// A saved decision names the administrator who approved it.
+	await expect(page.getByText("@jsmith-bitbucket", { exact: true }).locator("..")).toContainText(
+		"Approved by e2e-admin",
+	);
 	await expect(page.getByText("Kept separate as a new suspended user")).toHaveCount(2);
 
 	await page.getByRole("button", { name: /^Teams/ }).click();
