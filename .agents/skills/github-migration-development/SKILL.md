@@ -5,9 +5,12 @@ description: Use when changing or reviewing backend behavior in cvega/github-mig
 
 # GitHub Migration Development
 
-Develop against the repository's durable contracts. The main failure to avoid is
-making a locally reasonable change that alters remote-write safety, identity
-scope, or historical evidence.
+Develop against the repository's durable contracts. There are two failures to
+avoid. The first is making a locally reasonable change that alters remote-write
+safety, identity scope, or historical evidence. The second is overbuilding:
+adding code, states or options for cases a real operator would not hit. Read
+"What the app is for" in `AGENTS.md` and build the smallest change that serves
+it.
 
 Read the root `AGENTS.md` and the owning implementation plus nearby tests. Paths
 in the references are repository-relative. Verify current code before relying
@@ -65,6 +68,8 @@ recoverable work and an ambiguous remote write.
 - Returning raw admin events to operators or replacing unknown counts with zero.
 - Using a broad module mock that bypasses the parser, persistence, or policy the
   test is supposed to exercise.
+- Adding validation, normalization or display rules for inputs no real provider
+  sends, or a new state when an existing one already describes the situation.
 
 This is a development skill. Use offline fixtures and isolated stores; invoking
 it grants no authority to run real migrations or mutate deployment data.
