@@ -72,6 +72,14 @@ function urlencodedFields(body: Buffer): TextField[] {
   return fields;
 }
 
+/**
+ * A part's `name` parameter: a quoted string, or an RFC 9110 token. The
+ * platform reads a token name to the end of the line, later parameters and
+ * all, so a token is only accepted as the last thing on the line; anything
+ * else names nothing here, and the field-by-field comparison refuses the form.
+ */
+const PART_NAME = /;\s*name=(?:"([^"]*)"|([!#$%&'*+.^_`|~0-9A-Za-z-]+)[ \t]*$)/di;
+
 /** The field a part's headers name, or null for a file part or a part that names nothing. */
 function partField(headers: Buffer): string | null {
   // Latin-1 maps one byte to one character, so match offsets are byte offsets;
@@ -81,7 +89,8 @@ function partField(headers: Buffer): string | null {
   const value = disposition?.[1];
   const offset = disposition?.indices?.[1]?.[0];
   if (value === undefined || offset === undefined || /;\s*filename\*?=/i.test(value)) return null;
-  const range = /;\s*name="([^"]*)"/di.exec(value)?.indices?.[1];
+  const name = PART_NAME.exec(value)?.indices;
+  const range = name?.[1] ?? name?.[2];
   return range ? exactText(headers.subarray(offset + range[0], offset + range[1])) : null;
 }
 
