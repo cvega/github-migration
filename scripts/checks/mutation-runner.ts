@@ -399,6 +399,8 @@ export function lanesForPaths(paths: string[]): (typeof mutationLanes)[number][]
     "package.json",
     "scripts/checks/mutation-manifest.ts",
     "scripts/checks/mutation-runner.ts",
+    // Every lane copies this file over tsconfig.json, so an alias change can break any of them.
+    "tests/mutation/tsconfig.json",
   ]);
   if (paths.some((path) => allLaneInputs.has(path))) return [...mutationLanes];
   return mutationLanes.filter((lane) =>
