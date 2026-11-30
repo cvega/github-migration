@@ -19,6 +19,7 @@ import {
 import { normalizeGitHubApiUrl } from "$lib/server/core/github";
 import { getBitbucketSftpIssues } from "$lib/server/source/bitbucket/archive";
 import { normalizeBitbucketServerApiUrl } from "$lib/server/source/bitbucket/client";
+import { collectCloudArchiveUserUrls } from "$lib/server/source/bitbucket/cloud-archive";
 import { getActiveBitbucketSourceConfig } from "$lib/server/source/bitbucket/config";
 import { getGitLabArchiveStorageIssues } from "$lib/server/source/gitlab/archive";
 import { normalizeGitLabApiUrl } from "$lib/server/source/gitlab/client";
@@ -36,7 +37,52 @@ interface GhecArchiveTransport {
   issues(): ConfigIssue[];
 }
 
+type ReviewIdentities =
+  | { status: "complete"; identities: { sourceKind: string; sourceIdentity: string }[] }
+  | { status: "unavailable" };
+
+/** One already-admitted source selection for a single destination. Never accept raw form values here. */
+interface ReviewSelection {
+  sourceApiUrl: string;
+  sourceOrg: string;
+  sourceRepos: readonly string[];
+}
+
+async function unavailableIdentities(): Promise<ReviewIdentities> {
+  return { status: "unavailable" };
+}
+
+async function collectBitbucketIdentities(
+  selection: ReviewSelection,
+  signal?: AbortSignal,
+): Promise<ReviewIdentities> {
+  if (selection.sourceApiUrl !== BITBUCKET_CLOUD_API_URL || !selection.sourceRepos.length)
+    return { status: "unavailable" };
+  try {
+    const keys = new Set<string>();
+    for (const slug of new Set(selection.sourceRepos)) {
+      const users = await collectCloudArchiveUserUrls(selection.sourceOrg, slug, signal);
+      for (const key of users) keys.add(key);
+    }
+    return {
+      status: "complete",
+      identities: Array.from(keys, (sourceIdentity) => ({
+        sourceKind: "ghe-migrator:bitbucket-server",
+        sourceIdentity,
+      })),
+    };
+  } catch {
+    signal?.throwIfAborted();
+    // A failed page or repository invalidates the entire selection.
+    return { status: "unavailable" };
+  }
+}
+
 export interface ServerSourceProviderAdapter {
+  collectReviewIdentities(
+    selection: ReviewSelection,
+    signal?: AbortSignal,
+  ): Promise<ReviewIdentities>;
   /** Settings that give the dashboard server credentials for this source. */
   sourceAuthSettings: string[];
   /** Whether server credentials for this source are configured. */
@@ -60,6 +106,7 @@ export interface ServerSourceProviderAdapter {
 const PUBLIC_GITHUB_API_URL = "https://api.github.com";
 
 const github: ServerSourceProviderAdapter = {
+  collectReviewIdentities: unavailableIdentities,
   sourceAuthSettings: [
     "GH_SOURCE_PAT",
     "GH_SOURCE_APP_ID",
@@ -81,6 +128,7 @@ const github: ServerSourceProviderAdapter = {
 };
 
 const gitlab: ServerSourceProviderAdapter = {
+  collectReviewIdentities: unavailableIdentities,
   sourceAuthSettings: ["GITLAB_SOURCE_API_URL", "GITLAB_SOURCE_PAT"],
   serverAuthAvailable: () => getGitLabSourceConfig().authAvailable,
   grantSourceApiUrl: () => getGitLabSourceConfig().apiUrl,
@@ -99,6 +147,7 @@ const gitlab: ServerSourceProviderAdapter = {
 };
 
 const bitbucketServer: ServerSourceProviderAdapter = {
+  collectReviewIdentities: collectBitbucketIdentities,
   get sourceAuthSettings() {
     return config.sources.bitbucket.edition() === "cloud"
       ? [
