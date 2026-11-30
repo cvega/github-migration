@@ -42,7 +42,7 @@ choices and never ask.
 |---|---|---|
 | User | **Map to** an existing login | The person's history is attributed to that account |
 | User | **Keep separate** as a chosen login | Imported as a new suspended user; default login `<login>-<source>`, such as `jsmith-bitbucket` or `jsmith-gitlab` |
-| Team | **Merge into** an existing team | The group's members and access join that team |
+| Team | **Merge into** an existing team (merge-only for now) | The group's members and access join that team. Creating a separate team is deferred to Beads `gh-migrate-dashboard-mzw.7`, blocked by live test-appliance evidence in `gh-migrate-dashboard-mzw.6` |
 
 A team can only be merged. GitHub's `ghe-migrator` documentation lists the
 mapping actions for each record type
