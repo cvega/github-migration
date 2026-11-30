@@ -6,6 +6,7 @@ import {
   evidenceGroupRule,
   ghesTeamSlug,
   type IdentityPreflight,
+  isApprovableGroup,
   isEvidenceGroup,
   type PreflightIdentity,
   preflightReadiness,
@@ -99,18 +100,19 @@ describe("missing evidence", () => {
     expect(classifyUserConflict(facts(overrides))).toBe("needs-review");
   });
 
-  test.each(missing.filter(([name]) => !name.includes("email")))(
-    "%s is never proposed a same-directory map",
-    (_name, overrides) => {
-      expect(classifyUserConflict(facts({ ...overrides, sameDirectory: true }))).toBe(
-        "needs-review",
-      );
-    },
-  );
+  // Same directory states that a login is the same person; it is no evidence about one
+  // account, so a standing approval of its group must never reach a person without it.
+  test.each(missing)("%s is never proposed a same-directory map", (_name, overrides) => {
+    expect(classifyUserConflict(facts({ ...overrides, sameDirectory: true }))).toBe("needs-review");
+  });
 
-  test("a missing email alone still maps by directory, which is what that statement is for", () => {
-    const source = { ...person, email: null };
-    expect(classifyUserConflict(facts({ source, sameDirectory: true }))).toBe("same-directory");
+  test("same directory maps only people both sides report an email for, when the emails differ", () => {
+    const differ = { targetEmail: "jsmith@contractor.example", sameDirectory: true };
+    expect(classifyUserConflict(facts(differ))).toBe("same-directory");
+    expect(classifyUserConflict(facts({ ...differ, source: { ...person, email: "" } }))).toBe(
+      "needs-review",
+    );
+    expect(classifyUserConflict(facts({ ...differ, targetEmail: "" }))).toBe("needs-review");
   });
 });
 
@@ -196,7 +198,28 @@ describe("launch readiness", () => {
       { source: "group/two", refs: ["b", "c"] },
     ],
     complete: true,
+    sameDirectory: { enabled: false, revision: 0 },
   };
+
+  test("a group can be approved when it proposes a decision, same directory only while it is on", () => {
+    const approvable = (statement: IdentityPreflight["sameDirectory"]) =>
+      EVIDENCE_GROUPS.filter((group) =>
+        isApprovableGroup({ ...preflight, sameDirectory: statement }, group),
+      );
+    expect(approvable({ enabled: true, revision: 1 })).toEqual([
+      "service-reserved",
+      "deactivated",
+      "same-email",
+      "same-directory",
+      "teams",
+    ]);
+    expect(approvable({ enabled: false, revision: 2 })).toEqual([
+      "service-reserved",
+      "deactivated",
+      "same-email",
+      "teams",
+    ]);
+  });
 
   test("only repositories whose names are all decided may launch; the rest wait", () => {
     expect([...undecidedRefs(preflight)]).toEqual(["b", "c"]);

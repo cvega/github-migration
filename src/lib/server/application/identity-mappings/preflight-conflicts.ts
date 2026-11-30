@@ -4,6 +4,10 @@
  * is compared with the GHES user export, GitHub's reserved logins and the
  * organization's teams. A proposal is offered only when it could be saved as
  * it stands; anything else is left for a person to decide.
+ *
+ * Reading is separate from grouping. Reading asks the source and takes time;
+ * grouping is immediate, so its caller can read the same-directory statement
+ * and record the groups as one step.
  */
 import { isReservedGhesLogin } from "$lib/migrate/ghes-decisions";
 import {
@@ -49,9 +53,15 @@ export interface ConflictInputs {
   /** The identities each repository brings, by repository. */
   identities: ReadonlyMap<string, SourceIdentities>;
   directory: GhesDirectory;
-  sameDirectory: boolean;
   collector: SourceIdentityCollector;
   signal: AbortSignal;
+}
+
+/** A source user whose login exists on GHES or is reserved, with all the evidence the source gives. */
+export interface ConflictingUser {
+  user: SourceUser;
+  /** The repositories that bring this user. */
+  repositories: string[];
 }
 
 /** Evidence for this many users is read at once, so a large batch stays bounded. */
@@ -107,11 +117,15 @@ function freeSeparateLogin(
   return { suggested: suggestedSeparate, free };
 }
 
+function ghesLogins(directory: GhesDirectory): Map<string, GhesUser> {
+  return new Map(directory.users.map((user) => [user.login.toLowerCase(), user]));
+}
+
 function userConflict(
   inputs: ConflictInputs,
-  user: SourceUser,
-  repositories: string[],
+  { user, repositories }: ConflictingUser,
   logins: ReadonlyMap<string, GhesUser>,
+  sameDirectory: boolean,
 ): FoundConflict {
   const existing = logins.get(user.login.toLowerCase()) ?? null;
   const separate = freeSeparateLogin(inputs, user, logins);
@@ -119,7 +133,7 @@ function userConflict(
     source: user,
     targetEmail: existing?.email ?? null,
     reservedLogin: isReservedGhesLogin(user.login),
-    sameDirectory: inputs.sameDirectory,
+    sameDirectory,
     canProposeSeparate: separate.free,
   };
   const group = classifyUserConflict(facts);
@@ -141,15 +155,20 @@ function userConflict(
   };
 }
 
-async function userConflicts(inputs: ConflictInputs): Promise<FoundConflict[]> {
-  const logins = new Map(inputs.directory.users.map((user) => [user.login.toLowerCase(), user]));
+/**
+ * The source users whose login exists on GHES or is reserved, each with the
+ * evidence its listing left out. This is the slow part of a check: it groups
+ * nothing, so nothing here depends on the same-directory statement.
+ */
+export async function readConflictingUsers(inputs: ConflictInputs): Promise<ConflictingUser[]> {
+  const logins = ghesLogins(inputs.directory);
   const candidates = byKey(
     inputs.identities,
     inputs.userKind,
     (found) => found.users,
     (user) => logins.has(user.login.toLowerCase()) || isReservedGhesLogin(user.login),
   );
-  const conflicts: FoundConflict[] = [];
+  const users: ConflictingUser[] = [];
   for (let start = 0; start < candidates.length; start += COMPLETION_CONCURRENCY) {
     const batch = candidates.slice(start, start + COMPLETION_CONCURRENCY);
     const completed = await Promise.all(
@@ -158,10 +177,10 @@ async function userConflicts(inputs: ConflictInputs): Promise<FoundConflict[]> {
     inputs.signal.throwIfAborted();
     batch.forEach(({ repositories }, index) => {
       const user = completed[index];
-      if (user) conflicts.push(userConflict(inputs, user, repositories, logins));
+      if (user) users.push({ user, repositories });
     });
   }
-  return conflicts;
+  return users;
 }
 
 function teamConflicts(inputs: ConflictInputs): FoundConflict[] {
@@ -189,7 +208,20 @@ function teamConflicts(inputs: ConflictInputs): FoundConflict[] {
   });
 }
 
-/** Every name the repositories bring that already exists on the target, users first. */
-export async function findConflicts(inputs: ConflictInputs): Promise<FoundConflict[]> {
-  return [...(await userConflicts(inputs)), ...teamConflicts(inputs)];
+/**
+ * Every name the repositories bring that already exists on the target, users
+ * first, each in its evidence group. `sameDirectory` is the statement in force
+ * at the moment of grouping: the caller reads it together with the write that
+ * records these groups, never before the source was read.
+ */
+export function groupConflicts(
+  inputs: ConflictInputs,
+  users: ConflictingUser[],
+  sameDirectory: boolean,
+): FoundConflict[] {
+  const logins = ghesLogins(inputs.directory);
+  return [
+    ...users.map((user) => userConflict(inputs, user, logins, sameDirectory)),
+    ...teamConflicts(inputs),
+  ];
 }

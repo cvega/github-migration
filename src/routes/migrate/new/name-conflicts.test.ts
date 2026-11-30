@@ -43,6 +43,7 @@ function preflight(overrides: Partial<IdentityPreflight> = {}): IdentityPrefligh
       { source: "PROJ/docs", refs: [] },
     ],
     complete: true,
+    sameDirectory: { enabled: true, revision: 3 },
     ...overrides,
   };
 }
@@ -128,6 +129,39 @@ describe("name check state", () => {
     expect(names.check).toEqual({ status: "none" });
   });
 
+  test("a same-directory approval names the statement its check saw, and a refusal approves nothing", async () => {
+    const refused = "Same directory changed for ghes.example. Check the names again.";
+    const group = (revision: number): Partial<IdentityPreflight> => ({
+      groups: [{ group: "same-directory", approvedBy: null, identities: [identity("mlopez")] }],
+      sameDirectory: { enabled: true, revision },
+    });
+    let checks = 0;
+    const { send, calls } = server({
+      [CHECK]: () => json(preflight(group(++checks))),
+      [`${CHECK}/approvals`]: (body) =>
+        body.sameDirectoryRevision === 2
+          ? json({ group: "same-directory", approvedBy: "casey", decided: [] })
+          : json({ error: refused }, 409),
+    });
+    const names = new NameConflicts(send);
+    await names.run(REQUEST);
+    await names.approve("same-directory");
+    expect(calls[1]?.body).toMatchObject({ group: "same-directory", sameDirectoryRevision: 1 });
+    expect(names.error).toBe(refused);
+    expect(names.preflight?.groups[0]).toMatchObject({
+      approvedBy: null,
+      identities: [{ decision: null }],
+    });
+    expect(names.saving).toBe(false);
+
+    // Checking again reads the statement in force, and that is what the next approval names.
+    await names.again();
+    expect(names.error).toBe("");
+    await names.approve("same-directory");
+    expect(calls[3]?.body).toMatchObject({ group: "same-directory", sameDirectoryRevision: 2 });
+    expect(names.preflight?.groups[0]?.approvedBy).toBe("casey");
+  });
+
   test("approving a group records who approved and applies the server's saved decisions", async () => {
     const decision = { decision: "map", target: "jsmith", approvedBy: "casey" };
     const { send, calls } = server({
@@ -142,7 +176,12 @@ describe("name check state", () => {
     await names.approve("same-email");
     expect(calls[1]).toEqual({
       url: `${CHECK}/approvals`,
-      body: { targetProfileId: "ghes", targetOrg: "appliance-org", group: "same-email" },
+      body: {
+        targetProfileId: "ghes",
+        targetOrg: "appliance-org",
+        group: "same-email",
+        sameDirectoryRevision: 3,
+      },
     });
     expect(names.preflight?.groups[0]).toMatchObject({
       approvedBy: "casey",

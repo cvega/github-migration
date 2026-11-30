@@ -3,7 +3,10 @@
  * already exists on the target, the administrator approval of a group, and
  * whether the source and the instance share a directory. A group only proposes
  * a decision. Nothing here decides a name without a recorded approval, and a
- * decision someone already saved is never replaced.
+ * decision someone already saved is never replaced. The same-directory group
+ * exists only under the statement in force: it is recorded, approved and
+ * applied only while the statement is on, and every change of the statement
+ * starts it again from nothing.
  */
 import { z } from "zod";
 import { isInstanceWideDecision } from "$lib/migrate/ghes-decisions";
@@ -37,6 +40,9 @@ export interface PreflightRecord {
 export function recordPreflightIdentity(record: PreflightRecord): void {
   if (!isStorableSourceIdentity(record.sourceKind, record.sourceIdentity))
     throw new TypeError("Refusing to record an unsafe GHES source identity");
+  // Callers group and record inside underSameDirectory, so this only fails on a misuse.
+  if (record.group === "same-directory" && !getSameDirectory(record.targetApiUrl).enabled)
+    throw new TypeError("Refusing to record a same-directory proposal while the statement is off");
   const scope = isInstanceWideDecision(record.sourceKind) ? WHOLE_INSTANCE : record.targetOrg;
   getDb()
     .prepare(
@@ -65,15 +71,22 @@ const approvalRow = z
   .object({ evidence_group: z.enum(EVIDENCE_GROUPS), approved_by: z.string() })
   .describe("evidence group approval");
 
-/** Who approved each group that applies to work in one organization of a GHES instance. */
+/**
+ * Who approved each group that applies to work in one organization of a GHES
+ * instance. A same-directory approval is in force only while the statement is
+ * on, so one that outlived it is never reported or applied.
+ */
 export function listGroupApprovals(
   targetApiUrl: string,
   targetOrg: string,
 ): Map<EvidenceGroup, string> {
   const rows = queryAll(
     getDb().prepare(
-      `SELECT evidence_group, approved_by FROM ghes_identity_group_approvals
-       WHERE target_api_url = ? AND target_org IN (?, ?)`,
+      `SELECT evidence_group, approved_by FROM ghes_identity_group_approvals AS approval
+       WHERE target_api_url = ? AND target_org IN (?, ?)
+         AND (evidence_group <> 'same-directory' OR EXISTS (
+           SELECT 1 FROM ghes_identity_settings AS setting
+           WHERE setting.target_api_url = approval.target_api_url AND setting.same_directory = 1))`,
     ),
     approvalRow,
     targetApiUrl,
@@ -83,98 +96,152 @@ export function listGroupApprovals(
   return new Map(rows.map((row) => [row.evidence_group, row.approved_by]));
 }
 
+export interface GroupApprovalRecord {
+  /** Who holds the approval: the first administrator to give it. */
+  approvedBy: string;
+  /** How many pending members the approval decided. */
+  applied: number;
+}
+
 /**
- * Records one administrator's approval of a group and returns who holds it.
- * The first approval stands: approving an approved group changes nothing, so
- * the record always names the administrator who actually decided.
+ * Records one administrator's approval of a group and applies the group's
+ * pending proposals, as one step. The first approval stands: approving an
+ * approved group names the administrator who actually decided.
+ *
+ * The same-directory group is approved only while its statement is on and at
+ * the revision the approving review saw; otherwise nothing is written and the
+ * result is null. A review left open across a change of the statement would
+ * otherwise approve what its administrator never saw, with or without pending
+ * members, and later batches would inherit it.
  */
 export function approveEvidenceGroup(
   targetApiUrl: string,
   targetOrg: string,
   group: EvidenceGroup,
   approvedBy: string,
-): string {
-  const scope = groupScope(group, targetOrg);
-  getDb()
-    .prepare(
-      `INSERT INTO ghes_identity_group_approvals
-       (target_api_url, target_org, evidence_group, approved_by, approved_at)
-       VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-    )
-    .run(targetApiUrl, scope, group, approvedBy, new Date().toISOString());
-  return listGroupApprovals(targetApiUrl, targetOrg).get(group) ?? approvedBy;
+  sameDirectoryRevision?: number,
+): GroupApprovalRecord | null {
+  const db = getDb();
+  return db
+    .transaction((): GroupApprovalRecord | null => {
+      if (group === "same-directory") {
+        const statement = getSameDirectory(targetApiUrl);
+        if (!statement.enabled || statement.revision !== sameDirectoryRevision) return null;
+      }
+      db.prepare(
+        `INSERT INTO ghes_identity_group_approvals
+         (target_api_url, target_org, evidence_group, approved_by, approved_at)
+         VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+      ).run(
+        targetApiUrl,
+        groupScope(group, targetOrg),
+        group,
+        approvedBy,
+        new Date().toISOString(),
+      );
+      return {
+        approvedBy: listGroupApprovals(targetApiUrl, targetOrg).get(group) ?? approvedBy,
+        applied: applyGroupProposals(targetApiUrl, targetOrg, group),
+      };
+    })
+    .immediate();
 }
 
 /**
- * Saves the proposed decision of every pending member of an approved group,
- * naming the administrator who approved the group. A member without a
+ * Saves the proposed decision of every pending member of a group whose
+ * approval is in force, naming the administrator on that approval. Without a
+ * recorded approval nothing is saved, whoever asks. A member without a
  * proposal, or one someone decided meanwhile, is left as it is.
  */
 export function applyGroupProposals(
   targetApiUrl: string,
   targetOrg: string,
   group: EvidenceGroup,
-  approvedBy: string,
 ): number {
   const decision = evidenceGroupRule(group).proposal;
   if (decision === null) return 0;
-  return getDb()
-    .prepare(
-      `UPDATE migration_identity_mappings
-       SET target_login = proposed_login, decision = ?, status = 'approved', approved_by = ?,
-         updated_at = ?
-       WHERE target_api_url = ? AND target_org = ? AND evidence_group = ?
-         AND status = 'unmapped' AND target_login IS NULL AND proposed_login IS NOT NULL`,
-    )
-    .run(
-      decision,
-      approvedBy,
-      new Date().toISOString(),
-      targetApiUrl,
-      groupScope(group, targetOrg),
-      group,
-    ).changes;
+  const db = getDb();
+  return db
+    .transaction(() => {
+      const approvedBy = listGroupApprovals(targetApiUrl, targetOrg).get(group);
+      if (approvedBy === undefined) return 0;
+      return db
+        .prepare(
+          `UPDATE migration_identity_mappings
+           SET target_login = proposed_login, decision = ?, status = 'approved', approved_by = ?,
+             updated_at = ?
+           WHERE target_api_url = ? AND target_org = ? AND evidence_group = ?
+             AND status = 'unmapped' AND target_login IS NULL AND proposed_login IS NOT NULL`,
+        )
+        .run(
+          decision,
+          approvedBy,
+          new Date().toISOString(),
+          targetApiUrl,
+          groupScope(group, targetOrg),
+          group,
+        ).changes;
+    })
+    .immediate();
 }
 
 const settingsRow = z
-  .object({ same_directory: z.number().int(), updated_by: z.string() })
+  .object({
+    same_directory: z.number().int(),
+    updated_by: z.string(),
+    revision: z.number().int().nonnegative(),
+  })
   .describe("GHES identity settings");
 
 export interface SameDirectorySetting {
   enabled: boolean;
-  /** Who last set it, or null when nobody has. */
+  /** Who made the statement in force, or null when nobody has. */
   updatedBy: string | null;
+  /**
+   * Counts the changes of the statement; 0 until someone makes one. A review
+   * names the revision it grouped names by when it approves the group.
+   */
+  revision: number;
 }
 
 /** Whether an administrator said the source and this GHES instance share one directory. */
 export function getSameDirectory(targetApiUrl: string): SameDirectorySetting {
   const row = queryOne(
     getDb().prepare(
-      "SELECT same_directory, updated_by FROM ghes_identity_settings WHERE target_api_url = ?",
+      `SELECT same_directory, updated_by, revision FROM ghes_identity_settings
+       WHERE target_api_url = ?`,
     ),
     settingsRow,
     targetApiUrl,
   );
-  return { enabled: row?.same_directory === 1, updatedBy: row?.updated_by ?? null };
+  return {
+    enabled: row?.same_directory === 1,
+    updatedBy: row?.updated_by ?? null,
+    revision: row?.revision ?? 0,
+  };
 }
 
 /**
- * Turns the same-directory statement on or off for one instance. Turning it
- * off withdraws the group's approval and returns its pending members to
- * review, so turning it on again proposes nothing until someone approves the
- * group afresh. Decisions already saved stay as they are.
+ * Turns the same-directory statement on or off for one instance. Every change
+ * is a new revision, withdraws the group's approval and returns its pending
+ * members to review, so turning it on again proposes nothing until a check
+ * groups names by the new statement and someone approves the group afresh.
+ * Decisions already saved stay as they are. Repeating the statement in force
+ * changes nothing: it, who made it and its approval stand.
  */
 export function setSameDirectory(targetApiUrl: string, enabled: boolean, updatedBy: string): void {
   const db = getDb();
   const now = new Date().toISOString();
   db.transaction(() => {
+    if (getSameDirectory(targetApiUrl).enabled === enabled) return;
     db.prepare(
-      `INSERT INTO ghes_identity_settings (target_api_url, same_directory, updated_by, updated_at)
-       VALUES (?, ?, ?, ?)
+      `INSERT INTO ghes_identity_settings
+       (target_api_url, same_directory, updated_by, updated_at, revision)
+       VALUES (?, ?, ?, ?, 1)
        ON CONFLICT (target_api_url) DO UPDATE SET same_directory = excluded.same_directory,
-         updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+         updated_by = excluded.updated_by, updated_at = excluded.updated_at,
+         revision = ghes_identity_settings.revision + 1`,
     ).run(targetApiUrl, enabled ? 1 : 0, updatedBy, now);
-    if (enabled) return;
     db.prepare(
       `DELETE FROM ghes_identity_group_approvals
        WHERE target_api_url = ? AND evidence_group = 'same-directory'`,
@@ -185,5 +252,20 @@ export function setSameDirectory(targetApiUrl: string, enabled: boolean, updated
        WHERE target_api_url = ? AND evidence_group = 'same-directory'
          AND status = 'unmapped' AND target_login IS NULL`,
     ).run(now, targetApiUrl);
-  })();
+  }).immediate();
+}
+
+/**
+ * Runs `group` with the statement in force and commits what it records in the
+ * same transaction. A check reads both sides for a long time; reading the
+ * statement only here means no name is grouped or recorded by a statement
+ * that changed meanwhile.
+ */
+export function underSameDirectory<T>(
+  targetApiUrl: string,
+  group: (statement: SameDirectorySetting) => T,
+): T {
+  return getDb()
+    .transaction(() => group(getSameDirectory(targetApiUrl)))
+    .immediate();
 }

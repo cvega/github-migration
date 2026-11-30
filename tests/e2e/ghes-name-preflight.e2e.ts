@@ -123,6 +123,7 @@ function preflight(fixture: Fixture, repos: string[], empty: boolean): IdentityP
 				})),
 		repositories: repos.map((source) => ({ source, refs: empty ? [] : (BRINGS[source] ?? []) })),
 		complete: true,
+		sameDirectory: { enabled: false, revision: 0 },
 	};
 }
 
@@ -438,6 +439,7 @@ test("a name check that cannot run is shown and can be tried again", async ({ pa
 						groups: [],
 						repositories: REPOSITORIES.map((source) => ({ source, refs: [] })),
 						complete: true,
+						sameDirectory: { enabled: false, revision: 0 },
 					},
 				});
 	});
@@ -455,4 +457,96 @@ test("a name check that cannot run is shown and can be tried again", async ({ pa
 	await page.getByRole("button", { name: "Check again" }).click();
 	await expect(page.getByRole("alert")).toHaveCount(0);
 	await expect(page.getByRole("heading", { name: "Ready to launch" })).toBeVisible();
+});
+
+// Same directory was turned off on Mappings while this review stayed open. The
+// server refuses the approval; the review says so, and checking again shows the
+// names as the statement in force groups them. With the statement off the group
+// lists only people decided earlier, and offers no approval.
+test("a same-directory approval is refused once the statement changed, and checking again regroups", async ({ page }, info) => {
+	const problems = watchBrowser(page);
+	const REFUSED = "Same directory changed for ghes.example. Check the names again.";
+	const mlopez = user("mlopez", ["m.lopez@corp.example against mlopez@contractor.example"]);
+	const decided = user("pkumar", ["p.kumar@corp.example against pkumar@contractor.example"], {
+		proposedTarget: "pkumar",
+		decision: { decision: "map", target: "pkumar", approvedBy: "e2e-admin" },
+	});
+	for (const [width, height] of SIZES) {
+		await page.setViewportSize({ width, height });
+		let checks = 0;
+		const approvals: Record<string, unknown>[] = [];
+		await page.route("**/api/migrate/identity-preflight", (route) => {
+			checks += 1;
+			const first = checks === 1;
+			const preflight: IdentityPreflight = {
+				targetProfileId: "enterprise",
+				host: "ghes.example",
+				organization: "bitbucket-migration-test",
+				groups: first
+					? [
+							{
+								group: "same-directory",
+								approvedBy: null,
+								identities: [decided, { ...mlopez, proposedTarget: "mlopez" }],
+							},
+						]
+					: [
+							{ group: "same-directory", approvedBy: null, identities: [decided] },
+							{ group: "needs-review", approvedBy: null, identities: [mlopez] },
+						],
+				repositories: REPOSITORIES.map((source) => ({
+					source,
+					refs: source === "PROF01/web" ? [decided.ref, mlopez.ref] : [],
+				})),
+				complete: true,
+				sameDirectory: { enabled: first, revision: first ? 1 : 2 },
+			};
+			return route.fulfill({ json: preflight });
+		});
+		await page.route("**/api/migrate/identity-preflight/approvals", (route) => {
+			approvals.push(route.request().postDataJSON() as Record<string, unknown>);
+			return route.fulfill({ status: 409, json: { error: REFUSED } });
+		});
+		await openReview(page);
+		const section = names(page);
+		const approve = section.getByRole("button", { name: "Approve Same directory" });
+		await approve.focus();
+		await page.keyboard.press("Enter");
+
+		// The approval names the statement this check saw; refused, it approves and decides nothing.
+		await expect(section.getByRole("alert")).toHaveText(REFUSED);
+		expect(approvals).toEqual([
+			{
+				targetProfileId: "enterprise",
+				targetOrg: "bitbucket-migration-test",
+				group: "same-directory",
+				sameDirectoryRevision: 1,
+			},
+		]);
+		await expect(approve).toBeEnabled();
+		await expect(section.getByText("Approved by e2e-admin", { exact: true })).toHaveCount(0);
+		await expect(page.getByRole("button", { name: "Launch 2 repositories", exact: true })).toBeEnabled();
+		await expect(page.getByText("1 waits for 1 undecided name", { exact: true })).toBeVisible();
+		await expectFits(page);
+		await shooter(page, info, width, height)("approval-refused");
+
+		await section.getByRole("button", { name: "Check again" }).click();
+		await expect(section.getByRole("alert")).toHaveCount(0);
+		// The statement is off: the group keeps the person decided under it and offers no approval.
+		const group = section.getByRole("button", { name: "Same directory", exact: true });
+		await expect(group).toBeVisible();
+		await expect(section.getByRole("button", { name: /^Approve/ })).toHaveCount(0);
+		await group.click();
+		await expect(section.getByText("Approved by e2e-admin", { exact: true })).toBeVisible();
+		const review = section.getByRole("list", { name: "Names that need review" });
+		await expect(review.getByText("mlopez", { exact: true })).toBeVisible();
+		await expectFits(page);
+		await expect(page.getByText("1 waits for 1 undecided name", { exact: true })).toBeVisible();
+		await shooter(page, info, width, height)("approval-regrouped");
+		await page.unrouteAll({ behavior: "wait" });
+	}
+	// The browser logs the one refused approval per size; nothing else is reported.
+	expect(problems).toEqual(
+		SIZES.map(() => "error: Failed to load resource: the server responded with a status of 409 (Conflict)"),
+	);
 });

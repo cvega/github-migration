@@ -65,6 +65,10 @@ interface Setup {
   teams?: string[];
   /** Logins that exist on GHES, by fixture login; everyone but `newhire` unless given. */
   onGhes?: string[];
+  /** The email GHES holds for a fixture login, or null for none; the source's own unless given. */
+  ghesEmail?: Record<string, string | null>;
+  /** Runs while the check reads a user's evidence, as another administrator's request would. */
+  whileReading?: () => void;
 }
 
 /** Makes `edition` the configured source and serves it and the GHES directory in-process. */
@@ -73,17 +77,25 @@ function serve(edition: EditionFixture, setup: Setup = {}) {
   const people = setup.people ?? PEOPLE;
   const { collector, requests } = edition.collector(people, setup.groups ?? ["release_managers"]);
   const onGhes = setup.onGhes ?? ["jsmith", "alee", "mlopez"];
+  const ghesEmail = (candidate: SourcePerson) => {
+    const given = setup.ghesEmail?.[candidate.login];
+    if (given !== undefined) return given;
+    // mlopez has another address on GHES, so the two sides disagree.
+    if (candidate.login === "mlopez") return "mlopez@contractor.example";
+    return candidate.email ?? `${candidate.login}@corp.example`;
+  };
   restore = __setIdentityPreflightDependenciesForTests({
-    collector: () => collector,
+    collector: () => ({
+      list: (repository, signal) => collector.list(repository, signal),
+      complete: (user, signal) => {
+        setup.whileReading?.();
+        return collector.complete(user, signal);
+      },
+    }),
     readDirectory: async () => ({
       users: people
         .filter((candidate) => onGhes.includes(candidate.login))
-        .map((candidate) => ({
-          login: edition.login(candidate),
-          // mlopez has another address on GHES, so the two sides disagree.
-          email:
-            candidate.login === "mlopez" ? "mlopez@contractor.example" : (candidate.email ?? null),
-        })),
+        .map((candidate) => ({ login: edition.login(candidate), email: ghesEmail(candidate) })),
       teams: setup.teams ?? ["release_managers"],
     }),
   });
@@ -129,6 +141,7 @@ describe.each(EDITION_FIXTURES)("$name preflight", (edition) => {
       host: "ghes.example",
       organization: "target",
       complete: true,
+      sameDirectory: { enabled: false, revision: 0 },
     });
     const groups = Object.fromEntries(
       preflight.groups.map(({ group, identities }) => [group, identities.length]),
@@ -148,6 +161,67 @@ describe.each(EDITION_FIXTURES)("$name preflight", (edition) => {
       { source: edition.repository, refs: expect.arrayContaining([]) },
     ]);
     expect(preflight.repositories[0]?.refs).toHaveLength(stored.length);
+  });
+
+  test("a standing same-directory approval maps nobody whose email either side does not report", async () => {
+    setSameDirectory(GHES_API, true, "casey");
+    serve(edition, { people: [person("mlopez")], groups: [] });
+    const first = await check(edition);
+    const approved = approveIdentityGroup(admin, {
+      targetProfileId: "ghes",
+      targetOrg: "target",
+      group: "same-directory",
+      sameDirectoryRevision: first.sameDirectory.revision,
+    });
+    expect(approved.data).toMatchObject({ approvedBy: "casey" });
+
+    // A later batch: active people with an account of the same login on GHES. One has no
+    // email in the source, one has none on GHES, and one has a different email on each side.
+    restore?.();
+    const people = [
+      person("mlopez"),
+      person("nosource", { email: undefined }),
+      person("noghes"),
+      person("pkumar"),
+    ];
+    serve(edition, {
+      people,
+      onGhes: people.map(({ login }) => login),
+      ghesEmail: { noghes: null, pkumar: "pkumar@contractor.example" },
+      groups: [],
+    });
+    const later = await check(edition);
+    const grouped = Object.fromEntries(
+      later.groups.flatMap(({ group, identities }) =>
+        identities.map((identity) => [identity.ref, [group, identity.decision?.target]]),
+      ),
+    );
+    // A Cloud person's label is only the host, so each row is found by its ref.
+    const label = (login: string) =>
+      sourceIdentityRef(`ghe-migrator:${edition.provider}`, edition.userKey(person(login)));
+    // Cloud reports no email at all, so the standing approval maps none of its people.
+    const mapped = (login: string) =>
+      cloud ? ["needs-review", undefined] : ["same-directory", login];
+    expect(grouped).toEqual({
+      [label("mlopez")]: mapped("mlopez"),
+      [label("pkumar")]: mapped("pkumar"),
+      [label("nosource")]: ["needs-review", undefined],
+      [label("noghes")]: ["needs-review", undefined],
+    });
+    const stored = new Map(
+      listIdentityMappings(GHES_API, "target").map((row) => [row.sourceIdentity, row]),
+    );
+    for (const login of ["nosource", "noghes"])
+      expect(stored.get(edition.userKey(person(login)))).toMatchObject({
+        status: "unmapped",
+        targetLogin: null,
+        proposedLogin: null,
+        approvedBy: null,
+        evidenceGroup: "needs-review",
+      });
+    expect(listIdentityMappings(GHES_API, "target").filter((row) => row.targetLogin)).toHaveLength(
+      cloud ? 0 : 2,
+    );
   });
 
   test("returns safe names and opaque refs, never a source key or a credential", async () => {
@@ -266,6 +340,60 @@ describe("approved groups", () => {
       { group: "same-directory", approvedBy: null, names: [["mlopez", null]] },
     ]);
     expect(later.groups[0]?.identities[0]?.proposedTarget).toBe("mlopez");
+  });
+
+  test("a statement turned off while the check reads is the one the check groups and records by", async () => {
+    setSameDirectory(GHES_API, true, "casey");
+    serve(bbdc, { people: [person("mlopez")], groups: [] });
+    const first = await check(bbdc);
+    approveIdentityGroup(admin, {
+      targetProfileId: "ghes",
+      targetOrg: "target",
+      group: "same-directory",
+      sameDirectoryRevision: first.sameDirectory.revision,
+    });
+
+    restore?.();
+    const people = [person("mlopez"), person("pkumar")];
+    serve(bbdc, {
+      people,
+      onGhes: ["mlopez", "pkumar"],
+      ghesEmail: { pkumar: "pkumar@contractor.example" },
+      groups: [],
+      // Another administrator turns the statement off after the check began.
+      whileReading: () => setSameDirectory(GHES_API, false, "robin"),
+    });
+    const later = await check(bbdc);
+    expect(later.sameDirectory).toEqual({ enabled: false, revision: 2 });
+    expect(summary(later)).toEqual([
+      // Decided under the earlier approval, so it stays where it was decided.
+      { group: "same-directory", approvedBy: null, names: [["mlopez", "mlopez"]] },
+      { group: "needs-review", approvedBy: null, names: [["pkumar", null]] },
+    ]);
+    expect(
+      listIdentityMappings(GHES_API, "target").find((row) => row.sourceIdentity.endsWith("pkumar")),
+    ).toMatchObject({ status: "unmapped", evidenceGroup: "needs-review", proposedLogin: null });
+    // The open review's approval is no longer for the statement in force.
+    const stale = approveIdentityGroup(admin, {
+      targetProfileId: "ghes",
+      targetOrg: "target",
+      group: "same-directory",
+      sameDirectoryRevision: first.sameDirectory.revision,
+    });
+    expect(stale.init?.status).toBe(409);
+  });
+
+  test("a statement turned on while the check reads proposes a map that still waits for approval", async () => {
+    serve(bbdc, {
+      people: [person("mlopez")],
+      groups: [],
+      whileReading: () => setSameDirectory(GHES_API, true, "robin"),
+    });
+    const preflight = await check(bbdc);
+    expect(preflight.sameDirectory).toEqual({ enabled: true, revision: 1 });
+    expect(summary(preflight)).toEqual([
+      { group: "same-directory", approvedBy: null, names: [["mlopez", null]] },
+    ]);
   });
 
   test("a keep-separate login that is taken on GHES is not proposed", async () => {

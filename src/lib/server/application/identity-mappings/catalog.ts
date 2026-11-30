@@ -153,6 +153,12 @@ function listedMappings(
   return { identityMappings, pendingElsewhere };
 }
 
+/** The statement as Mappings shows it: whether it is on and who made it. */
+function sameDirectoryStatement(targetApiUrl: string) {
+  const { enabled, updatedBy } = getSameDirectory(targetApiUrl);
+  return { enabled, updatedBy };
+}
+
 export function identityMappingSummary(url: URL) {
   const targets = getMigrationTargetProfiles();
   const cloud = getMigrationTargetProfile("ghec");
@@ -189,7 +195,7 @@ export function identityMappingSummary(url: URL) {
     organization,
     targetAuthReady,
     // Null for a GHEC target, which has mannequins and no name preflight.
-    sameDirectory: target.platform === "ghes" ? getSameDirectory(target.apiUrl) : null,
+    sameDirectory: target.platform === "ghes" ? sameDirectoryStatement(target.apiUrl) : null,
     error: credentialError,
   };
 }

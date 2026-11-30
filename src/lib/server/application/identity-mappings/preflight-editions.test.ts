@@ -6,7 +6,12 @@ import { describe, expect, test } from "bun:test";
 import type { EvidenceGroup } from "$lib/migrate/ghes-evidence";
 import { bitbucketGroupIdentity, bitbucketUserIdentity } from "$lib/server/migrate/identity-input";
 import { matchSourceEdition } from "$lib/source/editions";
-import { type FoundConflict, findConflicts } from "./preflight-conflicts";
+import {
+  type ConflictInputs,
+  type FoundConflict,
+  groupConflicts,
+  readConflictingUsers,
+} from "./preflight-conflicts";
 import {
   EDITION_ENV_KEYS,
   EDITION_FIXTURES,
@@ -51,7 +56,7 @@ function conflictsOf(edition: EditionFixture, scenario: Scenario): Promise<Found
     const { collector } = edition.collector(scenario.people, scenario.groups);
     const listed = await collector.list(edition.repository);
     const ghesEmail = scenario.ghesEmail === undefined ? jsmith.email : scenario.ghesEmail;
-    return findConflicts({
+    const inputs: ConflictInputs = {
       userKind: `ghe-migrator:${edition.provider}`,
       names: { edition: edition.name, family: "Source", host: "ghes.example" },
       identities: new Map([[edition.repository, listed]]),
@@ -62,10 +67,11 @@ function conflictsOf(edition: EditionFixture, scenario: Scenario): Promise<Found
         })),
         teams: scenario.teams ?? [],
       },
-      sameDirectory: scenario.sameDirectory ?? false,
       collector,
       signal: new AbortController().signal,
-    });
+    };
+    const users = await readConflictingUsers(inputs);
+    return groupConflicts(inputs, users, scenario.sameDirectory ?? false);
   });
 }
 
@@ -109,16 +115,44 @@ describe.each(EDITION_FIXTURES)("$name evidence", (edition) => {
     ["email", { email: undefined }, `No email in ${edition.name}`],
     ["active state", { active: undefined }, `Active state not reported by ${edition.name}`],
     ["bot flag", { bot: undefined }, `Account type not reported by ${edition.name}`],
-  ] as const)("a person with no %s is never in a mapped group", async (field, missing, line) => {
+  ] as const)("a person with no %s is never in a mapped group", async (_field, missing, line) => {
     for (const sameDirectory of [false, true]) {
       const person = { ...jsmith, ...missing };
       const [conflict] = await conflictsOf(edition, { people: [person], sameDirectory });
       expect(conflict?.evidence).toContain(line);
-      // A missing email alone still maps by directory: that is what the statement is for.
-      const mayMap = field === "email" && sameDirectory;
-      expect(MAPPED.includes(conflict?.group ?? "teams")).toBe(mayMap);
-      if (!mayMap) expect(conflict?.proposedLogin).toBeNull();
+      expect(MAPPED).not.toContain(conflict?.group ?? "teams");
+      expect(conflict?.proposedLogin).toBeNull();
     }
+  });
+
+  test("a person whose GHES account has no email is never in a mapped group", async () => {
+    for (const sameDirectory of [false, true]) {
+      const [conflict] = await conflictsOf(edition, {
+        people: [jsmith],
+        sameDirectory,
+        ghesEmail: null,
+      });
+      expect(conflict?.evidence.at(-1)).toBe(
+        declared(edition).email
+          ? "j.smith@corp.example against no email on ghes.example"
+          : `No email in ${edition.name}`,
+      );
+      expect(conflict).toMatchObject({ group: "needs-review", proposedLogin: null });
+    }
+  });
+
+  test("same directory maps a person only when both sides report an email", async () => {
+    const [conflict] = await conflictsOf(edition, {
+      people: [jsmith],
+      sameDirectory: true,
+      ghesEmail: "jsmith@contractor.example",
+    });
+    // Bitbucket Cloud reports no email, so none of its people is ever proposed a map.
+    expect(conflict).toMatchObject(
+      declared(edition).email
+        ? { group: "same-directory", proposedLogin: "jsmith" }
+        : { group: "needs-review", proposedLogin: null },
+    );
   });
 
   test("a person with no evidence at all needs review, with nothing proposed", async () => {

@@ -1,6 +1,10 @@
 <script lang="ts">
 	import Octicon from "$lib/components/Octicon.svelte";
-	import { type EvidenceGroup, evidenceGroupRule } from "$lib/migrate/ghes-evidence";
+	import {
+		type EvidenceGroup,
+		evidenceGroupRule,
+		isApprovableGroup,
+	} from "$lib/migrate/ghes-evidence";
 	import NameRow from "./NameRow.svelte";
 	import type { NewMigrationController } from "./workflow.svelte";
 
@@ -100,7 +104,7 @@
 									<Octicon name="check" size={16} class="shrink-0 text-[var(--workbench-ready)]" />
 									<span class="min-w-0 break-words">Approved by {entry.approvedBy}</span>
 								</p>
-							{:else if rule.proposal}
+							{:else if isApprovableGroup(preflight, entry.group)}
 								<button
 									type="button"
 									class="quiet"

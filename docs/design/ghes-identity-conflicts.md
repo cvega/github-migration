@@ -76,7 +76,7 @@ conflict into exactly one group, in this order:
 | Service and reserved accounts | Reserved login, or a bot or service account in the source | Keep separate |
 | Deactivated in the source | The source reports the account deactivated or blocked | Keep separate |
 | Same login and same email | Both sides report the same email | Map |
-| Same directory | The administrator turned this on for this GHES instance | Map |
+| Same directory | Both sides report an email, the emails differ, and the administrator turned this on for this GHES instance | Map |
 | Needs review | Anything else, including any person with missing evidence | None: decide each |
 | Teams in the organization | A source group's slug exists in the target organization | Merge |
 
@@ -123,12 +123,15 @@ A field the source did not report for a person is missing evidence, whether the
 edition never reports it or this account has none. Grouping is strict about it:
 
 - A map is proposed only for an account the source reports as a person and as
-  active. Without either field the person needs review, with same directory on
-  or off. A missing email alone still maps by directory, which is what that
-  statement is for.
-- Same login and same email needs an email from both sides; they compare
-  without letter case. Bitbucket Cloud reports no email, so none of its people
-  is ever in that group.
+  active, with an email reported by both the source and GHES. Without any of
+  these the person needs review, with same directory on or off.
+- Same login and same email needs the two emails to be equal; they compare
+  without letter case. Same directory covers the people whose two emails
+  differ. It is a statement about the instance, not evidence about one
+  account, and its approval covers later batches, so it never stands in for a
+  missing email.
+- Bitbucket Cloud reports no email, so none of its people is ever in a group
+  that maps.
 - Keep separate is proposed only when a login can be suggested, could be saved,
   and is not already a GHES login. Otherwise the account needs review. A
   Bitbucket Cloud account is named by its UUID, so it never gets a suggestion.
@@ -146,9 +149,22 @@ The import stop below remains the backstop for any name the check did not see.
 GHES target, with `Turn on` and, once set, who set it. The line beneath reads
 `Turn this on only when source accounts and {GHES host} accounts come from one
 directory, so the same login is the same person. Review then proposes a map for
-them, which still needs approval.` Turning it off withdraws the group's
-approval and returns its pending members to review, so turning it on again
-proposes nothing until the group is approved afresh. Saved decisions stay.
+people whose emails differ, which still needs approval. A person with an email
+missing on either side needs review.`
+
+Every change of the statement withdraws the group's approval and returns its
+pending members to review, so turning it on again proposes nothing until a
+check groups names by the new statement and the group is approved afresh.
+Saved decisions stay. Turning on a statement that is already on changes
+nothing: it, who made it and its approval stand.
+
+A check groups names by the statement in force at the moment it records them,
+and the review remembers which statement that was. Approving the group from a
+review whose statement has since been turned off, or turned off and on again,
+is refused with `Same directory changed for {GHES host}. Check the names
+again.`, whether or not the group has pending members; nothing is approved or
+decided. `Check again` then lists the names as the statement in force groups
+them. The other groups do not depend on the statement.
 
 ## Where it appears
 

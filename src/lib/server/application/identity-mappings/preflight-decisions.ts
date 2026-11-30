@@ -4,6 +4,7 @@
  * and a GHES instance share a directory. Every decision records who made it.
  * A group approval applies only the proposals the preflight recorded, and a
  * single decision never replaces a different one that was saved meanwhile.
+ * The same-directory group is approved only for the statement its review saw.
  */
 import { fail } from "@sveltejs/kit";
 import { type GhesDecision, isGhesDecision } from "$lib/migrate/ghes-decisions";
@@ -16,7 +17,6 @@ import {
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import {
-  applyGroupProposals,
   approveEvidenceGroup,
   setSameDirectory,
 } from "$lib/server/migrate/database/identity-groups";
@@ -82,8 +82,21 @@ export function approveIdentityGroup(
   if (!isEvidenceGroup(group) || evidenceGroupRule(group).proposal === null)
     return failure("Choose a group that proposes a decision.");
   const { target, organization } = scope;
-  const approvedBy = approveEvidenceGroup(target.apiUrl, organization, group, approverName(locals));
-  const applied = applyGroupProposals(target.apiUrl, organization, group, approvedBy);
+  // Only the same-directory group depends on the statement; storage checks the
+  // revision the review saw in the transaction that records the approval.
+  const seen = input.sameDirectoryRevision;
+  const approval = approveEvidenceGroup(
+    target.apiUrl,
+    organization,
+    group,
+    approverName(locals),
+    typeof seen === "number" ? seen : undefined,
+  );
+  if (!approval) {
+    const host = new URL(target.webUrl).host;
+    return failure(`Same directory changed for ${host}. Check the names again.`, 409);
+  }
+  const { approvedBy, applied } = approval;
   recordOperatorAuditEvent(locals, {
     action: "migration.identity_group_approved",
     resourceType: "migration_identity",

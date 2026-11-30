@@ -13,6 +13,7 @@ import {
   type IdentityPreflight,
   type PreflightGroup,
   type PreflightIdentity,
+  type SameDirectoryStatement,
   undecidedRefs,
 } from "$lib/migrate/ghes-evidence";
 import { getServerSourceProviderAdapter } from "$lib/server/application/adapters/source-providers";
@@ -22,9 +23,9 @@ import { safeErrorReason } from "$lib/server/core/safe-error";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import {
   applyGroupProposals,
-  getSameDirectory,
   listGroupApprovals,
   recordPreflightIdentity,
+  underSameDirectory,
 } from "$lib/server/migrate/database/identity-groups";
 import {
   type IdentityMapping,
@@ -42,7 +43,12 @@ import {
 } from "$lib/source-provider";
 import { type OperationResult, operationResult } from "../operation-result";
 import { type GhesDirectory, readGhesDirectory } from "./ghes-directory";
-import { type ConflictInputs, type FoundConflict, findConflicts } from "./preflight-conflicts";
+import {
+  type ConflictInputs,
+  type FoundConflict,
+  groupConflicts,
+  readConflictingUsers,
+} from "./preflight-conflicts";
 
 /** The whole check, both sides, before the review stage gives up on it. */
 const PREFLIGHT_DEADLINE_MS = 120_000;
@@ -151,8 +157,9 @@ function recordConflicts(scope: PreflightScope, conflicts: FoundConflict[]): voi
       group: conflict.group,
       proposedLogin: conflict.proposedLogin,
     });
-  for (const [group, approvedBy] of listGroupApprovals(apiUrl, scope.organization))
-    applyGroupProposals(apiUrl, scope.organization, group, approvedBy);
+  // Only an approval in force applies, and it names its own approver.
+  for (const group of listGroupApprovals(apiUrl, scope.organization).keys())
+    applyGroupProposals(apiUrl, scope.organization, group);
 }
 
 function refOf(conflict: FoundConflict): string {
@@ -206,6 +213,7 @@ function preflightResult(
   scope: PreflightScope,
   identities: ReadonlyMap<string, SourceIdentities>,
   conflicts: FoundConflict[],
+  sameDirectory: SameDirectoryStatement,
 ): IdentityPreflight {
   return {
     targetProfileId: scope.target.id,
@@ -217,6 +225,7 @@ function preflightResult(
       refs: conflicts.filter((found) => found.repositories.includes(source)).map(refOf),
     })),
     complete: [...identities.values()].every((found) => found.complete),
+    sameDirectory,
   };
 }
 
@@ -227,17 +236,24 @@ async function checkNames(scope: PreflightScope, signal: AbortSignal): Promise<I
     scope.organization,
     signal,
   );
-  const conflicts = await findConflicts({
+  const inputs: ConflictInputs = {
     userKind: scope.userKind,
     names: scope.names,
     identities,
     directory,
-    sameDirectory: getSameDirectory(scope.target.apiUrl).enabled,
     collector: scope.collector,
     signal,
+  };
+  const users = await readConflictingUsers(inputs);
+  // Every read is done. The statement is read only now, in the transaction
+  // that records the groups, so one that changed during the check cannot group
+  // a name, and the revision returned is the one these groups were made by.
+  return underSameDirectory(scope.target.apiUrl, (statement) => {
+    const conflicts = groupConflicts(inputs, users, statement.enabled);
+    recordConflicts(scope, conflicts);
+    const { enabled, revision } = statement;
+    return preflightResult(scope, identities, conflicts, { enabled, revision });
   });
-  recordConflicts(scope, conflicts);
-  return preflightResult(scope, identities, conflicts);
 }
 
 /** Why the check could not run, in words our code wrote; provider error text stays in the log. */

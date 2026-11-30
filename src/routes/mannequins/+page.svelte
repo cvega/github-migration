@@ -180,7 +180,7 @@
 		<form method="POST" action={action("sameDirectory")} use:enhance={submit} class="flex flex-wrap items-center gap-3 border-y border-gray-800 py-3 text-sm">
 			<input type="hidden" name="target" value={data.target.id} />
 			<p class="mr-auto min-w-0 basis-64 grow"><span class="font-medium">Same directory on {targetHost}: {data.sameDirectory.enabled ? "On" : "Off"}</span>{#if data.sameDirectory.updatedBy}<span class="text-gray-400"> · set by {data.sameDirectory.updatedBy}</span>{/if}
-				<span class="block text-[13px] text-gray-400">Turn this on only when source accounts and {targetHost} accounts come from one directory, so the same login is the same person. Review then proposes a map for them, which still needs approval.</span></p>
+				<span class="block text-[13px] text-gray-400">Turn this on only when source accounts and {targetHost} accounts come from one directory, so the same login is the same person. Review then proposes a map for people whose emails differ, which still needs approval. A person with an email missing on either side needs review.</span></p>
 			<button type="submit" name="sameDirectory" value={data.sameDirectory.enabled ? "off" : "on"} disabled={!interactive || busy} class="secondary">{data.sameDirectory.enabled ? "Turn off" : "Turn on"}</button>
 		</form>
 	{/if}

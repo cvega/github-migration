@@ -72,8 +72,8 @@ function sameEmail(left: string, right: string): boolean {
 /**
  * The one group a user conflict belongs to, in the order the spec fixes. Keep
  * separate needs a login to propose, so an account without one is reviewed. A
- * map is proposed only for a known person on a known active account: any
- * missing field sends the person to review instead.
+ * map is proposed only for a known person on a known active account whose
+ * email both sides report: any missing field sends the person to review.
  */
 export function classifyUserConflict(facts: UserConflictFacts): UserEvidenceGroup {
   const { source } = facts;
@@ -82,8 +82,11 @@ export function classifyUserConflict(facts: UserConflictFacts): UserEvidenceGrou
   if (source.state?.active === false)
     return facts.canProposeSeparate ? "deactivated" : "needs-review";
   if (source.bot !== false || source.state?.active !== true) return "needs-review";
-  if (source.email && facts.targetEmail && sameEmail(source.email, facts.targetEmail))
-    return "same-email";
+  // Same directory is a statement about the instance, not evidence about one
+  // account. A group approval covers later batches, so a person either side
+  // reports no email for must never enter a group that maps.
+  if (!source.email || !facts.targetEmail) return "needs-review";
+  if (sameEmail(source.email, facts.targetEmail)) return "same-email";
   return facts.sameDirectory ? "same-directory" : "needs-review";
 }
 
@@ -166,6 +169,15 @@ export interface PreflightGroup {
   identities: PreflightIdentity[];
 }
 
+/**
+ * The same-directory statement as one check saw it. Approving that group posts
+ * the revision back, and is refused once the statement has changed.
+ */
+export interface SameDirectoryStatement {
+  enabled: boolean;
+  revision: number;
+}
+
 /** Every name the selected repositories bring that already exists on the GHES target. */
 export interface IdentityPreflight {
   targetProfileId: string;
@@ -175,8 +187,20 @@ export interface IdentityPreflight {
   groups: PreflightGroup[];
   /** Per repository, the refs of the names it brings, decided or not. */
   repositories: { source: string; refs: string[] }[];
+  /** The instance's same-directory statement this check grouped names by. */
+  sameDirectory: SameDirectoryStatement;
   /** False when a source listing was cut short, so some names may be missing. */
   complete: boolean;
+}
+
+/**
+ * Whether a review may offer to approve this group: it proposes a decision,
+ * and the same-directory group only while its statement is on. With it off the
+ * group lists only people decided earlier, and nothing is left to approve.
+ */
+export function isApprovableGroup(preflight: IdentityPreflight, group: EvidenceGroup): boolean {
+  if (evidenceGroupRule(group).proposal === null) return false;
+  return group !== "same-directory" || preflight.sameDirectory.enabled;
 }
 
 function isDecided(identity: PreflightIdentity): boolean {

@@ -5,6 +5,7 @@ import {
   getSameDirectory,
   listGroupApprovals,
   recordPreflightIdentity,
+  setSameDirectory,
 } from "$lib/server/migrate/database/identity-groups";
 import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
 import { sourceIdentityRef } from "$lib/server/migrate/source-identity";
@@ -170,6 +171,101 @@ describe("approving a group", () => {
       group: "same-email",
     });
     expect(data).toMatchObject({ approvedBy: "an unauthenticated administrator" });
+  });
+});
+
+describe("approving the same-directory group", () => {
+  const STALE = { error: "Same directory changed for ghes.example. Check the names again." };
+  const approve = (locals: App.Locals, sameDirectoryRevision?: unknown) =>
+    approveIdentityGroup(locals, { ...scope, group: "same-directory", sameDirectoryRevision });
+  const revision = () => getSameDirectory(api).revision;
+  /** Nothing approved, nothing decided and no approval audited. */
+  function expectNothingApproved() {
+    expect(listGroupApprovals(api, "acme").has("same-directory")).toBe(false);
+    expect(getDb().prepare("SELECT 1 FROM ghes_identity_group_approvals").all()).toEqual([]);
+    expect(saved().every((row) => row.targetLogin === null && row.approvedBy === null)).toBe(true);
+    expect(
+      listAuditEvents().filter((event) => event.action === "migration.identity_group_approved"),
+    ).toEqual([]);
+  }
+
+  test("applies the group's proposals at the revision the review saw", () => {
+    setSameDirectory(api, true, "robin");
+    const ref = pending(USER, user("mlopez"), "same-directory", "mlopez");
+    const { data, init } = approve(casey, revision());
+    expect(init).toBeUndefined();
+    expect(data).toEqual({
+      group: "same-directory",
+      approvedBy: "casey",
+      decided: [{ ref, decision: { decision: "map", target: "mlopez", approvedBy: "casey" } }],
+    });
+  });
+
+  test("is refused once the statement is turned off, even with nobody pending in the group", () => {
+    setSameDirectory(api, true, "robin");
+    const seen = revision();
+    pending(USER, user("mlopez"), "same-directory", "mlopez");
+    // Robin turns it off while Casey's review is still open.
+    setSameDirectory(api, false, "robin");
+    for (const sent of [seen, revision(), undefined]) {
+      const { data, init } = approve(casey, sent);
+      expect(init?.status).toBe(409);
+      expect(data).toEqual(STALE);
+    }
+    expectNothingApproved();
+    // Nothing was left behind for the next statement to inherit.
+    setSameDirectory(api, true, "robin");
+    pending(USER, user("later"), "same-directory", "later");
+    expectNothingApproved();
+  });
+
+  test("is refused from a review opened before the statement was turned off and on again", () => {
+    setSameDirectory(api, true, "robin");
+    const seen = revision();
+    pending(USER, user("mlopez"), "same-directory", "mlopez");
+    setSameDirectory(api, false, "robin");
+    setSameDirectory(api, true, "robin");
+    // The earlier check's row was returned to review; a later check proposes another.
+    pending(USER, user("later"), "same-directory", "later");
+
+    const { data, init } = approve(casey, seen);
+    expect(init?.status).toBe(409);
+    expect(data).toEqual(STALE);
+    expectNothingApproved();
+    // A fresh approval, from a check that saw the statement in force, is what applies.
+    expect(approve(casey, revision()).data).toMatchObject({ approvedBy: "casey" });
+    expect(saved().map((row) => [row.sourceIdentity, row.targetLogin])).toEqual([
+      [user("later"), "later"],
+      [user("mlopez"), null],
+    ]);
+  });
+
+  test.each([
+    ["no revision", undefined],
+    ["a revision that is not a number", "1"],
+    ["a fractional revision", 1.5],
+    ["null", null],
+  ])("is refused with %s", (_name, sent) => {
+    setSameDirectory(api, true, "robin");
+    pending(USER, user("mlopez"), "same-directory", "mlopez");
+    const { data, init } = approve(casey, sent);
+    expect(init?.status).toBe(409);
+    expect(data).toEqual(STALE);
+    expectNothingApproved();
+  });
+
+  test("leaves the other groups alone: they do not depend on the statement", () => {
+    setSameDirectory(api, true, "robin");
+    const seen = revision();
+    setSameDirectory(api, false, "robin");
+    pending(USER, user("jsmith"), "same-email", "jsmith");
+    const { data } = approveIdentityGroup(casey, {
+      ...scope,
+      group: "same-email",
+      sameDirectoryRevision: seen,
+    });
+    expect(data).toMatchObject({ group: "same-email", approvedBy: "casey" });
+    expect(saved()).toMatchObject([{ targetLogin: "jsmith", approvedBy: "casey" }]);
   });
 });
 
@@ -341,11 +437,11 @@ describe("same directory form", () => {
       success:
         "Same directory is on for ghes.example. Approve the group in review before it maps anyone.",
     });
-    expect(getSameDirectory(api)).toEqual({ enabled: true, updatedBy: "casey" });
+    expect(getSameDirectory(api)).toEqual({ enabled: true, updatedBy: "casey", revision: 1 });
     expect(saveSameDirectory(form({ target: "ghes", sameDirectory: "off" }), robin)).toEqual({
       success: "Same directory is off for ghes.example. Its pending names need review again.",
     });
-    expect(getSameDirectory(api)).toEqual({ enabled: false, updatedBy: "robin" });
+    expect(getSameDirectory(api)).toEqual({ enabled: false, updatedBy: "robin", revision: 2 });
     expect(listAuditEvents().map((event) => event.action)).toEqual([
       "migration.identity_same_directory_set",
       "migration.identity_same_directory_set",

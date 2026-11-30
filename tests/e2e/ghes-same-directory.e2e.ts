@@ -13,6 +13,12 @@ test("turns same directory on and off for the GHES instance", async ({ page }, i
 		const turnOn = page.getByRole("button", { name: "Turn on" });
 		await expect(turnOn).toBeEnabled();
 		await expect(page.getByText("Same directory on ghes.example: Off", { exact: true })).toBeVisible();
+		await expect(
+			page.getByText(
+				"Turn this on only when source accounts and ghes.example accounts come from one directory, so the same login is the same person. Review then proposes a map for people whose emails differ, which still needs approval. A person with an email missing on either side needs review.",
+				{ exact: true },
+			),
+		).toBeVisible();
 
 		await turnOn.focus();
 		await page.keyboard.press("Enter");

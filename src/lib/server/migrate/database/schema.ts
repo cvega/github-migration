@@ -53,7 +53,7 @@ export const MIGRATE_DURABLE_TABLES = [
     name: "ghes_identity_settings",
     purpose: "Per-instance GHES name preflight settings",
     notes:
-      "Whether an administrator said the source and the instance share one directory, and who set it",
+      "Whether an administrator said the source and the instance share one directory, who set it, and the revision that an approval of the same-directory group must name",
   },
 ] as const satisfies readonly DurableTableContract[];
 
@@ -159,7 +159,10 @@ const MIGRATE_DDL = `
     target_api_url TEXT PRIMARY KEY,
     same_directory INTEGER NOT NULL DEFAULT 0 CHECK (same_directory IN (0, 1)),
     updated_by TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    -- Counts the changes of the statement. An approval of the same-directory
+    -- group names the revision its review saw and is refused at any other.
+    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1)
   );
 
   CREATE TABLE IF NOT EXISTS migration_batch_items (

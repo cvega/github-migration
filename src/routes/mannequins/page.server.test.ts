@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import {
-  applyGroupProposals,
   approveEvidenceGroup,
   recordPreflightIdentity,
 } from "$lib/server/migrate/database/identity-groups";
@@ -1251,7 +1250,6 @@ describe("evidence groups on Mappings", () => {
       },
     ]);
     approveEvidenceGroup(api, "server-org", "same-email", "casey");
-    applyGroupProposals(api, "server-org", "same-email", "casey");
     const decided = await loadPage("ghes");
     expect(decided.identityMappings).toMatchObject([
       {

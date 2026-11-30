@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { closeStore, initStore } from "$lib/server/core/db";
-import { recordPreflightIdentity } from "$lib/server/migrate/database/identity-groups";
+import {
+  getSameDirectory,
+  listGroupApprovals,
+  recordPreflightIdentity,
+  setSameDirectory,
+} from "$lib/server/migrate/database/identity-groups";
 import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
 import { sourceIdentityRef } from "$lib/server/migrate/source-identity";
 import { DOMAIN_STORES } from "$lib/server/schemas";
@@ -116,5 +121,32 @@ describe("identity preflight routes", () => {
     expect(listIdentityMappings(api, "acme")).toMatchObject([
       { sourceIdentity: key, targetLogin: "jsmith-gitlab", decision: "separate" },
     ]);
+  });
+
+  test("the approval route answers 409 to a same-directory approval for a statement that changed", async () => {
+    const scope = { targetProfileId: "ghes", targetOrg: "acme", group: "same-directory" };
+    setSameDirectory(api, true, "casey");
+    const seen = getSameDirectory(api).revision;
+    recordPreflightIdentity({
+      targetApiUrl: api,
+      targetOrg: "acme",
+      sourceKind: USER,
+      sourceIdentity: key,
+      group: "same-directory",
+      proposedLogin: "jsmith",
+    });
+    setSameDirectory(api, false, "robin");
+    setSameDirectory(api, true, "robin");
+    expect(await post(approve, { ...scope, sameDirectoryRevision: seen })).toEqual({
+      status: 409,
+      body: { error: "Same directory changed for ghes.example. Check the names again." },
+    });
+    expect(listGroupApprovals(api, "acme").size).toBe(0);
+    expect(listIdentityMappings(api, "acme")).toMatchObject([{ targetLogin: null }]);
+    const current = getSameDirectory(api).revision;
+    expect(await post(approve, { ...scope, sameDirectoryRevision: current })).toMatchObject({
+      status: 200,
+      body: { group: "same-directory", decided: [] },
+    });
   });
 });

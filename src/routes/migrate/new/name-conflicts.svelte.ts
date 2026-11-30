@@ -113,9 +113,15 @@ export class NameConflicts {
   async approve(group: EvidenceGroup): Promise<void> {
     const preflight = this.preflight;
     if (!preflight) return;
+    // The server refuses a same-directory approval once the statement this check saw has changed.
     const saved = await this.#save<{ approvedBy: string; decided: DecidedIdentity[] }>(
       `${API}/approvals`,
-      { targetProfileId: preflight.targetProfileId, targetOrg: preflight.organization, group },
+      {
+        targetProfileId: preflight.targetProfileId,
+        targetOrg: preflight.organization,
+        group,
+        sameDirectoryRevision: preflight.sameDirectory.revision,
+      },
     );
     if (!saved || !this.preflight) return;
     const next = withDecisions(this.preflight, saved.decided);
