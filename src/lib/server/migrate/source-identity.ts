@@ -165,6 +165,21 @@ export function ghesSourceDisplay(kind: string, value: string): SourceIdentityDi
     : { label: hostAndPath(url), recognized: false };
 }
 
+/**
+ * The plain source login or group name of a recognized GHES source URL: the
+ * username of a user, the group name of a Bitbucket group, or the last path
+ * part of a GitLab group. Null for anything unrecognized. Built from the same
+ * validated parts as the display, so it is safe to show and suggest from.
+ */
+export function ghesSourceName(kind: string, value: string): string | null {
+  const display = ghesSourceDisplay(kind, value);
+  if (!display.recognized) return null;
+  if (kind === "ghe-migrator:bitbucket-server:team")
+    return display.label.split(" / ").slice(1).join(" / ") || null;
+  if (kind === "ghe-migrator:gitlab:team") return display.label.split("/").at(-1) ?? null;
+  return display.label;
+}
+
 /** The safe display of any stored identity; mannequin logins and IDs are validated on input. */
 export function sourceIdentityDisplay(kind: string, identity: string): SourceIdentityDisplay {
   if (isGhesKind(kind)) return ghesSourceDisplay(kind, identity);

@@ -136,7 +136,11 @@ const eventPayloadSchemas = {
           names: z
             .array(
               z
-                .object({ kind: z.enum(["user", "team"]), name: z.string().min(1).max(100) })
+                .object({
+                  kind: z.enum(["user", "team"]),
+                  name: z.string().min(1).max(100),
+                  reserved: z.literal(true).optional(),
+                })
                 .strict(),
             )
             .max(200),

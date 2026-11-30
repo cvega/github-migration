@@ -115,7 +115,9 @@ test("admin assigns destination sets per source; an operator switches sources wi
   await expect(access.getByText("2 selected",{exact:true})).toBeVisible();
   await access.getByRole("button",{name:"Assign destinations"}).click();
   await expect(admin.getByRole("status")).toHaveText("Assigned 2 destinations.");
-  await expect(access.getByText("All available destinations are assigned for this source.")).toBeVisible();
+  // Every cloud destination is assigned; only the e2e server's GHES destination is still offered.
+  await expect(destinations.getByRole("checkbox",{name:/^Cloud /})).toHaveCount(0);
+  await expect(destinations.getByRole("checkbox",{name:"Server bitbucket-migration-test",exact:true})).toBeVisible();
   await chooseSource(access, b);
   const bDestinations = access.getByRole("group",{name:`GitHub destinations for ${b}`});
   const secondSourceTarget = bDestinations.getByRole("checkbox",{name:"Cloud alternate-org",exact:true});

@@ -174,6 +174,90 @@ describe("mannequin target selection", () => {
     }
   });
 
+  test("a stale approval never replaces a decision recorded while it verified the user", async () => {
+    const api = "https://ghes.example.com/api/v3";
+    const kind = "ghe-migrator:gitlab";
+    const jsmith = "https://gitlab.example/users/jsmith";
+    const ref = sourceIdentityRef(kind, jsmith);
+    discoverIdentityMapping(api, "server-org", kind, jsmith);
+    let lookups = 0;
+    // Another administrator keeps jsmith separate while this approval waits on GHES.
+    const fakeFetch: typeof fetch = Object.assign(
+      async () => {
+        lookups += 1;
+        saveIdentityMappings(api, "server-org", kind, [
+          { sourceIdentity: jsmith, targetLogin: "jsmith-gitlab", decision: "separate" },
+        ]);
+        return Response.json({ login: "jsmith" });
+      },
+      { preconnect: fetch.preconnect },
+    );
+    const fetchMock = spyOn(globalThis, "fetch").mockImplementation(fakeFetch);
+    const fields = {
+      target: "ghes",
+      organization: "server-org",
+      sourceKind: kind,
+      sourceRef: ref,
+      targetLogin: "jsmith",
+    };
+    const approvals = getDb().query(
+      "SELECT COUNT(*) AS n FROM audit_events WHERE action = 'migration.identity_mapping_approved'",
+    );
+    try {
+      expect(await post(actions.approve, "approve", fields)).toMatchObject({
+        status: 409,
+        data: {
+          sourceRef: ref,
+          error: "The mapping changed or was removed. Reload before approving.",
+        },
+      });
+      const saved = [{ targetLogin: "jsmith-gitlab", decision: "separate", status: "approved" }];
+      expect(listIdentityMappings(api, "server-org")).toMatchObject(saved);
+      expect(approvals.get()).toEqual({ n: 0 });
+
+      // Approving a row that already holds a decision is refused before any GHES lookup.
+      expect(await post(actions.approve, "approve", fields)).toMatchObject({ status: 409 });
+      expect(lookups).toBe(1);
+      expect(listIdentityMappings(api, "server-org")).toMatchObject(saved);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  test("an approval of a pending identity is saved and audited once", async () => {
+    const api = "https://ghes.example.com/api/v3";
+    const kind = "ghe-migrator:gitlab";
+    const alee = "https://gitlab.example/users/alee";
+    discoverIdentityMapping(api, "server-org", kind, alee);
+    const fakeFetch: typeof fetch = Object.assign(async () => Response.json({ login: "alee" }), {
+      preconnect: fetch.preconnect,
+    });
+    const fetchMock = spyOn(globalThis, "fetch").mockImplementation(fakeFetch);
+    try {
+      const result = await post(actions.approve, "approve", {
+        target: "ghes",
+        organization: "server-org",
+        sourceKind: kind,
+        sourceRef: sourceIdentityRef(kind, alee),
+        targetLogin: "alee",
+      });
+      expect(result).toMatchObject({
+        success: "Mapped to @alee. Restart the migration to apply it.",
+      });
+      expect(listIdentityMappings(api, "server-org")).toMatchObject([
+        { targetLogin: "alee", decision: "map", status: "approved" },
+      ]);
+      const audit = getDb()
+        .query(
+          "SELECT COUNT(*) AS n FROM audit_events WHERE action = 'migration.identity_mapping_approved'",
+        )
+        .get();
+      expect(audit).toEqual({ n: 1 });
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
   test("lists GHES users and teams found without a decision and maps them", async () => {
     const api = "https://ghes.example.com/api/v3";
     const team = "https://bitbucket.example/admin/groups/view?name=project_admin_access#PROF01";
@@ -789,5 +873,206 @@ describe("exact Mappings form text", () => {
       data: { error: "The CSV file is not valid UTF-8 text. Nothing was saved." },
     });
     expect(listIdentityMappings(api, "server-org")).toEqual([]);
+  });
+});
+
+describe("GHES keep-separate decisions in Mappings", () => {
+  const api = "https://ghes.example.com/api/v3";
+  const scope = { target: "ghes", organization: "server-org" };
+
+  test("suggests <name>-<source> and marks reserved logins from recognized sources only", async () => {
+    discoverIdentityMapping(
+      api,
+      "server-org",
+      "ghe-migrator:bitbucket-server",
+      "https://bitbucket.example/users/admin",
+    );
+    discoverIdentityMapping(
+      api,
+      "server-org",
+      "ghe-migrator:gitlab",
+      "https://gitlab.example/users/jsmith?private_token=inert",
+    );
+    discoverIdentityMapping(
+      api,
+      "server-org",
+      "ghe-migrator:gitlab:team",
+      "https://gitlab.example/groups/platform/ops",
+    );
+
+    const page = await load({
+      url: new URL("http://localhost/mannequins?target=ghes&org=server-org"),
+    } as never);
+
+    expect(page?.identityMappings).toMatchObject([
+      {
+        sourceLabel: "admin",
+        suggestedSeparate: "admin-bitbucket",
+        reservedLogin: true,
+        decision: "map",
+      },
+      { sourceLabel: "gitlab.example/users/jsmith", suggestedSeparate: null, reservedLogin: false },
+      // A team is only merged, so nothing suggests creating one separately.
+      { sourceLabel: "platform/ops", suggestedSeparate: null, reservedLogin: false },
+    ]);
+    expect(JSON.stringify(page)).not.toContain("inert");
+  });
+
+  test("saves a pending user kept separate and merges a team, never creating one separately", async () => {
+    const user = "https://gitlab.example/users/jsmith";
+    const team = "https://gitlab.example/groups/ops";
+    discoverIdentityMapping(api, "server-org", "ghe-migrator:gitlab", user);
+    discoverIdentityMapping(api, "server-org", "ghe-migrator:gitlab:team", team);
+    const teamRow = {
+      ...scope,
+      sourceKind: "ghe-migrator:gitlab:team",
+      sourceRef: sourceIdentityRef("ghe-migrator:gitlab:team", team),
+    };
+
+    expect(
+      await post(actions.saveMappings, "saveMappings", {
+        ...scope,
+        sourceKind: "ghe-migrator:gitlab",
+        sourceRef: sourceIdentityRef("ghe-migrator:gitlab", user),
+        decision: "separate",
+        targetLogin: "jsmith-gitlab",
+      }),
+    ).toMatchObject({ success: "Saved 1 mapping(s)." });
+    // ghe-migrator documents no rename for teams, so a separate team is refused and nothing is saved.
+    expect(
+      await post(actions.saveMappings, "saveMappings", {
+        ...teamRow,
+        decision: "separate",
+        targetLogin: "ops-gitlab",
+      }),
+    ).toMatchObject({
+      status: 400,
+      data: { error: "GHES teams can only be merged into an existing team." },
+    });
+    expect(listIdentityMappings(api, "server-org")).toContainEqual(
+      expect.objectContaining({ sourceIdentity: team, targetLogin: null, status: "unmapped" }),
+    );
+    expect(
+      await post(actions.saveMappings, "saveMappings", {
+        ...teamRow,
+        decision: "map",
+        targetLogin: "ops",
+      }),
+    ).toMatchObject({ success: "Saved 1 mapping(s)." });
+    // A saved merge cannot be edited into a separate team either.
+    expect(
+      await post(actions.editMapping, "editMapping", {
+        ...teamRow,
+        previousLogin: "ops",
+        previousDecision: "map",
+        decision: "separate",
+        targetLogin: "ops-gitlab",
+      }),
+    ).toMatchObject({
+      status: 400,
+      data: { error: "GHES teams can only be merged into an existing team." },
+    });
+    expect(
+      listIdentityMappings(api, "server-org").map((row) => [
+        row.sourceIdentity,
+        row.targetLogin,
+        row.decision,
+      ]),
+    ).toEqual([
+      [user, "jsmith-gitlab", "separate"],
+      [team, "ops", "map"],
+    ]);
+    const page = await load({
+      url: new URL("http://localhost/mannequins?target=ghes&org=server-org"),
+    } as never);
+    expect(page?.identityMappings).toMatchObject([
+      { targetLogin: "jsmith-gitlab", decision: "separate", status: "approved" },
+      { targetLogin: "ops", decision: "map", status: "approved" },
+    ]);
+  });
+
+  test("refuses a reserved kept-separate login, an unknown decision, and keep separate for a mannequin", async () => {
+    const admin = "https://bitbucket.example/users/admin";
+    discoverIdentityMapping(api, "server-org", "ghe-migrator:bitbucket-server", admin);
+    const pending = {
+      ...scope,
+      sourceKind: "ghe-migrator:bitbucket-server",
+      sourceRef: sourceIdentityRef("ghe-migrator:bitbucket-server", admin),
+    };
+
+    expect(
+      await post(actions.saveMappings, "saveMappings", {
+        ...pending,
+        decision: "separate",
+        targetLogin: "admin",
+      }),
+    ).toMatchObject({
+      status: 400,
+      data: { error: "admin is reserved on GitHub. Choose another login to keep separate." },
+    });
+    expect(
+      await post(actions.saveMappings, "saveMappings", {
+        ...pending,
+        decision: "rename",
+        targetLogin: "admin-bitbucket",
+      }),
+    ).toMatchObject({ status: 400, data: { error: "Choose map or keep separate." } });
+    expect(
+      await post(actions.saveMappings, "saveMappings", {
+        target: "ghec",
+        organization: "cloud-org",
+        sourceKind: "mannequin-login",
+        sourceIdentity: "alice",
+        decision: "separate",
+        targetLogin: "alice-separate",
+      }),
+    ).toMatchObject({
+      status: 400,
+      data: { error: "Only GHES users can be kept separate." },
+    });
+    expect(listIdentityMappings(api, "server-org")).toMatchObject([
+      { targetLogin: null, status: "unmapped" },
+    ]);
+    // A reserved source login can still be mapped or kept separate under another login.
+    expect(
+      await post(actions.saveMappings, "saveMappings", {
+        ...pending,
+        decision: "separate",
+        targetLogin: "admin-bitbucket",
+      }),
+    ).toMatchObject({ success: "Saved 1 mapping(s)." });
+  });
+
+  test("edits between map and keep separate only from the decision the editor showed", async () => {
+    const user = "https://gitlab.example/users/jsmith";
+    saveIdentityMappings(api, "server-org", "ghe-migrator:gitlab", [
+      { sourceIdentity: user, targetLogin: "jsmith" },
+    ]);
+    const row = {
+      ...scope,
+      sourceKind: "ghe-migrator:gitlab",
+      sourceRef: sourceIdentityRef("ghe-migrator:gitlab", user),
+      previousLogin: "jsmith",
+      decision: "separate",
+      targetLogin: "jsmith-gitlab",
+    };
+
+    expect(
+      await post(actions.editMapping, "editMapping", { ...row, previousDecision: "separate" }),
+    ).toMatchObject({
+      status: 409,
+    });
+    expect(
+      await post(actions.editMapping, "editMapping", { ...row, previousDecision: "map" }),
+    ).toMatchObject({
+      success: "Mapping updated. Existing GitHub invitations are unchanged.",
+    });
+    expect(listIdentityMappings(api, "server-org")).toMatchObject([
+      { targetLogin: "jsmith-gitlab", decision: "separate" },
+    ]);
+    const audit = getDb()
+      .query("SELECT metadata FROM audit_events WHERE action = 'migration.identity_mapping_edited'")
+      .all();
+    expect(JSON.stringify(audit)).toContain('\\"decision\\":\\"separate\\"');
   });
 });

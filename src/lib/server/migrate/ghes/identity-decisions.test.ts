@@ -12,7 +12,8 @@ import type { Migration, MigrationEvent } from "$lib/migrate/types";
 import { closeStore, initStore } from "$lib/server/core/db";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { getEvents, insertEvent } from "../database/events";
-import { approveIdentityMapping, listIdentityMappings } from "../database/identity-mappings";
+import { listIdentityMappings } from "../database/identity-mappings";
+import { saveApprovedMapping } from "../database/identity-mappings.fixture";
 import { getGhesImportJobByMigrationId } from "../database/import-jobs";
 import {
   getMigration,
@@ -258,7 +259,7 @@ function sourceKind(edition: Edition, kind: Kind): string {
 }
 
 function approve(h: Harness, edition: Edition, kind: Kind, targetLogin: string): void {
-  approveIdentityMapping({
+  saveApprovedMapping({
     targetApiUrl: h.record.targetApiUrl,
     targetOrg: h.record.targetOrg,
     sourceKind: sourceKind(edition, kind),
@@ -573,7 +574,7 @@ describe("conflict source URLs", () => {
       ["ghe-migrator:gitlab", tokened.user, "jsmith-ghes"],
       ["ghe-migrator:gitlab:team", tokened.team, "project_admin_access"],
     ] as const)
-      approveIdentityMapping({
+      saveApprovedMapping({
         targetApiUrl: h.record.targetApiUrl,
         targetOrg: h.record.targetOrg,
         sourceKind,
@@ -664,7 +665,7 @@ describe("exact identity keys at import", () => {
     "an approval saved for a URL that differs by %s maps and sends that exact URL",
     async (_difference, variant) => {
       const h = harness(gitlab, "exact-variant-approved");
-      approveIdentityMapping({
+      saveApprovedMapping({
         targetApiUrl: h.record.targetApiUrl,
         targetOrg: h.record.targetOrg,
         sourceKind: "ghe-migrator:gitlab",
@@ -1046,5 +1047,232 @@ describe("ghe-migrator output bytes at import", () => {
     });
     expect(keys(h)).toEqual([]);
     expect(hasUnreconciledGhesImport(h.record.id)).toBe(false);
+  });
+});
+
+// Keep separate is ghe-migrator's rename: a user is imported as a new suspended
+// account under the chosen login. ghe-migrator documents no rename for teams, so
+// a team is only ever merged and is never created separately.
+describe("GHES keep-separate decisions at import", () => {
+  const separateLogin = (edition: Edition) =>
+    `jsmith-${edition.provider === "gitlab" ? "gitlab" : "bitbucket"}`;
+
+  function keepSeparate(h: Harness, edition: Edition, name: string): void {
+    saveApprovedMapping({
+      targetApiUrl: h.record.targetApiUrl,
+      targetOrg: h.record.targetOrg,
+      sourceKind: sourceKind(edition, "user"),
+      sourceIdentity: edition.user,
+      targetLogin: name,
+      decision: "separate",
+    });
+  }
+
+  /** Records every map CSV and every login lookup; `taken` logins already exist on GHES. */
+  function observe(h: Harness, taken: ReadonlySet<string> = new Set()) {
+    const maps: string[] = [];
+    const lookups: string[] = [];
+    h.ssh.map = async (_guid, csv) => {
+      h.calls.push(`ssh.map@${getGhesImportJobByMigrationId(h.record.id)?.phase}`);
+      maps.push(csv);
+      return EMPTY;
+    };
+    h.source.targetLoginExists = async (_config, login) => {
+      lookups.push(login);
+      return taken.has(login);
+    };
+    return { maps, lookups };
+  }
+
+  test.each(EDITIONS)(
+    "$name: a user kept separate is renamed to the chosen login and imported",
+    async (edition) => {
+      const h = harness(edition, "separate-user");
+      const name = separateLogin(edition);
+      keepSeparate(h, edition, name);
+      const { maps, lookups } = observe(h);
+      if (!edition.upfront) h.conflicts.push(`${HEADER}${conflictRow(edition, "user")}`);
+
+      const result = await h.run();
+
+      expect(result.state).toBe("succeeded");
+      expect(maps).toHaveLength(1);
+      expect(maps[0]).toContain(`user,${edition.user},https://ghes.example/${name},rename\n`);
+      // A kept-separate login is checked to be free; a mapped login is never looked up that way.
+      expect(lookups).toEqual([name]);
+      expect(h.calls.filter((call) => call.startsWith("ssh.import"))).toEqual([
+        "ssh.import@importing",
+      ]);
+      expect(h.calls.filter((call) => call.startsWith("source.verify"))).toEqual([]);
+    },
+  );
+
+  test.each(EDITIONS)(
+    "$name: an approved team is merged, never renamed, and needs no name lookup",
+    async (edition) => {
+      const h = harness(edition, "team-merge");
+      approve(h, edition, "team", "project_admin_access");
+      const { maps, lookups } = observe(h);
+      if (!edition.upfront) h.conflicts.push(`${HEADER}${conflictRow(edition, "team")}`);
+
+      const result = await h.run();
+
+      expect(result.state).toBe("succeeded");
+      expect(maps.join("")).toContain(
+        `team,${edition.team},https://ghes.example/orgs/target/teams/project_admin_access,merge\n`,
+      );
+      expect(maps.join("")).not.toMatch(/^team,.*,rename$/m);
+      expect(lookups).toEqual([]);
+    },
+  );
+
+  test.each(EDITIONS)(
+    "$name: a user kept separate under a login GHES already has stops with that login and no map or import",
+    async (edition) => {
+      const h = harness(edition, "separate-taken-user");
+      const name = separateLogin(edition);
+      keepSeparate(h, edition, name);
+      observe(h, new Set([name]));
+      if (!edition.upfront) h.conflicts.push(`${HEADER}${conflictRow(edition, "user")}`);
+
+      const result = await h.run();
+
+      expect(result.state).toBe("failed");
+      expect(result.failureReason).toBe(
+        `1 decision needed before GHES import ${GUID}: ${name} already exists ${SCOPE.user}. Nothing was imported. The prepared archive is kept on GHES.`,
+      );
+      expect(h.calls.filter((call) => /ssh\.(map|import)@/.test(call))).toEqual([]);
+      expect(decisionSteps(h.record.id)).toEqual([{ count: 1, names: [{ kind: "user", name }] }]);
+      expect(getGhesImportJobByMigrationId(h.record.id)).toMatchObject({
+        phase: "preparing",
+        ghesImportId: GUID,
+      });
+      // The decision stays as approved; the administrator edits it in Mappings.
+      expect(listIdentityMappings(h.record.targetApiUrl, h.record.targetOrg)).toContainEqual(
+        expect.objectContaining({ targetLogin: name, decision: "separate", status: "approved" }),
+      );
+      expect(requiresManualImportReview(h.record.id)).toBe(false);
+    },
+  );
+
+  test.each(EDITIONS)(
+    "$name: a mapped user and a kept-separate user go out together in one map",
+    async (edition) => {
+      const h = harness(edition, "separate-mixed");
+      const other = edition.user.replace("jsmith", "alee");
+      approve(h, edition, "user", "jsmith");
+      saveApprovedMapping({
+        targetApiUrl: h.record.targetApiUrl,
+        targetOrg: h.record.targetOrg,
+        sourceKind: sourceKind(edition, "user"),
+        sourceIdentity: other,
+        targetLogin: "alee-separate",
+        decision: "separate",
+      });
+      approve(h, edition, "team", "project_admin_access");
+      const { maps, lookups } = observe(h);
+      const rows = `${conflictRow(edition, "user")}user,${other},https://ghes.example/alee,map\n${conflictRow(edition, "team")}`;
+      h.conflicts.push(`${HEADER}${rows}`);
+
+      const result = await h.run();
+
+      expect(result.state).toBe("succeeded");
+      const sent = maps.join("");
+      expect(sent).toContain(`user,${edition.user},https://ghes.example/jsmith,map\n`);
+      expect(sent).toContain(`user,${other},https://ghes.example/alee-separate,rename\n`);
+      expect(sent).toContain(
+        `team,${edition.team},https://ghes.example/orgs/target/teams/project_admin_access,merge\n`,
+      );
+      expect(lookups).toEqual(["alee-separate"]);
+      expect(h.calls).toContain("source.verify jsmith@preparing");
+    },
+  );
+
+  test("a lookup that fails for another reason stops the run without a map or import", async () => {
+    const edition = EDITIONS[0]!;
+    const h = harness(edition, "separate-lookup-error");
+    keepSeparate(h, edition, "jsmith-gitlab");
+    observe(h);
+    h.source.targetLoginExists = async () => {
+      throw Object.assign(new Error("GHES API unavailable"), { status: 502 });
+    };
+    h.conflicts.push(`${HEADER}${conflictRow(edition, "user")}`);
+
+    const result = await h.run();
+
+    expect(result.state).toBe("failed");
+    expect(result.failureReason).not.toContain("decision");
+    expect(h.calls.filter((call) => /ssh\.(map|import)@/.test(call))).toEqual([]);
+    expect(getGhesImportJobByMigrationId(h.record.id)).toMatchObject({ ghesImportId: GUID });
+  });
+});
+
+// GHES cannot create a user under a login GitHub reserves; ghe-migrator reports
+// one as a conflict with no target, and it can only be mapped or kept separate.
+describe("GHES reserved logins at import", () => {
+  const RESERVED_EDITIONS = EDITIONS.filter((edition) => edition.user.includes("/users/"));
+
+  test.each(RESERVED_EDITIONS)(
+    "$name: an undecided reserved login stops naming it as reserved",
+    async (edition) => {
+      const h = harness(edition, "reserved-pending");
+      const admin = edition.user.replace("jsmith", "admin");
+      h.conflicts.push(`${HEADER}user,${admin},,rename\n`);
+
+      const result = await h.run();
+
+      expect(result.state).toBe("failed");
+      expect(result.failureReason).toBe(
+        `1 decision needed before GHES import ${GUID}: admin is reserved on ghes.example. Nothing was imported. The prepared archive is kept on GHES.`,
+      );
+      expect(decisionSteps(h.record.id)).toEqual([
+        { count: 1, names: [{ kind: "user", name: "admin", reserved: true }] },
+      ]);
+      expect(h.calls.filter((call) => call.startsWith("ssh.import"))).toEqual([]);
+      expect(listIdentityMappings(h.record.targetApiUrl, h.record.targetOrg)).toContainEqual(
+        expect.objectContaining({ sourceIdentity: admin, status: "unmapped" }),
+      );
+    },
+  );
+
+  test.each(RESERVED_EDITIONS)(
+    "$name: a reserved login kept separate is renamed and imported",
+    async (edition) => {
+      const h = harness(edition, "reserved-separate");
+      const root = edition.user.replace("jsmith", "root");
+      saveApprovedMapping({
+        targetApiUrl: h.record.targetApiUrl,
+        targetOrg: h.record.targetOrg,
+        sourceKind: sourceKind(edition, "user"),
+        sourceIdentity: root,
+        targetLogin: "root-source",
+        decision: "separate",
+      });
+      let mapped = "";
+      h.ssh.map = async (_guid, csv) => {
+        mapped += csv;
+        return EMPTY;
+      };
+      h.source.targetLoginExists = async () => false;
+      h.conflicts.push(`${HEADER}user,${root},,rename\n`);
+
+      const result = await h.run();
+
+      expect(result.state).toBe("succeeded");
+      expect(mapped).toContain(`user,${root},https://ghes.example/root-source,rename\n`);
+    },
+  );
+
+  test("a GHES login that is reserved is named as reserved even for an unrecognized source", async () => {
+    const edition = EDITIONS[3]!;
+    const h = harness(edition, "reserved-target");
+    h.conflicts.push(
+      `${HEADER}user,https://bitbucket.org/1f2e3d4c,https://ghes.example/ghost,map\n`,
+    );
+
+    const result = await h.run();
+
+    expect(result.state).toBe("failed");
+    expect(result.failureReason).toContain(": ghost is reserved on ghes.example.");
   });
 });

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import {
   ghesSourceDisplay,
   ghesSourceKey,
+  ghesSourceName,
   isStorableSourceIdentity,
   sourceIdentityAuditId,
   sourceIdentityDisplay,
@@ -172,4 +173,19 @@ test("an unpaired surrogate is not a key, while valid pairs and an authentic U+F
     "https://gitlab.example/users/a%EF%BF%BD",
   ])
     expect(ghesSourceKey(raw)).toBe(raw);
+});
+
+test("names only recognized source users and groups, for suggestions and reserved logins", () => {
+  expect(
+    [
+      ["ghe-migrator:bitbucket-server", "https://bitbucket.example/users/j.smith"],
+      ["ghe-migrator:bitbucket-server", "https://bitbucket.org/1f2e3d4c"],
+      ["ghe-migrator:bitbucket-server:team", "https://bb.example/admin/groups/view?name=ops#P1"],
+      ["ghe-migrator:gitlab", "https://gitlab.example/users/admin"],
+      ["ghe-migrator:gitlab", "https://gitlab.example/admin"],
+      ["ghe-migrator:gitlab", "https://gitlab.example/users/admin?private_token=inert"],
+      ["ghe-migrator:gitlab:team", "https://gitlab.example/groups/platform/release-team"],
+      ["ghe-migrator:gitlab:team", "https://gitlab.example/projects/release"],
+    ].map(([kind, url]) => ghesSourceName(kind!, url!)),
+  ).toEqual(["j.smith", null, "ops", "admin", "admin", null, "release-team", null]);
 });

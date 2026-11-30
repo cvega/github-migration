@@ -4,6 +4,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { parse } from "csv-parse/sync";
+import type { GhesDecision } from "$lib/migrate/ghes-decisions";
 import {
   approvedBitbucketRecords,
   checkGhesRows,
@@ -11,6 +12,14 @@ import {
   getGhesIdentityConflicts,
   MalformedGhesRow,
 } from "./mapping";
+
+/** Approved decisions for the given exact keys; `map` unless a test keeps one separate. */
+function mapped(
+  entries: [string, string][],
+  decision: GhesDecision = "map",
+): Map<string, { target: string; decision: GhesDecision }> {
+  return new Map(entries.map(([key, target]) => [key, { target, decision }]));
+}
 
 describe("ghe-migrator CSV records", () => {
   test("writes approved records back verbatim in the audit's own column order", () => {
@@ -23,8 +32,8 @@ describe("ghe-migrator CSV records", () => {
       "https://old/groups/a,,team,,pending\n";
     const output = approvedBitbucketRecords(
       csv,
-      new Map([["https://old/users/amy", "amy"]]),
-      new Map([["https://old/groups/a", "team-a"]]),
+      mapped([["https://old/users/amy", "amy"]]),
+      mapped([["https://old/groups/a", "team-a"]]),
     );
     expect(output).toBe(
       // Columns that are never compared are passed back exactly as GHES wrote them.

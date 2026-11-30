@@ -195,6 +195,58 @@ for (const payload of [
   decisionEvent.run(JSON.stringify(payload), decisionsAt);
 }
 
+// GHES names that already exist without a decision, and one kept separate, for
+// Mappings. Bitbucket keys are exact source URLs; the page shows only their display.
+const identity = db.prepare(`INSERT INTO migration_identity_mappings
+  (target_api_url, target_org, source_kind, source_identity, target_login, decision, status, updated_at)
+  VALUES ('https://ghes.example/api/v3', 'bitbucket-migration-test', ?, ?, ?, ?, ?, ?)`);
+for (const [kind, url, login, decision, status] of [
+  [
+    "ghe-migrator:bitbucket-server",
+    "https://bitbucket.invalid/users/jsmith",
+    null,
+    "map",
+    "unmapped",
+  ],
+  [
+    "ghe-migrator:bitbucket-server",
+    "https://bitbucket.invalid/users/admin",
+    null,
+    "map",
+    "unmapped",
+  ],
+  [
+    "ghe-migrator:bitbucket-server",
+    `https://bitbucket.invalid/users/release-${"automation-".repeat(8)}bot`,
+    null,
+    "map",
+    "unmapped",
+  ],
+  [
+    "ghe-migrator:bitbucket-server",
+    "https://bitbucket.invalid/users/alee",
+    "alee-bitbucket",
+    "separate",
+    "approved",
+  ],
+  [
+    "ghe-migrator:bitbucket-server:team",
+    "https://bitbucket.invalid/admin/groups/view?name=project_admin_access#PROF01",
+    null,
+    "map",
+    "unmapped",
+  ],
+  [
+    "ghe-migrator:bitbucket-server:team",
+    "https://bitbucket.invalid/admin/groups/view?name=release_managers#PROF01",
+    null,
+    "map",
+    "unmapped",
+  ],
+] as const) {
+  identity.run(kind, url, login, decision, status, decisionsAt);
+}
+
 db.prepare(
   `INSERT INTO migrations (
      id, source_api_url, source_org, source_repo,

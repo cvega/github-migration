@@ -2,9 +2,10 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { sourceIdentityRef } from "../source-identity";
 import {
-  approveIdentityMapping,
+  approvePendingIdentityMapping,
   beginIdentityInvitation,
   discoverIdentityMapping,
+  editIdentityMapping,
   findIdentityMappingByRef,
   listIdentityMappings,
   markIdentityInvitationSent,
@@ -31,7 +32,7 @@ test("keeps approved identity decisions scoped and preserves them on rediscovery
     mapping.sourceKind,
     mapping.sourceIdentity,
   );
-  approveIdentityMapping(mapping);
+  expect(approvePendingIdentityMapping(mapping)).toBe(true);
   discoverIdentityMapping(
     mapping.targetApiUrl,
     mapping.targetOrg,
@@ -125,13 +126,15 @@ test("stores, approves and looks up case, explicit-port and encoding variants as
     "https://gitlab.example/users/café",
   ];
   for (const identity of variants) discoverIdentityMapping(...scope, kind, identity);
-  approveIdentityMapping({
-    targetApiUrl: scope[0],
-    targetOrg: scope[1],
-    sourceKind: kind,
-    sourceIdentity: variants[0]!,
-    targetLogin: "alice",
-  });
+  expect(
+    approvePendingIdentityMapping({
+      targetApiUrl: scope[0],
+      targetOrg: scope[1],
+      sourceKind: kind,
+      sourceIdentity: variants[0]!,
+      targetLogin: "alice",
+    }),
+  ).toBe(true);
   saveIdentityMappings(...scope, kind, [{ sourceIdentity: variants[1]!, targetLogin: "Alice2" }]);
 
   const listed = listIdentityMappings(...scope);
@@ -158,4 +161,148 @@ test("stores, approves and looks up case, explicit-port and encoding variants as
   expect(removeIdentityMapping(...scope, kind, "https://gitlab.example/users/ALICE")).toBe(false);
   expect(removeIdentityMapping(...scope, kind, variants[2]!)).toBe(true);
   expect(listIdentityMappings(...scope)).toHaveLength(variants.length - 1);
+});
+
+test("approves only a row that is still pending, never a decision recorded meanwhile", () => {
+  const url = "https://ghes.example/api/v3";
+  const kind = "ghe-migrator:gitlab";
+  const pending = "https://gitlab.example/users/pending";
+  const separate = "https://gitlab.example/users/jsmith";
+  const mapped = "https://gitlab.example/users/alee";
+  const removed = "https://gitlab.example/users/gone";
+  for (const key of [pending, separate, mapped, removed])
+    discoverIdentityMapping(url, "target", kind, key);
+  // Recorded after the approver loaded the page: a separate decision, a map and a removal.
+  saveIdentityMappings(url, "target", kind, [
+    { sourceIdentity: separate, targetLogin: "jsmith-gitlab", decision: "separate" },
+    { sourceIdentity: mapped, targetLogin: "alee" },
+  ]);
+  expect(removeIdentityMapping(url, "target", kind, removed)).toBe(true);
+  const approve = (sourceIdentity: string, targetLogin: string, targetOrg = "target") =>
+    approvePendingIdentityMapping({
+      targetApiUrl: url,
+      targetOrg,
+      sourceKind: kind,
+      sourceIdentity,
+      targetLogin,
+    });
+  expect(approve(separate, "jsmith")).toBe(false);
+  expect(approve(mapped, "alee")).toBe(false);
+  // A removed row is not recreated by a stale approval.
+  expect(approve(removed, "gone")).toBe(false);
+  // The same exact key in another organization is a different row.
+  expect(approve(pending, "pending", "other")).toBe(false);
+  expect(approve(pending, "pending")).toBe(true);
+  expect(approve(pending, "someone-else")).toBe(false);
+  expect(
+    listIdentityMappings(url, "target").map(({ sourceIdentity, targetLogin, decision }) => ({
+      sourceIdentity,
+      targetLogin,
+      decision,
+    })),
+  ).toEqual([
+    { sourceIdentity: mapped, targetLogin: "alee", decision: "map" },
+    { sourceIdentity: separate, targetLogin: "jsmith-gitlab", decision: "separate" },
+    { sourceIdentity: pending, targetLogin: "pending", decision: "map" },
+  ]);
+  // An invitation in progress is never re-approved either.
+  const invitation = { targetApiUrl: url, targetOrg: "target", sourceIdentity: "MDQ6VXNlcjE=" };
+  expect(beginIdentityInvitation({ ...invitation, targetLogin: "octocat" })).toBe(true);
+  expect(
+    approvePendingIdentityMapping({
+      ...invitation,
+      sourceKind: "mannequin",
+      targetLogin: "octocat",
+    }),
+  ).toBe(false);
+});
+
+test("records keep separate as its own decision and never replaces one by saving", () => {
+  const url = "https://ghes.example/api/v3";
+  const kind = "ghe-migrator:gitlab";
+  const jsmith = "https://gitlab.example/users/jsmith";
+  discoverIdentityMapping(url, "target", kind, jsmith);
+  expect(listIdentityMappings(url, "target")).toMatchObject([
+    { targetLogin: null, decision: "map", status: "unmapped" },
+  ]);
+  saveIdentityMappings(url, "target", kind, [
+    { sourceIdentity: jsmith, targetLogin: "jsmith-gitlab", decision: "separate" },
+  ]);
+  expect(listIdentityMappings(url, "target")).toMatchObject([
+    { targetLogin: "jsmith-gitlab", decision: "separate", status: "approved" },
+  ]);
+  // Saving the same decision again is idempotent; a different one is refused, never applied.
+  saveIdentityMappings(url, "target", kind, [
+    { sourceIdentity: jsmith, targetLogin: "jsmith-gitlab", decision: "separate" },
+  ]);
+  expect(() =>
+    saveIdentityMappings(url, "target", kind, [
+      { sourceIdentity: jsmith, targetLogin: "jsmith-gitlab" },
+    ]),
+  ).toThrow("A different decision is already saved for jsmith.");
+  expect(listIdentityMappings(url, "target")).toMatchObject([{ decision: "separate" }]);
+});
+
+test("edits a decision only from the login and decision the editor showed", () => {
+  const url = "https://ghes.example/api/v3";
+  const kind = "ghe-migrator:gitlab";
+  const jsmith = "https://gitlab.example/users/jsmith";
+  saveIdentityMappings(url, "target", kind, [{ sourceIdentity: jsmith, targetLogin: "jsmith" }]);
+  const change = {
+    sourceIdentity: jsmith,
+    targetLogin: "jsmith-gitlab",
+    decision: "separate" as const,
+  };
+  // A stale editor that still shows a separate decision changes nothing.
+  expect(
+    editIdentityMapping(url, "target", kind, change, { login: "jsmith", decision: "separate" }),
+  ).toBe(false);
+  expect(
+    editIdentityMapping(url, "target", kind, change, { login: "jsmith", decision: "map" }),
+  ).toBe(true);
+  expect(listIdentityMappings(url, "target")).toMatchObject([
+    { targetLogin: "jsmith-gitlab", decision: "separate", status: "approved" },
+  ]);
+});
+
+test("stores a separate decision only for a GHES user, never a team or mannequin", () => {
+  const url = "https://ghes.example/api/v3";
+  // ghe-migrator has no supported action that creates a conflicting team under a new slug.
+  for (const [kind, identity] of [
+    ["ghe-migrator:gitlab:team", "https://gitlab.example/groups/ops"],
+    ["ghe-migrator:bitbucket-server:team", "https://bb.example/admin/groups/view?name=ops"],
+    ["mannequin-login", "alice"],
+  ] as const) {
+    expect(() =>
+      saveIdentityMappings(url, "target", kind, [
+        { sourceIdentity: identity, targetLogin: "ops-gitlab", decision: "separate" },
+      ]),
+    ).toThrow("CHECK constraint failed");
+    saveIdentityMappings(url, "target", kind, [{ sourceIdentity: identity, targetLogin: "ops" }]);
+    // An edit cannot turn a merge into a separate team either.
+    expect(() =>
+      editIdentityMapping(
+        url,
+        "target",
+        kind,
+        { sourceIdentity: identity, targetLogin: "ops-gitlab", decision: "separate" },
+        { login: "ops", decision: "map" },
+      ),
+    ).toThrow("CHECK constraint failed");
+  }
+  expect(listIdentityMappings(url, "target").map((row) => row.decision)).toEqual([
+    "map",
+    "map",
+    "map",
+  ]);
+});
+
+test("refuses a stored decision outside map and separate", () => {
+  expect(() =>
+    getDb().run(
+      `INSERT INTO migration_identity_mappings
+       (target_api_url, target_org, source_kind, source_identity, target_login, decision, status, updated_at)
+       VALUES ('https://ghes.example/api/v3', 'target', 'ghe-migrator:gitlab', 'https://gitlab.example/users/a', 'a', 'rename', 'approved', '')`,
+    ),
+  ).toThrow("CHECK constraint failed");
 });

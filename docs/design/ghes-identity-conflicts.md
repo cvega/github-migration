@@ -42,8 +42,18 @@ choices and never ask.
 |---|---|---|
 | User | **Map to** an existing login | The person's history is attributed to that account |
 | User | **Keep separate** as a chosen login | Imported as a new suspended user; default login `<login>-<source>`, such as `jsmith-bitbucket` or `jsmith-gitlab` |
-| Team | **Merge into** an existing team | The group's members and access join that team |
-| Team | **Create separately** as a chosen slug | A new team; default slug `<slug>-<source>` |
+| Team | **Merge into** an existing team (merge-only for now) | The group's members and access join that team. Creating a separate team is deferred to Beads `gh-migrate-dashboard-mzw.7`, blocked by live test-appliance evidence in `gh-migrate-dashboard-mzw.6` |
+
+A team can only be merged. GitHub's `ghe-migrator` documentation lists the
+mapping actions for each record type
+([Migrating data to GitHub Enterprise Server](https://docs.github.com/en/enterprise-server@latest/migrations/using-ghe-migrator/migrating-data-to-github-enterprise-server),
+"Possible mappings for each record type"): `import` for all record types,
+`map` for users and organizations, `rename` for users, organizations and
+repositories, `map_or_rename` for users, and `merge` for teams. No documented
+action creates a team that conflicts with an existing one under a different
+slug, so the toolkit does not offer creating a team separately. Validation,
+storage and the mapping CSV all refuse a separate team, and a team is never sent
+as `rename`. Offering it again needs a documented, verified `ghe-migrator` path.
 
 Reserved logins (`admin`, `root`, and the rest of GitHub's reserved names) can
 only be mapped or kept separate. User decisions apply to the whole GHES
@@ -103,8 +113,39 @@ the group it came from. Team conflicts appear here as pending, the same as
 users.
 
 A pending row shows `Needs a decision` in place of the GitHub user or team and
-a `Map {source}` action that saves an approved mapping. Until keep separate
-exists, mapping is the only decision offered there. Sources are shown by
+a `Decide {source}` action. The editor, headed `Decide {source}`, has a
+two-option segmented control with nothing selected for a user: `Map to` or
+`Keep separate`. The field appears once an option is chosen. A team has no
+choice to make: the editor shows the `Existing team slug` field at once, with
+the amber merge line and `GHES can only merge this group into an existing
+team.` beneath it.
+
+| Choice | Field | Line beneath |
+|---|---|---|
+| Map to | `Existing GHES username` | `Their history is attributed to this account.` |
+| Keep separate | `New login`, filled with `<login>-<source>` | `Imported as a new suspended user.` |
+| Merge into (team) | `Existing team slug` | `Members of this team get access to the imported repositories.` in amber |
+
+`Save decision` saves an approved decision. The suggestion is built only from
+a recognized source login, reduced to
+characters GitHub accepts and shortened so the suffix fits; an unrecognized
+source suggests nothing. A Bitbucket Cloud person is named by account ID, so
+it gets no suggestion. Editing a saved GHES user decision opens the same control
+with its decision selected; editing a team opens its slug. Saving never replaces a different saved decision;
+that is an edit, which applies only if the row still holds the decision the
+editor showed. Mannequin mappings for GHEC stay single-target and cannot be
+kept separate, and no team can be. The Mappings CSV still carries map
+decisions only.
+
+A decided row shows the login or slug and, beneath it, `Mapped to the existing
+user`, `Kept separate as a new suspended user` or `Merged into the existing
+team`. A user whose recognized source login is
+reserved shows `Reserved login on GitHub` under the source, and its editor says
+`{login} is reserved on GitHub, so it can only be mapped or kept separate.` A
+kept-separate login cannot itself be reserved: saving `root` is refused with
+`root is reserved on GitHub. Choose another login to keep separate.` Forms
+post back to the same `target` and `org`, so a refusal keeps the destination's
+pending rows listed. Sources are shown by
 name only for known URL shapes: a Bitbucket user (`…/users/{slug}`) by its
 username, a Bitbucket group (`…/admin/groups/view?name={group}#{project key}`)
 as `{project key} / {group}`, such as `PROF01 / project_admin_access`, a GitLab
@@ -131,7 +172,9 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
 - One page-level alert headed `{n} names already exist on GHES`, naming each
   identity and the conflict: `jsmith already exists on {GHES host}.` for a
   user and `project_admin_access already exists in bitbucket-migration-test.`
-  for a team. The name is the existing GHES login or team slug, or, when GHES
+  for a team, or `admin is reserved on {GHES host}.` for a user whose source
+  login, or the GHES login it was reported against, is reserved. The name is
+  the existing GHES login or team slug, or, when GHES
   reports none, the source's display from Mappings, with `(unrecognized
   identity URL)` after an unrecognized one. At most 200
   names are listed, followed by `And {m} more.`; the count stays exact. The
@@ -144,11 +187,28 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
   exists in {org}. Nothing was imported. The prepared archive is kept on
   GHES.`, naming at most five and ending the list with `and {m} more`.
 - The event log records `{n} names already exist on GHES without a decision`.
+- A kept-separate login that already exists
+  on GHES stops the same way, before any `map` or import call, naming the
+  chosen name: `jsmith-bitbucket already exists on {GHES host}.` The decision
+  stays approved; the administrator edits it in Mappings and restarts from
+  mapping.
 - Operators with scoped access see the ordinary failure without names;
   Mappings is an administrator page.
 
 #### Behavior
 
+- Keep separate is `ghe-migrator`'s `rename`, which it documents for users.
+  The mapping CSV sends a kept-separate user as `rename` to
+  `{GHES web URL}/{login}`; map is unchanged. A team is always sent as `merge`
+  to `{GHES web URL}/orgs/{org}/teams/{slug}`, never as `rename`; a separate
+  team decision that somehow reached the map stops the run before `map`.
+- Before each mapping pass, every approved user decision among the reported
+  users is checked against GHES with the site administrator token: a mapped
+  login must exist, and a kept-separate login must not. Only a 404 proves a
+  login is free. A lookup that fails otherwise stops
+  the run like any other mapping-phase failure, before the `map` call.
+- `ghe-migrator` reports a reserved login as a conflict with no target, so an
+  undecided one stops like any other missing decision, in every edition.
 - The stop applies to every GHES edition. Bitbucket applies approved mappings
   first and stops on the conflicts GHES reports afterwards; GitLab stops on the
   first conflicts read or on conflicts revealed by a mapping pass. In both,
@@ -257,5 +317,5 @@ An implementation is acceptable only when all are true:
    zero import calls, for both Bitbucket (mappings upfront) and GitLab
    (conflicts first).
 5. The section follows Migration Workbench: no nested cards, no decorative
-   pills, a segmented control for each two-option decision, and amber only for
-   the team-access consequence.
+   pills, a segmented control for each two-option user decision, and amber
+   only for the team-access consequence.

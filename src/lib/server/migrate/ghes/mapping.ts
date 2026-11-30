@@ -1,7 +1,16 @@
 import { parse } from "csv-parse/sync";
 import { stringify } from "csv-stringify/sync";
 import { z } from "zod";
-import { ghesSourceKey, sourceIdentityText } from "../source-identity";
+import { type GhesDecision, isReservedGhesLogin } from "$lib/migrate/ghes-decisions";
+import { ghesSourceKey, ghesSourceName, sourceIdentityText } from "../source-identity";
+
+/** An approved decision for one exact source key: the GHES login or team slug and what to do with it. */
+export interface ApprovedIdentity {
+  target: string;
+  decision: GhesDecision;
+}
+
+export type ApprovedIdentities = ReadonlyMap<string, ApprovedIdentity>;
 
 const MISSING_COLUMNS = "ghe-migrator CSV is missing required mapping columns";
 
@@ -134,8 +143,8 @@ function identityKey(row: MappingRow): string | null {
 
 function approvedTarget(
   row: MappingRow,
-  approved: ReadonlyMap<string, string>,
-): string | undefined {
+  approved: ApprovedIdentities,
+): ApprovedIdentity | undefined {
   const key = identityKey(row);
   return key === null ? undefined : approved.get(key);
 }
@@ -168,6 +177,8 @@ export interface GhesPendingDecision {
   sourceIdentity: string | null;
   /** The login or team slug that already exists on GHES. */
   name: string;
+  /** A user whose login GitHub reserves, so GHES cannot import it under that login. */
+  reserved?: true;
 }
 
 const GHES_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
@@ -194,12 +205,22 @@ function conflictName(row: MappingRow, kind: "user" | "team", sourceKind: string
   );
 }
 
+/**
+ * Whether a reported user has a login GitHub reserves, judged from its
+ * recognized source login or the GHES login it was reported against.
+ */
+function hasReservedLogin(row: MappingRow, sourceKind: string): boolean {
+  const login = ghesSourceName(sourceKind, row.source_url);
+  const target = ghesTargetName(row.target_url, "user");
+  return [login, target].some((name) => name !== null && isReservedGhesLogin(name));
+}
+
 /** Every conflicting user or team in the CSVs without an approved mapping, in report order. */
 export function getGhesPendingDecisions(
   conflictsCsv: string,
   recordsCsv: string,
-  userMappings: ReadonlyMap<string, string>,
-  teamMappings: ReadonlyMap<string, string>,
+  userMappings: ApprovedIdentities,
+  teamMappings: ApprovedIdentities,
   sourceKind: string,
 ): GhesPendingDecision[] {
   const pending = new Map<string, GhesPendingDecision>();
@@ -207,10 +228,12 @@ export function getGhesPendingDecisions(
     const kind = row.model_name;
     if (kind !== "user" && kind !== "team") continue;
     if (approvedTarget(row, kind === "user" ? userMappings : teamMappings)) continue;
+    const reserved = kind === "user" && hasReservedLogin(row, sourceKind);
     pending.set(`${kind}\0${row.source_url}`, {
       kind,
       sourceIdentity: identityKey(row),
       name: conflictName(row, kind, sourceKind),
+      ...(reserved ? { reserved } : {}),
     });
   }
   return [...pending.values()];
@@ -218,8 +241,8 @@ export function getGhesPendingDecisions(
 
 export function approvedBitbucketRecords(
   csv: string,
-  users: ReadonlyMap<string, string>,
-  teams: ReadonlyMap<string, string>,
+  users: ApprovedIdentities,
+  teams: ApprovedIdentities,
 ): string {
   const records = parseRows(csv).filter(
     (row) =>
@@ -233,33 +256,46 @@ export function approvedBitbucketRecords(
   return stringify(records, { header: true, columns: Object.keys(records[0]!) });
 }
 
+/**
+ * The existing team slug an approved decision merges a reported team into.
+ * ghe-migrator's documented team actions are import and merge, never rename, so
+ * a team is only ever merged; storage refuses a separate team and this never
+ * sends one. Reported URLs can carry credentials, so these messages never include them.
+ */
+function mergedTeam(row: MappingRow, teams: ApprovedIdentities): string {
+  const team = approvedTarget(row, teams);
+  if (!team)
+    throw new Error(
+      "GHES team conflict has no approved team mapping: add an approved team mapping in Mappings before restarting.",
+    );
+  if (team.decision !== "map")
+    throw new Error(
+      "GHES team decision cannot be applied: a team can only be merged into an existing team. Edit it in Mappings before restarting.",
+    );
+  return team.target;
+}
+
 export function buildGhesMigrationMap(
   conflictsCsv: string,
   recordsCsv: string,
   webUrl: string,
   targetOrg: string,
   targetRepo: string,
-  userMappings: ReadonlyMap<string, string> = new Map(),
-  teamMappings: ReadonlyMap<string, string> = new Map(),
+  userMappings: ApprovedIdentities = new Map(),
+  teamMappings: ApprovedIdentities = new Map(),
 ): string {
   const deduplicated = new Map<string, MappingRow>();
   for (const original of [...parseRows(conflictsCsv), ...parseRows(recordsCsv)]) {
     const row = { ...original };
     const actionColumn = "recommended_action" in row ? "recommended_action" : "state";
     if (!(actionColumn in row)) throw new Error("ghe-migrator CSV is missing an action column");
-    const targetLogin = row.model_name === "user" ? approvedTarget(row, userMappings) : undefined;
-    if (targetLogin) {
-      row.target_url = targetUrl(webUrl, targetLogin);
-      row[actionColumn] = "map";
+    const user = row.model_name === "user" ? approvedTarget(row, userMappings) : undefined;
+    if (user) {
+      // Keeping a person separate is ghe-migrator's rename: a new suspended user under the chosen login.
+      row.target_url = targetUrl(webUrl, user.target);
+      row[actionColumn] = user.decision === "separate" ? "rename" : "map";
     } else if (row.model_name === "team") {
-      const slug = approvedTarget(row, teamMappings);
-      // Reported URLs can carry credentials, so these invariant messages never include them.
-      if (!slug) {
-        throw new Error(
-          "GHES team conflict has no approved team mapping: add an approved team mapping in Mappings before restarting.",
-        );
-      }
-      row.target_url = targetUrl(webUrl, "orgs", targetOrg, "teams", slug);
+      row.target_url = targetUrl(webUrl, "orgs", targetOrg, "teams", mergedTeam(row, teamMappings));
       row[actionColumn] = "merge";
     } else if (row.model_name === "user") {
       throw new Error(

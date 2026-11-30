@@ -462,6 +462,7 @@ describe("stored migration reads", () => {
         sourceKind: "ghe-migrator:gitlab",
         sourceIdentity: "https://source/users/amy",
         targetLogin: "amy-cloud",
+        decision: "map",
         status: "approved",
       },
       {
@@ -470,6 +471,7 @@ describe("stored migration reads", () => {
         sourceKind: "ghe-migrator:gitlab",
         sourceIdentity: "https://source/users/zed",
         targetLogin: "Zed-Cloud",
+        decision: "map",
         status: "approved",
       },
     ]);

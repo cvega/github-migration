@@ -533,6 +533,7 @@ describe("migration detail: header and presentation", () => {
         names: [
           { kind: "user", name: "jsmith" },
           { kind: "team", name: "project_admin_access" },
+          { kind: "user", name: "admin", reserved: true },
         ],
       },
     });
@@ -545,6 +546,7 @@ describe("migration detail: header and presentation", () => {
     expect(controller.decisionLines).toEqual([
       "jsmith already exists on ghes.example.",
       "project_admin_access already exists in bitbucket-migration-test.",
+      "admin is reserved on ghes.example.",
     ]);
     expect(controller.mappingsUrl).toBe("/mannequins?target=ghes&org=bitbucket-migration-test");
     expect(controller.failureView).toBeNull();

@@ -8,7 +8,7 @@ import type { Migration } from "$lib/migrate/types";
 import { config } from "$lib/server/core/config";
 import { closeStore, initStore } from "$lib/server/core/db";
 import type { BitbucketGhesTargetExecutionConfig } from "$lib/server/core/ghes-target";
-import { approveIdentityMapping } from "../database/identity-mappings";
+import { saveApprovedMapping } from "../database/identity-mappings.fixture";
 import { getGhesImportJobByMigrationId, insertGhesImportJob } from "../database/import-jobs";
 import { insertMigration } from "../database/migrations";
 import { migrateStore } from "../database/schema";
@@ -105,7 +105,7 @@ test.each(["import", "audit"] as const)(
     const sourceOrg = "https://bitbucket.example/projects/PLATFORM";
     const sourceRepo = `${sourceOrg}/repos/service`;
     const sourceTeam = `${sourceOrg}/groups/maintainers`;
-    approveIdentityMapping({
+    saveApprovedMapping({
       targetApiUrl: record.targetApiUrl,
       targetOrg: record.targetOrg,
       sourceKind: "ghe-migrator:bitbucket-server:team",

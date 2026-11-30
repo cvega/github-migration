@@ -27,6 +27,8 @@ import { isMigrationRetirement } from "../runs/retirement";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
 import type { GhesImportJob, GhesImportJobPhase } from "./job";
 import {
+  type ApprovedIdentities,
+  type ApprovedIdentity,
   approvedBitbucketRecords,
   buildGhesMigrationMap,
   checkGhesRows,
@@ -105,9 +107,10 @@ class IdentityDecisionsNeeded extends KnownPreImportStop {
   ) {
     const named = decisions
       .slice(0, MAX_REASON_DECISIONS)
-      .map(
-        ({ kind, name }) =>
-          `${name} already exists ${kind === "team" ? `in ${organization}` : `on ${host}`}`,
+      .map(({ kind, name, reserved }) =>
+        reserved
+          ? `${name} is reserved on ${host}`
+          : `${name} already exists ${kind === "team" ? `in ${organization}` : `on ${host}`}`,
       );
     const more = decisions.length - named.length;
     const count = `${decisions.length} decision${decisions.length === 1 ? "" : "s"} needed`;
@@ -168,6 +171,8 @@ export interface ExporterGhesSourceAdapter {
   createWorker(config: GhesTargetConnectionConfig): ExporterWorker;
   createSshClient(config: GhesTargetConnectionConfig): GhesImportClient;
   verifyTargetUser?(config: GhesTargetConnectionConfig, login: string): Promise<void>;
+  /** Whether a user login already exists on GHES. */
+  targetLoginExists?(config: GhesTargetConnectionConfig, login: string): Promise<boolean>;
   localMappingRecords?(archivePath: string, signal?: AbortSignal): Promise<string>;
   fetchTargetCounts?: typeof fetchMigrationTargetCounts;
   sourceWasLocked?(migration: Migration, signal?: AbortSignal): Promise<boolean>;
@@ -506,12 +511,17 @@ async function prepareImport(
   return reloadJob(run.migration.id);
 }
 
-/** Approved source-to-target logins for one ghe-migrator identity kind. */
-function approvedMappings(migration: Migration, kind: string): Map<string, string> {
+/** Approved decisions for one ghe-migrator identity kind, by exact source key. */
+function approvedMappings(migration: Migration, kind: string): Map<string, ApprovedIdentity> {
   return new Map(
     listIdentityMappings(migration.targetApiUrl, migration.targetOrg).flatMap((mapping) =>
       mapping.status === "approved" && mapping.sourceKind === kind && mapping.targetLogin
-        ? [[mapping.sourceIdentity, mapping.targetLogin] as const]
+        ? [
+            [
+              mapping.sourceIdentity,
+              { target: mapping.targetLogin, decision: mapping.decision },
+            ] as const,
+          ]
         : [],
     ),
   );
@@ -583,24 +593,65 @@ function recordPendingIdentities(run: StartedImport, sourceKind: string, csvs: s
   }
 }
 
-/** Confirms each approved login among the conflicting users exists on GHES. */
-function targetUserVerifier(run: StartedImport, users: Map<string, string>) {
-  const verified = new Set<string>();
+function statusOf(error: unknown): unknown {
+  return error instanceof Error && "status" in error ? error.status : undefined;
+}
+
+/** GHES user lookups for decision targets, with one site-administrator client per run. */
+function targetLookups(run: StartedImport) {
   let client: ReturnType<typeof createSingleClient> | undefined;
-  return async (identities: ReadonlySet<string>): Promise<void> => {
-    for (const identity of identities) {
-      const login = users.get(identity);
-      if (!login || verified.has(login)) continue;
-      if (run.source.verifyTargetUser) await run.source.verifyTargetUser(run.config, login);
-      else {
-        client ??= createSingleClient(
-          { token: run.config.siteAdminToken },
-          run.config.profile.apiUrl,
-        );
-        await client.users.getByUsername({ username: login });
+  const github = () =>
+    (client ??= createSingleClient(
+      { token: run.config.siteAdminToken },
+      run.config.profile.apiUrl,
+    ));
+  return {
+    async verifyUser(login: string): Promise<void> {
+      if (run.source.verifyTargetUser) return run.source.verifyTargetUser(run.config, login);
+      await github().users.getByUsername({ username: login });
+    },
+    /** Only a 404 proves a login is free; any other failure stops the run as it would before. */
+    async exists(login: string): Promise<boolean> {
+      if (run.source.targetLoginExists) return run.source.targetLoginExists(run.config, login);
+      try {
+        await github().users.getByUsername({ username: login });
+        return true;
+      } catch (error) {
+        if (statusOf(error) === 404) return false;
+        throw error;
       }
-      verified.add(login);
+    },
+  };
+}
+
+/**
+ * Checks each approved user decision among the reported users against GHES: a
+ * mapped login must exist, and a kept-separate login must not, since
+ * ghe-migrator would otherwise land the import on an account nobody chose.
+ * Returns the separate logins that are taken, as decisions to make again.
+ * Teams are only ever merged, and the merge target is the administrator's
+ * explicit choice, so they need no lookup. These are reads; nothing is written.
+ */
+function decisionVerifier(run: StartedImport, users: ApprovedIdentities) {
+  const lookups = targetLookups(run);
+  const checked = new Map<string, boolean>();
+  return async (reported: ReadonlySet<string>): Promise<GhesPendingDecision[]> => {
+    const taken: GhesPendingDecision[] = [];
+    for (const identity of reported) {
+      const decision = users.get(identity);
+      if (!decision) continue;
+      const key = `${decision.decision}\0${decision.target.toLowerCase()}`;
+      if (!checked.has(key)) {
+        if (decision.decision === "map") await lookups.verifyUser(decision.target);
+        checked.set(
+          key,
+          decision.decision === "separate" && (await lookups.exists(decision.target)),
+        );
+      }
+      if (checked.get(key))
+        taken.push({ kind: "user", sourceIdentity: identity, name: decision.target });
     }
+    return taken;
   };
 }
 
@@ -625,7 +676,9 @@ function stopForMissingDecisions(
       executorPhase: "mapping",
       identityDecisions: {
         count,
-        names: pending.slice(0, MAX_RECORDED_DECISIONS).map(({ kind, name }) => ({ kind, name })),
+        names: pending
+          .slice(0, MAX_RECORDED_DECISIONS)
+          .map(({ kind, name, reserved }) => ({ kind, name, ...(reserved ? { reserved } : {}) })),
       },
     },
     createdAt: new Date().toISOString(),
@@ -641,6 +694,14 @@ function requireExactRows(run: StartedImport, guid: string, csv: string, source:
   } catch (error) {
     throw error instanceof MalformedGhesRow ? new MalformedRowStop(guid, error) : error;
   }
+}
+
+/** The storable keys of every user either CSV reports. */
+function reportedUsers(conflicts: string, records: string): Set<string> {
+  return new Set([
+    ...getGhesIdentityConflicts(conflicts, "user"),
+    ...getGhesIdentityConflicts(records, "user"),
+  ]);
 }
 
 /** Applies one mapping CSV and returns the conflicts GHES reports afterwards. */
@@ -687,7 +748,7 @@ async function applyMappings(
   const users = approvedMappings(run.migration, sourceKind);
   const teams = approvedMappings(run.migration, `${sourceKind}:team`);
   if (upfront) records = approvedBitbucketRecords(records, users, teams);
-  const verifyTargetUsers = targetUserVerifier(run, users);
+  const verifyDecisions = decisionVerifier(run, users);
   const applied = new Set<string>();
   for (;;) {
     recordPendingIdentities(run, sourceKind, [conflicts, records]);
@@ -696,13 +757,9 @@ async function applyMappings(
       guid,
       getGhesPendingDecisions(conflicts, records, users, teams, sourceKind),
     );
-    await verifyTargetUsers(
-      new Set([
-        ...getGhesIdentityConflicts(conflicts, "user"),
-        ...getGhesIdentityConflicts(records, "user"),
-      ]),
-    );
+    const taken = await verifyDecisions(reportedUsers(conflicts, records));
     run.signal?.throwIfAborted();
+    stopForMissingDecisions(run, guid, taken);
     const { webUrl } = run.config.profile;
     const { targetOrg, targetRepo } = run.migration;
     const mapping = buildGhesMigrationMap(

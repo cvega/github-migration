@@ -239,3 +239,55 @@ test("entered keys, key parts and targets with an unpaired surrogate are refused
     "https://bb.example/users/j%EF%BF%BDrg",
   );
 });
+
+test("validates the login or slug a decision names", () => {
+  const user = "https://gitlab.example/users/jsmith";
+  expect(
+    validateIdentityInput("ghe-migrator:gitlab", {
+      sourceIdentity: user,
+      targetLogin: "jsmith-gitlab",
+      decision: "separate",
+    }),
+  ).toEqual({ sourceIdentity: user, targetLogin: "jsmith-gitlab", decision: "separate" });
+  // A reserved login can be mapped to, but GHES cannot create one for a person kept separate.
+  for (const login of ["admin", "Root"]) {
+    expect(() =>
+      validateIdentityInput("ghe-migrator:bitbucket-server", {
+        sourceIdentity: "https://bb.example/users/admin",
+        targetLogin: login,
+        decision: "separate",
+      }),
+    ).toThrow(`${login} is reserved on GitHub. Choose another login to keep separate.`);
+  }
+  expect(
+    validateIdentityInput("ghe-migrator:bitbucket-server", {
+      sourceIdentity: "https://bb.example/users/admin",
+      targetLogin: "admin",
+      decision: "map",
+    }).decision,
+  ).toBe("map");
+  expect(() =>
+    validateIdentityInput("ghe-migrator:gitlab", {
+      sourceIdentity: user,
+      targetLogin: "jsmith.gitlab",
+      decision: "separate",
+    }),
+  ).toThrow("Enter a valid new GitHub login.");
+  // ghe-migrator can only import or merge a team, so no team is created separately, whatever its slug.
+  for (const [kind, sourceIdentity] of [
+    ["ghe-migrator:gitlab:team", "https://gitlab.example/groups/ops"],
+    ["ghe-migrator:bitbucket-server:team", "https://bb.example/admin/groups/view?name=ops"],
+  ] as const)
+    for (const targetLogin of ["ops-gitlab", "Ops Team"])
+      expect(() =>
+        validateIdentityInput(kind, { sourceIdentity, targetLogin, decision: "separate" }),
+      ).toThrow("GHES teams can only be merged into an existing team.");
+  // Mannequins are attributed after a GHEC import; there is nothing to keep separate.
+  expect(() =>
+    validateIdentityInput("mannequin-login", {
+      sourceIdentity: "alice",
+      targetLogin: "alice-separate",
+      decision: "separate",
+    }),
+  ).toThrow("Only GHES users can be kept separate.");
+});
