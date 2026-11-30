@@ -133,6 +133,31 @@ describe("GHES migration mapping", () => {
     ]);
   });
 
+  test("a GitLab reserved extension or subgroup route is named by host and keeps its exact key", () => {
+    const host = "gitlab.example (unrecognized identity URL)";
+    const sources: Array<["user" | "team", string, string]> = [
+      ["user", "https://gitlab.example/fixture.patch", host],
+      ["user", "https://gitlab.example/users/fixture.md", host],
+      ["team", "https://gitlab.example/groups/platform/badges", host],
+      ["team", "https://gitlab.example/groups/o", host],
+      ["team", "https://gitlab.example/groups/platform/help", "platform/help"],
+    ];
+    const csv = sources
+      .map(([kind, source]) => `${kind},${source},,${kind === "user" ? "map" : "merge"}\n`)
+      .join("");
+    const decisions = getGhesPendingDecisions(
+      `${header}${csv}`,
+      "",
+      new Map(),
+      new Map(),
+      "ghe-migrator:gitlab",
+    );
+    expect(decisions.map(({ name }) => name)).toEqual(sources.map(([, , name]) => name));
+    expect(decisions.map(({ sourceIdentity }) => sourceIdentity)).toEqual(
+      sources.map(([, source]) => source),
+    );
+  });
+
   test("names a GHES user or team only from an exact raw target shape", () => {
     const secret = "inert-target-marker";
     const unrecognized = "gitlab.example (unrecognized identity URL)";

@@ -364,6 +364,8 @@ test("GitLab usernames, top-level groups and subgroups follow their own document
     [group, `${base}/groups/ops/a..b`],
     [group, `${base}/groups/ops/core.atom`],
     [group, `${base}/groups/ops/-`],
+    [group, `${base}/groups/platform/badges`],
+    [user, `${base}/fixture.patch`],
     [group, `${base}/groups/`],
     [group, `${base}/groups/${"g/".repeat(20)}g`],
   ];
@@ -383,7 +385,7 @@ test("GitLab usernames, top-level groups and subgroups follow their own document
     [user, `${base}/root`, "root"],
     [group, `${base}/groups/fixture.png`, "fixture.png"],
     [group, `${base}/groups/dashboard.fixture/ops`, "dashboard.fixture/ops"],
-    // Below the top level, only `-` is reserved.
+    // Below the top level, top-level routes are subgroups.
     [group, `${base}/groups/platform/help`, "platform/help"],
     [group, `${base}/groups/platform/dashboard/users`, "platform/dashboard/users"],
     [group, `${base}/groups/platform/groups/`, "platform/groups"],
@@ -391,6 +393,85 @@ test("GitLab usernames, top-level groups and subgroups follow their own document
   ];
   for (const [kind, url, label] of recognized)
     expect([url, ghesSourceDisplay(kind, url)]).toEqual([url, { label, recognized: true }]);
+});
+
+test("GitLab's complete reserved extension and positional route sets show the host and export a ref", () => {
+  const user = "ghe-migrator:gitlab";
+  const group = "ghe-migrator:gitlab:team";
+  const base = "https://gitlab.invalid";
+  const host = { label: "gitlab.invalid", recognized: false };
+  // Every Mime::EXTENSION_LOOKUP key at the pinned GitLab and Rails versions.
+  const extensions = `aac atom bmp css csv diff gif gz gzip html ico ics jpe jpeg jpg js json m4a
+    m4v markdown md mov mp1 mp2 mp3 mp4 mpe mpeg mpg mpg4 multipart_form oga ogg ogv opus otf
+    patch pdf pjpeg png rss spx svg text tif tiff ttf txt url_encoded_form vcf vtt webm webp woff
+    woff2 xhtml xml yaml yml zip`.split(/\s+/);
+  // Every ILLEGAL_GROUP_PATH_WORDS entry, which starts no subgroup.
+  const subgroupRoutes = `- badges blame blob builds commits create create_dir edit
+    environments/folders files find_file gitlab-lfs/objects info/lfs/objects new preview raw
+    refs tree update wikis`.split(/\s+/);
+  const unrecognized: Array<[string, string]> = [
+    ...extensions.flatMap(
+      (ext): Array<[string, string]> => [
+        [user, `${base}/fixture.${ext}`],
+        [user, `${base}/users/fixture.${ext}`],
+      ],
+    ),
+    ...subgroupRoutes.flatMap(
+      (route): Array<[string, string]> => [
+        [group, `${base}/groups/platform/${route}`],
+        [group, `${base}/groups/platform/${route}/`],
+        [group, `${base}/groups/platform/${route.toUpperCase()}/ops`],
+        [group, `${base}/groups/platform/ops/${route}`],
+      ],
+    ),
+    // `o` scopes organizations at the top level, so it is no group or user.
+    [group, `${base}/groups/o`],
+    [group, `${base}/groups/O/acme`],
+    [user, `${base}/o`],
+    [user, `${base}/users/o`],
+  ];
+  for (const [kind, url] of unrecognized) {
+    expect([url, ghesSourceDisplay(kind, url)]).toEqual([url, host]);
+    expect([url, ghesSourceName(kind, url)]).toEqual([url, null]);
+    // The export carries the exact key's ref and the host only, never the path.
+    expect([url, exportedSourceIdentity(kind, url)]).toEqual([
+      url,
+      {
+        sourceIdentity: `ref:${sourceIdentityRef(kind, url)}`,
+        source: `gitlab.invalid (${UNRECOGNIZED_IDENTITY_URL})`,
+      },
+    ]);
+    expect(sourceIdentityRef(kind, url)).not.toBe(sourceIdentityRef(kind, `${url}x`));
+  }
+  const recognized: Array<[string, string, string]> = [
+    // An unregistered extension, or a registered one not after a dot, is a username.
+    [user, `${base}/fixture.htm`, "fixture.htm"],
+    [user, `${base}/fixture.rb`, "fixture.rb"],
+    [user, `${base}/fixturepatch`, "fixturepatch"],
+    [user, `${base}/users/md.fixture`, "md.fixture"],
+    [user, `${base}/oo`, "oo"],
+    // A top-level group may use any subgroup route, and a subgroup any top-level route.
+    [group, `${base}/groups/badges`, "badges"],
+    [group, `${base}/groups/badges/ops`, "badges/ops"],
+    [group, `${base}/groups/platform/help`, "platform/help"],
+    [group, `${base}/groups/platform/o`, "platform/o"],
+    [group, `${base}/groups/platform/users/ops`, "platform/users/ops"],
+    // A route is reserved only as a whole segment sequence.
+    [group, `${base}/groups/platform/badges-team`, "platform/badges-team"],
+    [group, `${base}/groups/platform/tree.house`, "platform/tree.house"],
+    [group, `${base}/groups/platform/environments`, "platform/environments"],
+    [group, `${base}/groups/platform/environments/ops`, "platform/environments/ops"],
+    [group, `${base}/groups/platform/folders`, "platform/folders"],
+    [group, `${base}/groups/environments/folders`, "environments/folders"],
+    [group, `${base}/groups/platform/info/lfs`, "platform/info/lfs"],
+    [group, `${base}/groups/platform/gitlab-lfs`, "platform/gitlab-lfs"],
+    [group, `${base}/groups/platform/lfs/objects`, "platform/lfs/objects"],
+  ];
+  for (const [kind, url, label] of recognized)
+    expect([url, ghesSourceDisplay(kind, url)]).toEqual([url, { label, recognized: true }]);
+  // A recognized canonical key still exports raw, keeping the exact key.
+  for (const url of [`${base}/groups/platform/help`, `${base}/groups/badges/ops`])
+    expect(exportedSourceIdentity(group, url).sourceIdentity).toBe(url);
 });
 
 test("audit records point at a GHES identity by ref and at a mannequin login directly", () => {

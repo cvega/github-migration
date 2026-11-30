@@ -177,21 +177,29 @@ optional numeric port. URL parsing decodes a percent escape in the host
 and newlines and drops empty credentials, so a URL whose authority has any of
 these is unrecognized, whatever its path, and shows the parsed host.
 
-GitLab's reserved names apply by position. A username or top-level group may
-not be a top-level route, such as `users`, `groups`, `help` or `dashboard`
-(the full list in GitLab's reserved names, compared without letter case).
+GitLab's reserved names apply by position, as its routing rules
+(`Gitlab::PathRegex` at gitlabhq `d7b9a61`) enforce them. A username or
+top-level group may not be a top-level route (`TOP_LEVEL_ROUTES`), such as
+`users`, `groups`, `help`, `dashboard` or `o`, compared without letter case.
 Only usernames may not start with `admin.`, `dashboard.`, `explore.`,
 `groups.`, `health_check.`, `help.`, `projects.`, `public.` or `search.`, or
-end with `.` and a reserved file extension, such as `jon.png`. GitLab does not
-list those extensions, so the check uses the file extensions Rails registers
-by default (images, fonts, audio and video, `html`, `json`, `xml`, `txt`,
-`csv`, `pdf`, `zip` and the like, plus `git` and `atom`); a name ending in an
-extension GitLab adds beyond these may still be shown. Below the top level only
-`-` is reserved, so `/groups/platform/help` is `platform/help`. GitLab
-documents 20 subgroup levels without saying whether the top-level group
-counts, so a deeper path is shown by host. GitLab documents no exception for
-names created under older rules, such as a leading `_` or consecutive special
-characters, so those are shown by host too.
+end with `.` and a key of Rails' `Mime::EXTENSION_LOOKUP`, such as `jon.png`:
+the extensions Rails 7.2.4 registers (images, fonts, audio and video, `html`,
+`json`, `xml`, `txt`, `csv`, `pdf`, `zip` and the like, plus the symbols
+`gzip`, `multipart_form` and `url_encoded_form`) and those GitLab registers
+(`diff`, `patch`, `markdown`, `md`, `mov`, `ogv` and `ico`). GitLab compares
+these with letter case; this check does not, so `jon.PNG` is shown by host.
+Below the top level, a subgroup may not start a project wildcard route
+(`ILLEGAL_GROUP_PATH_WORDS`): `-`, `badges`, `blame`, `blob`, `builds`,
+`commits`, `create`, `create_dir`, `edit`, `files`, `find_file`, `new`,
+`preview`, `raw`, `refs`, `tree`, `update` or `wikis`, or a subgroup sequence
+`environments/folders`, `gitlab-lfs/objects` or `info/lfs/objects`, compared
+without letter case. Any other top-level route name is a valid subgroup, so
+`/groups/platform/help` is `platform/help`, while `/groups/platform/badges` is
+shown by host. GitLab documents 20 subgroup levels without saying whether the
+top-level group counts, so a deeper path is shown by host. GitLab documents
+no exception for names created under older rules, such as a leading `_` or
+consecutive special characters, so those are shown by host too.
 
 A name longer than 200 characters, or a URL with a percent escape, `+`, a
 matrix parameter (`;`, `=`), a space, non-ASCII text, a backslash, a dot

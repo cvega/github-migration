@@ -183,30 +183,46 @@ const GITLAB_MAX_NAME_LENGTH = 255;
 const GITLAB_MAX_SUBGROUPS = 19;
 
 /**
- * Names reserved for top-level groups, which GitLab's `TOP_LEVEL_ROUTES` also
- * reserves as usernames. They are compared without letter case, so a variant
- * GitLab might accept is shown by host rather than as a route name. Both lists
- * are one string, so the icon generator, which collects quoted names, never
- * mistakes a route such as `dashboard` for an icon.
+ * Names reserved for top-level groups, GitLab's `PathRegex::TOP_LEVEL_ROUTES`
+ * at gitlabhq d7b9a61 (lib/gitlab/path_regex.rb), which it also excludes as
+ * usernames. They are compared without letter case, as its namespace route
+ * regex does. The lists are each one string, so the icon generator, which
+ * collects quoted names, never mistakes a route such as `dashboard` for an icon.
  */
 const GITLAB_TOP_LEVEL_ROUTES = new Set(
   `- .well-known 404.html 422.html 500.html 502.html 503.html admin api
   apple-touch-icon.png assets dashboard deploy.html explore favicon.ico favicon.png
-  files groups health_check help import jwt login oauth profile projects public
+  files groups health_check help import jwt login o oauth profile projects public
   robots.txt s search sitemap sitemap.xml sitemap.xml.gz slash-command-logo.png
   snippets unsubscribes uploads users v2`.split(/\s+/),
 );
-/** A username cannot start with one of these routes followed by `.`. */
+/**
+ * Paths reserved below the top level, GitLab's `ILLEGAL_GROUP_PATH_WORDS`
+ * (`PROJECT_WILDCARD_ROUTES` and `GROUP_ROUTES`) at the same commit. Its full
+ * namespace regex rejects a subgroup at which one of these paths starts,
+ * without letter case, so `environments` is a subgroup unless `folders`
+ * follows it. A top-level group may use any of them.
+ */
+const GITLAB_SUBGROUP_ROUTES = `- badges blame blob builds commits create create_dir edit
+  environments/folders files find_file gitlab-lfs/objects info/lfs/objects new preview
+  raw refs tree update wikis`
+  .split(/\s+/)
+  .map((route) => route.split("/"));
+/** A username cannot start with one of these routes and `.`, compared without letter case. */
 const GITLAB_USERNAME_ROUTE_PREFIX =
   /^(?:admin|dashboard|explore|groups|health_check|help|projects|public|search)\./i;
 /**
- * A username cannot end with `.` and a reserved file extension, such as
- * `jon.png`. GitLab does not list them; these are the file extensions Rails
- * registers by default, a bound that may miss an extension GitLab adds.
+ * A username cannot end with `.` and a key of Rails' `Mime::EXTENSION_LOOKUP`
+ * (`User.ends_with_reserved_file_extension?`): the extensions Rails 7.2.4,
+ * which GitLab pins, registers, and those its config/initializers/mime_types.rb
+ * adds: `diff`, `patch`, `markdown`, `md`, `mov`, `ogv` and `ico`. Rails keys
+ * registered symbols such as `gzip` as well. GitLab compares with letter case;
+ * this check does not, so `jon.PNG` is shown by host rather than as a name.
  */
-const GITLAB_USERNAME_FILE_EXTENSIONS = `atom bmp css csv gif git gz htm html ico ics jpe jpeg
-  jpg js json m4a mp3 mp4 mpe mpeg mpg oga ogg otf pdf pjpeg png rss svg text tif tiff ttf
-  txt vcf vtt webm webp woff woff2 xhtml xml yaml yml zip`.split(/\s+/);
+const GITLAB_USERNAME_FILE_EXTENSIONS = `aac atom bmp css csv diff gif gz gzip html ico ics jpe
+  jpeg jpg js json m4a m4v markdown md mov mp1 mp2 mp3 mp4 mpe mpeg mpg mpg4 multipart_form
+  oga ogg ogv opus otf patch pdf pjpeg png rss spx svg text tif tiff ttf txt url_encoded_form
+  vcf vtt webm webp woff woff2 xhtml xml yaml yml zip`.split(/\s+/);
 const GITLAB_USERNAME_FILE_EXTENSION = new RegExp(
   `\\.(?:${GITLAB_USERNAME_FILE_EXTENSIONS.join("|")})$`,
   "i",
@@ -242,9 +258,18 @@ function isGitlabRootGroup(segment: string | undefined): segment is string {
   return isGitlabSlug(segment) && !isTopLevelRoute(segment);
 }
 
-/** A subgroup: any slug, since only `-` is reserved below the top level and no slug is `-`. */
-function isGitlabSubgroup(segment: string): boolean {
-  return isGitlabSlug(segment);
+/** Whether a reserved subgroup path starts at `index`, compared without letter case. */
+function startsSubgroupRoute(subgroups: string[], index: number): boolean {
+  return GITLAB_SUBGROUP_ROUTES.some((route) =>
+    route.every((part, offset) => subgroups[index + offset]?.toLowerCase() === part),
+  );
+}
+
+/** Subgroups: slugs, none of which starts a path reserved below the top level. */
+function areGitlabSubgroups(subgroups: string[]): boolean {
+  return subgroups.every(
+    (segment, index) => isGitlabSlug(segment) && !startsSubgroupRoute(subgroups, index),
+  );
 }
 
 /** `[/{context}…]/users/{slug}[/]`; Bitbucket Data Center may serve under a context path. */
@@ -283,7 +308,7 @@ function gitlabGroup({ segments, query, fragment }: RawTarget): RecognizedShape 
   if (query !== null || fragment !== null) return null;
   const [first, root, ...subgroups] = withoutTrailingSlash(segments);
   if (first !== "groups" || subgroups.length > GITLAB_MAX_SUBGROUPS) return null;
-  if (!isGitlabRootGroup(root) || !subgroups.every(isGitlabSubgroup)) return null;
+  if (!isGitlabRootGroup(root) || !areGitlabSubgroups(subgroups)) return null;
   return { label: [root, ...subgroups].join("/"), name: subgroups.at(-1) ?? root, atRoot: true };
 }
 
