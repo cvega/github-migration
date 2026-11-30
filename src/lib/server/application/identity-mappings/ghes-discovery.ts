@@ -5,30 +5,46 @@ import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import { discoverIdentityMapping } from "$lib/server/migrate/database/identity-mappings";
 import { getGhesImportJobByMigrationId } from "$lib/server/migrate/database/import-jobs";
 import { getMigration } from "$lib/server/migrate/database/migrations";
-import { getGhesIdentityConflicts } from "$lib/server/migrate/ghes/mapping";
+import {
+  getGhesIdentityConflicts,
+  getGhesRejectedIdentities,
+} from "$lib/server/migrate/ghes/mapping";
 import { GhesSshClient } from "$lib/server/migrate/ghes/ssh";
-import { isSafeGhesSourceIdentity } from "$lib/server/migrate/identity-input";
 
-/** Records each conflicting user and team as pending; teams use the team identity kind. */
+/** At most this many rejected URLs are named, by safe display only, in the result. */
+const MAX_NAMED_REJECTIONS = 5;
+
+/**
+ * Records each conflicting user and team as pending by its exact reported URL,
+ * as the importer does; teams use the team identity kind. A reported URL that
+ * is rejected as a key is not recorded and is named only by its safe display.
+ */
 function recordConflicts(
   targetApiUrl: string,
   organization: string,
   sourceProvider: string,
   conflicts: string,
-): { users: number; teams: number } {
-  // Only safe projections of reported URLs are recorded, as the importer does.
-  const sourceKind = `ghe-migrator:${sourceProvider}`;
-  const users = [...new Set(getGhesIdentityConflicts(conflicts, "user"))].filter((identity) =>
-    isSafeGhesSourceIdentity(sourceKind, identity),
-  );
-  const teams = [...new Set(getGhesIdentityConflicts(conflicts, "team"))].filter((identity) =>
-    isSafeGhesSourceIdentity(`${sourceKind}:team`, identity),
-  );
-  for (const identity of users)
-    discoverIdentityMapping(targetApiUrl, organization, sourceKind, identity);
-  for (const identity of teams)
-    discoverIdentityMapping(targetApiUrl, organization, `${sourceKind}:team`, identity);
-  return { users: users.length, teams: teams.length };
+): { users: number; teams: number; rejected: string[] } {
+  const counts = { users: 0, teams: 0 };
+  const rejected: string[] = [];
+  for (const [model, kind] of [
+    ["user", `ghe-migrator:${sourceProvider}`],
+    ["team", `ghe-migrator:${sourceProvider}:team`],
+  ] as const) {
+    const keys = [...new Set(getGhesIdentityConflicts(conflicts, model))];
+    for (const key of keys) discoverIdentityMapping(targetApiUrl, organization, kind, key);
+    counts[model === "user" ? "users" : "teams"] = keys.length;
+    rejected.push(...getGhesRejectedIdentities(conflicts, model, kind));
+  }
+  return { ...counts, rejected: [...new Set(rejected)] };
+}
+
+function discoveryResult(found: ReturnType<typeof recordConflicts>): string {
+  const summary = `Found ${found.users} GHES user and ${found.teams} team conflict(s).`;
+  if (found.rejected.length === 0) return summary;
+  const named = found.rejected.slice(0, MAX_NAMED_REJECTIONS).join("; ");
+  const more = found.rejected.length - MAX_NAMED_REJECTIONS;
+  return `${summary} ${found.rejected.length} reported URL(s) could not be recorded: ${named}${more > 0 ? `; and ${more} more` : ""}.`;
 }
 
 export async function discoverConflicts(formData: FormData) {
@@ -59,9 +75,7 @@ export async function discoverConflicts(formData: FormData) {
     await ssh.connect();
     const conflicts = (await ssh.conflicts(job.ghesImportId)).stdout;
     const found = recordConflicts(target.apiUrl, organization, migration.sourceProvider, conflicts);
-    return {
-      success: `Found ${found.users} GHES user and ${found.teams} team conflict(s).`,
-    };
+    return { success: discoveryResult(found) };
   } catch (error) {
     const reason = safeErrorReason(error, "Could not load GHES user conflicts");
     console.error("[mannequins]", reason);

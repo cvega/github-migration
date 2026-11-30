@@ -1,12 +1,25 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { closeStore, initStore } from "$lib/server/core/db";
+import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import {
   discoverIdentityMapping,
   listIdentityMappings,
   saveIdentityMappings,
 } from "$lib/server/migrate/database/identity-mappings";
-import { migrateStore } from "$lib/server/migrate/database/schema";
+import { sourceIdentityRef } from "$lib/server/migrate/source-identity";
+import { DOMAIN_STORES } from "$lib/server/schemas";
 import { actions, load } from "./+page.server";
+
+type Action = NonNullable<(typeof actions)[keyof typeof actions]>;
+
+async function post(action: Action | undefined, name: string, fields: Record<string, string>) {
+  if (!action) throw new Error(`Missing ${name} action`);
+  const body = new FormData();
+  for (const [key, value] of Object.entries(fields)) body.set(key, value);
+  return action({
+    request: new Request(`http://localhost/mannequins?/${name}`, { method: "POST", body }),
+    locals: { authEnabled: false },
+  } as never);
+}
 
 const keys = [
   "GH_TARGET_PAT",
@@ -22,7 +35,7 @@ const keys = [
 const original = new Map(keys.map((key) => [key, process.env[key]]));
 
 beforeEach(() => {
-  initStore(":memory:", [migrateStore]);
+  initStore(":memory:", [...DOMAIN_STORES]);
   for (const key of keys) delete process.env[key];
   process.env.GH_TARGET_ORG = "cloud-org";
   process.env.GH_TARGET_PAT = "cloud-token";
@@ -139,7 +152,10 @@ describe("mannequin target selection", () => {
       data.set("target", "ghes");
       data.set("organization", "server-org");
       data.set("sourceKind", "ghe-migrator:bitbucket-server");
-      data.set("sourceIdentity", "http://bitbucket:7990/users/admin");
+      data.set(
+        "sourceRef",
+        sourceIdentityRef("ghe-migrator:bitbucket-server", "http://bitbucket:7990/users/admin"),
+      );
       data.set("targetLogin", "octocat");
       const approve = actions.approve;
       if (!approve) throw new Error("Missing GHES mapping action");
@@ -183,11 +199,15 @@ describe("mannequin target selection", () => {
       },
       {
         sourceKind: "ghe-migrator:bitbucket-server:team",
-        sourceIdentity: team,
+        sourceRef: sourceIdentityRef("ghe-migrator:bitbucket-server:team", team),
+        sourceLabel: "PROF01 / project_admin_access",
+        sourceRecognized: true,
         targetLogin: null,
         status: "unmapped",
       },
     ]);
+    // Page data carries only the safe display and the opaque ref, never the source key.
+    expect(JSON.stringify(page)).not.toContain("bitbucket.example");
 
     const save = actions.saveMappings;
     if (!save) throw new Error("Missing save action");
@@ -195,7 +215,7 @@ describe("mannequin target selection", () => {
     data.set("target", "ghes");
     data.set("organization", "server-org");
     data.set("sourceKind", "ghe-migrator:bitbucket-server:team");
-    data.set("sourceIdentity", team);
+    data.set("sourceRef", sourceIdentityRef("ghe-migrator:bitbucket-server:team", team));
     data.set("targetLogin", "project_admin_access");
     const result = await save({
       request: new Request("http://localhost/mannequins?/saveMappings", {
@@ -228,12 +248,8 @@ describe("mannequin target selection", () => {
     } as never);
     // Only the selected destination's pending rows; approved rows keep their organization.
     expect(page?.identityMappings).toMatchObject([
-      { targetOrg: "server-org", sourceIdentity: team, status: "unmapped" },
-      {
-        targetOrg: "other-org",
-        sourceIdentity: "https://bitbucket.example/users/alice",
-        status: "approved",
-      },
+      { targetOrg: "server-org", sourceLabel: "PROF01 / project_admin_access", status: "unmapped" },
+      { targetOrg: "other-org", sourceLabel: "alice", status: "approved" },
     ]);
     expect(page?.identityMappings).toHaveLength(2);
     expect(page?.pendingElsewhere).toEqual([
@@ -246,7 +262,7 @@ describe("mannequin target selection", () => {
     data.set("target", "ghes");
     data.set("organization", "server-org");
     data.set("sourceKind", "ghe-migrator:bitbucket-server:team");
-    data.set("sourceIdentity", team);
+    data.set("sourceRef", sourceIdentityRef("ghe-migrator:bitbucket-server:team", team));
     data.set("targetLogin", "server-admins");
     await save({
       request: new Request("http://localhost/mannequins?/saveMappings", {
@@ -259,6 +275,87 @@ describe("mannequin target selection", () => {
     ]);
     expect(listIdentityMappings(api, "other-org")).toContainEqual(
       expect.objectContaining({ sourceIdentity: team, targetLogin: null, status: "unmapped" }),
+    );
+  });
+
+  test("keeps exact GHES source keys out of page data, form results and audit records", async () => {
+    const api = "https://ghes.example.com/api/v3";
+    const kind = "ghe-migrator:gitlab";
+    // Inert markers stand in for provider tokens the exact key may carry.
+    const plain = "https://gitlab.example/users/alice";
+    const tokened = `${plain}?private_token=inert-token-1`;
+    const variant = `${plain}?private_token=inert-token-2`;
+    for (const key of [plain, tokened, variant])
+      discoverIdentityMapping(api, "server-org", kind, key);
+
+    const page = await load({
+      url: new URL("http://localhost/mannequins?target=ghes&org=server-org"),
+    } as never);
+    expect(page?.identityMappings).toMatchObject([
+      { sourceLabel: "alice", sourceRecognized: true, sourceRef: sourceIdentityRef(kind, plain) },
+      { sourceLabel: "gitlab.example/users/alice", sourceRecognized: false },
+      { sourceLabel: "gitlab.example/users/alice", sourceRecognized: false },
+    ]);
+    expect(JSON.stringify(page)).not.toMatch(/inert-token|private_token/);
+
+    const scope = { target: "ghes", organization: "server-org", sourceKind: kind };
+    const saved = await post(actions.saveMappings, "saveMappings", {
+      ...scope,
+      sourceRef: sourceIdentityRef(kind, tokened),
+      targetLogin: "alice-one",
+    });
+    expect(saved).toMatchObject({ success: "Saved 1 mapping(s)." });
+    // Only the exact key the ref names was approved; the query variant stays pending.
+    const status = () =>
+      Object.fromEntries(
+        listIdentityMappings(api, "server-org").map((row) => [row.sourceIdentity, row.targetLogin]),
+      );
+    expect(status()).toEqual({ [plain]: null, [tokened]: "alice-one", [variant]: null });
+
+    const edited = await post(actions.editMapping, "editMapping", {
+      ...scope,
+      sourceRef: sourceIdentityRef(kind, tokened),
+      previousLogin: "alice-one",
+      targetLogin: "alice-two",
+    });
+    expect(edited).toMatchObject({ success: expect.stringContaining("Mapping updated") });
+    const conflict = await post(actions.saveMappings, "saveMappings", {
+      ...scope,
+      sourceRef: sourceIdentityRef(kind, tokened),
+      targetLogin: "someone-else",
+    });
+    expect(conflict).toMatchObject({
+      status: 400,
+      data: {
+        error:
+          "A different target is already saved for gitlab.example/users/alice (unrecognized identity URL).",
+      },
+    });
+    const removed = await post(actions.removeMapping, "removeMapping", {
+      ...scope,
+      sourceRef: sourceIdentityRef(kind, variant),
+    });
+    expect(removed).toMatchObject({ success: expect.stringContaining("Mapping removed") });
+    expect(status()).toEqual({ [plain]: null, [tokened]: "alice-two" });
+
+    // A ref from another kind, a removed row, or a raw key never resolves.
+    for (const sourceRef of [
+      sourceIdentityRef(`${kind}:team`, tokened),
+      sourceIdentityRef(kind, variant),
+      tokened,
+    ]) {
+      const stale = await post(actions.editMapping, "editMapping", {
+        ...scope,
+        sourceRef,
+        previousLogin: "alice-two",
+        targetLogin: "alice-three",
+      });
+      expect(stale).toMatchObject({ status: 409 });
+    }
+    const rows = getDb().query("SELECT resource_id, metadata FROM audit_events").all();
+    expect(rows).toHaveLength(3);
+    expect(JSON.stringify([saved, edited, conflict, removed, rows])).not.toMatch(
+      /inert-token|private_token/,
     );
   });
 

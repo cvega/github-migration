@@ -480,7 +480,7 @@ describe("stored migration reads", () => {
       saveIdentityMappings(api, "acme", "ghe-migrator:gitlab", [
         { sourceIdentity: "https://source/users/zed", targetLogin: "other" },
       ]),
-    ).toThrow("A different target is already saved for https://source/users/zed.");
+    ).toThrow("A different target is already saved for zed.");
     getDb().run(
       "UPDATE migration_identity_mappings SET status = 'invitation_sent' WHERE source_identity = 'https://source/users/amy'",
     );
@@ -488,7 +488,7 @@ describe("stored migration reads", () => {
       saveIdentityMappings(api, "acme", "ghe-migrator:gitlab", [
         { sourceIdentity: "https://source/users/amy", targetLogin: "amy-cloud" },
       ]),
-    ).toThrow("An invitation for https://source/users/amy is already in progress or sent.");
+    ).toThrow("An invitation for amy is already in progress or sent.");
   });
 
   test("exports metrics for executable rows only", () => {

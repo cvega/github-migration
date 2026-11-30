@@ -3,19 +3,27 @@ import {
   bitbucketGroupIdentity,
   bitbucketUserIdentity,
   parseIdentityCsv,
-  safeGhesSourceIdentity,
-  sourceIdentityLabel,
   validateIdentityInput,
 } from "./identity-input";
+import { sourceIdentityDisplay } from "./source-identity";
+
+const label = (kind: string, identity: string) => sourceIdentityDisplay(kind, identity).label;
 
 test("Bitbucket group mappings display the group under distinct project keys", () => {
   const kind = "ghe-migrator:bitbucket-server:team";
   for (const key of ["TEST", "PROF01"]) {
     const id = bitbucketGroupIdentity("https://bb.example/context/rest/api/1.0", key, "group&a");
     expect(id).toBe(`https://bb.example/context/admin/groups/view?name=group%26a#${key}`);
-    expect(sourceIdentityLabel(kind, id)).toBe(`${key}/group&a`);
-    expect(sourceIdentityLabel(kind, id.split("#")[0]!)).toBe("group&a");
-    expect(sourceIdentityLabel("ghe-migrator:gitlab:team", id)).toBe(id);
+    expect(sourceIdentityDisplay(kind, id)).toEqual({
+      label: `${key} / group&a`,
+      recognized: true,
+    });
+    // A group URL without its project, or under another kind, is not a known shape.
+    expect(sourceIdentityDisplay(kind, id.split("#")[0]!)).toEqual({
+      label: "bb.example/context/admin/groups/view",
+      recognized: false,
+    });
+    expect(label("ghe-migrator:gitlab:team", id)).toBe("bb.example/context/admin/groups/view");
   }
   expect(() => bitbucketGroupIdentity("https://bb.example", "invalid/key", "group")).toThrow(
     "project key",
@@ -27,8 +35,8 @@ test("manual Bitbucket user mappings keep the archive URL but display the source
   const kind = "ghe-migrator:bitbucket-server";
   const identity = bitbucketUserIdentity(base, "source user");
   expect(identity).toBe("https://bb.example/context/users/source%20user");
-  expect(sourceIdentityLabel(kind, identity)).toBe("source user");
-  expect(sourceIdentityLabel(kind, "http://bitbucket:7990/users/admin")).toBe("admin");
+  expect(label(kind, identity)).toBe("source user");
+  expect(label(kind, "http://bitbucket:7990/users/admin")).toBe("admin");
   expect(() => bitbucketUserIdentity(base, "../alice")).toThrow("username");
 });
 
@@ -70,29 +78,17 @@ test("rejects malformed, ambiguous, or unsafe input", () => {
   ).toThrow("without credentials");
 });
 
-test("projects a reported GHES source URL to the identity a mapping is saved against", () => {
-  expect(
-    safeGhesSourceIdentity(
-      "ghe-migrator:gitlab",
-      "https://inert:secret@gitlab.example/users/jsmith?private_token=inert#frag",
-    ),
-  ).toBe("https://gitlab.example/users/jsmith");
-  expect(
-    safeGhesSourceIdentity(
-      "ghe-migrator:bitbucket-server:team",
-      "https://inert:secret@bb.example/admin/groups/view?name=project_admin_access&token=inert#PROF01",
-    ),
-  ).toBe("https://bb.example/admin/groups/view?name=project_admin_access#PROF01");
-  expect(
-    safeGhesSourceIdentity("ghe-migrator:gitlab:team", "https://gitlab.example/groups/a?x=1#y"),
-  ).toBe("https://gitlab.example/groups/a#y");
-  for (const unsafe of [
-    "ftp://gitlab.example/users/a",
-    "not a url",
-    "javascript:alert(1)",
-    `https://gitlab.example/${"a".repeat(2048)}`,
-    "https://gitlab.example/users/a\u0007",
+test("keeps an exact GHES source URL with its query and fragment as the key", () => {
+  for (const sourceIdentity of [
+    "https://gitlab.example/users/alice?view=1",
+    "https://gitlab.example/users/alice#x",
+    "https://bb.example/admin/groups/view?name=a&extra=1#P",
   ])
-    expect(safeGhesSourceIdentity("ghe-migrator:gitlab", unsafe)).toBeNull();
-  expect(safeGhesSourceIdentity("mannequin-login", "ghost")).toBeNull();
+    expect(
+      validateIdentityInput("ghe-migrator:gitlab", { sourceIdentity, targetLogin: "alice" }),
+    ).toEqual({ sourceIdentity, targetLogin: "alice" });
+  for (const sourceIdentity of ["ftp://gitlab.example/users/a", "not a url"])
+    expect(() =>
+      validateIdentityInput("ghe-migrator:gitlab", { sourceIdentity, targetLogin: "alice" }),
+    ).toThrow("exact HTTP(S) source URLs without credentials");
 });

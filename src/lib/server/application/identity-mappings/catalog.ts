@@ -4,8 +4,12 @@ import {
   mannequinTargetCredentialError,
 } from "$lib/server/application/mannequins";
 import { getMigrationTargetProfile, getMigrationTargetProfiles } from "$lib/server/core/targets";
-import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
-import { isIdentitySourceKind, sourceIdentityLabel } from "$lib/server/migrate/identity-input";
+import {
+  type IdentityMapping,
+  listIdentityMappings,
+} from "$lib/server/migrate/database/identity-mappings";
+import { isIdentitySourceKind } from "$lib/server/migrate/identity-input";
+import { sourceIdentityDisplay, sourceIdentityRef } from "$lib/server/migrate/source-identity";
 
 function selectedOrganization(url: URL, organizations: string[]): string | null {
   const requested = url.searchParams.get("org");
@@ -15,17 +19,32 @@ function selectedOrganization(url: URL, organizations: string[]): string | null 
 
 type TargetProfile = ReturnType<typeof getMigrationTargetProfiles>[number];
 
+/**
+ * The client-safe row for a stored mapping. The source key is an exact
+ * reported URL that can carry a token, so the page gets only its safe display
+ * and the opaque ref that forms post back.
+ */
+function mappingRow(profile: TargetProfile, host: string, mapping: IdentityMapping) {
+  const display = sourceIdentityDisplay(mapping.sourceKind, mapping.sourceIdentity);
+  return {
+    targetId: profile.id,
+    host,
+    targetOrg: mapping.targetOrg,
+    sourceKind: mapping.sourceKind,
+    sourceRef: sourceIdentityRef(mapping.sourceKind, mapping.sourceIdentity),
+    sourceLabel: display.label,
+    sourceRecognized: display.recognized,
+    targetLogin: mapping.targetLogin,
+    status: mapping.status,
+  };
+}
+
 /** Saved approvals and pending GHES decisions in one target organization. */
 function scopeMappings(profile: TargetProfile, organization: string) {
   const host = new URL(profile.webUrl).host;
   const rows = listIdentityMappings(profile.apiUrl, organization)
     .filter((mapping) => isIdentitySourceKind(mapping.sourceKind))
-    .map((mapping) => ({
-      ...mapping,
-      sourceLabel: sourceIdentityLabel(mapping.sourceKind, mapping.sourceIdentity),
-      targetId: profile.id,
-      host,
-    }));
+    .map((mapping) => mappingRow(profile, host, mapping));
   return {
     approved: rows.filter((mapping) => mapping.status === "approved"),
     // Unmapped mannequins stay on their own attribution flow.

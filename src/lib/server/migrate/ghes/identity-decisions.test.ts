@@ -513,62 +513,98 @@ describe("GitLab export lock across a decision stop", () => {
 });
 
 describe("conflict source URLs", () => {
-  const unsafe = {
-    user: "https://inert-user:inert-secret@gitlab.example/users/jsmith?private_token=inert-token#inert-fragment",
-    team: "https://inert-user:inert-secret@gitlab.example/groups/project_admin_access?private_token=inert-token",
+  // Inert markers stand in for provider tokens; the exact key may carry them, nothing shown may.
+  const tokened = {
+    user: "https://gitlab.example/users/jsmith?private_token=inert-token#inert-fragment",
+    team: "https://gitlab.example/groups/project_admin_access?private_token=inert-token",
   };
-  const safe = {
-    user: "https://gitlab.example/users/jsmith",
-    team: "https://gitlab.example/groups/project_admin_access",
-  };
+  const withCredentials = "https://inert-user:inert-secret@gitlab.example/users/other";
 
-  function exposed(h: Harness): string {
+  /** Everything an operator or log can see: events, the job checkpoint and the failure. */
+  function shown(h: Harness, failureReason: string | null): string {
     return JSON.stringify([
-      listIdentityMappings(h.record.targetApiUrl, h.record.targetOrg),
       getEvents(h.record.id),
       getGhesImportJobByMigrationId(h.record.id),
+      failureReason,
     ]);
   }
 
-  test("records only the safe projection of a pending identity", async () => {
+  test("records the exact reported URL as the key and shows only its safe display", async () => {
     const h = harness(EDITIONS[0]!, "url-pending");
     h.conflicts.push(
-      `${HEADER}user,${unsafe.user},${TARGET.user},map\nteam,${unsafe.team},${TARGET.team},merge\nuser,ftp://inert-host/users/other,,map\n`,
+      `${HEADER}user,${tokened.user},,map\nteam,${tokened.team},,merge\n` +
+        `user,${withCredentials},,map\nuser,ftp://inert-host/users/other,,map\n`,
     );
 
     const result = await h.run();
 
     expect(result.state).toBe("failed");
-    expect(result.failureReason).toContain("3 decisions needed");
-    expect(listIdentityMappings(h.record.targetApiUrl, h.record.targetOrg)).toMatchObject([
-      { sourceKind: "ghe-migrator:gitlab", sourceIdentity: safe.user, status: "unmapped" },
-      { sourceKind: "ghe-migrator:gitlab:team", sourceIdentity: safe.team, status: "unmapped" },
-    ]);
-    expect(`${exposed(h)}${result.failureReason}`).not.toMatch(
-      /inert-(secret|token|user|fragment|host)/,
+    expect(result.failureReason).toBe(
+      `4 decisions needed before GHES import ${GUID}: ` +
+        "gitlab.example/users/jsmith (unrecognized identity URL) already exists on ghes.example; " +
+        "gitlab.example/groups/project_admin_access (unrecognized identity URL) already exists in target; " +
+        "gitlab.example/users/other (unrecognized identity URL) already exists on ghes.example; " +
+        "unrecognized identity URL already exists on ghes.example. " +
+        "Nothing was imported. The prepared archive is kept on GHES.",
     );
+    // Query and fragment are kept exactly; a URL with credentials or not HTTP(S) is never stored.
+    expect(listIdentityMappings(h.record.targetApiUrl, h.record.targetOrg)).toMatchObject([
+      { sourceKind: "ghe-migrator:gitlab", sourceIdentity: tokened.user, status: "unmapped" },
+      { sourceKind: "ghe-migrator:gitlab:team", sourceIdentity: tokened.team, status: "unmapped" },
+    ]);
+    expect(shown(h, result.failureReason)).not.toMatch(/inert-(secret|token|user|fragment|host)/);
   });
 
-  test("applies an approval saved for the safe projection of a reported URL", async () => {
+  test("applies an approval only to the exact reported URL", async () => {
     const edition = EDITIONS[0]!;
     const h = harness(edition, "url-approved");
-    approve(h, edition, "user", "jsmith-ghes");
-    approve(h, edition, "team", "project_admin_access");
+    for (const [sourceKind, sourceIdentity, targetLogin] of [
+      ["ghe-migrator:gitlab", tokened.user, "jsmith-ghes"],
+      ["ghe-migrator:gitlab:team", tokened.team, "project_admin_access"],
+    ] as const)
+      approveIdentityMapping({
+        targetApiUrl: h.record.targetApiUrl,
+        targetOrg: h.record.targetOrg,
+        sourceKind,
+        sourceIdentity,
+        targetLogin,
+      });
     let mapped = "";
     h.ssh.map = async (_guid, csv) => {
       mapped = csv;
       return EMPTY;
     };
-    h.conflicts.push(`${HEADER}user,${unsafe.user},,map\nteam,${unsafe.team},,merge\n`);
+    h.conflicts.push(`${HEADER}user,${tokened.user},,map\nteam,${tokened.team},,merge\n`);
 
     const result = await h.run();
 
     expect(result.state).toBe("succeeded");
-    // ghe-migrator matches its own record URL, so the map keeps it; nothing else does.
-    expect(mapped).toContain(`${unsafe.user},https://ghes.example/jsmith-ghes,map`);
+    // ghe-migrator matches its own record URL, so the map sends it back exactly.
+    expect(mapped).toContain(`${tokened.user},https://ghes.example/jsmith-ghes,map`);
     expect(mapped).toContain(
-      `${unsafe.team},https://ghes.example/orgs/target/teams/project_admin_access,merge`,
+      `${tokened.team},https://ghes.example/orgs/target/teams/project_admin_access,merge`,
     );
-    expect(exposed(h)).not.toMatch(/inert-(secret|token|user|fragment)/);
+    expect(shown(h, result.failureReason)).not.toMatch(/inert-(secret|token|user|fragment)/);
+  });
+
+  test("an approval for one URL does not apply to the same path with another query", async () => {
+    const edition = EDITIONS[0]!;
+    const h = harness(edition, "url-query-variant");
+    approve(h, edition, "user", "jsmith-ghes");
+    h.conflicts.push(`${HEADER}user,${edition.user}?view=2,,map\n`);
+
+    const result = await h.run();
+
+    expect(result.state).toBe("failed");
+    expect(result.failureReason).toStartWith("1 decision needed");
+    expect(h.calls.filter((call) => call.startsWith("ssh.import"))).toEqual([]);
+    expect(
+      listIdentityMappings(h.record.targetApiUrl, h.record.targetOrg).map(
+        ({ sourceIdentity, status }) => [sourceIdentity, status],
+      ),
+    ).toEqual([
+      [edition.user, "approved"],
+      [`${edition.user}?view=2`, "unmapped"],
+    ]);
   });
 });

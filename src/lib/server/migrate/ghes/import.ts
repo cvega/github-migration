@@ -23,7 +23,6 @@ import {
   submitExporterArchive,
 } from "../exporters/worker";
 import type { MigrationEventEmitter } from "../github/monitor";
-import { isSafeGhesSourceIdentity } from "../identity-input";
 import { isMigrationRetirement } from "../runs/retirement";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
 import type { GhesImportJob, GhesImportJobPhase } from "./job";
@@ -518,10 +517,9 @@ function recordPendingIdentities(run: StartedImport, sourceKind: string, csvs: s
   ] as const) {
     const kindOfIdentity = `${sourceKind}${suffix}`;
     const identities = new Set(csvs.flatMap((csv) => getGhesIdentityConflicts(csv, kind)));
-    // A reported URL with no safe identity still stops the run, but is never persisted.
+    // Each key is the exact reported URL; a rejected URL still stops the run but is never persisted.
     for (const identity of identities)
-      if (isSafeGhesSourceIdentity(kindOfIdentity, identity))
-        discoverIdentityMapping(targetApiUrl, targetOrg, kindOfIdentity, identity);
+      discoverIdentityMapping(targetApiUrl, targetOrg, kindOfIdentity, identity);
   }
 }
 
@@ -621,7 +619,11 @@ async function applyMappings(
   const applied = new Set<string>();
   for (;;) {
     recordPendingIdentities(run, sourceKind, [conflicts, records]);
-    stopForMissingDecisions(run, guid, getGhesPendingDecisions(conflicts, records, users, teams));
+    stopForMissingDecisions(
+      run,
+      guid,
+      getGhesPendingDecisions(conflicts, records, users, teams, sourceKind),
+    );
     await verifyTargetUsers(
       new Set([
         ...getGhesIdentityConflicts(conflicts, "user"),

@@ -47,7 +47,7 @@ describe("GHES migration mapping", () => {
     ).toThrow("GHES user conflict requires a target URL; add an approved user mapping");
   });
 
-  test("names each unapproved user and team by the GHES name it collides with", () => {
+  test("names each unapproved user and team by the GHES name, else the safe source display", () => {
     const conflicts =
       `${header}user,https://bb/users/j%2Esmith,,rename\n` +
       `user,https://gitlab.example/users/alice,https://ghes.example/alice,map\n` +
@@ -65,6 +65,7 @@ describe("GHES migration mapping", () => {
       records,
       new Map([["https://gitlab.example/users/approved", "approved"]]),
       new Map([["https://gitlab.example/groups/approved", "approved"]]),
+      "ghe-migrator:bitbucket-server",
     );
     expect(decisions).toEqual([
       { kind: "user", sourceIdentity: "https://bb/users/j%2Esmith", name: "j.smith" },
@@ -72,30 +73,74 @@ describe("GHES migration mapping", () => {
       {
         kind: "team",
         sourceIdentity: "https://bb/admin/groups/view?name=project_admin_access#PROF01",
-        name: "project_admin_access",
+        name: "PROF01 / project_admin_access",
       },
       { kind: "team", sourceIdentity: "https://gitlab.example/groups/ops", name: "ops-team" },
-      { kind: "user", sourceIdentity: null, name: "not a url" },
-      { kind: "user", sourceIdentity: null, name: "not a url" },
-      { kind: "user", sourceIdentity: "https://bb/users/%E0%A4%A", name: "%E0%A4%A" },
+      { kind: "user", sourceIdentity: null, name: "unrecognized identity URL" },
+      { kind: "user", sourceIdentity: null, name: "unrecognized identity URL" },
+      {
+        kind: "user",
+        sourceIdentity: "https://bb/users/%E0%A4%A",
+        name: "bb/users/%E0%A4%A (unrecognized identity URL)",
+      },
     ]);
   });
 
-  test("bounds names and removes control characters before they reach operators", () => {
-    const long = "a".repeat(150);
-    const [decision] = getGhesPendingDecisions(
-      `${header}user,"https://bb/users/x",https://ghes.example/${long}%07,map\n`,
+  test("names never carry a source key's credentials, query or fragment", () => {
+    const secret = "inert-secret-marker";
+    const decisions = getGhesPendingDecisions(
+      `${header}user,https://u:${secret}@gitlab.example/users/a?private_token=${secret},,map\n` +
+        `user,https://gitlab.example/users/b?private_token=${secret},https://ghes.example/${secret}%07,map\n` +
+        `team,https://gitlab.example/groups/g#${secret},https://ghes.example/orgs/o/teams/${"t".repeat(150)},merge\n`,
       "",
       new Map(),
       new Map(),
+      "ghe-migrator:gitlab",
     );
-    expect(decision?.name).toBe("a".repeat(100));
-    const [control] = getGhesPendingDecisions(
-      `${header}user,"x\u0007y",,map\n`,
-      "",
-      new Map(),
-      new Map(),
+    expect(decisions.map(({ name }) => name)).toEqual([
+      "gitlab.example/users/a (unrecognized identity URL)",
+      "gitlab.example/users/b (unrecognized identity URL)",
+      "gitlab.example/groups/g (unrecognized identity URL)",
+    ]);
+    // A credential in the authority is rejected as a key; the others are kept exactly.
+    expect(decisions.map(({ sourceIdentity }) => sourceIdentity)).toEqual([
+      null,
+      `https://gitlab.example/users/b?private_token=${secret}`,
+      `https://gitlab.example/groups/g#${secret}`,
+    ]);
+  });
+
+  test("applies an approval only to the exact reported URL", () => {
+    const users = new Map([["https://gitlab.example/users/alice?x=1", "alice-ghes"]]);
+    const teams = new Map([
+      ["https://bb.example/admin/groups/view?name=admins#P1", "p1-admins"],
+      ["https://bb.example/admin/groups/view?name=ops#P2", "p2-ops"],
+    ]);
+    const conflicts =
+      `${header}user,https://gitlab.example/users/alice,,map\n` +
+      `user,https://gitlab.example/users/alice?x=2,,map\n` +
+      `user,https://gitlab.example/users/alice?x=1,,map\n` +
+      `team,https://bb.example/admin/groups/view?name=admins#P2,,merge\n` +
+      `team,https://bb.example/admin/groups/view?name=ops#P1,,merge\n` +
+      `team,https://bb.example/admin/groups/view?name=admins#P1,,merge\n`;
+    const pending = getGhesPendingDecisions(conflicts, "", users, teams, "ghe-migrator:gitlab");
+    expect(pending.map(({ sourceIdentity }) => sourceIdentity)).toEqual([
+      "https://gitlab.example/users/alice",
+      "https://gitlab.example/users/alice?x=2",
+      "https://bb.example/admin/groups/view?name=admins#P2",
+      "https://bb.example/admin/groups/view?name=ops#P1",
+    ]);
+    const approved =
+      `${header}user,https://gitlab.example/users/alice?x=1,,map\n` +
+      `team,https://bb.example/admin/groups/view?name=admins#P1,,merge\n` +
+      `team,https://bb.example/admin/groups/view?name=ops#P2,,merge\n`;
+    expect(
+      buildGhesMigrationMap(approved, "", "https://ghes.example", "org", "repo", users, teams),
+    ).toBe(
+      "model_name,source_url,target_url,recommended_action\n" +
+        "user,https://gitlab.example/users/alice?x=1,https://ghes.example/alice-ghes,map\n" +
+        "team,https://bb.example/admin/groups/view?name=admins#P1,https://ghes.example/orgs/org/teams/p1-admins,merge\n" +
+        "team,https://bb.example/admin/groups/view?name=ops#P2,https://ghes.example/orgs/org/teams/p2-ops,merge\n",
     );
-    expect(control?.name).toBe("xy");
   });
 });

@@ -477,7 +477,7 @@ describe("GHES import execution", () => {
       expect(result.state).toBe(blocked ? "failed" : "succeeded");
       if (blocked)
         expect(result.failureReason).toBe(
-          "1 decision needed before GHES import migration-guid-123: unknown already exists in target. Nothing was imported. The prepared archive is kept on GHES.",
+          "1 decision needed before GHES import migration-guid-123: bb/unknown (unrecognized identity URL) already exists in target. Nothing was imported. The prepared archive is kept on GHES.",
         );
       expect(getGhesImportJobByMigrationId(sibling.id)).toBeNull();
     },

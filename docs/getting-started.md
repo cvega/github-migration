@@ -257,11 +257,12 @@ for unresolved conflicts before import.
 Use the pencil on a saved user or team mapping to change its GitHub target without
 changing the source identity. The trash button removes the saved mapping.
 For a manual Bitbucket team mapping, enter the **Bitbucket project key** and
-**Bitbucket group name**. Project-scoped rows show the Bitbucket project key
+**Bitbucket group name**. Project-scoped rows show `{project key} / {group}`
 in the source column and only the GitHub team slug in the destination column. The importer still
 matches the exact archive identity. User CSV header: `source_identity,target_username`. Team CSV header:
-`source_identity,target_team_slug`. Keep the exact source URL, including a Bitbucket
-group's project fragment. Mannequin mappings use an exact mannequin login or node ID.
+`source_identity,target_team_slug`. Keep the exact source URL, including any query and a Bitbucket
+group's project fragment: an approval applies only to that exact URL. Mappings
+shows a source URL of an unrecognized shape by host and path only. Mannequin mappings use an exact mannequin login or node ID.
 GHES prepares the archive, queries conflicts, applies matching approved users and teams
 and rechecks before import. A team merge requires a saved decision. If a decision is
 missing, the run stops before import: save the indicated mapping, review the run status,

@@ -67,7 +67,7 @@ function failedMigration(): Migration {
   };
 }
 
-test("manual discovery records safe user and team identities only", async () => {
+test("manual discovery records exact keys and names rejected URLs by safe display only", async () => {
   const migration = failedMigration();
   insertMigration(migration);
   const now = new Date().toISOString();
@@ -90,7 +90,8 @@ test("manual discovery records safe user and team identities only", async () => 
     spyOn(GhesSshClient.prototype, "conflicts").mockResolvedValue({
       stdout:
         "model_name,source_url,target_url,recommended_action\n" +
-        "user,https://inert-user:inert-secret@gitlab.example/users/jsmith?private_token=inert-token,,map\n" +
+        "user,https://gitlab.example/users/jsmith?private_token=inert-token,,map\n" +
+        "user,https://inert-user:inert-secret@gitlab.example/users/other?private_token=inert-token,,map\n" +
         "team,https://gitlab.example/groups/project_admin_access,,merge\n" +
         "user,ftp://inert-host/users/other,,map\n",
       stderr: "",
@@ -102,17 +103,27 @@ test("manual discovery records safe user and team identities only", async () => 
     form.set("organization", "server-org");
     form.set("migrationId", migration.id);
 
-    expect(await discoverConflicts(form)).toEqual({
-      success: "Found 1 GHES user and 1 team conflict(s).",
+    const result = await discoverConflicts(form);
+    expect(result).toEqual({
+      success:
+        "Found 1 GHES user and 1 team conflict(s). 2 reported URL(s) could not be recorded: " +
+        "gitlab.example/users/other (unrecognized identity URL); unrecognized identity URL.",
     });
+    expect(JSON.stringify(result)).not.toContain("inert");
+    // The exact reported URL is the key, its query included; it stays in SQLite.
     expect(listIdentityMappings(api, "server-org")).toMatchObject([
-      { sourceKind: "ghe-migrator:gitlab", sourceIdentity: "https://gitlab.example/users/jsmith" },
+      {
+        sourceKind: "ghe-migrator:gitlab",
+        sourceIdentity: "https://gitlab.example/users/jsmith?private_token=inert-token",
+      },
       {
         sourceKind: "ghe-migrator:gitlab:team",
         sourceIdentity: "https://gitlab.example/groups/project_admin_access",
       },
     ]);
-    expect(JSON.stringify(listIdentityMappings(api, "server-org"))).not.toContain("inert");
+    expect(JSON.stringify(listIdentityMappings(api, "server-org"))).not.toMatch(
+      /inert-(secret|user|host)/,
+    );
   } finally {
     for (const stub of stubs) stub.mockRestore();
   }

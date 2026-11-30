@@ -104,8 +104,14 @@ users.
 
 A pending row shows `Needs a decision` in place of the GitHub user or team and
 a `Map {source}` action that saves an approved mapping. Until keep separate
-exists, mapping is the only decision offered there. Bitbucket groups are shown
-as `{project key}/{group}`, such as `PROF01/project_admin_access`.
+exists, mapping is the only decision offered there. Sources are shown by
+name only for known URL shapes: a Bitbucket user (`…/users/{slug}`) by its
+username, a Bitbucket group (`…/admin/groups/view?name={group}#{project key}`)
+as `{project key} / {group}`, such as `PROF01 / project_admin_access`, a GitLab
+user (`/{username}` or `/users/{username}`) by username, and a GitLab group
+(`/groups/{path}`) by its full path. Each name part must be a plain name with no
+URL syntax. Any other URL shows only its host and path, such as
+`gitlab.example/users/jsmith`, with `Unrecognized identity URL` beneath it.
 
 The same group can be pending in two organizations, so pending rows are listed
 only for the selected destination (`target` and `org` in the address, which
@@ -125,7 +131,9 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
 - One page-level alert headed `{n} names already exist on GHES`, naming each
   identity and the conflict: `jsmith already exists on {GHES host}.` for a
   user and `project_admin_access already exists in bitbucket-migration-test.`
-  for a team. The name is the existing GHES login or team slug. At most 200
+  for a team. The name is the existing GHES login or team slug, or, when GHES
+  reports none, the source's display from Mappings, with `(unrecognized
+  identity URL)` after an unrecognized one. At most 200
   names are listed, followed by `And {m} more.`; the count stays exact. The
   alert ends with `Decide each one in Mappings, then restart from mapping.`
 - Actions: `Open in Mappings` (the migration's target and organization) and
@@ -158,12 +166,19 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
   finishes or fails for another reason. A project that was already archived
   before export is never unarchived. Other failures keep their existing
   release.
-- Reported source URLs are reduced to a safe identity before they are recorded,
-  shown or matched: an HTTP(S) URL without credentials, query (except a
-  Bitbucket group's `name`) or, for users, fragment. An approval saved for that
-  identity applies to the reported URL. A URL with no safe identity still
-  stops the run but is not recorded. Stored values that are not safe are
-  ignored when read.
+- The exact reported `source_url`, including its query and fragment, is the
+  key a mapping is recorded, saved and matched against. Nothing is normalized:
+  two URLs that differ only in query, fragment, group name or project key are
+  separate identities, and an approval applies only to its own exact URL. The
+  key goes back to `ghe-migrator` in the mapping CSV and otherwise stays in
+  SQLite. Page data, form fields, form results, events, failure reasons, audit
+  records and logs carry only the display above; forms refer to a row by an
+  opaque digest that the server resolves again.
+- A reported URL is rejected as a key when it is not HTTP(S), has credentials
+  before the host, has control characters or surrounding space, or is longer
+  than 2048 characters. A rejected URL still stops the run and is named by its
+  host and path only, but it is not recorded; manual discovery lists it the
+  same way. Stored values that would be rejected are ignored when read.
 - Any other stop during mapping keeps its existing handling. A conflict that
   remains after an approved mapping, an interrupted `map` call, and a repeated
   mapping still end in **Review required**.

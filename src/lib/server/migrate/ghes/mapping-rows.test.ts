@@ -45,11 +45,11 @@ describe("ghe-migrator CSV records", () => {
     );
     expect(countGhesAuditFailures(`${header}repository,a,\n`)).toBe(1);
     expect(countGhesAuditFailures("  \n")).toBe(0);
-    // Only safe identities are returned; a value that is not an HTTP(S) URL has none.
-    const csv = `${header}user,https://s/users/u1,\nteam,https://s/groups/t1,\nuser,https://inert:x@s/users/u2?t=x,x\nuser,u3,\n`;
+    // Keys are exact reported URLs; credentials in the authority or a non-URL have none.
+    const csv = `${header}user,https://s/users/u1,\nteam,https://s/groups/t1,\nuser,https://inert:x@s/users/u2,x\nuser,https://s/users/u4?t=x#f,x\nuser,u3,\n`;
     expect(getGhesIdentityConflicts(csv, "user")).toEqual([
       "https://s/users/u1",
-      "https://s/users/u2",
+      "https://s/users/u4?t=x#f",
     ]);
     expect(getGhesIdentityConflicts(csv, "team")).toEqual(["https://s/groups/t1"]);
   });

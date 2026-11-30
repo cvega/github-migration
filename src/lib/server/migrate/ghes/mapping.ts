@@ -1,7 +1,7 @@
 import { parse } from "csv-parse/sync";
 import { stringify } from "csv-stringify/sync";
 import { z } from "zod";
-import { projectGhesSourceIdentity } from "../identity-input";
+import { ghesSourceKey, sourceIdentityText } from "../source-identity";
 
 const MISSING_COLUMNS = "ghe-migrator CSV is missing required mapping columns";
 
@@ -44,69 +44,73 @@ function targetUrl(webUrl: string, ...segments: string[]): string {
 }
 
 /**
- * The safe identity of a reported record: what a mapping is saved, listed and
- * looked up against. The reported URL itself goes only back to ghe-migrator.
+ * The key of a reported record: its exact source URL, which a mapping is saved
+ * and looked up against, or null when that URL is rejected and cannot be stored.
  */
-function identityKey(row: MappingRow, model: "user" | "team"): string | null {
-  return projectGhesSourceIdentity(model, row.source_url);
+function identityKey(row: MappingRow): string | null {
+  return ghesSourceKey(row.source_url);
 }
 
 function approvedTarget(
   row: MappingRow,
-  model: "user" | "team",
   approved: ReadonlyMap<string, string>,
 ): string | undefined {
-  const key = identityKey(row, model);
+  const key = identityKey(row);
   return key === null ? undefined : approved.get(key);
 }
 
-/** Safe source identities of one record type that GHES or the archive reports. */
+/** Storable keys of one record type that GHES or the archive reports. */
 export function getGhesIdentityConflicts(csv: string, kind: "user" | "team"): string[] {
   return parseRows(csv).flatMap((row) => {
-    const key = row.model_name === kind ? identityKey(row, kind) : null;
+    const key = row.model_name === kind ? identityKey(row) : null;
     return key === null ? [] : [key];
   });
+}
+
+/** Safe text for each reported URL of this record type that is rejected as a key. */
+export function getGhesRejectedIdentities(
+  csv: string,
+  kind: "user" | "team",
+  sourceKind: string,
+): string[] {
+  return parseRows(csv).flatMap((row) =>
+    row.model_name === kind && identityKey(row) === null
+      ? [sourceIdentityText(sourceKind, row.source_url)]
+      : [],
+  );
 }
 
 /** A user or team that already exists on GHES and has no approved decision. */
 export interface GhesPendingDecision {
   kind: "user" | "team";
-  /** The safe identity a mapping is saved against, or null when the reported URL has none. */
+  /** The exact key a mapping is saved against, or null when the reported URL is rejected. */
   sourceIdentity: string | null;
   /** The login or team slug that already exists on GHES. */
   name: string;
 }
 
-const MAX_NAME_LENGTH = 100;
+const GHES_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const GHES_TEAM_SLUG = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
 
-function lastPathSegment(value: string): string | null {
-  if (!URL.canParse(value)) return null;
-  const url = new URL(value);
+/** The login or team slug in a GHES target URL, when it is one GitHub could name. */
+function ghesTargetName(targetUrl: string, kind: "user" | "team"): string | null {
+  if (!URL.canParse(targetUrl)) return null;
+  const url = new URL(targetUrl);
   if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-  const segment = url.searchParams.get("name") ?? url.pathname.split("/").filter(Boolean).at(-1);
-  if (!segment) return null;
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return segment;
-  }
+  const name = url.pathname.replace(/\/$/, "").split("/").at(-1) ?? "";
+  return (kind === "user" ? GHES_LOGIN : GHES_TEAM_SLUG).test(name) ? name : null;
 }
 
 /**
- * The existing GHES name a conflict collides with: the login or team slug in
- * the target URL when GHES reports one, else the source's own name. Names are
- * shown to operators, so control characters are removed and length is bounded.
+ * The name a conflict is reported by: the existing GHES login or team slug
+ * when the target URL names one, else the safe display of the source URL.
+ * Names reach events and failure reasons, so the source key never does.
  */
-function conflictName(row: MappingRow): string {
-  // An unparsable value keeps only its last segment, so userinfo-like text is never shown.
-  const name =
-    lastPathSegment(row.target_url) ??
-    lastPathSegment(row.source_url) ??
-    row.source_url.split(/[/@]/).at(-1) ??
-    "";
-  return Array.from(name.replace(/\p{Cc}/gu, ""))
-    .slice(0, MAX_NAME_LENGTH)
-    .join("");
+function conflictName(row: MappingRow, kind: "user" | "team", sourceKind: string): string {
+  return (
+    ghesTargetName(row.target_url, kind) ??
+    sourceIdentityText(`${sourceKind}${kind === "team" ? ":team" : ""}`, row.source_url)
+  );
 }
 
 /** Every conflicting user or team in the CSVs without an approved mapping, in report order. */
@@ -115,17 +119,17 @@ export function getGhesPendingDecisions(
   recordsCsv: string,
   userMappings: ReadonlyMap<string, string>,
   teamMappings: ReadonlyMap<string, string>,
+  sourceKind: string,
 ): GhesPendingDecision[] {
   const pending = new Map<string, GhesPendingDecision>();
   for (const row of [...parseRows(conflictsCsv), ...parseRows(recordsCsv)]) {
     const kind = row.model_name;
     if (kind !== "user" && kind !== "team") continue;
-    if (approvedTarget(row, kind, kind === "user" ? userMappings : teamMappings)) continue;
-    const sourceIdentity = identityKey(row, kind);
-    pending.set(`${kind}\0${sourceIdentity ?? row.source_url}`, {
+    if (approvedTarget(row, kind === "user" ? userMappings : teamMappings)) continue;
+    pending.set(`${kind}\0${row.source_url}`, {
       kind,
-      sourceIdentity,
-      name: conflictName(row),
+      sourceIdentity: identityKey(row),
+      name: conflictName(row, kind, sourceKind),
     });
   }
   return [...pending.values()];
@@ -140,8 +144,8 @@ export function approvedBitbucketRecords(
     (row) =>
       row.model_name === "organization" ||
       row.model_name === "repository" ||
-      (row.model_name === "user" && approvedTarget(row, "user", users) !== undefined) ||
-      (row.model_name === "team" && approvedTarget(row, "team", teams) !== undefined),
+      (row.model_name === "user" && approvedTarget(row, users) !== undefined) ||
+      (row.model_name === "team" && approvedTarget(row, teams) !== undefined),
   );
   if (!records.some((row) => row.model_name === "repository"))
     throw new Error("GHES mapping audit returned no repository for the prepared Bitbucket archive");
@@ -162,13 +166,12 @@ export function buildGhesMigrationMap(
     const row = { ...original };
     const actionColumn = "recommended_action" in row ? "recommended_action" : "state";
     if (!(actionColumn in row)) throw new Error("ghe-migrator CSV is missing an action column");
-    const targetLogin =
-      row.model_name === "user" ? approvedTarget(row, "user", userMappings) : undefined;
+    const targetLogin = row.model_name === "user" ? approvedTarget(row, userMappings) : undefined;
     if (targetLogin) {
       row.target_url = targetUrl(webUrl, targetLogin);
       row[actionColumn] = "map";
     } else if (row.model_name === "team") {
-      const slug = approvedTarget(row, "team", teamMappings);
+      const slug = approvedTarget(row, teamMappings);
       // Reported URLs can carry credentials, so these invariant messages never include them.
       if (!slug) {
         throw new Error(
