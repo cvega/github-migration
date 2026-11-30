@@ -192,7 +192,7 @@ const GITLAB_MAX_SUBGROUPS = 19;
 const GITLAB_TOP_LEVEL_ROUTES = new Set(
   `- .well-known 404.html 422.html 500.html 502.html 503.html admin api
   apple-touch-icon.png assets dashboard deploy.html explore favicon.ico favicon.png
-  files groups health_check help import jwt login o oauth profile projects public
+  groups health_check help import jwt login o oauth profile projects public
   robots.txt s search sitemap sitemap.xml sitemap.xml.gz slash-command-logo.png
   snippets unsubscribes uploads users v2`.split(/\s+/),
 );
