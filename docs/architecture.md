@@ -479,7 +479,7 @@ dashboard recovers interrupted work and prunes retained history.
 | `events` | Append-only migration event log | Replayed for SSE catch-up |
 | `ghes_import_jobs` | Durable exporter-to-GHES import state | Stores exporter identity, archive path and hash, ghe-migrator GUID, source lock state, phase, and failure reason |
 | `migration_batch_items` | Durable batch membership | Enforces unique source and target identities per batch |
-| `migration_identity_mappings` | Approved source-to-target identity decisions | Scoped by target API, organization, source kind, and source identity; each decision maps a user or merges a team into an existing one, or keeps a GHES user separate under a new login |
+| `migration_identity_mappings` | Approved source-to-target identity decisions | Scoped by target API, source kind, and source identity, and by organization for team merges and mannequins; a GHES user decision applies to the whole instance. Each decision maps a user or merges a team into an existing one, or keeps a GHES user separate under a new login |
 | `profile_queue` | Namespaces awaiting a profile run | One pending entry per provider and namespace; dispatch failures are retained until retried |
 | `profile_runs` | Profile lifecycle and rollups | Stores provider, namespace, counters, API calls, timestamps, and terminal failure |
 | `profile_target_name_exceptions` | Resolved migration target names | One entry per completed-run repository whose target differs from its source leaf |

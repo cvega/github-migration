@@ -10,7 +10,7 @@
 	let interactive = $state(false);
 	onMount(() => { interactive = true; });
 	let teams = $state(false);
-	let editor = $state.raw<"manual" | "csv" | RowEditor | null>(null);
+	let editor = $state.raw<"manual" | "csv" | "export" | RowEditor | null>(null);
 	const rowEditor = $derived(typeof editor === "object" ? editor : null);
 	let selection = $state("");
 	let source = $state("");
@@ -33,6 +33,10 @@
 		return `?${query.length ? `${new URLSearchParams(query)}&` : ""}/${name}`;
 	};
 	const isGhes = (kind: string | undefined) => kind?.startsWith("ghe-migrator:") === true;
+	const isGhesUser = (kind: string | undefined) => isGhes(kind) && !kind?.endsWith(":team");
+	/** Where a row's decision applies: the whole GHES instance for a user, one organization otherwise. */
+	const place = (row: { host: string; targetOrg: string | null }) => row.targetOrg ? `${row.host}/${row.targetOrg}` : row.host;
+	const csvHeader = $derived(teams ? "source_identity,target_team_slug" : isGhesUser(sourceKind) ? "source_identity,target_username,decision" : "source_identity,target_username");
 	/** The saved decision in plain words; a GHES row says what the import will do with it. */
 	function decisionText(row: (typeof data.identityMappings)[number]): string | null {
 		if (!isGhes(row.sourceKind) || row.targetLogin === null) return null;
@@ -75,6 +79,7 @@
 	</fieldset>
 	<div class="flex flex-wrap items-center gap-2">
 		<h2 class="mr-auto w-full text-base font-semibold sm:w-auto">Saved {kind} mappings</h2>
+		<button type="button" class="secondary" disabled={!interactive || !options.length || busy} onclick={() => editor = "export"}>Export CSV</button>
 		<button type="button" class="secondary" disabled={!interactive || !options.length || busy} onclick={() => editor = "csv"}>Import CSV</button>
 		<button type="button" class="primary" disabled={!interactive || !options.length || busy} onclick={() => editor = "manual"}>Add {kind} mapping</button>
 	</div>
@@ -87,8 +92,8 @@
 		<form method="POST" action={action(pending ? "saveMappings" : "editMapping")} use:enhance={submit} class="space-y-3 rounded-md border border-gray-700 bg-gray-900 p-4">
 			<!-- The same source can be pending in two organizations, so the editor names the one it saves to. -->
 			<h3 class="font-semibold">{pending ? `Decide ${editing.sourceLabel}` : `Edit ${kind} mapping for ${editing.sourceLabel}`}</h3>
-			<p class="text-sm text-gray-400">In <span class="break-all font-mono text-gray-200">{editing.host}/{editing.targetOrg}</span></p>
-			<input type="hidden" name="target" value={editing.targetId} /><input type="hidden" name="organization" value={editing.targetOrg} />
+			<p class="text-sm text-gray-400">In <span class="break-all font-mono text-gray-200">{place(editing)}</span>{#if isGhes(editing.sourceKind)}. {editing.targetOrg ? `Team decisions apply to ${editing.targetOrg}.` : "User decisions apply to this GHES instance."}{/if}</p>
+			<input type="hidden" name="target" value={editing.targetId} /><input type="hidden" name="organization" value={editing.organization} />
 			<input type="hidden" name="sourceKind" value={editing.sourceKind} /><input type="hidden" name="sourceRef" value={editing.sourceRef} />
 			{#if !pending}<input type="hidden" name="previousLogin" value={editing.targetLogin} /><input type="hidden" name="previousDecision" value={editing.decision} />{/if}
 			{#key rowEditor}
@@ -102,6 +107,26 @@
 			{/key}
 			<div class="flex justify-end gap-2"><button type="button" class="secondary" disabled={busy} onclick={closeEditor}>Cancel</button>
 				<button type="submit" class="primary" disabled={busy}>{pending ? "Save decision" : "Save changes"}</button></div>
+		</form>
+	{:else if editor === "export" && scope}
+		<!-- A plain GET download: the file is the only place exact keys reach the browser, so it never passes through page or form data. -->
+		<form method="GET" action="/mannequins/export" data-sveltekit-reload class="space-y-3 rounded-md border border-gray-700 bg-gray-900 p-4">
+			<h3 class="font-semibold">Export {kind} mappings</h3>
+			<input type="hidden" name="target" value={scope.target} /><input type="hidden" name="org" value={scope.organization} />
+			<div class="grid gap-3 sm:grid-cols-2">
+				<label>GitHub organization
+					<select value={key(scope)} onchange={e => {selection = e.currentTarget.value; source = "";}}>
+						{#each options as s (key(s))}<option value={key(s)}>{s.host}/{s.organization}</option>{/each}
+					</select>
+				</label>
+				<label>Source identity type<select name="sourceKind" value={sourceKind} onchange={e => source = e.currentTarget.value}>
+					{#each sources as [id, label] (id)}<option value={id}>{label}</option>{/each}
+				</select></label>
+			</div>
+			<p class="text-sm text-gray-400">{isGhesUser(sourceKind) ? "User decisions apply to this GHES instance, so every organization exports the same users." : isGhes(sourceKind) ? `Team decisions apply to ${scope.organization}.` : `Mannequin mappings apply to ${scope.organization}.`}
+				{isGhes(sourceKind) ? "Names that still need a decision have an empty target. Fill them in and import the file." : ""}</p>
+			<div class="flex justify-end gap-2"><button type="button" class="secondary" onclick={() => editor = null}>Cancel</button>
+				<button type="submit" class="primary">Download CSV</button></div>
 		</form>
 	{:else if editor && scope}
 		<form method="POST" enctype="multipart/form-data" action={action("saveMappings")} use:enhance={submit} class="space-y-3 rounded-md border border-gray-700 bg-gray-900 p-4">
@@ -117,6 +142,7 @@
 					{#each sources as [id, label] (id)}<option value={id}>{label}</option>{/each}
 				</select></label>
 			</div>
+			{#if isGhesUser(sourceKind)}<p class="text-sm text-gray-400">User decisions apply to this GHES instance.</p>{/if}
 			{#if editor === "manual"}
 				<div class="grid gap-3 {sourceKind === 'ghe-migrator:bitbucket-server:team' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}">
 					{#if sourceKind === "ghe-migrator:bitbucket-server:team"}
@@ -133,15 +159,15 @@
 				{/if}
 			{:else}
 				<label>CSV file<input type="file" name="csv" accept=".csv,text/csv" required /></label>
-				<p class="text-sm text-gray-400">Header: <code>source_identity,{teams ? "target_team_slug" : "target_username"}</code>. Up to 500 mappings.</p>
+				<p class="text-sm text-gray-400">Header: <code class="break-all">{csvHeader}</code>{isGhesUser(sourceKind) ? ", with map or keep_separate as each decision" : ""}. Up to 500 mappings. An exported file imports as it is; rows left empty stay undecided.</p>
 			{/if}
 			<div class="flex justify-end gap-2"><button type="button" class="secondary" onclick={() => editor = null}>Cancel</button>
 				<button type="submit" class="primary" disabled={busy}>{editor === "csv" ? "Import mappings" : "Save mapping"}</button></div>
 		</form>
 	{/if}
 	{#if data.pendingElsewhere.length}
-		<p class="text-sm text-gray-400">Other organizations have names that already exist on GHES without a decision:
-			{#each data.pendingElsewhere as other, index (key(other))}{index > 0 ? ", " : " "}<a class="break-all text-blue-400 hover:underline" href={`?${new URLSearchParams({ target: other.target, org: other.organization })}`}>{other.host}/{other.organization} ({other.count})</a>{/each}.
+		<p class="text-sm text-gray-400">Other destinations have names that already exist on GHES without a decision:
+			{#each data.pendingElsewhere as other, index (`${other.target}/${other.organization ?? ""}`)}{index > 0 ? ", " : " "}<a class="break-all text-blue-400 hover:underline" href={`?${new URLSearchParams(other.organization ? { target: other.target, org: other.organization } : { target: other.target })}`}>{place({ host: other.host, targetOrg: other.organization })} ({other.count})</a>{/each}.
 		</p>
 	{/if}
 	{#if form?.error || form?.success}<p role="status" class="text-sm {form.error ? 'text-red-400' : 'text-green-400'}">{form.error ?? form.success}</p>{/if}
@@ -149,15 +175,15 @@
 		<div class="hidden grid-cols-[1fr_1fr_5rem] gap-4 bg-gray-900 px-4 py-2 text-sm text-gray-400 sm:grid"><span>Source {teams ? "group or team" : "user"}</span><span>GitHub {kind}</span></div>
 		{#each rows as row ([row.targetId,row.targetOrg,row.sourceKind,row.sourceRef].join("\0"))}
 			<div class="grid items-center gap-2 border-t border-gray-800 px-4 py-3 sm:grid-cols-[1fr_1fr_5rem] sm:gap-4">
-				<span class="min-w-0"><span class="block break-words font-mono text-sm">{row.sourceLabel}</span>{#if !row.sourceRecognized}<span class="block text-[13px] text-gray-400">Unrecognized identity URL</span>{/if}{#if row.reservedLogin}<span class="block text-[13px] text-gray-400">Reserved login on GitHub</span>{/if}<span class="block break-all text-[13px] text-gray-400">{row.host}/{row.targetOrg}</span></span>
+				<span class="min-w-0"><span class="block break-words font-mono text-sm">{row.sourceLabel}</span>{#if !row.sourceRecognized}<span class="block text-[13px] text-gray-400">Unrecognized identity URL</span>{/if}{#if row.reservedLogin}<span class="block text-[13px] text-gray-400">Reserved login on GitHub</span>{/if}<span class="block break-all text-[13px] text-gray-400">{place(row)}</span></span>
 				{#if row.targetLogin === null}
 					<span class="text-sm text-gray-400">Needs a decision</span>
 				{:else}
 					<span class="min-w-0"><span class="block break-words font-mono text-sm">{teams ? "" : "@"}{row.targetLogin}</span>{#if decisionText(row)}<span class="block text-[13px] text-gray-400">{decisionText(row)}</span>{/if}</span>
 				{/if}
 				<form method="POST" action={action("removeMapping")} use:enhance={submit} class="flex gap-2 sm:justify-end">
-					<input type="hidden" name="target" value={row.targetId} /><input type="hidden" name="organization" value={row.targetOrg} /><input type="hidden" name="sourceKind" value={row.sourceKind} /><input type="hidden" name="sourceRef" value={row.sourceRef} />
-					<button type="button" disabled={!interactive || busy} aria-label={row.targetLogin === null ? `Decide ${row.sourceLabel} in ${row.targetOrg}` : `Edit mapping for ${row.sourceLabel}`} title={row.targetLogin === null ? "Decide" : "Edit mapping"} class="row-action hover:text-blue-400" onclick={(event) => editor = { row, trigger: event.currentTarget }}><Octicon name="pencil" /></button>
+					<input type="hidden" name="target" value={row.targetId} /><input type="hidden" name="organization" value={row.organization} /><input type="hidden" name="sourceKind" value={row.sourceKind} /><input type="hidden" name="sourceRef" value={row.sourceRef} />
+					<button type="button" disabled={!interactive || busy} aria-label={row.targetLogin === null ? `Decide ${row.sourceLabel} in ${place(row)}` : `Edit mapping for ${row.sourceLabel}`} title={row.targetLogin === null ? "Decide" : "Edit mapping"} class="row-action hover:text-blue-400" onclick={(event) => editor = { row, trigger: event.currentTarget }}><Octicon name="pencil" /></button>
 					<button type="submit" disabled={busy} aria-label={`Remove mapping for ${row.sourceLabel}`} title="Remove mapping" class="row-action hover:text-red-400"><Octicon name="trash" /></button>
 				</form>
 			</div>

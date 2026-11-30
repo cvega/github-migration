@@ -381,7 +381,13 @@ describe("mannequin target selection", () => {
       url: new URL("http://localhost/mannequins?target=ghes&org=other-org"),
     } as never);
     expect(
-      other?.identityMappings.map((row) => [row.sourceLabel, row.targetOrg, row.status]),
+      other?.identityMappings.map(
+        (row: { sourceLabel: string; targetOrg: string | null; status: string }) => [
+          row.sourceLabel,
+          row.targetOrg,
+          row.status,
+        ],
+      ),
     ).toEqual([
       ["alice", null, "approved"],
       ["bob", null, "unmapped"],

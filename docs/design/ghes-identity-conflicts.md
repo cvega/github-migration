@@ -57,7 +57,12 @@ as `rename`. Offering it again needs a documented, verified `ghe-migrator` path.
 
 Reserved logins (`admin`, `root`, and the rest of GitHub's reserved names) can
 only be mapped or kept separate. User decisions apply to the whole GHES
-instance. Team decisions apply to one organization.
+instance: a person has one account there, so a decision saved while importing
+into one organization applies to every import into that instance, and a person
+reported again from another organization is the same pending row. Team
+decisions apply to one organization, because a merge grants access inside it;
+the same group can be merged differently, or be pending, in each organization.
+GHEC mannequin mappings stay per organization.
 
 ## Evidence groups
 
@@ -134,8 +139,7 @@ it gets no suggestion. Editing a saved GHES user decision opens the same control
 with its decision selected; editing a team opens its slug. Saving never replaces a different saved decision;
 that is an edit, which applies only if the row still holds the decision the
 editor showed. Mannequin mappings for GHEC stay single-target and cannot be
-kept separate, and no team can be. The Mappings CSV still carries map
-decisions only.
+kept separate, and no team can be.
 
 A decided row shows the login or slug and, beneath it, `Mapped to the existing
 user`, `Kept separate as a new suspended user` or `Merged into the existing
@@ -156,11 +160,70 @@ URL syntax. Any other URL shows only its host and path, such as
 
 The same group can be pending in two organizations, so pending rows are listed
 only for the selected destination (`target` and `org` in the address, which
-`Open in Mappings` sets). Every row shows its `{GHES host}/{organization}` under
-the source, and the editor names it as `In {GHES host}/{organization}`. Other
-organizations with pending names are linked above the list as
-`{GHES host}/{organization} ({count})`. Approved mappings stay listed for every
-organization.
+`Open in Mappings` sets): the selected target's pending users, which belong to
+the whole instance, and the selected organization's pending teams. A user row
+shows its `{GHES host}` under the source, and its editor says `In {GHES host}.
+User decisions apply to this GHES instance.` A team row shows
+`{GHES host}/{organization}`, and its editor says `In {GHES host}/{organization}.
+Team decisions apply to {organization}.` Other destinations with pending names
+are linked above the list, after `Other destinations have names that already
+exist on GHES without a decision:`, as `{GHES host}/{organization} ({count})`
+for an organization's teams and `{GHES host} ({count})` for another instance's
+users. Approved mappings stay listed for every organization; an approved user
+appears once per instance.
+
+#### Mappings CSV
+
+`Export CSV` beside `Import CSV` opens `Export {user|team} mappings` with the
+organization and source identity type, and `Download CSV` downloads that scope
+as a file. A user export is the same for every organization on the instance
+(`User decisions apply to this GHES instance, so every organization exports the
+same users.`). It lists the approved rows and, for GHES, the names still
+waiting for a decision, with an empty target and decision (`Names that still
+need a decision have an empty target. Fill them in and import the file.`).
+Invitations in progress are not exported.
+
+| Identity type | Header |
+|---|---|
+| GHES user | `source_identity,target_username,decision,source` |
+| GHES team | `source_identity,target_team_slug,source` |
+| Mannequin login or node ID | `source_identity,target_username` |
+
+- `decision` is `map` or `keep_separate`, the interface words, never `rename`.
+  A team has no decision column, because it can only be merged.
+- `source` is the safe display from Mappings, with `(unrecognized identity
+  URL)` after an unrecognized one. It is for people; import ignores it. A
+  display that a spreadsheet would read as a formula (starting with `=`, `+`,
+  `-`, `@`, tab or carriage return) is written with a leading `'`.
+- `source_identity` is the exact key when its display is recognized: a
+  recognized user or group URL has no query or fragment beyond a Bitbucket
+  group's validated name and project key, so it holds nothing the page could
+  not already show. Any other GHES key may carry a token in its query or
+  fragment, so it is written as `ref:` and the row's opaque digest. Mannequin
+  logins and node IDs are written as they are.
+
+Import accepts the two-column header as before, or the exported header; the
+`decision` column (users only) and the `source` column are optional but keep
+that order. A `ref:` resolves only to a row still listed for the same target,
+organization (or instance, for a user) and identity type, so a ref from another
+scope or a removed row is refused with `CSV row {n}: No listed identity matches
+this ref; export the CSV again.` A GHES row with an empty target and decision
+stays undecided and is counted, not saved; a target without a decision is
+refused with `Enter map or keep_separate as the decision.` The result reads
+`Saved {n} mapping(s).`, followed by `{m} left undecided.` when there are some.
+A file with no decision to save is refused with `The CSV has no decisions to
+save. Fill in {target column} for a row.` Every other rule is unchanged: the
+file is strictly decoded, at most 500 rows and 256 KiB, a padded or malformed
+row refuses the whole file by row number, a duplicate (including a ref and its
+key) is refused, and saving never replaces a different saved decision. So a
+file imported unchanged saves the same decisions on the same exact keys, and
+filling in its pending rows decides them.
+
+The download is a `GET` of `/mannequins/export`, an administrator route like
+the page. Its response is `no-store`, and the audit record
+`migration.identity_mappings_exported` keeps only the scope and counts (rows,
+pending rows and rows written by ref), never a key or display.
+
 
 ### Migration detail, when a decision is still missing at import
 
@@ -191,7 +254,11 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
   on GHES stops the same way, before any `map` or import call, naming the
   chosen name: `jsmith-bitbucket already exists on {GHES host}.` The decision
   stays approved; the administrator edits it in Mappings and restarts from
-  mapping.
+  mapping. Because a user decision covers the instance, this also happens when
+  an earlier import already created that suspended user and a later import
+  reports the same person: the toolkit cannot tell that account from someone
+  else's, so it stops rather than guess, and the administrator edits the
+  decision to `Map to` the login the earlier import created.
 - Operators with scoped access see the ordinary failure without names;
   Mappings is an administrator page.
 
@@ -234,7 +301,8 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
   own exact URL. SQLite compares the key byte for byte. URL parsing is used only
   to validate a key and to build its display, never to rewrite it. The
   key goes back to `ghe-migrator` in the mapping CSV and otherwise stays in
-  SQLite. Page data, form fields, form results, events, failure reasons, audit
+  SQLite, except that an administrator's Mappings CSV export writes a key whose
+  display is recognized (see Mappings CSV). Page data, form fields, form results, events, failure reasons, audit
   records and logs carry only the display above; forms refer to a row by an
   opaque digest that the server resolves again.
 - A reported URL is rejected as a key when it is not HTTP(S), has credentials

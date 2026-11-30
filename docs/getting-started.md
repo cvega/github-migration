@@ -267,8 +267,15 @@ changing the source identity. The trash button removes the saved mapping.
 For a manual Bitbucket team mapping, enter the **Bitbucket project key** and
 **Bitbucket group name**. Project-scoped rows show `{project key} / {group}`
 in the source column and only the GitHub team slug in the destination column. The importer still
-matches the exact archive identity. User CSV header: `source_identity,target_username`. Team CSV header:
-`source_identity,target_team_slug`. Keep the exact source URL, including any query and a Bitbucket
+matches the exact archive identity. A GHES user decision applies to every organization on
+that GHES instance; a team merge and a mannequin mapping apply to one organization.
+User CSV header: `source_identity,target_username`, optionally followed by `decision`
+(`map` or `keep_separate`, GHES users only) and `source`. Team CSV header:
+`source_identity,target_team_slug`, optionally followed by `source`. **Export CSV**
+downloads a scope in that format, including names that still need a decision with an
+empty target; fill those in and import the file. An exported `source` column is for
+reading only, and a source URL Mappings does not recognize is exported as `ref:` and an
+opaque digest, so a token in its query is never written. Keep the exact source URL, including any query and a Bitbucket
 group's project fragment: an approval applies only to that exact URL. Nothing is
 trimmed or normalized: letter case, an explicit `:443` port and percent-encoding are
 part of the key. A form value or CSV field with spaces at the start or end, or with
