@@ -4,13 +4,30 @@ This is the GitHub Migration Toolkit: a Bun/SvelteKit dashboard and a separate
 repository-analysis worker sharing SQLite. Preserve migration correctness,
 durable history, and access scope when changing behavior.
 
+## What the app is for
+
+The app does three things, and only these until the human widens the scope:
+
+1. **Profile**: inventory a source so operators know its size and contents.
+2. **Map**: record who each source user and team is on the destination
+   (mannequin reclaims for GHEC, Mappings for GHES).
+3. **Migrate**: an operator starts a repository or batch and it works, or it
+   stops before importing and says which mappings are missing.
+
+Judge every change by whether it serves one of these for a real operator with
+real data. The simplest code that does that is the goal; safety rules below
+exist to protect remote writes, credentials and access, not to cover every
+input a provider could theoretically send.
+
 ## Start here
 
 - Read `CONTRIBUTING.md` and the relevant section of `docs/development.md`.
 - Use `docs/code-map.md` to find the files that own dispatch, recovery, routes,
   providers and config before searching.
 - Use `package.json`, `scripts/gates.ts`, production contracts, and nearby tests
-  for current commands and behavior. Design documents can describe future work;
+  for current commands and behavior. Design documents can describe future work.
+  They describe what operators see and do, not implementation detail such as
+  character tables or byte-level parsing rules;
   an executor file or environment setting alone does not establish support.
 - Use Bun at the version in `package.json` (currently 1.4.5). Server code depends
   on `bun:sqlite`; do not substitute Node, npm, or a different test runner.
@@ -21,8 +38,16 @@ durable history, and access scope when changing behavior.
 
 ## Code quality
 
-- Before building, split any issue expected to change more than about 1,000
-  lines of production code. Exclude tests from the estimate.
+- Keep changes proportionate. Build the smallest change that does what the
+  issue asks; prefer deleting or reusing code over adding it. Do not add
+  handling for inputs a real provider or operator would not produce unless it
+  prevents credential exposure, unauthorized access or an unsafe remote write.
+- State the net production line change (added minus deleted, excluding tests)
+  in every PR body.
+- Before building, estimate the production lines. Ask the human before
+  building a feature or fix expected to add more than about 300 production
+  lines, and split any issue expected to change more than about 1,000. Exclude
+  tests from both estimates.
 - Give each function one responsibility and a name that describes its result or effect.
   Aim for at most 60 lines and 15 branches. Explain in a nearby comment when a
   longer sequence needs to stay together. Comments should record the reason for
@@ -75,7 +100,7 @@ production modules directly under `src/lib/server/`.
 - Determine supported routes from `src/lib/source-provider.ts`,
   `src/lib/migration-target.ts`, application capabilities, and executor registry.
   Currently GitHub, GitLab, Bitbucket Server and Bitbucket Cloud target GHEC;
-  GitLab and Bitbucket Server target GHES. `docs/route-matrix.md` records each
+  GitLab, Bitbucket Server and Bitbucket Cloud target GHES. `docs/route-matrix.md` records each
   route's support level.
 - A timeout, abort, or lost response does not prove a remote write failed.
   Preserve checkpoints and `reconciliation_required` when the outcome is unknown.
@@ -281,11 +306,19 @@ blocking review findings.
 ## Review bar
 
 - Findings use the P0–P4 scale. Block only on P0–P1 findings with a concrete
-  failing scenario; unauthorized access, credential exposure, and unsafe
+  failing scenario that a real operator could hit with real provider data or
+  normal use of the app; unauthorized access, credential exposure, and unsafe
   handling of uncertain remote writes count even without a reproduced wrong
   output.
-- The coordinator files each P2 as its own issue, linked to the PR. P2s never
-  block merge.
+- A scenario that needs a constructed input a provider or operator would not
+  normally produce (malformed Unicode, crafted URLs, padded or control
+  characters, reserved-word collisions) is P3 at most, unless it leads to one
+  of the three exceptions above.
+- Also report as a finding a change that is much larger than the issue needs,
+  or that adds handling the issue did not ask for.
+- The coordinator files a P2 as its own issue, linked to the PR, only when an
+  operator would notice it in normal use; otherwise it stays a PR note. P2s
+  never block merge.
 - P3–P4 findings stay as notes on the PR and are never filed as issues.
 - Allow at most one re-review per PR. Skip areas that had no above-P3
   findings in their last round. The PR is ready once blockers are resolved
@@ -306,7 +339,7 @@ blocking review findings.
 
 ## Fixing review findings
 
-- Before fixing, search for the same pattern in sibling code paths (other providers,
+- For a P0–P1, before fixing, search for the same pattern in sibling code paths (other providers,
   other routes, other transports, UI and storage layers that carry the same data).
   Fix sibling occurrences of a blocking finding in the same PR, or file each as
   its own issue at the same priority; never leave them only as PR notes.
