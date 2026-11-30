@@ -424,6 +424,8 @@ test("GitLab's complete reserved extension and positional route sets show the ho
         [group, `${base}/groups/platform/ops/${route}`],
       ],
     ),
+    [user, `${base}/files?token=inert`],
+    [group, `${base}/groups/%66iles`],
     // `o` scopes organizations at the top level, so it is no group or user.
     [group, `${base}/groups/o`],
     [group, `${base}/groups/O/acme`],
@@ -450,7 +452,11 @@ test("GitLab's complete reserved extension and positional route sets show the ho
     [user, `${base}/fixturepatch`, "fixturepatch"],
     [user, `${base}/users/md.fixture`, "md.fixture"],
     [user, `${base}/oo`, "oo"],
-    // A top-level group may use any subgroup route, and a subgroup any top-level route.
+    [user, `${base}/files`, "files"],
+    [user, `${base}/users/Files`, "Files"],
+    [group, `${base}/groups/files`, "files"],
+    [group, `${base}/groups/Files/ops`, "Files/ops"],
+    // Subgroup-only routes are valid at the root, and root-only routes below it.
     [group, `${base}/groups/badges`, "badges"],
     [group, `${base}/groups/badges/ops`, "badges/ops"],
     [group, `${base}/groups/platform/help`, "platform/help"],
@@ -467,11 +473,10 @@ test("GitLab's complete reserved extension and positional route sets show the ho
     [group, `${base}/groups/platform/gitlab-lfs`, "platform/gitlab-lfs"],
     [group, `${base}/groups/platform/lfs/objects`, "platform/lfs/objects"],
   ];
-  for (const [kind, url, label] of recognized)
+  for (const [kind, url, label] of recognized) {
     expect([url, ghesSourceDisplay(kind, url)]).toEqual([url, { label, recognized: true }]);
-  // A recognized canonical key still exports raw, keeping the exact key.
-  for (const url of [`${base}/groups/platform/help`, `${base}/groups/badges/ops`])
-    expect(exportedSourceIdentity(group, url).sourceIdentity).toBe(url);
+    expect(exportedSourceIdentity(kind, url)).toEqual({ sourceIdentity: url, source: label });
+  }
 });
 
 test("audit records point at a GHES identity by ref and at a mannequin login directly", () => {
