@@ -38,6 +38,12 @@ export interface EditionFixture {
   ): { collector: SourceIdentityCollector; requests: string[] };
 }
 
+/**
+ * Emails with nothing to read: empty, spaces, line breaks, and characters that
+ * print nothing. An API or an export that returns one has reported no email.
+ */
+export const BLANK_EMAILS = ["", " ", "\t", " \r\n ", "\u00a0", "\u3000", "\u200b", "\ufeff"];
+
 type Routes = (url: URL) => unknown;
 
 const json = (data: unknown) => Response.json(data);

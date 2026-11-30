@@ -14,6 +14,7 @@ import { DOMAIN_STORES } from "$lib/server/schemas";
 import { __setIdentityPreflightDependenciesForTests, runIdentityPreflight } from "./preflight";
 import { approveIdentityGroup, decideIdentity } from "./preflight-decisions";
 import {
+  BLANK_EMAILS,
   EDITION_ENV_KEYS,
   EDITION_FIXTURES,
   type EditionFixture,
@@ -221,6 +222,78 @@ describe.each(EDITION_FIXTURES)("$name preflight", (edition) => {
       });
     expect(listIdentityMappings(GHES_API, "target").filter((row) => row.targetLogin)).toHaveLength(
       cloud ? 0 : 2,
+    );
+  });
+
+  test("standing same-email and same-directory approvals map nobody with a blank email on either side", async () => {
+    setSameDirectory(GHES_API, true, "casey");
+    serve(edition, { people: [person("jsmith"), person("mlopez")], groups: [] });
+    const first = await check(edition);
+    for (const group of ["same-email", "same-directory"]) {
+      const approved = approveIdentityGroup(admin, {
+        targetProfileId: "ghes",
+        targetOrg: "target",
+        group,
+        sameDirectoryRevision: first.sameDirectory.revision,
+      });
+      expect(approved.data).toMatchObject({ group, approvedBy: "casey" });
+    }
+
+    // A later batch: active people with an account of the same login on GHES. For every
+    // blank value, one has it in the source, one on GHES, and one has the same blank on both.
+    restore?.();
+    const blanks = BLANK_EMAILS.flatMap((blank, index) => [
+      { who: person(`src${index}`, { email: blank }), ghes: `src${index}@corp.example` },
+      { who: person(`ghes${index}`), ghes: blank },
+      { who: person(`both${index}`, { email: blank }), ghes: blank },
+    ]);
+    const people = [...blanks.map(({ who }) => who), person("tchen"), person("pkumar")];
+    serve(edition, {
+      people,
+      onGhes: people.map(({ login }) => login),
+      ghesEmail: {
+        ...Object.fromEntries(blanks.map(({ who, ghes }) => [who.login, ghes])),
+        pkumar: "pkumar@contractor.example",
+      },
+      groups: [],
+    });
+    const later = await check(edition);
+    expect(later.sameDirectory).toEqual(first.sameDirectory);
+    const stored = new Map(
+      listIdentityMappings(GHES_API, "target").map((row) => [row.sourceIdentity, row]),
+    );
+    // Each person is still recorded under the exact source key, undecided and with no proposal.
+    for (const { who } of blanks)
+      expect([who.login, stored.get(edition.userKey(who))]).toEqual([
+        who.login,
+        expect.objectContaining({
+          status: "unmapped",
+          targetLogin: null,
+          proposedLogin: null,
+          approvedBy: null,
+          evidenceGroup: "needs-review",
+        }),
+      ]);
+    const review = later.groups.find(({ group }) => group === "needs-review");
+    const pending = new Set(review?.identities.map(({ ref }) => ref));
+    for (const { who } of blanks)
+      expect(pending).toContain(
+        sourceIdentityRef(`ghe-migrator:${edition.provider}`, edition.userKey(who)),
+      );
+    // The approvals still stand for the people both sides report a readable email for.
+    // Cloud reports no email at all, so they map none of its people.
+    const mapped = [...stored.values()].filter((row) => row.targetLogin !== null);
+    expect(
+      mapped.map((row) => [row.targetLogin, row.evidenceGroup, row.approvedBy]).sort(),
+    ).toEqual(
+      cloud
+        ? []
+        : [
+            ["jsmith", "same-email", "casey"],
+            ["mlopez", "same-directory", "casey"],
+            ["pkumar", "same-directory", "casey"],
+            ["tchen", "same-email", "casey"],
+          ],
     );
   });
 

@@ -125,6 +125,10 @@ edition never reports it or this account has none. Grouping is strict about it:
 - A map is proposed only for an account the source reports as a person and as
   active, with an email reported by both the source and GHES. Without any of
   these the person needs review, with same directory on or off.
+- An email with nothing to read in it is a missing email, from the source or
+  from GHES: an empty value, or one of only whitespace or invisible characters.
+  Two such values are never the same email, and one beside a real address is
+  never a differing email. Any other value is compared exactly as reported.
 - Same login and same email needs the two emails to be equal; they compare
   without letter case. Same directory covers the people whose two emails
   differ. It is a statement about the instance, not evidence about one

@@ -7,11 +7,12 @@
  * read leaves the result incomplete, never empty.
  */
 import { z } from "zod";
-import type {
-  SourceGroup,
-  SourceIdentities,
-  SourceIdentityCollector,
-  SourceUser,
+import {
+  reportedEmail,
+  type SourceGroup,
+  type SourceIdentities,
+  type SourceIdentityCollector,
+  type SourceUser,
 } from "$lib/source/identity-evidence";
 import {
   BitbucketServerApiError,
@@ -52,7 +53,7 @@ function sourceUser(webRoot: string, raw: z.infer<typeof account>): SourceUser {
     key: `${webRoot}/users/${encodeURIComponent(raw.slug)}`,
     login: raw.slug,
     sourceId: raw.slug,
-    email: raw.emailAddress || null,
+    email: reportedEmail(raw.emailAddress),
     state:
       raw.active === undefined
         ? null

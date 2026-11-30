@@ -116,6 +116,77 @@ describe("missing evidence", () => {
   });
 });
 
+/** Values with nothing to read: empty, spaces, line breaks, and characters that print nothing. */
+const BLANK = [
+  "",
+  " ",
+  "   ",
+  "\t",
+  " \r\n ",
+  "\u00a0",
+  "\u3000",
+  "\u200b",
+  "\ufeff",
+  "\u200b \u2060",
+];
+
+describe("blank emails", () => {
+  const other = "jsmith@contractor.example";
+  // Each blank against a real email, the same blank, another blank, and nothing.
+  const cases = BLANK.flatMap((blank) =>
+    [...new Set([person.email, other, blank, " ", "", null])].map(
+      (reported) => [blank, reported] as const,
+    ),
+  );
+
+  test.each(cases)(
+    "a blank source email %j against %j is never proposed a map",
+    (blank, targetEmail) => {
+      for (const sameDirectory of [false, true]) {
+        const source = { ...person, email: blank };
+        expect(classifyUserConflict(facts({ source, targetEmail, sameDirectory }))).toBe(
+          "needs-review",
+        );
+      }
+    },
+  );
+
+  test.each(cases)(
+    "a blank GHES email %j against %j is never proposed a map",
+    (blank, sourceEmail) => {
+      for (const sameDirectory of [false, true]) {
+        const source = { ...person, email: sourceEmail };
+        expect(classifyUserConflict(facts({ source, targetEmail: blank, sameDirectory }))).toBe(
+          "needs-review",
+        );
+      }
+    },
+  );
+
+  test("a blank email changes no earlier group: keep separate still comes first", () => {
+    const blank = { email: " ", targetEmail: " " };
+    const bot = { ...person, email: blank.email, bot: true };
+    expect(classifyUserConflict(facts({ source: bot, targetEmail: blank.targetEmail }))).toBe(
+      "service-reserved",
+    );
+    const blocked = { ...person, email: blank.email, state: { active: false, word: "blocked" } };
+    expect(classifyUserConflict(facts({ source: blocked, targetEmail: blank.targetEmail }))).toBe(
+      "deactivated",
+    );
+  });
+
+  test("an email is compared exactly as reported: space around it is not trimmed away", () => {
+    const padded = { ...person, email: ` ${person.email} ` };
+    expect(classifyUserConflict(facts({ source: padded }))).toBe("needs-review");
+    expect(classifyUserConflict(facts({ source: padded, sameDirectory: true }))).toBe(
+      "same-directory",
+    );
+    expect(classifyUserConflict(facts({ source: padded, targetEmail: padded.email }))).toBe(
+      "same-email",
+    );
+  });
+});
+
 describe("evidence lines", () => {
   const names = { edition: "Bitbucket Cloud", family: "Bitbucket", host: "ghes.example" };
 
@@ -127,6 +198,15 @@ describe("evidence lines", () => {
       "No email in Bitbucket Cloud",
     ]);
     expect(userEvidenceLines(facts({ targetEmail: null }), names)).toEqual([
+      "j.smith@corp.example against no email on ghes.example",
+    ]);
+  });
+
+  test.each(BLANK)("names a blank email %j as no email, on either side", (blank) => {
+    expect(userEvidenceLines(facts({ source: { ...person, email: blank } }), names)).toEqual([
+      "No email in Bitbucket Cloud",
+    ]);
+    expect(userEvidenceLines(facts({ targetEmail: blank }), names)).toEqual([
       "j.smith@corp.example against no email on ghes.example",
     ]);
   });

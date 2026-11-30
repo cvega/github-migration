@@ -6,12 +6,13 @@
  * login already exists on GHES.
  */
 import { z } from "zod";
-import type {
-  SourceAccountState,
-  SourceGroup,
-  SourceIdentities,
-  SourceIdentityCollector,
-  SourceUser,
+import {
+  reportedEmail,
+  type SourceAccountState,
+  type SourceGroup,
+  type SourceIdentities,
+  type SourceIdentityCollector,
+  type SourceUser,
 } from "$lib/source/identity-evidence";
 import { encodeGitLabPath, GitLabApiError, type GitLabClient } from "./client";
 
@@ -60,7 +61,7 @@ function sourceUser(raw: unknown): SourceUser {
     key: web_url,
     login: username,
     sourceId: String(id),
-    email: email || null,
+    email: reportedEmail(email),
     state: accountState(state),
     // The member list does not say whether an account is a bot; the user record does.
     bot: null,
@@ -135,7 +136,9 @@ async function completeUser(
   const parsed = userRecord.safeParse(data);
   if (!parsed.success) throw new GitLabApiError(200, "GitLab user evidence is malformed");
   const { bot, email, public_email: publicEmail } = parsed.data;
-  return { ...user, bot: bot ?? null, email: user.email ?? (email || publicEmail || null) };
+  // A blank value is no email, so it never stands in for one another field reports.
+  const reported = reportedEmail(user.email) ?? reportedEmail(email) ?? reportedEmail(publicEmail);
+  return { ...user, bot: bot ?? null, email: reported };
 }
 
 export function gitLabIdentityCollector(client: GitLabClient): SourceIdentityCollector {

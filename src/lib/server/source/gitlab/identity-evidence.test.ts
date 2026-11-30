@@ -174,6 +174,45 @@ describe("GitLab identity evidence", () => {
     expect(calls.map((url) => url.pathname)).toEqual(Array(3).fill("/api/v4/users/7"));
   });
 
+  test("a blank email is not reported, and never hides one another field gives", async () => {
+    const listing = fixture([
+      json([
+        member(1, "amy", { state: "active", email: " " }),
+        member(2, "bo", { state: "active", email: "\u200b" }),
+        member(3, "cy", { state: "active", email: "\t\n" }),
+      ]),
+      json(project(userNamespace)),
+    ]);
+    const found = await listing.collector.list("group/project");
+    expect(found.users.map(({ login, email }) => [login, email])).toEqual([
+      ["amy", null],
+      ["bo", null],
+      ["cy", null],
+    ]);
+
+    const { collector } = fixture([
+      json({ bot: false, email: " ", public_email: "public@corp.example" }),
+      json({ bot: false, email: "\u00a0", public_email: "   " }),
+      json({ bot: false, email: "private@corp.example" }),
+    ]);
+    const base = {
+      key: "https://gitlab.invalid/amy",
+      login: "amy",
+      sourceId: "7",
+      state: null,
+      bot: null,
+    };
+    expect(await collector.complete({ ...base, email: null })).toMatchObject({
+      key: base.key,
+      email: "public@corp.example",
+    });
+    expect(await collector.complete({ ...base, email: null })).toMatchObject({ email: null });
+    // A blank from an earlier read is no email to keep.
+    expect(await collector.complete({ ...base, email: " " })).toMatchObject({
+      email: "private@corp.example",
+    });
+  });
+
   test("stops at the page limit and says the listing is incomplete", async () => {
     const pages = Array.from({ length: GITLAB_IDENTITY_PAGE_LIMIT + 1 }, (_, page) =>
       json([member(page + 1, `user${page + 1}`)], { "X-Next-Page": String(page + 2) }),

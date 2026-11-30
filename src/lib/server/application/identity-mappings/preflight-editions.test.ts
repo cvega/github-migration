@@ -13,6 +13,7 @@ import {
   readConflictingUsers,
 } from "./preflight-conflicts";
 import {
+  BLANK_EMAILS,
   EDITION_ENV_KEYS,
   EDITION_FIXTURES,
   type EditionFixture,
@@ -140,6 +141,53 @@ describe.each(EDITION_FIXTURES)("$name evidence", (edition) => {
       expect(conflict).toMatchObject({ group: "needs-review", proposedLogin: null });
     }
   });
+
+  test.each(BLANK_EMAILS)(
+    "a person whose source email is the blank %j is never in a mapped group",
+    async (blank) => {
+      // Against the same address, another address, and the same blank on GHES.
+      for (const ghesEmail of [jsmith.email, "jsmith@contractor.example", blank])
+        for (const sameDirectory of [false, true]) {
+          const person = { ...jsmith, email: blank };
+          const [conflict] = await conflictsOf(edition, {
+            people: [person],
+            sameDirectory,
+            ghesEmail,
+          });
+          expect(conflict?.evidence).toEqual([`No email in ${edition.name}`]);
+          expect(conflict).toMatchObject({
+            sourceIdentity: edition.userKey(person),
+            existing: edition.login(person),
+            group: "needs-review",
+            proposedLogin: null,
+          });
+        }
+    },
+  );
+
+  test.each(BLANK_EMAILS)(
+    "a person whose GHES email is the blank %j is never in a mapped group",
+    async (blank) => {
+      for (const sameDirectory of [false, true]) {
+        const [conflict] = await conflictsOf(edition, {
+          people: [jsmith],
+          sameDirectory,
+          ghesEmail: blank,
+        });
+        expect(conflict?.evidence).toEqual([
+          declared(edition).email
+            ? "j.smith@corp.example against no email on ghes.example"
+            : `No email in ${edition.name}`,
+        ]);
+        expect(conflict).toMatchObject({
+          sourceIdentity: edition.userKey(jsmith),
+          existing: edition.login(jsmith),
+          group: "needs-review",
+          proposedLogin: null,
+        });
+      }
+    },
+  );
 
   test("same directory maps a person only when both sides report an email", async () => {
     const [conflict] = await conflictsOf(edition, {

@@ -15,6 +15,19 @@ export interface SourceUserEvidence {
   bot: boolean | null;
 }
 
+/** A character there is something to read in: not whitespace, a control or an invisible format character. */
+const READABLE = /[^\s\p{Cc}\p{Cf}]/u;
+
+/**
+ * The email one side reported, exactly as given, or null when there is nothing
+ * to read in it. An API or an export can return an empty or whitespace-only
+ * value for an account without an email. That is a missing email, not an
+ * address: two such values must never compare as the same one.
+ */
+export function reportedEmail(value: string | null | undefined): string | null {
+  return value && READABLE.test(value) ? value : null;
+}
+
 export interface SourceUser extends SourceUserEvidence {
   /** The exact URL the archive reports for this user, which is its mapping key. */
   key: string;

@@ -5,7 +5,7 @@
  * only proposes a decision: nothing applies until an administrator approves the
  * group, and a person with missing evidence is never proposed a map.
  */
-import type { SourceUserEvidence } from "$lib/source/identity-evidence";
+import { reportedEmail, type SourceUserEvidence } from "$lib/source/identity-evidence";
 import type { GhesDecision } from "./ghes-decisions";
 
 export const EVIDENCE_GROUPS = [
@@ -64,7 +64,7 @@ export interface UserConflictFacts {
   canProposeSeparate: boolean;
 }
 
-/** Emails compare without letter case; nothing else is normalized. */
+/** Emails compare without letter case; nothing else is normalized, so space around one counts. */
 function sameEmail(left: string, right: string): boolean {
   return left.toLowerCase() === right.toLowerCase();
 }
@@ -73,7 +73,8 @@ function sameEmail(left: string, right: string): boolean {
  * The one group a user conflict belongs to, in the order the spec fixes. Keep
  * separate needs a login to propose, so an account without one is reviewed. A
  * map is proposed only for a known person on a known active account whose
- * email both sides report: any missing field sends the person to review.
+ * email both sides report: any missing field sends the person to review. A
+ * blank or whitespace-only email is a missing one, on either side.
  */
 export function classifyUserConflict(facts: UserConflictFacts): UserEvidenceGroup {
   const { source } = facts;
@@ -84,9 +85,13 @@ export function classifyUserConflict(facts: UserConflictFacts): UserEvidenceGrou
   if (source.bot !== false || source.state?.active !== true) return "needs-review";
   // Same directory is a statement about the instance, not evidence about one
   // account. A group approval covers later batches, so a person either side
-  // reports no email for must never enter a group that maps.
-  if (!source.email || !facts.targetEmail) return "needs-review";
-  if (sameEmail(source.email, facts.targetEmail)) return "same-email";
+  // reports no email for must never enter a group that maps. Both emails are
+  // read here, whatever the caller normalized: two blank values are not one
+  // address, and a blank beside a real one is not a differing address.
+  const sourceEmail = reportedEmail(source.email);
+  const targetEmail = reportedEmail(facts.targetEmail);
+  if (sourceEmail === null || targetEmail === null) return "needs-review";
+  if (sameEmail(sourceEmail, targetEmail)) return "same-email";
   return facts.sameDirectory ? "same-directory" : "needs-review";
 }
 
@@ -99,9 +104,11 @@ interface EvidenceNames {
   host: string;
 }
 
+/** Names the side with no email by the same rule that grouped the person. */
 function emailEvidence(source: string | null, target: string | null, names: EvidenceNames) {
-  if (!source) return `No email in ${names.edition}`;
-  return `${source} against ${target ?? `no email on ${names.host}`}`;
+  const reported = reportedEmail(source);
+  if (reported === null) return `No email in ${names.edition}`;
+  return `${reported} against ${reportedEmail(target) ?? `no email on ${names.host}`}`;
 }
 
 function capitalized(word: string): string {

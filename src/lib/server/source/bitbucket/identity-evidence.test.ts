@@ -98,6 +98,25 @@ describe("Bitbucket Data Center identity evidence", () => {
     expect(await collector.complete(found.users[0]!)).toBe(found.users[0]!);
   });
 
+  test("a blank email is not reported, and never hides one a later record gives", async () => {
+    const { collector } = fixture({
+      "/repos/api/permissions/users": () =>
+        page([
+          account("amy", { emailAddress: " ", active: true, type: "NORMAL" }),
+          account("bo", { emailAddress: "\u00a0", active: true, type: "NORMAL" }),
+          account("cy", { emailAddress: "\u200b", active: true, type: "NORMAL" }),
+        ]),
+      "/repos/api/pull-requests": () =>
+        page([{ author: account("amy", { emailAddress: "amy@corp.example" }) }]),
+    });
+    const found = await collector.list("PROF01/api");
+    expect(found.users.map(({ login, email }) => [login, email])).toEqual([
+      ["amy", "amy@corp.example"],
+      ["bo", null],
+      ["cy", null],
+    ]);
+  });
+
   test("reads a project's grants once for all of its repositories", async () => {
     const { collector, calls } = fixture({});
     await collector.list("PROF01/api");
