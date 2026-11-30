@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { config } from "$lib/server/core/config";
 import { discardBody, readBoundedBody } from "$lib/server/core/http/body";
-import { BITBUCKET_CLOUD_API_URL, BITBUCKET_CLOUD_REPO_SLUG } from "$lib/source/editions";
+import { BITBUCKET_CLOUD_REPO_SLUG } from "$lib/source/editions";
 import { BitbucketCloudDiscovery } from "./cloud-discovery";
 
 const execute = promisify(execFile);
@@ -110,7 +110,7 @@ type ArchiveUser = { type: string; url: string; login: string; name: string; ema
  * request, a link off the expected path is refused, and all responses together are
  * capped at 64 MiB.
  */
-function scopedJsonReader(check: () => Headers, io: Pick<CloudIo, "fetch">, signal?: AbortSignal) {
+function scopedJsonReader(check: () => Headers, io: CloudIo, signal?: AbortSignal) {
   let bytesLeft = 64 * 1024 ** 2;
   return async (link: string, path: string) => {
     const headers = check();
@@ -193,17 +193,6 @@ async function resolveRef(paths: ArchivePaths, b: z.infer<typeof branch>, signal
   return { ref: b.branch.name, sha: stdout.trim(), user: paths.owner, repo: paths.url };
 }
 
-function archiveAuthor(pr: z.infer<typeof pull>): ArchiveUser {
-  const login = pr.author.uuid.slice(1, -1);
-  return {
-    type: "user",
-    url: `https://bitbucket.org/${login}`,
-    login,
-    name: pr.author.display_name,
-    emails: [],
-  };
-}
-
 /** The archive record for one pull request, registering its author in `users`. */
 async function pullRequestRecord(
   paths: ArchivePaths,
@@ -211,13 +200,14 @@ async function pullRequestRecord(
   users: Map<string, ArchiveUser>,
   signal?: AbortSignal,
 ) {
-  const author = archiveAuthor(pr);
-  users.set(author.login, author);
+  const login = pr.author.uuid.slice(1, -1);
+  const user = `https://bitbucket.org/${login}`;
+  users.set(login, { type: "user", url: user, login, name: pr.author.display_name, emails: [] });
   return {
     type: "pull_request",
     url: `${paths.url}/pull/${pr.id}`,
     repository: paths.url,
-    user: author.url,
+    user,
     title: pr.title,
     body: pr.description ?? "",
     base: await resolveRef(paths, pr.destination, signal),
@@ -229,40 +219,41 @@ async function pullRequestRecord(
   };
 }
 
-/** Both review and archive traverse all PR states with identical repository and page checks. */
-async function* pullPages(get: JsonReader, api: string, name: string) {
+/**
+ * Write one numbered manifest per pull-request page and return every author. Pages
+ * must stay on this repository's pull-request collection, never repeat and stop at
+ * 1000; a repeated or cross-repository pull request refuses the archive.
+ */
+async function writePullRequests(
+  get: JsonReader,
+  paths: ArchivePaths,
+  signal?: AbortSignal,
+): Promise<ArchiveUser[]> {
+  const manifest = manifestWriter(paths.root);
+  const users = new Map<string, ArchiveUser>();
   const ids = new Set<number>();
   const visited = new Set<string>();
-  const path = `${new URL(api).pathname}/pullrequests`;
+  const path = `${new URL(paths.api).pathname}/pullrequests`;
   let next: string | undefined =
-    `${api}/pullrequests?state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED`;
+    `${paths.api}/pullrequests?state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED`;
   while (next) {
     if (visited.has(next) || visited.size >= 1000)
       throw new Error("Invalid Bitbucket Cloud pagination");
     visited.add(next);
     const result = page.parse(await get(next, path));
+    const records = [];
     for (const pr of result.values) {
       if (
         ids.has(pr.id) ||
-        pr.destination.repository.full_name !== name ||
-        pr.source.repository.full_name !== name
+        pr.destination.repository.full_name !== paths.name ||
+        pr.source.repository.full_name !== paths.name
       )
         throw new Error("Duplicate or cross-repository pull request");
       ids.add(pr.id);
+      records.push(await pullRequestRecord(paths, pr, users, signal));
     }
-    yield result.values;
+    await manifest(`pull_requests_${String(visited.size).padStart(6, "0")}.json`, records);
     next = result.next;
-  }
-}
-
-async function writePullRequests(get: JsonReader, paths: ArchivePaths, signal?: AbortSignal) {
-  const users = new Map<string, ArchiveUser>();
-  const manifest = manifestWriter(paths.root);
-  let pageNumber = 0;
-  for await (const pulls of pullPages(get, paths.api, paths.name)) {
-    const records = [];
-    for (const pr of pulls) records.push(await pullRequestRecord(paths, pr, users, signal));
-    await manifest(`pull_requests_${String(++pageNumber).padStart(6, "0")}.json`, records);
   }
   return [...users.values()];
 }
@@ -277,11 +268,14 @@ async function packArchive(temp: string, root: string, dir: string, signal?: Abo
   return output;
 }
 
-function cloudRepository(
+export async function buildCloudArchive(
   workspace: string,
   slug: string,
-  io: Pick<CloudIo, "fetch">,
   signal?: AbortSignal,
+  io: CloudIo = {
+    fetch: globalThis.fetch,
+    runGit: execute,
+  },
 ) {
   const settings = config.sources.bitbucket;
   const connection = settings.cloudCredentials();
@@ -298,52 +292,14 @@ function cloudRepository(
   const name = `${workspace}/${slug}`;
   const owner = `https://bitbucket.org/${workspace}`;
   const url = `${owner}/${slug}`;
-  const api = `${BITBUCKET_CLOUD_API_URL}/repositories/${name}`;
+  const api = `https://api.bitbucket.org/2.0/repositories/${name}`;
   const get = scopedJsonReader(check, io, signal);
-  return { connection, check, name, owner, url, api, get };
-}
-
-async function readRepository(get: JsonReader, api: string, name: string) {
-  const repo = repository.parse(await get(api, new URL(api).pathname));
-  if (repo.full_name !== name) throw new Error("Bitbucket Cloud repository changed");
-  return repo;
-}
-
-/** The Cloud archive writes one user per PR author and no teams. */
-export async function collectCloudArchiveUserUrls(
-  workspace: string,
-  slug: string,
-  signal?: AbortSignal,
-) {
-  const { get, api, name } = cloudRepository(workspace, slug, { fetch: globalThis.fetch }, signal);
-  await readRepository(get, api, name);
-  const users = new Set<string>();
-  for await (const pulls of pullPages(get, api, name)) {
-    for (const pr of pulls) users.add(archiveAuthor(pr).url);
-  }
-  return users;
-}
-
-export async function buildCloudArchive(
-  workspace: string,
-  slug: string,
-  signal?: AbortSignal,
-  io: CloudIo = {
-    fetch: globalThis.fetch,
-    runGit: execute,
-  },
-) {
-  const { connection, check, name, owner, url, api, get } = cloudRepository(
-    workspace,
-    slug,
-    io,
-    signal,
-  );
   const dir = config.archive.directory();
   await mkdir(dir, { recursive: true });
   const temp = await mkdtemp(join(dir, "bitbucket-cloud-"));
   try {
-    const repo = await readRepository(get, api, name);
+    const repo = repository.parse(await get(api, new URL(api).pathname));
+    if (repo.full_name !== name) throw new Error("Bitbucket Cloud repository changed");
     const root = join(temp, "archive");
     const relative = `repositories/${name}.git`;
     const bare = join(root, relative);
