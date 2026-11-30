@@ -109,6 +109,12 @@ test("selects every lane when shared mutation inputs change", () => {
   }
 });
 
+test("selects every lane when only the shared mutation tsconfig changes", () => {
+  expect(lanesForPaths(["tests/mutation/tsconfig.json"]).map((lane) => lane.id)).toEqual(
+    mutationLanes.map((lane) => lane.id),
+  );
+});
+
 test("selects no lane for unrelated paths", () => {
   expect(lanesForPaths(["README.md", "src/routes/+page.svelte"])).toEqual([]);
 });
@@ -145,6 +151,20 @@ test("a PR that changes no mutation input skips execution", () => {
   expect(result.output).toContain("No mutation lanes selected");
   expect(lanesStarted()).toEqual([]);
   expect(existsSync(join(cwd, "reports/mutation/aggregate.json"))).toBe(false);
+});
+
+test("a PR that changes only the shared tsconfig runs every lane", () => {
+  const base = git("rev-parse", "HEAD");
+  const path = join(cwd, "tests/mutation/tsconfig.json");
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, "{}\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "change shared tsconfig");
+
+  const result = runMutation("--changed", base);
+
+  expect(result.code).toBe(0);
+  expect(lanesStarted()).toEqual(mutationLanes.map((lane) => lane.configPath).sort());
 });
 
 test("a run without a base still executes every lane", () => {
