@@ -86,7 +86,12 @@ describe("GHES migration mapping", () => {
       "ghe-migrator:bitbucket-server",
     );
     expect(decisions).toEqual([
-      { kind: "user", sourceIdentity: "https://bb/users/j%2Esmith", name: "j.smith" },
+      // Percent-encoding is never decoded to show a name.
+      {
+        kind: "user",
+        sourceIdentity: "https://bb/users/j%2Esmith",
+        name: "bb (unrecognized identity URL)",
+      },
       { kind: "user", sourceIdentity: "https://gitlab.example/users/alice", name: "alice" },
       {
         kind: "team",
@@ -126,6 +131,70 @@ describe("GHES migration mapping", () => {
       `https://gitlab.example/users/b?private_token=${secret}`,
       `https://gitlab.example/groups/g#${secret}`,
     ]);
+  });
+
+  test("a GitLab reserved extension or subgroup route is named by host and keeps its exact key", () => {
+    const host = "gitlab.example (unrecognized identity URL)";
+    const sources: Array<["user" | "team", string, string]> = [
+      ["user", "https://gitlab.example/fixture.patch", host],
+      ["user", "https://gitlab.example/users/fixture.md", host],
+      ["team", "https://gitlab.example/groups/platform/badges", host],
+      ["team", "https://gitlab.example/groups/o", host],
+      ["team", "https://gitlab.example/groups/platform/help", "platform/help"],
+    ];
+    const csv = sources
+      .map(([kind, source]) => `${kind},${source},,${kind === "user" ? "map" : "merge"}\n`)
+      .join("");
+    const decisions = getGhesPendingDecisions(
+      `${header}${csv}`,
+      "",
+      new Map(),
+      new Map(),
+      "ghe-migrator:gitlab",
+    );
+    expect(decisions.map(({ name }) => name)).toEqual(sources.map(([, , name]) => name));
+    expect(decisions.map(({ sourceIdentity }) => sourceIdentity)).toEqual(
+      sources.map(([, source]) => source),
+    );
+  });
+
+  test("names a GHES user or team only from an exact raw target shape", () => {
+    const secret = "inert-target-marker";
+    const unrecognized = "gitlab.example (unrecognized identity URL)";
+    const targets: Array<["user" | "team", string, string]> = [
+      ["user", "https://ghes.example/jsmith", "jsmith"],
+      ["team", "https://ghes.example/orgs/acme/teams/release_team.v2", "release_team.v2"],
+      // Parsing would drop the dot segment and show a segment it hid.
+      ["user", `https://ghes.example/${secret}/x/..`, unrecognized],
+      ["user", `https://ghes.example/${secret}/jsmith`, unrecognized],
+      ["user", `https://ghes.example/jsmith?t=${secret}`, unrecognized],
+      ["user", `https://ghes.example\\${secret}`, unrecognized],
+      ["team", `https://ghes.example/orgs/acme/teams/${secret}/..`, unrecognized],
+      ["team", `https://ghes.example/${secret}/orgs/acme/teams/ops`, unrecognized],
+      ["team", `https://ghes.example/orgs/acme/teams/ops#${secret}`, unrecognized],
+      // An authority parsing would rewrite is not plain, so its path is never read.
+      ["user", "https://%67hes.invalid/octocat", unrecognized],
+      ["user", "https://\uFF47hes.invalid/octocat", unrecognized],
+      ["user", "https://@ghes.invalid/octocat", unrecognized],
+      ["team", "https://%67hes.invalid/orgs/acme/teams/ops", unrecognized],
+    ];
+    // Each source is encoded, so an unnamed target falls back to the host-only display.
+    const csv = targets
+      .map(([kind, target], index) => {
+        const source = kind === "user" ? `users/u${index}%2F` : `groups/g${index}%2F`;
+        const action = kind === "user" ? "map" : "merge";
+        return `${kind},https://gitlab.example/${source},${target},${action}\n`;
+      })
+      .join("");
+    const decisions = getGhesPendingDecisions(
+      `${header}${csv}`,
+      "",
+      new Map(),
+      new Map(),
+      "ghe-migrator:gitlab",
+    );
+    expect(decisions.map(({ name }) => name)).toEqual(targets.map(([, , name]) => name));
+    expect(JSON.stringify(decisions)).not.toContain(secret);
   });
 
   test("applies an approval only to the exact reported URL", () => {

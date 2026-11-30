@@ -15,8 +15,11 @@ test("Bitbucket group mappings display the group under distinct project keys", (
   for (const key of ["TEST", "PROF01"]) {
     const id = bitbucketGroupIdentity("https://bb.example/context/rest/api/1.0", key, "group&a");
     expect(id).toBe(`https://bb.example/context/admin/groups/view?name=group%26a#${key}`);
-    expect(sourceIdentityDisplay(kind, id)).toEqual({
-      label: `${key} / group&a`,
+    // An encoded group name is never decoded to show it.
+    expect(sourceIdentityDisplay(kind, id)).toEqual({ label: "bb.example", recognized: false });
+    const plain = bitbucketGroupIdentity("https://bb.example/context/rest/api/1.0", key, "group-a");
+    expect(sourceIdentityDisplay(kind, plain)).toEqual({
+      label: `${key} / group-a`,
       recognized: true,
     });
     // A group URL without its project, or under another kind, is not a known shape.
@@ -36,7 +39,9 @@ test("manual Bitbucket user mappings keep the archive URL but display the source
   const kind = "ghe-migrator:bitbucket-server";
   const identity = bitbucketUserIdentity(base, "source user");
   expect(identity).toBe("https://bb.example/context/users/source%20user");
-  expect(label(kind, identity)).toBe("source user");
+  // An encoded username is never decoded to show it.
+  expect(label(kind, identity)).toBe("bb.example");
+  expect(label(kind, bitbucketUserIdentity(base, "j.smith"))).toBe("j.smith");
   expect(label(kind, "http://bitbucket:7990/users/admin")).toBe("admin");
   expect(() => bitbucketUserIdentity(base, "../alice")).toThrow("username");
 });

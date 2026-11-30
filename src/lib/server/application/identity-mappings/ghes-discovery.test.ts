@@ -180,7 +180,8 @@ test.each([
   [
     "a trailing space",
     '"https://gitlab.example/users/jsmith "',
-    "jsmith",
+    // The raw text is never trimmed to recognize it.
+    "gitlab.example (unrecognized identity URL)",
     "whitespace at the start or end",
   ],
   [

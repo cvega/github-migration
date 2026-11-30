@@ -794,7 +794,7 @@ describe("exact identity keys at import", () => {
 
     expect(result.state).toBe("failed");
     expect(result.failureReason).toBe(
-      `GHES import ${GUID} stopped at a malformed ghe-migrator mapping records record 3 for user jsmith: ` +
+      `GHES import ${GUID} stopped at a malformed ghe-migrator mapping records record 3 for user bitbucket.example (unrecognized identity URL): ` +
         "source_url has whitespace at the start or end. Nothing was imported. The prepared archive is kept on GHES.",
     );
     expect(h.calls.filter((call) => /ssh\.(map|import)@/.test(call))).toEqual([]);
@@ -813,7 +813,7 @@ describe("exact identity keys at import", () => {
 
     expect(result.state).toBe("failed");
     expect(result.failureReason).toContain(
-      "malformed ghe-migrator conflicts record 1 for user jsmith: source_url has control characters",
+      "malformed ghe-migrator conflicts record 1 for user gitlab.example (unrecognized identity URL): source_url has control characters",
     );
     expect(h.calls.filter((call) => call.startsWith("ssh.map@")).length).toBe(1);
     expect(h.calls.filter((call) => call.startsWith("ssh.import"))).toEqual([]);
@@ -1216,21 +1216,22 @@ describe("GHES reserved logins at import", () => {
     "$name: an undecided reserved login stops naming it as reserved",
     async (edition) => {
       const h = harness(edition, "reserved-pending");
-      const admin = edition.user.replace("jsmith", "admin");
-      h.conflicts.push(`${HEADER}user,${admin},,rename\n`);
+      // GitHub reserves `support`; GitLab reserves `admin` as a route, so it is no GitLab username.
+      const support = edition.user.replace("jsmith", "support");
+      h.conflicts.push(`${HEADER}user,${support},,rename\n`);
 
       const result = await h.run();
 
       expect(result.state).toBe("failed");
       expect(result.failureReason).toBe(
-        `1 decision needed before GHES import ${GUID}: admin is reserved on ghes.example. Nothing was imported. The prepared archive is kept on GHES.`,
+        `1 decision needed before GHES import ${GUID}: support is reserved on ghes.example. Nothing was imported. The prepared archive is kept on GHES.`,
       );
       expect(decisionSteps(h.record.id)).toEqual([
-        { count: 1, names: [{ kind: "user", name: "admin", reserved: true }] },
+        { count: 1, names: [{ kind: "user", name: "support", reserved: true }] },
       ]);
       expect(h.calls.filter((call) => call.startsWith("ssh.import"))).toEqual([]);
       expect(listIdentityMappings(h.record.targetApiUrl, h.record.targetOrg)).toContainEqual(
-        expect.objectContaining({ sourceIdentity: admin, status: "unmapped" }),
+        expect.objectContaining({ sourceIdentity: support, status: "unmapped" }),
       );
     },
   );

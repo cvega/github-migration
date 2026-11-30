@@ -276,10 +276,12 @@ describe("Mappings CSV export of keys whose raw text is not safe", () => {
   // Each key displays as a recognized name, or carries text the display drops,
   // yet its exact text holds an inert token marker in a component the export
   // cannot vouch for: a dot segment, a context path, or a name with separators.
+  // Dot segments and encoding are never parsed away to recognize a name.
+  const GITLAB_HOST = "gitlab.example (unrecognized identity URL)";
   const hostile: Array<[IdentitySourceKind, string, string]> = [
-    ["ghe-migrator:gitlab", "https://gitlab.example/inert-token-a/../users/alice", "alice"],
-    ["ghe-migrator:gitlab", "https://gitlab.example/inert-token-b/%2E%2E/bob", "bob"],
-    ["ghe-migrator:gitlab:team", "https://gitlab.example/groups/inert-token-c/../ops", "ops"],
+    ["ghe-migrator:gitlab", "https://gitlab.example/inert-token-a/../users/alice", GITLAB_HOST],
+    ["ghe-migrator:gitlab", "https://gitlab.example/inert-token-b/%2E%2E/bob", GITLAB_HOST],
+    ["ghe-migrator:gitlab:team", "https://gitlab.example/groups/inert-token-c/../ops", GITLAB_HOST],
     ["ghe-migrator:bitbucket-server", "https://bb.example/inert-token-d/users/dave", "dave"],
     [
       "ghe-migrator:bitbucket-server",
@@ -332,7 +334,7 @@ describe("Mappings CSV export of keys whose raw text is not safe", () => {
   test("still writes canonical provider URLs exactly", async () => {
     const team = "ghe-migrator:bitbucket-server:team";
     const user = "ghe-migrator:bitbucket-server";
-    const group = "https://bb.example/admin/groups/view?name=dev+team#PROJ";
+    const group = "https://bb.example/admin/groups/view?name=dev-team#PROJ";
     const slug = "https://bb.example/users/j.smith_corp.com";
     saveIdentityMappings(API, "server-org", team, [{ sourceIdentity: group, targetLogin: "dev" }]);
     saveIdentityMappings(API, "server-org", user, [
@@ -340,7 +342,7 @@ describe("Mappings CSV export of keys whose raw text is not safe", () => {
     ]);
     expect(parse(await (await download("ghes", "server-org", team)).text())).toEqual([
       ["source_identity", "target_team_slug", "source"],
-      [group, "dev", "PROJ / dev team"],
+      [group, "dev", "PROJ / dev-team"],
     ]);
     expect(parse(await (await download("ghes", "server-org", user)).text())).toEqual([
       ["source_identity", "target_username", "decision", "source"],
