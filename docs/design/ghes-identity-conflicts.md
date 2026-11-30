@@ -1,120 +1,59 @@
 # GHES identity and team conflicts
 
-How the dashboard asks for, records, and applies decisions about people and
-teams whose names already exist on a GitHub Enterprise Server target. It covers
-every route into GHES: Bitbucket Data Center, Bitbucket Cloud, GitLab
-self-managed, and GitLab.com. Routes into GHEC are out of scope; they use
-mannequins and reattribution after import.
+During migration review, the proposed preflight checks source user names and
+group names for the selected GHES destination. A matching name alone cannot
+identify the person who owns an account or decide who should gain team access.
+User decisions apply across the GHES instance. Team decisions apply within
+the target organization. Review saves each choice as an ordinary mapping.
 
-This spec fixes the behavior, states, and wording. Visual treatment follows
-[Migration Workbench](../design-system/migration-workbench.md); where the two
-seem to disagree, the Workbench rules decide how it looks and this spec decides
-what it says and does.
+## Review before launch
 
-## Why decisions are required
+Place the name check after repository mappings and before source handling.
+Use the following states for both single-repository and batch review.
 
-`ghe-migrator` reports a conflict when an archive record collides with
-something on GHES. Its defaults are unsafe for two record types:
+### Names need a decision
 
-- **User.** The default maps a source person to the GHES account with the same
-  login. If they are different people, their history belongs to the wrong
-  account, and GHES cannot reattribute it later.
-- **Team.** The default merges the source group into the existing team. That is
-  an access change: the team's members gain access to the imported repository,
-  and the group's members join a team that may reach other repositories.
+Show `<n> names need a decision before launch`. List only the undecided names,
+one per row, under `Source name`, `On GHES`, and `Decision`. Show the source
+identity and the matching GHES login or team slug using the safe display rules
+from Mappings.
 
-Organization and repository conflicts are resolved from the operator's route
-choices and never ask.
+- For a user, offer `Map to <existing name>` and `Keep separate`, with neither
+  selected. Mapping attributes the person's history to that account. Keeping
+  the user separate uses a new login for a suspended user.
+- For a team, offer `Merge` with the line `Merging into this team gives its members access to the imported repositories.`
+- Limit hints to observable facts. Flag a reserved name or a username that
+  matches the GitLab bot username pattern. A hint never selects a decision.
 
-## Principles
+When other conflicting names already have decisions, show
+`<m> other names are decided`. Link to the selected destination with
+`Open in Mappings`. If the operator attempts to launch while any name still
+needs a decision, show `Decide <n> names first` above the launch button.
+Launch zero repositories, including those whose names are already decided.
 
-1. Never guess who a person is. Missing evidence means a person needs review,
-   never an automatic map.
-2. Every decision is recorded with who approved it, including group approvals.
-3. Ask before export, not after. The mapping step stays as a backstop.
-4. A stop names its cause. A missing decision is never shown as a remote-status
-   review.
-5. Scale by groups. Nobody approves a thousand rows one at a time.
+### All names decided
 
-## Decisions
+When every conflicting name has a saved decision, replace the rows with
+`<n> names already exist on <host>, all decided` and `Review in Mappings`.
+Launch can proceed.
 
-| Record | Choice | Effect on GHES |
-|---|---|---|
-| User | **Map to** an existing login | The person's history is attributed to that account |
-| User | **Keep separate** as a chosen login | Imported as a new suspended user; default login `<login>-<source>`, such as `jsmith-bitbucket` or `jsmith-gitlab` |
-| Team | **Merge into** an existing team (merge-only for now) | The group's members and access join that team. Creating a separate team is deferred to Beads `gh-migrate-dashboard-mzw.7`, blocked by live test-appliance evidence in `gh-migrate-dashboard-mzw.6` |
+### No conflicts
 
-A team can only be merged. GitHub's `ghe-migrator` documentation lists the
-mapping actions for each record type
-([Migrating data to GitHub Enterprise Server](https://docs.github.com/en/enterprise-server@latest/migrations/using-ghe-migrator/migrating-data-to-github-enterprise-server),
-"Possible mappings for each record type"): `import` for all record types,
-`map` for users and organizations, `rename` for users, organizations and
-repositories, `map_or_rename` for users, and `merge` for teams. No documented
-action creates a team that conflicts with an existing one under a different
-slug, so the toolkit does not offer creating a team separately. Validation,
-storage and the mapping CSV all refuse a separate team, and a team is never sent
-as `rename`. Offering it again needs a documented, verified `ghe-migrator` path.
+Omit the section when the check succeeds and finds zero conflicts.
 
-Reserved logins (`admin`, `root`, and the rest of GitHub's reserved names) can
-only be mapped or kept separate. User decisions apply to the whole GHES
-instance: a person has one account there, so a decision saved while importing
-into one organization applies to every import into that instance, and a person
-reported again from another organization is the same pending row. Team
-decisions apply to one organization, because a merge grants access inside it;
-the same group can be merged differently, or be pending, in each organization.
-GHEC mannequin mappings stay per organization.
+### Check unavailable
 
-## Evidence groups
+Say that the name check is unavailable and offer `Check again` to retry for
+the selected destination. The operator can still launch. The import-time
+mapping check remains the backstop
+for conflicts the preflight could not check.
 
-Each provider adapter reports, per source user, which of these it can provide
-for its edition: email, active or deactivated, bot or service account. The
-preflight compares that with GHES users (site-admin export) and groups each
-conflict into exactly one group, in this order:
-
-| Group | Rule | Proposed decision |
-|---|---|---|
-| Service and reserved accounts | Reserved login, or a bot or service account in the source | Keep separate |
-| Deactivated in the source | The source reports the account deactivated or blocked | Keep separate |
-| Same login and same email | Both sides report the same email | Map |
-| Same directory | The administrator turned this on for this GHES instance | Map |
-| Needs review | Anything else, including any person with missing evidence | None: decide each |
-| Teams in the organization | A source group's slug exists in the target organization | Merge |
-
-A proposed decision applies only after an administrator approves the group.
-One approval per group per GHES instance covers later batches; new members of
-an approved group inherit its decision until someone overrides them.
-
-## Where it appears
-
-### Review stage of a migration or batch
-
-A **Name conflicts on GHES** section sits after repository mappings and before
-source handling. It is absent when there are no conflicts.
-
-- Heading line: `{n} names already exist on {GHES host}`, with the guidance
-  `User decisions apply to this GHES instance. Team decisions apply to {org}.`
-- One plain row per group: group name, count, proposed decision, and either a
-  check with `Approved by {name}` or an `Approve` action. Opening a group lists
-  its identities and lets an administrator override one.
-- The needs-review identities follow as rows: source identity, the evidence
-  from both sides (`j.smith@corp.example` against `jsmith@contractor.example`,
-  or `No email in Bitbucket Cloud`), and a two-option segmented control. No
-  option is preselected for a person in this group.
-- `Export CSV` and `Import CSV` actions belong to the section header.
-- Team rows state the consequence in one line: `Members of this team get access
-  to the imported repositories.`
-
-The action dock shows `Launch {n} repositories` when some repositories are
-ready, with the status text `{m} wait for {k} undecided names`. When nothing is
-ready, the launch action stays in place, and the status text says what to
-decide. Repositories whose identities are all decided may launch; the rest wait
-in the batch.
+## Existing behavior
 
 ### Mappings
 
 Decisions made in review are ordinary mappings. Mappings lists users per GHES
-instance and teams per organization, with the decision, who approved it, and
-the group it came from. Team conflicts appear here as pending, the same as
+instance and teams per organization, with the saved decision. Team conflicts appear here as pending, the same as
 users.
 
 A pending row shows `Needs a decision` in place of the GitHub user or team and
@@ -420,30 +359,3 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
 - Any other stop during mapping keeps its existing handling. A conflict that
   remains after an approved mapping, an interrupted `map` call, and a repeated
   mapping still end in **Review required**.
-
-## Wording rules
-
-- Say `names already exist on GHES`, not `conflicts`, in headings shown to
-  operators. `Conflict` may appear in event details.
-- Say `keep separate`, never `rename`, in the interface. `rename` is the
-  `ghe-migrator` term and appears only in logs and CSV.
-- Never say a person `left` or is `former`. Say `deactivated in Bitbucket` or
-  `blocked in GitLab`, which is what the source reports.
-
-## Acceptance checks
-
-An implementation is acceptable only when all are true:
-
-1. Each state below has an end-to-end test and a screenshot at 1280×800,
-   1024×768, and 390×844 attached to its pull request: no conflicts (section
-   absent); groups awaiting approval; needs-review rows with missing evidence;
-   all decided; partial launch; failure at import with a named cause.
-2. Wording in the interface matches this spec.
-3. A person with missing evidence is never in a mapped group, for every
-   provider edition. A test covers each edition's evidence fields.
-4. An unapproved user or team at import time ends `failed` with each name and
-   zero import calls, for both Bitbucket (mappings upfront) and GitLab
-   (conflicts first).
-5. The section follows Migration Workbench: no nested cards, no decorative
-   pills, a segmented control for each two-option user decision, and amber
-   only for the team-access consequence.

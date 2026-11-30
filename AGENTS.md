@@ -21,6 +21,8 @@ durable history, and access scope when changing behavior.
 
 ## Code quality
 
+- Before building, split any issue expected to change more than about 1,000
+  lines of production code. Exclude tests from the estimate.
 - Give each function one responsibility and a name that describes its result or effect.
   Aim for at most 60 lines and 15 branches. Explain in a nearby comment when a
   longer sequence needs to stay together. Comments should record the reason for
