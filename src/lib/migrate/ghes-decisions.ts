@@ -20,6 +20,16 @@ export function canKeepSeparate(sourceKind: string): boolean {
 }
 
 /**
+ * Whether a decision for this source kind applies to the whole GHES instance.
+ * A person has one account per instance, so a GHES user decision covers every
+ * organization on it. A team merge grants access inside one organization, and
+ * GHEC mannequins belong to one organization, so those stay per organization.
+ */
+export function isInstanceWideDecision(sourceKind: string): boolean {
+  return canKeepSeparate(sourceKind);
+}
+
+/**
  * Logins GitHub reserves, which GHES never lets an import create. A source
  * person with one of these logins can only be mapped or kept separate, and a
  * kept-separate login cannot be one. ghe-migrator also reports such a person

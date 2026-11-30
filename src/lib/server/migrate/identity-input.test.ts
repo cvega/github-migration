@@ -4,6 +4,7 @@ import {
   bitbucketUserIdentity,
   parseIdentityCsv,
   validateIdentityInput,
+  writeIdentityCsv,
 } from "./identity-input";
 import { sourceIdentityDisplay } from "./source-identity";
 
@@ -47,7 +48,10 @@ test("preserves an exact project-scoped Bitbucket group URL from a team CSV", ()
       "ghe-migrator:bitbucket-server:team",
       `source_identity,target_team_slug\n${source},project_admin_access`,
     ),
-  ).toEqual([{ sourceIdentity: source, targetLogin: "project_admin_access" }]);
+  ).toEqual({
+    mappings: [{ sourceIdentity: source, targetLogin: "project_admin_access" }],
+    undecided: 0,
+  });
   expect(() =>
     validateIdentityInput("ghe-migrator:bitbucket-server:team", {
       sourceIdentity: source,
@@ -62,7 +66,10 @@ test("parses identity CSV without requiring the target user to exist", () => {
       "ghe-migrator:bitbucket-server",
       "source_identity,target_username\nhttp://source/users/alice,alice-target\n",
     ),
-  ).toEqual([{ sourceIdentity: "http://source/users/alice", targetLogin: "alice-target" }]);
+  ).toEqual({
+    mappings: [{ sourceIdentity: "http://source/users/alice", targetLogin: "alice-target" }],
+    undecided: 0,
+  });
 });
 
 test("rejects malformed, ambiguous, or unsafe input", () => {
@@ -107,7 +114,7 @@ const EXACT_VARIANTS = [
 
 test("a Mappings CSV keeps case, explicit-port and encoding variants as separate exact keys", () => {
   const csv = `source_identity,target_username\r\n${EXACT_VARIANTS.map((url, i) => `${url},user${i}`).join("\r\n")}\r\n`;
-  expect(parseIdentityCsv("ghe-migrator:gitlab", csv)).toEqual(
+  expect(parseIdentityCsv("ghe-migrator:gitlab", csv).mappings).toEqual(
     EXACT_VARIANTS.map((sourceIdentity, i) => ({
       sourceIdentity,
       targetLogin: `user${i}`,
@@ -290,4 +297,76 @@ test("validates the login or slug a decision names", () => {
       decision: "separate",
     }),
   ).toThrow("Only GHES users can be kept separate.");
+});
+
+test("a Mappings CSV header names its optional decision and source columns in order", () => {
+  const user = "https://gitlab.example/users/a";
+  const parsed = (kind: Parameters<typeof parseIdentityCsv>[0], csv: string) =>
+    parseIdentityCsv(kind, csv).mappings;
+  expect(
+    parsed("ghe-migrator:gitlab", `source_identity,target_username,source\n${user},a,a\n`),
+  ).toEqual([{ sourceIdentity: user, targetLogin: "a" }]);
+  expect(
+    parsed(
+      "ghe-migrator:gitlab",
+      `source_identity,target_username,decision\n${user},a-gitlab,keep_separate\n`,
+    ),
+  ).toEqual([{ sourceIdentity: user, targetLogin: "a-gitlab", decision: "separate" }]);
+  for (const [kind, header] of [
+    ["ghe-migrator:gitlab", "source_identity,target_username,source,decision"],
+    ["ghe-migrator:gitlab", "source_identity,target_username,decision,decision"],
+    ["ghe-migrator:gitlab", "source_identity,target_username,note"],
+    ["ghe-migrator:gitlab:team", "source_identity,target_team_slug,decision"],
+    ["mannequin-login", "source_identity,target_username,decision"],
+  ] as const)
+    expect(() =>
+      parseIdentityCsv(kind, `${header}\n${header.split(",").fill("x").join(",")}\n`),
+    ).toThrow("headers");
+  // A mannequin row always needs its target; only a GHES row may be left undecided.
+  expect(() =>
+    parseIdentityCsv("mannequin-login", "source_identity,target_username\nghost,\n"),
+  ).toThrow("CSV row 2: Enter a valid target GitHub username.");
+  // An undecided row's key is still checked exactly.
+  expect(() =>
+    parseIdentityCsv(
+      "ghe-migrator:gitlab",
+      `source_identity,target_username\n${user},a\n"${user} ",\n`,
+    ),
+  ).toThrow("CSV row 3: The source identity has whitespace");
+});
+
+test("writes each Mappings CSV format import reads back", () => {
+  const rows = [
+    { sourceIdentity: "ghost", targetLogin: "octocat", decision: "map" as const, source: "ghost" },
+  ];
+  expect(writeIdentityCsv("mannequin-login", rows)).toBe(
+    "source_identity,target_username\nghost,octocat\n",
+  );
+  const csv = writeIdentityCsv("ghe-migrator:gitlab", [
+    {
+      sourceIdentity: "https://gitlab.example/users/a",
+      targetLogin: "a-gitlab",
+      decision: "separate",
+      source: "a",
+    },
+    {
+      sourceIdentity: "https://gitlab.example/users/b",
+      targetLogin: null,
+      decision: "map",
+      source: "@b",
+    },
+  ]);
+  expect(csv).toBe(
+    "source_identity,target_username,decision,source\nhttps://gitlab.example/users/a,a-gitlab,keep_separate,a\nhttps://gitlab.example/users/b,,,'@b\n",
+  );
+  expect(parseIdentityCsv("ghe-migrator:gitlab", csv)).toEqual({
+    mappings: [
+      {
+        sourceIdentity: "https://gitlab.example/users/a",
+        targetLogin: "a-gitlab",
+        decision: "separate",
+      },
+    ],
+    undecided: 1,
+  });
 });

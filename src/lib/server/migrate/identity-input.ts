@@ -1,4 +1,5 @@
 import { parse } from "csv-parse/sync";
+import { stringify } from "csv-stringify/sync";
 import {
   canKeepSeparate,
   type GhesDecision,
@@ -75,14 +76,9 @@ function validateGhesIdentity(sourceIdentity: string): void {
     );
 }
 
-export function validateIdentityInput(
-  kind: IdentitySourceKind,
-  input: IdentityInput,
-): IdentityInput {
-  // Both values are stored and compared exactly as entered, so neither is trimmed.
-  const { sourceIdentity, targetLogin } = input;
+/** Refuses a source key of this kind that could not be stored and matched exactly as entered. */
+function validateSourceIdentity(kind: IdentitySourceKind, sourceIdentity: string): void {
   requireWellFormed("source identity", sourceIdentity);
-  requireWellFormed("target", targetLogin);
   if (
     !sourceIdentity ||
     sourceIdentity.length > MAX_SOURCE_IDENTITY_LENGTH ||
@@ -91,7 +87,6 @@ export function validateIdentityInput(
     throw new Error("Source identity is empty, too long, or contains control characters.");
   }
   if (isPadded(sourceIdentity)) throw new Error(`The source identity ${PADDED}.`);
-  if (isPadded(targetLogin)) throw new Error(`The target ${PADDED}.`);
   if (kind.startsWith("ghe-migrator:")) {
     validateGhesIdentity(sourceIdentity);
   } else if (kind === "mannequin-id" && !/^[a-zA-Z0-9_=-]{1,200}$/.test(sourceIdentity)) {
@@ -102,6 +97,17 @@ export function validateIdentityInput(
   ) {
     throw new Error("Enter an exact mannequin login.");
   }
+}
+
+export function validateIdentityInput(
+  kind: IdentitySourceKind,
+  input: IdentityInput,
+): IdentityInput {
+  // Both values are stored and compared exactly as entered, so neither is trimmed.
+  const { sourceIdentity, targetLogin } = input;
+  validateSourceIdentity(kind, sourceIdentity);
+  requireWellFormed("target", targetLogin);
+  if (isPadded(targetLogin)) throw new Error(`The target ${PADDED}.`);
   validateTarget(kind, targetLogin, input.decision ?? "map");
   return input.decision
     ? { sourceIdentity, targetLogin, decision: input.decision }
@@ -136,51 +142,181 @@ function validateTarget(kind: IdentitySourceKind, targetLogin: string, decision:
   }
 }
 
-export function parseIdentityCsv(kind: IdentitySourceKind, csv: string): IdentityInput[] {
-  const targetHeader = kind.endsWith(":team") ? "target_team_slug" : "target_username";
+/** The decision words a Mappings CSV uses, as the interface says them; `rename` is ghe-migrator's term. */
+const CSV_DECISIONS: Record<string, GhesDecision> = { map: "map", keep_separate: "separate" };
+const CSV_DECISION_WORDS: Record<GhesDecision, string> = { map: "map", separate: "keep_separate" };
+const MAX_CSV_ROWS = 500;
+/** An exported stand-in for a key that is not shown: the opaque ref its row already has on the page. */
+const CSV_REF = /^ref:[0-9a-f]{64}$/;
+
+export interface ParsedIdentityCsv {
+  mappings: IdentityInput[];
+  /** Rows exported as pending and still left without a target or decision. */
+  undecided: number;
+}
+
+interface CsvColumns {
+  targetHeader: string;
+  /** Index of the decision column; only GHES users may carry one. */
+  decision: number | null;
+}
+
+function csvTargetHeader(kind: IdentitySourceKind): string {
+  return kind.endsWith(":team") ? "target_team_slug" : "target_username";
+}
+
+/**
+ * The columns a Mappings CSV header names: `source_identity` and the target,
+ * then optionally `decision` (GHES users only) and `source`, in that order.
+ * `source` is the safe display the export writes for people; import ignores it.
+ */
+function csvColumns(kind: IdentitySourceKind, header: string[] | undefined): CsvColumns | null {
+  const targetHeader = csvTargetHeader(kind);
+  if (header?.[0] !== "source_identity" || header[1] !== targetHeader) return null;
+  const optional = header.slice(2);
+  const allowed = canKeepSeparate(kind) ? ["decision", "source"] : ["source"];
+  let next = 0;
+  for (const column of optional) {
+    const index = allowed.indexOf(column, next);
+    if (index < 0) return null;
+    next = index + 1;
+  }
+  return { targetHeader, decision: optional[0] === "decision" ? 2 : null };
+}
+
+function csvDecision(word: string): GhesDecision {
+  const decision = Object.hasOwn(CSV_DECISIONS, word) ? CSV_DECISIONS[word] : undefined;
+  if (!decision) throw new Error("Enter map or keep_separate as the decision.");
+  return decision;
+}
+
+type RefResolver = (ref: string) => string | null;
+
+/**
+ * The exact key a CSV source names. An exported `ref:` stands for a stored key
+ * the export did not show, and resolves only to a row still listed in the same
+ * target, organization and identity type.
+ */
+function csvSourceIdentity(kind: IdentitySourceKind, value: string, resolveRef: RefResolver) {
+  if (!kind.startsWith("ghe-migrator:") || !CSV_REF.test(value)) return value;
+  const key = resolveRef(value.slice("ref:".length));
+  if (key === null) throw new Error("No listed identity matches this ref; export the CSV again.");
+  return key;
+}
+
+/** One data row's exact key, and its decision to save or null for a GHES row left undecided. */
+function csvRow(
+  kind: IdentitySourceKind,
+  row: string[],
+  columns: CsvColumns,
+  resolveRef: RefResolver,
+): { sourceIdentity: string; input: IdentityInput | null } {
+  const sourceIdentity = csvSourceIdentity(kind, row[0] ?? "", resolveRef);
+  const targetLogin = row[1] ?? "";
+  const word = columns.decision === null ? null : (row[columns.decision] ?? "");
+  // An exported pending row keeps an empty target and decision until someone decides it.
+  if (kind.startsWith("ghe-migrator:") && targetLogin === "" && !word) {
+    validateSourceIdentity(kind, sourceIdentity);
+    return { sourceIdentity, input: null };
+  }
+  const input = validateIdentityInput(kind, {
+    sourceIdentity,
+    targetLogin,
+    ...(word === null ? {} : { decision: csvDecision(word) }),
+  });
+  return { sourceIdentity, input };
+}
+
+/** Every row of a CSV, or the message naming why it is malformed. Fields are kept exactly. */
+function csvRecords(csv: string, targetHeader: string): string[][] {
   // csv-parse silently rewrites an unpaired surrogate as U+FFFD, so the whole
   // text is checked first; an uploaded file is strictly decoded and never has one.
   if (!csv.isWellFormed())
     throw new Error("The CSV text is not well-formed Unicode. Nothing was saved.");
-  let rows: string[][];
   try {
-    // Fields are kept exactly; a padded value is refused by row, never trimmed.
-    rows = parse(csv, {
-      bom: true,
-      skip_empty_lines: true,
-      relax_column_count: false,
-    });
+    // A padded value is refused by row, never trimmed.
+    return parse(csv, { bom: true, skip_empty_lines: true, relax_column_count: false });
   } catch {
     throw new Error(`The CSV is malformed. Use source_identity,${targetHeader} as the header.`);
   }
-  if (
-    rows.length < 2 ||
-    rows[0]?.length !== 2 ||
-    rows[0][0] !== "source_identity" ||
-    rows[0][1] !== targetHeader
-  ) {
+}
+
+/**
+ * The decisions in a Mappings CSV, all or none: any invalid row refuses the
+ * file, naming its row number. Keys are used exactly as written, or resolved
+ * from an exported ref; a pending GHES row left empty is counted, not saved.
+ */
+export function parseIdentityCsv(
+  kind: IdentitySourceKind,
+  csv: string,
+  resolveRef: RefResolver = () => null,
+): ParsedIdentityCsv {
+  const targetHeader = csvTargetHeader(kind);
+  const rows = csvRecords(csv, targetHeader);
+  const columns = csvColumns(kind, rows[0]);
+  if (!columns || rows.length < 2)
     throw new Error(
       `The CSV must have source_identity,${targetHeader} headers and at least one mapping.`,
     );
-  }
-  if (rows.length > 501) throw new Error("The CSV cannot contain more than 500 mappings.");
+  if (rows.length > MAX_CSV_ROWS + 1)
+    throw new Error(`The CSV cannot contain more than ${MAX_CSV_ROWS} mappings.`);
   const seen = new Set<string>();
-  return rows.slice(1).map((row, index) => {
-    let input: IdentityInput;
+  const parsed: ParsedIdentityCsv = { mappings: [], undecided: 0 };
+  rows.slice(1).forEach((row, index) => {
+    const fail = (message: string) => new Error(`CSV row ${index + 2}: ${message}`);
+    let parsedRow: ReturnType<typeof csvRow>;
     try {
-      input = validateIdentityInput(kind, {
-        sourceIdentity: row[0] ?? "",
-        targetLogin: row[1] ?? "",
-      });
+      parsedRow = csvRow(kind, row, columns, resolveRef);
     } catch (error) {
-      throw new Error(
-        `CSV row ${index + 2}: ${error instanceof Error ? error.message : "Invalid mapping."}`,
-      );
+      throw fail(error instanceof Error ? error.message : "Invalid mapping.");
     }
-    const key =
-      kind === "mannequin-login" ? input.sourceIdentity.toLowerCase() : input.sourceIdentity;
-    if (seen.has(key)) throw new Error(`CSV row ${index + 2}: duplicate source identity.`);
+    const { sourceIdentity, input } = parsedRow;
+    const key = kind === "mannequin-login" ? sourceIdentity.toLowerCase() : sourceIdentity;
+    if (seen.has(key)) throw fail("duplicate source identity.");
     seen.add(key);
-    return input;
+    if (input) parsed.mappings.push(input);
+    else parsed.undecided += 1;
   });
+  if (parsed.mappings.length === 0)
+    throw new Error(`The CSV has no decisions to save. Fill in ${targetHeader} for a row.`);
+  return parsed;
+}
+
+export interface IdentityCsvRow {
+  /** The exact key, or `ref:` and its opaque ref when the key is not shown. */
+  sourceIdentity: string;
+  /** Null for a pending GHES identity that has no decision yet. */
+  targetLogin: string | null;
+  decision: GhesDecision;
+  /** Safe display for people reading the file; import ignores it. */
+  source: string;
+}
+
+/** A spreadsheet treats these leading characters as a formula; the display column is only read by people. */
+function inertDisplay(text: string): string {
+  return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+}
+
+/**
+ * The Mappings CSV for one identity type, in the format import accepts: a GHES
+ * user row carries its decision, and GHES rows carry the safe display. A
+ * pending row has an empty target and decision. Keys and targets are written
+ * exactly, so importing the file unchanged saves the same decisions again.
+ */
+export function writeIdentityCsv(kind: IdentitySourceKind, rows: IdentityCsvRow[]): string {
+  const ghes = kind.startsWith("ghe-migrator:");
+  const decided = canKeepSeparate(kind);
+  const header = [
+    "source_identity",
+    csvTargetHeader(kind),
+    ...(decided ? ["decision"] : []),
+    ...(ghes ? ["source"] : []),
+  ];
+  const records = rows.map((row) => [
+    row.sourceIdentity,
+    row.targetLogin ?? "",
+    ...(decided ? [row.targetLogin === null ? "" : CSV_DECISION_WORDS[row.decision]] : []),
+    ...(ghes ? [inertDisplay(row.source)] : []),
+  ]);
+  return stringify([header, ...records]);
 }

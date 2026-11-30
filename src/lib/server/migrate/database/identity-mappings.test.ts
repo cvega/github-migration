@@ -8,6 +8,8 @@ import {
   editIdentityMapping,
   findIdentityMappingByRef,
   listIdentityMappings,
+  listInstanceIdentityMappings,
+  listOrganizationIdentityMappings,
   markIdentityInvitationSent,
   rejectIdentityInvitation,
   removeIdentityMapping,
@@ -18,7 +20,7 @@ import { migrateStore } from "./schema";
 beforeEach(() => initStore(":memory:", [migrateStore]));
 afterEach(closeStore);
 
-test("keeps approved identity decisions scoped and preserves them on rediscovery", () => {
+test("keeps a GHES user decision for the whole instance and preserves it on rediscovery", () => {
   const mapping = {
     targetApiUrl: "https://ghes.example/api/v3",
     targetOrg: "target",
@@ -42,7 +44,16 @@ test("keeps approved identity decisions scoped and preserves them on rediscovery
   expect(listIdentityMappings(mapping.targetApiUrl, mapping.targetOrg)).toMatchObject([
     { targetLogin: "octocat", status: "approved" },
   ]);
-  expect(listIdentityMappings(mapping.targetApiUrl, "other")).toEqual([]);
+  // Rediscovery from another organization on the same instance finds the same decision.
+  discoverIdentityMapping(
+    mapping.targetApiUrl,
+    "other",
+    mapping.sourceKind,
+    mapping.sourceIdentity,
+  );
+  expect(listIdentityMappings(mapping.targetApiUrl, "other")).toMatchObject([
+    { targetOrg: null, targetLogin: "octocat", status: "approved" },
+  ]);
   expect(listIdentityMappings("https://other.example/api/v3", mapping.targetOrg)).toEqual([]);
 });
 
@@ -94,18 +105,19 @@ test("stores and lists only safe GHES source identities", () => {
   const insert = getDb().prepare(
     `INSERT INTO migration_identity_mappings
      (target_api_url, target_org, source_kind, source_identity, target_login, status, updated_at)
-     VALUES (?, 'target', ?, ?, ?, ?, '2026-01-01T00:00:00.000Z')`,
+     VALUES (?, ?, ?, ?, ?, ?, '2026-01-01T00:00:00.000Z')`,
   );
-  insert.run(api, "ghe-migrator:gitlab", unsafe, "octocat", "approved");
+  insert.run(api, "", "ghe-migrator:gitlab", unsafe, "octocat", "approved");
   insert.run(
     api,
+    "target",
     "ghe-migrator:gitlab:team",
     `${"https://source/groups/a"}#x\u0007`,
     null,
     "unmapped",
   );
-  insert.run(api, "ghe-migrator:gitlab", "https://source/users/bob", null, "unmapped");
-  insert.run(api, "mannequin-login", "ghost", "octocat", "approved");
+  insert.run(api, "", "ghe-migrator:gitlab", "https://source/users/bob", null, "unmapped");
+  insert.run(api, "target", "mannequin-login", "ghost", "octocat", "approved");
   expect(listIdentityMappings(api, "target").map((mapping) => mapping.sourceIdentity)).toEqual([
     "https://source/users/bob",
     "ghost",
@@ -190,9 +202,9 @@ test("approves only a row that is still pending, never a decision recorded meanw
   expect(approve(mapped, "alee")).toBe(false);
   // A removed row is not recreated by a stale approval.
   expect(approve(removed, "gone")).toBe(false);
-  // The same exact key in another organization is a different row.
-  expect(approve(pending, "pending", "other")).toBe(false);
-  expect(approve(pending, "pending")).toBe(true);
+  // A user decision covers the instance: approving from another organization decides the same row once.
+  expect(approve(pending, "pending", "other")).toBe(true);
+  expect(approve(pending, "pending")).toBe(false);
   expect(approve(pending, "someone-else")).toBe(false);
   expect(
     listIdentityMappings(url, "target").map(({ sourceIdentity, targetLogin, decision }) => ({
@@ -305,4 +317,86 @@ test("refuses a stored decision outside map and separate", () => {
        VALUES ('https://ghes.example/api/v3', 'target', 'ghe-migrator:gitlab', 'https://gitlab.example/users/a', 'a', 'rename', 'approved', '')`,
     ),
   ).toThrow("CHECK constraint failed");
+});
+
+test("team merges and GHEC mannequin mappings stay scoped to one organization", () => {
+  const ghes = "https://ghes.example/api/v3";
+  const team = "https://bb.example/admin/groups/view?name=ops#PROF01";
+  discoverIdentityMapping(ghes, "first", "ghe-migrator:bitbucket-server:team", team);
+  discoverIdentityMapping(ghes, "second", "ghe-migrator:bitbucket-server:team", team);
+  saveIdentityMappings(ghes, "first", "ghe-migrator:bitbucket-server:team", [
+    { sourceIdentity: team, targetLogin: "first-ops" },
+  ]);
+  saveIdentityMappings("https://api.github.com", "cloud", "mannequin-login", [
+    { sourceIdentity: "ghost", targetLogin: "octocat" },
+  ]);
+  // The same group merges into a team of each organization's own choosing.
+  expect(listIdentityMappings(ghes, "first")).toMatchObject([
+    { sourceIdentity: team, targetLogin: "first-ops", status: "approved" },
+  ]);
+  expect(listIdentityMappings(ghes, "second")).toMatchObject([
+    { sourceIdentity: team, targetLogin: null, status: "unmapped" },
+  ]);
+  expect(listIdentityMappings("https://api.github.com", "cloud")).toMatchObject([
+    { sourceIdentity: "ghost", targetLogin: "octocat" },
+  ]);
+  expect(listIdentityMappings("https://api.github.com", "other")).toEqual([]);
+  expect(removeIdentityMapping(ghes, "second", "ghe-migrator:bitbucket-server:team", team)).toBe(
+    true,
+  );
+  expect(listIdentityMappings(ghes, "first")).toHaveLength(1);
+});
+
+test("a GHES user decision saved, edited or removed in one organization applies to every one", () => {
+  const ghes = "https://ghes.example/api/v3";
+  const kind = "ghe-migrator:gitlab";
+  const jsmith = "https://gitlab.example/users/jsmith";
+  saveIdentityMappings(ghes, "first", kind, [{ sourceIdentity: jsmith, targetLogin: "jsmith" }]);
+  for (const org of ["first", "second"])
+    expect(listIdentityMappings(ghes, org)).toMatchObject([
+      { targetOrg: null, sourceIdentity: jsmith, targetLogin: "jsmith" },
+    ]);
+  // Another organization saving a different decision is the same row, so it is refused.
+  expect(() =>
+    saveIdentityMappings(ghes, "second", kind, [
+      { sourceIdentity: jsmith, targetLogin: "jsmith-gitlab", decision: "separate" },
+    ]),
+  ).toThrow("A different target is already saved for jsmith.");
+  expect(
+    editIdentityMapping(
+      ghes,
+      "second",
+      kind,
+      { sourceIdentity: jsmith, targetLogin: "jsmith-gitlab", decision: "separate" },
+      { login: "jsmith", decision: "map" },
+    ),
+  ).toBe(true);
+  expect(listIdentityMappings(ghes, "first")).toMatchObject([
+    { targetLogin: "jsmith-gitlab", decision: "separate" },
+  ]);
+  expect(
+    findIdentityMappingByRef(ghes, "first", kind, sourceIdentityRef(kind, jsmith)),
+  ).toMatchObject({ sourceIdentity: jsmith, targetOrg: null });
+  expect(listInstanceIdentityMappings(ghes)).toHaveLength(1);
+  expect(listOrganizationIdentityMappings(ghes, "first")).toEqual([]);
+  expect(listInstanceIdentityMappings("https://other.example/api/v3")).toEqual([]);
+  expect(removeIdentityMapping(ghes, "first", kind, jsmith)).toBe(true);
+  expect(listIdentityMappings(ghes, "second")).toEqual([]);
+});
+
+test("storage keeps GHES user decisions instance-wide and every other mapping per organization", () => {
+  const insert = (org: string, kind: string, identity: string) =>
+    getDb().run(
+      `INSERT INTO migration_identity_mappings
+       (target_api_url, target_org, source_kind, source_identity, target_login, status, updated_at)
+       VALUES ('https://ghes.example/api/v3', ?, ?, ?, 'a', 'approved', '')`,
+      [org, kind, identity],
+    );
+  for (const kind of ["ghe-migrator:gitlab", "ghe-migrator:bitbucket-server"])
+    expect(() => insert("target", kind, "https://source/users/a")).toThrow(
+      "CHECK constraint failed",
+    );
+  for (const kind of ["ghe-migrator:gitlab:team", "mannequin-login", "mannequin-id"])
+    expect(() => insert("", kind, "https://source/groups/a")).toThrow("CHECK constraint failed");
+  expect(listOrganizationIdentityMappings("https://ghes.example/api/v3", "")).toEqual([]);
 });

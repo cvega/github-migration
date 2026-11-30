@@ -197,9 +197,12 @@ for (const payload of [
 
 // GHES names that already exist without a decision, and one kept separate, for
 // Mappings. Bitbucket keys are exact source URLs; the page shows only their display.
+// A user decision covers the whole GHES instance (empty organization); a team
+// merge belongs to its organization.
 const identity = db.prepare(`INSERT INTO migration_identity_mappings
   (target_api_url, target_org, source_kind, source_identity, target_login, decision, status, updated_at)
-  VALUES ('https://ghes.example/api/v3', 'bitbucket-migration-test', ?, ?, ?, ?, ?, ?)`);
+  VALUES ('https://ghes.example/api/v3',
+    CASE WHEN ?1 LIKE '%:team' THEN 'bitbucket-migration-test' ELSE '' END, ?1, ?2, ?3, ?4, ?5, ?6)`);
 for (const [kind, url, login, decision, status] of [
   [
     "ghe-migrator:bitbucket-server",

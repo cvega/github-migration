@@ -317,7 +317,7 @@ describe("mannequin target selection", () => {
     );
   });
 
-  test("scopes pending decisions to the selected organization when two share a team", async () => {
+  test("scopes pending team decisions to the selected organization and users to the instance", async () => {
     process.env.GHES_TARGET_ORG = "server-org,other-org";
     const api = "https://ghes.example.com/api/v3";
     const team = "https://bitbucket.example/admin/groups/view?name=project_admin_access#PROF01";
@@ -326,16 +326,29 @@ describe("mannequin target selection", () => {
     saveIdentityMappings(api, "other-org", "ghe-migrator:bitbucket-server", [
       { sourceIdentity: "https://bitbucket.example/users/alice", targetLogin: "alice" },
     ]);
+    // Found while importing into the other organization; a user decision covers the instance.
+    discoverIdentityMapping(
+      api,
+      "other-org",
+      "ghe-migrator:bitbucket-server",
+      "https://bitbucket.example/users/bob",
+    );
 
     const page = await load({
       url: new URL("http://localhost/mannequins?target=ghes&org=server-org"),
     } as never);
-    // Only the selected destination's pending rows; approved rows keep their organization.
+    // The instance's users once, then only the selected organization's pending teams.
     expect(page?.identityMappings).toMatchObject([
-      { targetOrg: "server-org", sourceLabel: "PROF01 / project_admin_access", status: "unmapped" },
-      { targetOrg: "other-org", sourceLabel: "alice", status: "approved" },
+      { targetOrg: null, organization: "server-org", sourceLabel: "alice", status: "approved" },
+      { targetOrg: null, organization: "server-org", sourceLabel: "bob", status: "unmapped" },
+      {
+        targetOrg: "server-org",
+        organization: "server-org",
+        sourceLabel: "PROF01 / project_admin_access",
+        status: "unmapped",
+      },
     ]);
-    expect(page?.identityMappings).toHaveLength(2);
+    expect(page?.identityMappings).toHaveLength(3);
     expect(page?.pendingElsewhere).toEqual([
       { target: "ghes", organization: "other-org", host: "ghes.example.com", count: 1 },
     ]);
@@ -354,12 +367,50 @@ describe("mannequin target selection", () => {
         body: data,
       }),
     } as never);
-    expect(listIdentityMappings(api, "server-org")).toMatchObject([
+    const teams = (org: string) =>
+      listIdentityMappings(api, org).filter((row) => row.sourceKind.endsWith(":team"));
+    expect(teams("server-org")).toMatchObject([
       { sourceIdentity: team, targetLogin: "server-admins", status: "approved" },
     ]);
-    expect(listIdentityMappings(api, "other-org")).toContainEqual(
-      expect.objectContaining({ sourceIdentity: team, targetLogin: null, status: "unmapped" }),
+    expect(teams("other-org")).toMatchObject([
+      { sourceIdentity: team, targetLogin: null, status: "unmapped" },
+    ]);
+
+    // The other organization lists the same pending user and its own pending team.
+    const other = await load({
+      url: new URL("http://localhost/mannequins?target=ghes&org=other-org"),
+    } as never);
+    expect(
+      other?.identityMappings.map(
+        (row: { sourceLabel: string; targetOrg: string | null; status: string }) => [
+          row.sourceLabel,
+          row.targetOrg,
+          row.status,
+        ],
+      ),
+    ).toEqual([
+      ["alice", null, "approved"],
+      ["bob", null, "unmapped"],
+      ["PROF01 / project_admin_access", "server-org", "approved"],
+      ["PROF01 / project_admin_access", "other-org", "unmapped"],
+    ]);
+    expect(other?.pendingElsewhere).toEqual([]);
+  });
+
+  test("counts another GHES instance's pending users once, without an organization", async () => {
+    process.env.GHES_TARGET_ID = "ghes";
+    const api = "https://ghes.example.com/api/v3";
+    discoverIdentityMapping(
+      api,
+      "server-org",
+      "ghe-migrator:gitlab",
+      "https://gitlab.example/users/jsmith",
     );
+    const page = await load({ url: new URL("http://localhost/mannequins?target=ghec") } as never);
+    expect(page?.identityMappings).toEqual([]);
+    expect(page?.pendingElsewhere).toEqual([
+      { target: "ghes", organization: null, host: "ghes.example.com", count: 1 },
+    ]);
   });
 
   test("keeps exact GHES source keys out of page data, form results and audit records", async () => {
@@ -1074,5 +1125,55 @@ describe("GHES keep-separate decisions in Mappings", () => {
       .query("SELECT metadata FROM audit_events WHERE action = 'migration.identity_mapping_edited'")
       .all();
     expect(JSON.stringify(audit)).toContain('\\"decision\\":\\"separate\\"');
+  });
+});
+
+describe("organization-scoped Mappings", () => {
+  function upload(target: string, organization: string, sourceKind: string, csv: string) {
+    const body = new FormData();
+    body.set("target", target);
+    body.set("organization", organization);
+    body.set("sourceKind", sourceKind);
+    body.set("csv", new File([csv], "mappings.csv", { type: "text/csv" }));
+    const save = actions.saveMappings;
+    if (!save) throw new Error("Missing save action");
+    return save({
+      request: new Request("http://localhost/mannequins?/saveMappings", { method: "POST", body }),
+      locals: { authEnabled: false },
+    } as never);
+  }
+
+  test("a GHEC mannequin CSV saves map decisions for its own organization only", async () => {
+    process.env.GH_TARGET_ORG = "cloud-org,cloud-two";
+    expect(
+      await upload(
+        "ghec",
+        "cloud-org",
+        "mannequin-login",
+        "source_identity,target_username\nghost,octocat\n",
+      ),
+    ).toMatchObject({ success: "Saved 1 mapping(s)." });
+    expect(listIdentityMappings("https://api.github.com", "cloud-org")).toMatchObject([
+      { sourceKind: "mannequin-login", sourceIdentity: "ghost", targetLogin: "octocat" },
+    ]);
+    expect(listIdentityMappings("https://api.github.com", "cloud-two")).toEqual([]);
+  });
+
+  test("a GHES team CSV merges into a team of one organization only", async () => {
+    process.env.GHES_TARGET_ORG = "server-org,other-org";
+    const api = "https://ghes.example.com/api/v3";
+    const team = "https://gitlab.example/groups/ops";
+    expect(
+      await upload(
+        "ghes",
+        "server-org",
+        "ghe-migrator:gitlab:team",
+        `source_identity,target_team_slug\n${team},server-ops\n`,
+      ),
+    ).toMatchObject({ success: "Saved 1 mapping(s)." });
+    expect(listIdentityMappings(api, "server-org")).toMatchObject([
+      { sourceIdentity: team, targetLogin: "server-ops" },
+    ]);
+    expect(listIdentityMappings(api, "other-org")).toEqual([]);
   });
 });
