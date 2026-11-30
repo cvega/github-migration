@@ -180,3 +180,62 @@ test("entered keys and key parts are refused when padded, never trimmed", () => 
     "https://bb.example/admin/groups/view?name=Release%20Team#PRJ",
   );
 });
+
+test("entered keys, key parts and targets with an unpaired surrogate are refused by field name only", () => {
+  const lone = "\uD800";
+  const refusals: [() => unknown, string][] = [
+    [
+      () =>
+        validateIdentityInput("ghe-migrator:gitlab", {
+          sourceIdentity: `https://gitlab.example/users/inert-marker${lone}`,
+          targetLogin: "alice",
+        }),
+      "The source identity is not well-formed Unicode text; enter it exactly.",
+    ],
+    [
+      () =>
+        validateIdentityInput("mannequin-login", {
+          sourceIdentity: "alice",
+          targetLogin: `alice${lone}`,
+        }),
+      "The target is not well-formed Unicode text; enter it exactly.",
+    ],
+    [
+      // encodeURIComponent would otherwise throw an unnamed URIError here.
+      () => bitbucketUserIdentity("https://bb.example/rest/api/1.0", `inert-marker${lone}`),
+      "The Bitbucket username is not well-formed Unicode text; enter it exactly.",
+    ],
+    [
+      () => bitbucketGroupIdentity("https://bb.example/rest/api/1.0", "PRJ", `inert-marker${lone}`),
+      "The Bitbucket project key or group name is not well-formed Unicode text; enter it exactly.",
+    ],
+  ];
+  for (const [refuse, message] of refusals) {
+    let error: unknown;
+    try {
+      refuse();
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(message);
+  }
+  // A CSV row is refused with its row number and the same named defect.
+  expect(() =>
+    parseIdentityCsv(
+      "ghe-migrator:gitlab",
+      `source_identity,target_username\nhttps://gitlab.example/users/a${lone},alice\n`,
+    ),
+  ).toThrow("The CSV text is not well-formed Unicode. Nothing was saved.");
+  // A valid pair and an authentic U+FFFD stay part of the exact key.
+  for (const name of ["j😀rg", "j�rg"])
+    expect(
+      validateIdentityInput("ghe-migrator:gitlab", {
+        sourceIdentity: `https://gitlab.example/users/${name}`,
+        targetLogin: "alice",
+      }).sourceIdentity,
+    ).toBe(`https://gitlab.example/users/${name}`);
+  expect(bitbucketUserIdentity("https://bb.example/rest/api/1.0", "j�rg")).toBe(
+    "https://bb.example/users/j%EF%BF%BDrg",
+  );
+});

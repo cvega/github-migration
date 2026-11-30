@@ -55,12 +55,20 @@ function rowName(row: MappingRow, sourceKind: string | undefined): string {
 export class MalformedGhesRow extends Error {
   /** `conflicts record 2 for user jsmith: source_url has …`, safe to show. */
   readonly row: string;
-  /** `record` is the 1-based data record after the header, which embedded line breaks cannot shift. */
-  constructor(check: RowCheck, record: number, row: MappingRow, column: string) {
-    const defect = /\p{Cc}/u.test(row[column] ?? "")
-      ? "control characters"
-      : "whitespace at the start or end";
-    const named = `${check.source} record ${record} for ${rowName(row, check.sourceKind)}: ${column} has ${defect}`;
+  /**
+   * `record` is the 1-based data record after the header, which embedded line
+   * breaks cannot shift. Without a record, the whole output is unusable and
+   * only the output is named.
+   */
+  constructor(check: RowCheck, record?: { index: number; row: MappingRow; column: string }) {
+    const output = check.source === "output" ? "output" : `${check.source} output`;
+    let named = `${output}: its text has malformed Unicode`;
+    if (record) {
+      const defect = /\p{Cc}/u.test(record.row[record.column] ?? "")
+        ? "control characters"
+        : "whitespace at the start or end";
+      named = `${check.source} record ${record.index} for ${rowName(record.row, check.sourceKind)}: ${record.column} has ${defect}`;
+    }
     super(`Malformed ghe-migrator ${named}.`);
     this.row = named;
   }
@@ -92,10 +100,14 @@ const EXACT_ROWS: RowCheck = { source: "output" };
  */
 function parseRows(csv: string, check: RowCheck | null = EXACT_ROWS): MappingRow[] {
   if (!csv.trim()) return [];
+  // csv-parse silently rewrites an unpaired surrogate as U+FFFD, so the text is
+  // checked before any field exists. Strictly decoded output never has one.
+  if (check && !csv.isWellFormed()) throw new MalformedGhesRow(check);
   return parseRecords(csv).map((record, index) => {
     if (!isMappingRow(record)) throw new Error(MISSING_COLUMNS);
     const column = check && EXACT_COLUMNS.find((name) => !isExactText(record[name] ?? ""));
-    if (check && column) throw new MalformedGhesRow(check, index + 1, record, column);
+    if (check && column)
+      throw new MalformedGhesRow(check, { index: index + 1, row: record, column });
     return record;
   });
 }

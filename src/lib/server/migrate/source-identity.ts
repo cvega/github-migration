@@ -36,11 +36,13 @@ function isGhesKind(kind: string): boolean {
  * The exact key a reported or entered GHES source URL is stored and matched
  * as, or null when it is rejected. Nothing is normalized. A URL with
  * credentials in its authority is rejected rather than stored, and so is one
- * that is not HTTP(S), has control characters or surrounding space, or is too
- * long. A rejected URL still stops an import, but it cannot be recorded.
+ * that is not HTTP(S), is not well-formed Unicode (an unpaired surrogate, which
+ * URL parsing would silently turn into U+FFFD), has control characters or
+ * surrounding space, or is too long. A rejected URL still stops an import, but it cannot be recorded.
  */
 export function ghesSourceKey(raw: string): string | null {
   if (raw.length === 0 || raw.length > MAX_SOURCE_IDENTITY_LENGTH) return null;
+  if (!raw.isWellFormed()) return null;
   if (raw !== raw.trim() || /\p{Cc}/u.test(raw) || !URL.canParse(raw)) return null;
   const url = new URL(raw);
   if (url.protocol !== "http:" && url.protocol !== "https:") return null;

@@ -12,8 +12,19 @@ function isPadded(value: string): boolean {
 
 const PADDED = "has whitespace at the start or end; enter it exactly";
 
+/**
+ * Refuses text with an unpaired UTF-16 surrogate. Such text cannot be stored or
+ * sent exactly: SQLite, URL encoding and the map CSV would each rewrite it as
+ * U+FFFD, so it would never match the identity it names. Only the field is named.
+ */
+function requireWellFormed(field: string, ...values: string[]): void {
+  if (!values.every((value) => value.isWellFormed()))
+    throw new Error(`The ${field} is not well-formed Unicode text; enter it exactly.`);
+}
+
 export function bitbucketGroupIdentity(apiUrl: string, project: string, group: string): string {
   if (!apiUrl) throw new Error("Configure the Bitbucket source before adding a group mapping.");
+  requireWellFormed("Bitbucket project key or group name", project, group);
   if (!getSourceProviderAdapter("bitbucket-server").isValidNamespace(project))
     throw new Error("Enter a valid Bitbucket project key.");
   if (!group || /[\p{Cc}]/u.test(group)) throw new Error("Enter a Bitbucket group name.");
@@ -23,6 +34,7 @@ export function bitbucketGroupIdentity(apiUrl: string, project: string, group: s
 
 export function bitbucketUserIdentity(apiUrl: string, username: string): string {
   if (!apiUrl) throw new Error("Configure the Bitbucket source before adding a user mapping.");
+  requireWellFormed("Bitbucket username", username);
   if (!username || /^[.]{1,2}$/.test(username) || /[/\\?#\p{Cc}]/u.test(username))
     throw new Error("Enter a Bitbucket username, not a URL.");
   if (isPadded(username)) throw new Error(`The Bitbucket username ${PADDED}.`);
@@ -62,6 +74,8 @@ export function validateIdentityInput(
 ): IdentityInput {
   // Both values are stored and compared exactly as entered, so neither is trimmed.
   const { sourceIdentity, targetLogin } = input;
+  requireWellFormed("source identity", sourceIdentity);
+  requireWellFormed("target", targetLogin);
   if (
     !sourceIdentity ||
     sourceIdentity.length > MAX_SOURCE_IDENTITY_LENGTH ||
@@ -93,6 +107,10 @@ export function validateIdentityInput(
 
 export function parseIdentityCsv(kind: IdentitySourceKind, csv: string): IdentityInput[] {
   const targetHeader = kind.endsWith(":team") ? "target_team_slug" : "target_username";
+  // csv-parse silently rewrites an unpaired surrogate as U+FFFD, so the whole
+  // text is checked first; an uploaded file is strictly decoded and never has one.
+  if (!csv.isWellFormed())
+    throw new Error("The CSV text is not well-formed Unicode. Nothing was saved.");
   let rows: string[][];
   try {
     // Fields are kept exactly; a padded value is refused by row, never trimmed.

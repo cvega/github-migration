@@ -3,10 +3,13 @@
  * audit's own column order, which approved records are written back in.
  */
 import { describe, expect, test } from "bun:test";
+import { parse } from "csv-parse/sync";
 import {
   approvedBitbucketRecords,
+  checkGhesRows,
   countGhesAuditFailures,
   getGhesIdentityConflicts,
+  MalformedGhesRow,
 } from "./mapping";
 
 describe("ghe-migrator CSV records", () => {
@@ -55,5 +58,35 @@ describe("ghe-migrator CSV records", () => {
       "https://s/users/u4?t=x#f",
     ]);
     expect(getGhesIdentityConflicts(csv, "team")).toEqual(["https://s/groups/t1"]);
+  });
+
+  test("refuses output with an unpaired surrogate before csv-parse can rewrite it", () => {
+    const header = "model_name,source_url,target_url\n";
+    // csv-parse itself replaces a lone surrogate with U+FFFD, so the field check alone is too late.
+    expect(parse(`${header}user,https://s/users/a\uD800,\n`, { columns: true })).toEqual([
+      { model_name: "user", source_url: "https://s/users/a\uFFFD", target_url: "" },
+    ]);
+    for (const [csv, source] of [
+      [`${header}user,https://s/users/inert-marker\uD800,\n`, "conflicts"],
+      [`${header}user,https://s/users/u1,https://t/inert-marker\uDC00\n`, "mapping records"],
+    ] as const) {
+      let message = "";
+      try {
+        checkGhesRows(csv, source, "ghe-migrator:gitlab");
+      } catch (error) {
+        expect(error).toBeInstanceOf(MalformedGhesRow);
+        message = (error as Error).message;
+      }
+      expect(message).toBe(
+        `Malformed ghe-migrator ${source} output: its text has malformed Unicode.`,
+      );
+    }
+    expect(() =>
+      getGhesIdentityConflicts(`${header}user,https://s/users/a\uDE00\uD83D,\n`, "user"),
+    ).toThrow("Malformed ghe-migrator output: its text has malformed Unicode.");
+    // A valid pair and an authentic U+FFFD are exact text.
+    expect(
+      getGhesIdentityConflicts(`${header}user,https://s/users/j\uD83D\uDE00\uFFFDrg,\n`, "user"),
+    ).toEqual(["https://s/users/j\uD83D\uDE00\uFFFDrg"]);
   });
 });

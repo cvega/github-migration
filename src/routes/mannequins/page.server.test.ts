@@ -669,3 +669,125 @@ describe("mannequin target selection", () => {
     }
   });
 });
+
+describe("exact Mappings form text", () => {
+  const api = "https://ghes.example.com/api/v3";
+  const MESSAGE = "The form has text that is not valid UTF-8. Nothing was changed.";
+  const scope = "target=ghes&organization=server-org&sourceKind=ghe-migrator%3Agitlab";
+
+  function raw(name: string, body: BodyInit, contentType: string) {
+    const action = actions[name as keyof typeof actions];
+    if (!action) throw new Error(`Missing ${name} action`);
+    return action({
+      request: new Request(`http://localhost/mannequins?/${name}`, {
+        method: "POST",
+        body,
+        headers: { "content-type": contentType },
+      }),
+      locals: { authEnabled: false },
+    } as never);
+  }
+
+  const urlencoded = (name: string, body: string) =>
+    raw(name, body, "application/x-www-form-urlencoded");
+
+  test.each(Object.keys(actions))(
+    "%s refuses replacement-decoded form text by name only",
+    async (name) => {
+      const result = await urlencoded(
+        name,
+        `${scope}&sourceIdentity=https%3A%2F%2Fgitlab.example%2Fusers%2Finert-marker%FF&targetLogin=alice`,
+      );
+      expect(result).toMatchObject({ status: 400, data: { error: MESSAGE } });
+      expect(JSON.stringify(result)).not.toContain("inert-marker");
+      expect(listIdentityMappings(api, "server-org")).toEqual([]);
+    },
+  );
+
+  test("a URL-encoded save keeps an authentic U+FFFD and refuses malformed bytes", async () => {
+    for (const bytes of ["%FF", "%C3", "%ED%A0%80", "%C0%AF", "%E2%82"])
+      expect(
+        await urlencoded(
+          "saveMappings",
+          `${scope}&sourceIdentity=https%3A%2F%2Fgitlab.example%2Fusers%2Fj${bytes}rg&targetLogin=jorg`,
+        ),
+      ).toMatchObject({ status: 400, data: { error: MESSAGE } });
+    expect(listIdentityMappings(api, "server-org")).toEqual([]);
+
+    expect(
+      await urlencoded(
+        "saveMappings",
+        `${scope}&sourceIdentity=https%3A%2F%2Fgitlab.example%2Fusers%2Fj%EF%BF%BDrg&targetLogin=jorg`,
+      ),
+    ).toMatchObject({ success: "Saved 1 mapping(s)." });
+    expect(listIdentityMappings(api, "server-org")).toMatchObject([
+      { sourceIdentity: "https://gitlab.example/users/j�rg", targetLogin: "jorg" },
+    ]);
+  });
+
+  function multipart(identity: Uint8Array, csv?: Uint8Array) {
+    const part = (name: string, value: Uint8Array | string) =>
+      Buffer.concat([
+        Buffer.from(`--b0\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n`),
+        Buffer.from(value),
+        Buffer.from("\r\n"),
+      ]);
+    const file = csv
+      ? Buffer.concat([
+          Buffer.from(
+            '--b0\r\nContent-Disposition: form-data; name="csv"; filename="m.csv"\r\nContent-Type: text/csv\r\n\r\n',
+          ),
+          Buffer.from(csv),
+          Buffer.from("\r\n"),
+        ])
+      : Buffer.alloc(0);
+    const body = Buffer.concat([
+      part("target", "ghes"),
+      part("organization", "server-org"),
+      part("sourceKind", "ghe-migrator:gitlab"),
+      part("sourceIdentity", identity),
+      part("targetLogin", "jorg"),
+      file,
+      Buffer.from("--b0--\r\n"),
+    ]);
+    return raw("saveMappings", body, "multipart/form-data; boundary=b0");
+  }
+
+  test("a multipart save refuses malformed or BOM-stripped text and keeps exact text", async () => {
+    const url = (...bytes: number[]) =>
+      Buffer.concat([
+        Buffer.from("https://gitlab.example/users/j"),
+        Buffer.from(bytes),
+        Buffer.from("rg"),
+      ]);
+    for (const identity of [
+      url(0xff),
+      url(0xed, 0xa0, 0x80),
+      url(0xe2, 0x82),
+      // The platform would drop this leading U+FEFF and save a different key.
+      Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), url(0x6f)]),
+    ])
+      expect(await multipart(identity)).toMatchObject({ status: 400, data: { error: MESSAGE } });
+    expect(listIdentityMappings(api, "server-org")).toEqual([]);
+
+    expect(await multipart(url(0xef, 0xbf, 0xbd))).toMatchObject({
+      success: "Saved 1 mapping(s).",
+    });
+    expect(listIdentityMappings(api, "server-org")).toMatchObject([
+      { sourceIdentity: "https://gitlab.example/users/j�rg", targetLogin: "jorg" },
+    ]);
+  });
+
+  test("a CSV file part keeps its own strict decoding", async () => {
+    const csv = Buffer.concat([
+      Buffer.from("source_identity,target_username\nhttps://gitlab.example/users/j"),
+      Buffer.from([0xff]),
+      Buffer.from("rg,jorg\n"),
+    ]);
+    expect(await multipart(Buffer.from("https://gitlab.example/users/a"), csv)).toMatchObject({
+      status: 400,
+      data: { error: "The CSV file is not valid UTF-8 text. Nothing was saved." },
+    });
+    expect(listIdentityMappings(api, "server-org")).toEqual([]);
+  });
+});

@@ -56,7 +56,14 @@ export async function bitbucketArchiveRecords(path: string, signal?: AbortSignal
       const manifest: unknown = JSON.parse(manifestText(chunks, name));
       if (!Array.isArray(manifest)) throw new Error("Invalid Bitbucket mapping manifest");
       for (const item of manifest) {
-        if (typeof item?.url !== "string" || !URL.canParse(item.url))
+        if (typeof item?.url !== "string")
+          throw new Error("Missing source URL in Bitbucket mapping manifest");
+        // JSON.parse turns a "\ud800" escape into a lone surrogate, which URL
+        // parsing, SQLite and the map CSV would each turn into U+FFFD. The URL
+        // is the exact key, so it is refused before any parsing or matching.
+        if (!item.url.isWellFormed())
+          throw new Error(`Bitbucket ${name} mapping manifest has a malformed Unicode source URL`);
+        if (!URL.canParse(item.url))
           throw new Error("Missing source URL in Bitbucket mapping manifest");
         rows.push({
           model_name: models[name as keyof typeof models],

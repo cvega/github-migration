@@ -99,3 +99,43 @@ describe("manifest bytes", () => {
     expect((error as Error).message).toBe("Bitbucket users mapping manifest is not valid UTF-8");
   });
 });
+
+describe("manifest escapes", () => {
+  // JSON escapes are decoded by JSON.parse, after the strict UTF-8 check, so a
+  // lone surrogate escape must be refused at the URL itself.
+  async function usersArchive(usersJson: string) {
+    return archive({ "users_1.json": usersJson });
+  }
+
+  test.each([
+    ["a lone high surrogate", "\\ud800"],
+    ["a lone low surrogate", "\\udc00"],
+    ["a reversed pair", "\\ude00\\ud83d"],
+    ["a high surrogate at the end", "\\ud83d"],
+  ])("refuses a source URL with %s by name only", async (_defect, escaped) => {
+    const url = `https://bitbucket.example/users/secret-token${escaped}`;
+    const error = await bitbucketArchiveRecords(await usersArchive(`[{"url":"${url}"}]`)).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(
+      "Bitbucket users mapping manifest has a malformed Unicode source URL",
+    );
+    expect((error as Error).message).not.toContain("secret-token");
+  });
+
+  test.each([
+    ["an escaped surrogate pair", "\\ud83d\\ude00", "😀"],
+    ["an escaped U+FFFD", "\\ufffd", "�"],
+    ["a literal U+FFFD", "�", "�"],
+  ])("keeps %s exactly", async (_case, written, decoded) => {
+    const path = await usersArchive(`[{"url":"https://bitbucket.example/users/j${written}rg"}]`);
+    const rows = parse(await bitbucketArchiveRecords(path), { columns: true }) as {
+      model_name: string;
+      source_url: string;
+    }[];
+    expect(rows.find((row) => row.model_name === "user")?.source_url).toBe(
+      `https://bitbucket.example/users/j${decoded}rg`,
+    );
+  });
+});

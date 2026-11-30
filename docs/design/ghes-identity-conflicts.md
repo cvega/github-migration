@@ -210,9 +210,25 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
     reads the GHES mapping audit instead, as for any unreadable manifest.
   - An uploaded Mappings CSV with invalid bytes is refused with `The CSV file
     is not valid UTF-8 text. Nothing was saved.` A leading BOM is still dropped.
+  - A Mappings form (save, edit, remove, approve, invite, check, apply or
+    discover), URL-encoded or multipart, whose text fields would not decode
+    exactly from their bytes is refused before anything is saved or looked up:
+    `The form has text that is not valid UTF-8. Nothing was changed.` This
+    covers invalid bytes and a multipart field whose leading U+FEFF would be
+    dropped. An authentic U+FFFD is kept as text. File parts keep the CSV rule
+    above.
   - Messages name the command, manifest type or file only, never its bytes.
     Other `ghe-migrator` output (prepare, import, unlock) is only logged or
     searched, so invalid bytes there are replaced and do not change the result.
+- A key is never text with an unpaired UTF-16 surrogate, which URL parsing,
+  CSV parsing, SQLite and the map CSV would each silently rewrite as U+FFFD.
+  A Bitbucket archive manifest URL decoded from a lone `\ud800`-style JSON
+  escape makes that manifest unusable, so the import reads the GHES mapping
+  audit instead. `ghe-migrator` output with one stops the run as a malformed
+  `conflicts output` (or `mapping records output`) without naming a row.
+  Mappings refuses such a source identity, target, Bitbucket username or
+  group name, or CSV text, by field name only. Escaped surrogate pairs and an
+  authentic U+FFFD are kept exactly.
 - Any other stop during mapping keeps its existing handling. A conflict that
   remains after an approved mapping, an interrupted `map` call, and a repeated
   mapping still end in **Review required**.

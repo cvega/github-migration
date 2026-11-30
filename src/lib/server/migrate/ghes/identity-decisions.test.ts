@@ -990,6 +990,37 @@ describe("ghe-migrator output bytes at import", () => {
     );
   });
 
+  test("Bitbucket: a lone surrogate escape in an archive manifest falls back to the GHES audit", async () => {
+    const h = harness(bitbucket, "surrogate-archive");
+    approve(h, bitbucket, "user", "jsmith");
+    approve(h, bitbucket, "team", "project_admin_access");
+    const tar = new Bun.Archive({
+      "organizations_1.json": JSON.stringify([{ url: bitbucket.organization }]),
+      "repositories_1.json": JSON.stringify([{ url: bitbucket.repository }]),
+      // Valid UTF-8 bytes whose JSON escape decodes to an unpaired surrogate.
+      "users_1.json": '[{"url":"https://bitbucket.example/users/jsmith\\ud800"}]',
+    });
+    writeFileSync(join(scratch, "surrogate-archive.tar.gz"), Bun.gzipSync(await tar.bytes()));
+    h.source.localMappingRecords = bitbucketArchiveRecords;
+
+    const result = await h.run();
+
+    expect(result.state).toBe("succeeded");
+    expect(h.calls).toContain("ssh.mappingRecords@preparing");
+    const events = JSON.stringify(getEvents(h.record.id));
+    expect(events).toContain('"Using GHES mapping audit: archive metadata unavailable"');
+    expect(events).not.toContain("\uFFFD");
+    expect(events).not.toContain("\\ud800");
+    // Only the approved exact keys exist; the surrogate URL is never a key.
+    expect(keys(h)).toEqual(
+      expect.arrayContaining([
+        [bitbucket.user, "approved"],
+        [bitbucket.team, "approved"],
+      ]),
+    );
+    expect(keys(h).every(([key]) => key.isWellFormed() && !key.includes("\uFFFD"))).toBe(true);
+  });
+
   test("GitLab: invalid bytes after a mapping pass stop before import at mapping", async () => {
     const h = harness(gitlab, "invalid-late");
     await overBytes(h, [

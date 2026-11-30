@@ -1,3 +1,4 @@
+import { fail } from "@sveltejs/kit";
 import { approveMapping, inviteIdentity } from "$lib/server/application/identity-mappings/approval";
 import { identityMappingSummary } from "$lib/server/application/identity-mappings/catalog";
 import { discoverConflicts } from "$lib/server/application/identity-mappings/ghes-discovery";
@@ -11,52 +12,40 @@ import {
   saveMappingInput,
 } from "$lib/server/application/identity-mappings/saved";
 import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
-import type { Actions, PageServerLoad } from "./$types";
+import { MalformedFormTextError, readExactFormData } from "$lib/server/core/http/form";
+import type { Actions, PageServerLoad, RequestEvent } from "./$types";
 
 export const load: PageServerLoad = async ({ url, locals }) => {
   requireAdminIfAuthEnabled(locals);
   return identityMappingSummary(url);
 };
 
+/**
+ * An admin-only action over the exact form text. Every field here is stored as,
+ * or looked up by, an exact identity key or its scope, so a form whose text the
+ * platform would replacement-decode is refused before any handler runs.
+ */
+function mappingAction<T>(handle: (data: FormData, locals: App.Locals) => T | Promise<T>) {
+  return async ({ request, locals }: RequestEvent) => {
+    requireAdminIfAuthEnabled(locals);
+    let data: FormData;
+    try {
+      data = await readExactFormData(request);
+    } catch (error) {
+      if (error instanceof MalformedFormTextError) return fail(400, { error: error.message });
+      throw error;
+    }
+    return handle(data, locals);
+  };
+}
+
 export const actions: Actions = {
-  editMapping: async ({ request, locals }) => {
-    requireAdminIfAuthEnabled(locals);
-    const data = await request.formData();
-    return editSavedMapping(data, locals);
-  },
-  removeMapping: async ({ request, locals }) => {
-    requireAdminIfAuthEnabled(locals);
-    const data = await request.formData();
-    return removeSavedMapping(data, locals);
-  },
-  saveMappings: async ({ request, locals }) => {
-    requireAdminIfAuthEnabled(locals);
-    const data = await request.formData();
-    return saveMappingInput(data, locals);
-  },
-  checkMappings: async ({ request, locals }) => {
-    requireAdminIfAuthEnabled(locals);
-    const data = await request.formData();
-    return checkMappings(data);
-  },
-  applyMappings: async ({ request, locals }) => {
-    requireAdminIfAuthEnabled(locals);
-    const data = await request.formData();
-    return applyMappings(data, locals);
-  },
-  discover: async ({ request, locals }) => {
-    requireAdminIfAuthEnabled(locals);
-    const formData = await request.formData();
-    return discoverConflicts(formData);
-  },
-  invite: async ({ locals, request }) => {
-    requireAdminIfAuthEnabled(locals);
-    const formData = await request.formData();
-    return inviteIdentity(locals, formData);
-  },
-  approve: async ({ locals, request }) => {
-    requireAdminIfAuthEnabled(locals);
-    const formData = await request.formData();
-    return approveMapping(locals, formData);
-  },
+  editMapping: mappingAction(editSavedMapping),
+  removeMapping: mappingAction(removeSavedMapping),
+  saveMappings: mappingAction(saveMappingInput),
+  checkMappings: mappingAction(checkMappings),
+  applyMappings: mappingAction(applyMappings),
+  discover: mappingAction(discoverConflicts),
+  invite: mappingAction((data, locals) => inviteIdentity(locals, data)),
+  approve: mappingAction((data, locals) => approveMapping(locals, data)),
 };

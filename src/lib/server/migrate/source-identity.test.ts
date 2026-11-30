@@ -153,3 +153,23 @@ test("audit records point at a GHES identity by ref and at a mannequin login dir
     recognized: true,
   });
 });
+
+test("an unpaired surrogate is not a key, while valid pairs and an authentic U+FFFD are kept", () => {
+  // URL parsing would accept each of these by rewriting the surrogate as U+FFFD.
+  for (const raw of [
+    "https://gitlab.example/users/a\uD800",
+    "https://gitlab.example/users/a\uDC00b",
+    "https://gitlab.example/users/a\uDE00\uD83D",
+    "https://gitlab.example/users/a?t=\uD83D",
+  ]) {
+    expect(URL.canParse(raw)).toBe(true);
+    expect(ghesSourceKey(raw)).toBeNull();
+    expect(isStorableSourceIdentity("ghe-migrator:gitlab", raw)).toBe(false);
+  }
+  for (const raw of [
+    "https://gitlab.example/users/a😀",
+    "https://gitlab.example/users/a�",
+    "https://gitlab.example/users/a%EF%BF%BD",
+  ])
+    expect(ghesSourceKey(raw)).toBe(raw);
+});
