@@ -88,17 +88,26 @@ happened and the dashboard cannot prove it.
 **Evidence:** the source, target, event log and, for GHES, the saved import GUID
 on the appliance (`ghe-migrator audit -g <GUID>`). A missing repository does not
 prove the import never ran.
-**Next:** do not submit another import or clear the checkpoint; audit and unlock
-continue on the saved GUID. Confirm in the UI only after deciding the next step
-is safe.
+**Next:** do not submit another import or clear the checkpoint. Once the remote
+operation is inactive and the appliance lock is free, an administrator chooses
+**Confirm remote status** and types the exact `<targetOrg>/<targetRepo>`. The
+migration becomes failed and the checkpoint is kept. If GHES never started an
+import, it can then be restarted; once an import started (a saved GUID), restart
+stays unavailable.
 
-A GHES import that needs review, or a failed Bitbucket Data Center → GHES import,
-holds the appliance queue. Once the remote operation is inactive and the
-appliance lock is free, an administrator can send
-`POST /api/migrate/:id/confirm-restart` with
-`{"confirmation":"<targetOrg>/<targetRepo>"}` for the exact saved target. The
-dashboard records the review, keeps the checkpoint, marks the migration failed
-and releases queued work. A saved GUID still blocks a new import.
+What a stopped GHES job holds:
+
+- **Appliance.** A **Review required** GHES import holds every GHES migration on
+  the appliance until it is confirmed.
+- **Batch.** In a GitLab or Bitbucket Data Center → GHES batch, any failed or
+  **Review required** member keeps its queued siblings waiting. An ordinary
+  failed member is fixed with **Restart**; its siblings run after it.
+- **Failed Bitbucket import that cannot restart.** A failed Bitbucket Data Center
+  → GHES attempt whose import already started has no **Restart**. After
+  verifying it is inactive, an administrator releases the batch with
+  `POST /api/migrate/:id/confirm-restart` and
+  `{"confirmation":"<targetOrg>/<targetRepo>"}`. The attempt keeps its GUID and
+  checkpoint and stays unrestartable.
 
 ## Live Progress Disconnects
 

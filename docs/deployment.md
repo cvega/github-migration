@@ -25,10 +25,20 @@ curl --fail http://127.0.0.1:3000/api/ready
 After the first administrator signs in, remove the bootstrap values and run
 `docker compose up -d --wait` while idle (`restart` does not reload `.env`).
 Compose publishes on `127.0.0.1:3000`; set `GH_MIGRATE_PUBLISH_HOST=0.0.0.0` only
-behind a firewall or reverse proxy. For an audited build, pin `GH_MIGRATE_IMAGE`
-and `GH_MIGRATE_ANALYZER_IMAGE` to digests from one revision, never `latest`. If
-no administrator can sign in, stop the dashboard and run
-`bun run auth:reset --username <administrator>`.
+behind a firewall or reverse proxy. If no administrator can sign in, stop the
+dashboard and run `bun run auth:reset --username <administrator>`.
+
+For an audited build, pin both images by digest from one revision, never
+`latest`. Releases publish only the dashboard image
+(`ghcr.io/cvega/github-migration`), so set `GH_MIGRATE_IMAGE` to its release
+digest. Build the analyzer from a checkout of the same tag and push it to your
+registry, then use the pushed digest for `GH_MIGRATE_ANALYZER_IMAGE`:
+
+```bash
+docker build --target profile-analyzer -t <registry>/gh-migrate-profile-analyzer:<tag> .
+docker push <registry>/gh-migrate-profile-analyzer:<tag>
+docker image inspect --format '{{index .RepoDigests 0}}' <registry>/gh-migrate-profile-analyzer:<tag>
+```
 
 ### Compose file layout
 

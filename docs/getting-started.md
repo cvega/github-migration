@@ -54,8 +54,11 @@ namespace (use **Discover namespaces** to find it) or **Entire enterprise**, and
 **Start profile**. Enterprise discovery queues each namespace and survives a
 restart. Coverage is limited to the credential and scope, and data a provider
 did not return shows as unavailable or "At least", never zero. For GitHub, a
-batch from a profile needs [repository analysis](deployment.md#repository-analysis)
-of selected repositories with warnings or blockers; start it from the report.
+batch from a profile needs successful
+[repository analysis](deployment.md#repository-analysis) for selected
+repositories with warnings or blockers. A non-empty repository whose
+branch-rule or release-asset scan was incomplete also needs it, even with zero
+findings. Start analysis from the report.
 
 ## Map Identities
 
@@ -67,7 +70,10 @@ saved before the target user or mannequin exists.
   **Map to** an existing login or **Keep separate** to create a new suspended
   user. A team can only be merged into an existing team. If a needed decision
   is missing, the run stops before import and names it; save it and restart.
+  User decisions apply across the GHES instance; team merges apply to one
+  organization.
 - **GHEC** creates mannequins during import; reclaim them afterwards as below.
+  Mannequin mappings apply to one organization.
 
 ### CSV files
 
@@ -84,10 +90,12 @@ order (up to 5,000 rows).
   login in `ghes_username` with `decision` blank or `map`, or a new login with
   `keep_separate`. Leave the target blank to stay undecided.
 - GHES teams: keep `organization` and put an existing team slug in `ghes_team`.
+  A blank `ghes_team` leaves that row undecided and it is skipped.
 - GHEC: choose **Mannequin login** or **Mannequin node ID** as the identity
   type, put that value in `source_identity`, and the GitHub login that should
   reclaim it in `target_username`. For Enterprise Managed Users, include the
-  `_shortcode` suffix.
+  `_shortcode` suffix. Every row needs a target: one blank or invalid row
+  rejects the whole file and nothing is saved.
 
 ### Reclaim GHEC mannequins
 
