@@ -9,9 +9,9 @@ base start command below. It includes the exporter override and the GHES-side se
 - Docker Engine with Compose for deployment, or Bun 1.4.5 for development.
 - Source-provider credentials with access to the repositories being profiled or migrated.
 - GitHub target credentials with organization and migration permissions.
-- An absolute `ARCHIVE_DIR` for GitLab-to-GHEC and Bitbucket-to-GHES.
-- Pinned SFTP credentials plus an absolute `ARCHIVE_DIR` for Bitbucket-to-GHEC.
-- The Bitbucket exporter image for Bitbucket-to-GHES.
+- An absolute `ARCHIVE_DIR` for GitLab, Bitbucket Cloud and every GHES route.
+- Pinned SFTP credentials plus an absolute `ARCHIVE_DIR` for Bitbucket Data Center-to-GHEC.
+- The GitLab or Bitbucket Data Center exporter image for that source's GHES route.
 
 ## Start The Dashboard
 
@@ -63,9 +63,9 @@ to that exact browser-visible origin before starting the containers.
 | Goal | Supported path | What to do |
 |---|---|---|
 | Profile a source | GitHub organization, GitLab namespace, or Bitbucket project | Configure the source credentials, open **Profile**, and review the completed readiness report before planning migrations. |
-| Migrate to GHEC | GitHub, GitLab, or Bitbucket Server to GitHub Enterprise Cloud | Configure source and target credentials. GitLab also requires an absolute archive directory; Bitbucket requires pinned SFTP archive access. Profile the source when readiness findings are needed, then choose **New migration** and the GHEC target. |
-| Migrate to GHES | Bitbucket Server/Data Center or GitLab to GitHub Enterprise Server | Both routes use an external exporter and GHES administrative SSH. For Bitbucket, follow the [deployment and pilot walkthrough](bitbucket-datacenter-to-ghes.md). For GitLab, configure `GITLAB_SOURCE_USERNAME` and `GL_EXPORTER_IMAGE`; the [route matrix](route-matrix.md) states its evidence. |
-| Map identities | GHES users and teams, or mannequin attribution | Open **Mappings**. Save an exact match manually or by CSV. GHES resolves archive conflicts before import; mannequin attribution happens after import. |
+| Migrate to GHEC | GitHub, GitLab, Bitbucket Data Center or Bitbucket Cloud to GitHub Enterprise Cloud | Configure source and target credentials. GitLab and Bitbucket Cloud also require an absolute archive directory; Bitbucket Data Center requires pinned SFTP archive access. Profile the source when readiness findings are needed, then choose **New migration** and the GHEC target. |
+| Migrate to GHES | GitLab, Bitbucket Data Center or Bitbucket Cloud to GitHub Enterprise Server | Every route uses GHES administrative SSH and `ghe-migrator`. GitLab and Bitbucket Data Center also use an external exporter. For Bitbucket Data Center, follow the [deployment and pilot walkthrough](bitbucket-datacenter-to-ghes.md). For GitLab, configure `GITLAB_SOURCE_USERNAME` and `GL_EXPORTER_IMAGE`. Bitbucket Cloud builds its archive in the dashboard. The [route matrix](route-matrix.md) states each route's evidence. |
+| Map identities | GHES users and teams, or GHEC mannequins | Open **Mappings**. Save an exact match manually or by CSV. GHES resolves archive conflicts before import; GHEC mannequins are reclaimed after import. |
 
 GitHub-to-GHES migration is not supported. See the generated
 [support matrix](architecture.md#migration-pipeline) for the authoritative
@@ -73,13 +73,16 @@ source and target combinations.
 
 ## Configure Providers
 
-1. Configure only the source you are using: GitHub PAT or App, GitLab token, or
-   Bitbucket server-owned username and password/token.
+1. Configure only the source you are using: GitHub PAT or App, GitLab token,
+   Bitbucket Data Center server-owned username and password/token, or Bitbucket
+   Cloud workspace, account email and API token.
 2. For a **GHEC** destination, configure a GitHub.com target PAT or App. Add
-   archive storage for GitLab and pinned source SFTP access for Bitbucket.
+   archive storage for GitLab and Bitbucket Cloud, and pinned source SFTP access
+   for Bitbucket Data Center.
 3. For a **GHES** destination, configure the GHES site-admin PAT, administrative
-   SSH key and host fingerprint, shared archive volume, and Bitbucket exporter.
-   A GitHub.com credential and Bitbucket SFTP are not used on this route.
+   SSH key and host fingerprint, and shared archive volume. GitLab and Bitbucket
+   Data Center also need their exporter image. A GitHub.com credential and
+   Bitbucket SFTP are not used on these routes.
 4. While idle, apply changed environment or mounts with `docker compose up -d --wait`
    using your deployment's Compose files. A plain restart keeps the old environment.
    Check `/api/ready` and the route in **Setup → Targets**.
@@ -248,7 +251,8 @@ unlinked after import, the author can add and verify that email on their GHES
 account. Existing commits then link without a re-import.
 
 As a dashboard administrator, choose **Mappings**. The **Users** and **Teams** lists show approved decisions across
-configured organizations, not a feed of migration conflicts. Choose **Add** or **Import CSV**;
+configured organizations, not a feed of migration conflicts. **Teams** appears only for GHES targets.
+Choose **Add user mapping** (or **Add team mapping**) or **Import CSV**;
 the organization and source type in the form scope that decision across repos.
 For a manual Bitbucket user mapping, enter the **Bitbucket username**. Saved rows
 show that source username beside the target GitHub login; no source URL is needed.
@@ -292,7 +296,11 @@ in `ghes_username` and leave `decision` blank or enter `map`. To keep a user
 separate, enter a new login and set `decision` to `keep_separate`. For a team,
 keep the destination `organization` and enter its existing team slug in `ghes_team`.
 Leave the target blank for any GHES row you want to leave undecided.
-Mannequin mappings use an exact mannequin login or node ID.
+For GHEC, choose **Mannequin login** or **Mannequin node ID** as the source
+identity type. Put the exact mannequin login or node ID in `source_identity`
+and the GitHub login that should reclaim it in `target_username`. For an
+Enterprise Managed Users target, use the provisioned login including its
+`_shortcode` suffix.
 
 GHES prepares the archive, queries conflicts, applies matching approved users and teams
 and rechecks before import. A team merge requires a saved decision. If a decision is
@@ -300,14 +308,34 @@ missing, the run stops before import: save the indicated mapping, review the run
 then restart. Team mappings are not GHEC mannequin invitations.
 Mappings can be saved before the target user joins or the mannequin exists.
 
-Use **Check mappings** to check target users, organization membership, and
-mannequin matches. GHES imports apply matching user URLs after checking that
-the target account exists. For mannequin mappings, **Send matched invitations**
-sends invitations only for unique matches with active organization members.
-Ambiguous, missing, and pending matches are skipped and reported. GitHub owns
-acceptance; run the check again to see claimants. The dashboard does not detect
-rejections, so verify uncertain or rejected invitations in GitHub before
-taking further action.
+### Reclaim GHEC mannequins
+
+After a GHEC import creates mannequins, reclaim them from **Mappings** with the
+GHEC target selected:
+
+1. Choose **Refresh**. The dashboard reads the mannequins in every configured
+   organization on that target, matches them to your saved mappings, and shows
+   a status under each target login with the UTC time of the check. Until the
+   first refresh a row reads **Status not checked yet**.
+2. Review the statuses. **Ready to invite** means exactly one unclaimed
+   mannequin matched and the target user is an active organization member.
+   **Mapped · ready to invite after import** means no matching mannequin
+   exists yet. **Invitation sent · waiting for them to accept**, **Claimed
+   their history** and **Claimed by @login** show GitHub's current state. A
+   row with no status after a refresh is not ready: its mannequin matched more
+   than one mapping, or the target user is not an active member yet.
+3. Choose **Send invitations (N ready)**. It sends attribution invitations only
+   for the rows the last refresh marked ready. Before each invitation it checks
+   the mannequin, the target user's membership and the saved mapping again;
+   anything that changed is skipped and counted in the result. The dashboard
+   refreshes the statuses afterwards.
+
+GitHub owns acceptance; choose **Refresh** later to see who has claimed their
+history. If a row says **Invitation may have been sent · check GitHub before
+sending again**, the dashboard could not confirm whether GitHub created the
+invitation. Check the organization's attribution invitations in GitHub before
+taking further action; the dashboard does not mark that row ready again.
+The dashboard does not detect rejected invitations.
 
 ## Stop The Dashboard
 

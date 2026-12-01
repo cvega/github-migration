@@ -149,6 +149,32 @@ can retain older rows until its next restart. Audit events are retained
 indefinitely. Protect database backups as authentication data even though
 plaintext passwords and raw session tokens are never stored.
 
+## Repository Analysis
+
+Repository analysis is available for GitHub source profiles. An operator
+starts it from a completed profile; the analyzer then mirrors each selected
+non-empty repository and records Git and Git LFS evidence. It does not
+download LFS payloads, and it never runs in the dashboard process.
+
+- **Credentials.** The analyzer uses the deployment's GitHub source App
+  installation, or `GH_SOURCE_PAT` when no App is configured. Give it the same
+  source settings as the dashboard. Request-scoped credentials are never
+  stored, so they cannot be used for analysis. A job fails if its profile no
+  longer matches the configured source or the repository is outside the
+  current profiling scope.
+- **One repository at a time.** Each analyzer claims one job, with a six-hour
+  limit for each Git command. Do not run more than one analyzer.
+- **Workspace sizing.** Each job needs about twice the repository's
+  API-reported size plus 1 GiB. Before cloning, the analyzer keeps the greater
+  of 5 GiB or 10 percent of the `/analysis` filesystem free. It applies
+  `ANALYSIS_WORKSPACE_LIMIT_BYTES` as an additional ceiling when set. A job that
+  does not fit fails with `insufficient_workspace`; free space or enlarge the
+  volume, then retry it from the profile page. The API size is only an
+  estimate, so leave headroom for large histories.
+- **Cleanup.** Each attempt clones into
+  `/analysis/<analysisRunId>/<repoId>/<attempt>/` and deletes that directory
+  when the attempt ends, whether it succeeded or failed.
+
 ## Promotion And Rollback
 
 Pin the previous and candidate dashboard **and analyzer** images by digest.

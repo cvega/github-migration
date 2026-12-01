@@ -43,10 +43,12 @@ override is disabled.
 A configured target credential can still be invalid, expired, installed on the
 wrong organization, or missing migration permissions. A `401` means GitHub
 rejected the PAT or App installation token; replace the credential or verify the
-App installation. The Mannequins page uses `GH_TARGET_PAT` or the target GitHub
+App installation. **Mappings** uses `GH_TARGET_PAT` or the target GitHub
 App for GHEC, and `GHES_TARGET_ADMIN_PAT` for GHES. A `403` usually means the credential is valid but cannot view
 the organization, mannequins, or members, or cannot create attribution
-invitations.
+invitations. While the target credential is unavailable, **Refresh** and
+**Send invitations** are disabled, and mannequin rows that have never been
+checked read **Status unavailable right now**.
 
 ## Repository Analysis Does Not Advance
 
@@ -66,7 +68,10 @@ remains unhealthy after addressing the reported cause, restart only the
 analyzer with `docker compose restart profile-analyzer`. Watch for healthy status
 and check the analysis run in the dashboard for progress. An interrupted job
 can be reclaimed after its lease expires. Retry failed jobs from the profile
-detail page.
+detail page. A job that failed with `insufficient_workspace` did not fit above
+the analyzer's free-space reserve; see
+[Repository Analysis](deployment.md#repository-analysis) for sizing before
+retrying it.
 
 ## Another Device Cannot Reach The Dashboard
 
