@@ -1,125 +1,121 @@
 # Troubleshooting
 
+Each section gives a symptom, the evidence to collect and the safe next action.
+Setup lives in [Deployment](deployment.md) and [Configuration](configuration.md).
+
 ## Readiness Fails
 
-Check container logs and `/api/health`. A healthy process with failing
-`/api/ready` usually indicates database initialization, write access, schema
-upgrade, or data-directory lock failure. Confirm that only one dashboard
-process uses the volume and that `/data` is writable by the application user.
-
-## A Second Instance Will Not Start
-
-This is expected when both instances share `DATA_DIR`. Stop the existing
-process cleanly. Do not delete lock files while a process may still be running;
-the lock is a correctness guard for the in-memory queue and recovery manager.
+**Evidence:** logs, `/api/health` and `/api/ready`. Healthy but not ready usually
+means database setup, write access or the data-directory lock failed. A second
+process on the same `DATA_DIR` is refused by design; never delete the lock.
+**Next:** confirm only one dashboard uses the volume and `/data` is writable by
+the application user.
 
 ## Login Loops Or POST Origin Errors
 
-Bootstrap environment credentials create the first administrator only; they do
-not override a stored user's password. Ask an administrator to reset the user,
-or stop the dashboard and run `bun run auth:reset --username <administrator>`.
-The temporary password must be changed after sign-in.
-
-Set `ORIGIN` to the exact browser-visible origin for direct HTTP access as well
-as TLS termination. The container default is `http://localhost:3000`; browsing
-`http://127.0.0.1:3000`, a LAN hostname, or an HTTPS URL requires a matching
-override. Do not disable origin protection to work around a mismatch. Configure
-`ADDRESS_HEADER` and `XFF_DEPTH` only when every request passes through the
-trusted proxy. Existing sessions can be revoked from **Manage users**.
-
-## Provider Setup Is Unavailable
-
-For a first Bitbucket Data Center → GHES installation, use the
-[deployment and pilot checklist](bitbucket-datacenter-to-ghes.md). The base
-Compose file alone can start a healthy dashboard without a usable exporter.
-
-Review the **Setup** page and [Configuration](configuration.md). GitHub App mode
-requires ID, private key, and installation ID together. GitLab and Bitbucket
-credentials are server-owned. Request credentials are hidden when credential
-override is disabled.
-
-## GitHub Rejects Target Access
-
-A configured target credential can still be invalid, expired, installed on the
-wrong organization, or missing migration permissions. A `401` means GitHub
-rejected the PAT or App installation token; replace the credential or verify the
-App installation. The Mannequins page uses `GH_TARGET_PAT` or the target GitHub
-App for GHEC, and `GHES_TARGET_ADMIN_PAT` for GHES. A `403` usually means the credential is valid but cannot view
-the organization, mannequins, or members, or cannot create attribution
-invitations.
-
-## Repository Analysis Does Not Advance
-
-Check `docker compose ps profile-analyzer` for status and
-`docker compose logs --tail=100 profile-analyzer` for clone, source-App
-authentication, lease, and cleanup failures. Inspect the recent probe output
-for a timed-out phase or an unavailable listener:
-
-```sh
-docker inspect --format '{{json .State.Health}}' "$(docker compose ps -q profile-analyzer)"
-```
-
-Confirm the service shares the dashboard's `DATA_DIR` and that its private
-`ANALYSIS_DIR` is writable with enough space for the configured workspace limit.
-Docker's `unless-stopped` restart policy acts on process exit. If the service
-remains unhealthy after addressing the reported cause, restart only the
-analyzer with `docker compose restart profile-analyzer`. Watch for healthy status
-and check the analysis run in the dashboard for progress. An interrupted job
-can be reclaimed after its lease expires. Retry failed jobs from the profile
-detail page.
+**Evidence:** the browser URL and the configured `ORIGIN`.
+**Next:** set `ORIGIN` to the exact browser URL, including scheme and port
+(`127.0.0.1` and `localhost` differ). Never disable origin protection. Bootstrap
+values only create the first administrator; to recover a password, have an
+administrator reset it in **Manage users**, or stop the dashboard and run
+`bun run auth:reset --username <administrator>`.
 
 ## Another Device Cannot Reach The Dashboard
 
-The Compose deployment publishes to `127.0.0.1` by default. Set
-`GH_MIGRATE_PUBLISH_HOST=0.0.0.0`, restart Compose, and allow TCP port 3000 only
-from the intended network. The Vite development server already listens on all
-interfaces on port 5173.
+Compose publishes on `127.0.0.1`. Set `GH_MIGRATE_PUBLISH_HOST=0.0.0.0`, recreate
+the services, and allow port 3000 only from the intended network. On WSL2, use
+mirrored networking or forwarding, and allow the port in Windows Defender
+Firewall, including the Hyper-V firewall.
 
-On WSL2, confirm the distribution is using mirrored networking or configure
-the required forwarding. Windows Defender Firewall, including the Hyper-V
-firewall applied to WSL, must also allow the selected port; a Linux listener
-alone does not prove that another LAN device can reach it.
+## Provider Or Route Is Unavailable
+
+**Evidence:** **Setup → Targets** shows each provider, credential and route
+without secrets.
+**Next:** a GitHub App needs its ID, private key and installation ID together.
+GHES routes for GitLab and Bitbucket Data Center need the exporter override and
+image; the base Compose file starts healthy without them. Recreate the services
+after changing `.env`.
+
+## GitHub Rejects Target Access
+
+**Evidence:** the HTTP status in the event or page message.
+
+A `401` means GitHub rejected the PAT or App token; replace it or check the App
+installation. A `403` means it cannot see the organization, mannequins or members,
+or cannot create attribution invitations; grant that permission.
+
+**Mappings** uses the GHEC target credential, or `GHES_TARGET_ADMIN_PAT` for
+GHES. While the GHEC credential is unavailable, **Refresh** and **Send
+invitations** are disabled and unchecked rows read **Status unavailable right
+now**.
+
+## An Invitation May Have Been Sent
+
+A mannequin row reading **Invitation may have been sent · check GitHub before
+sending again** had an unknown outcome. Check the organization's attribution
+invitations in GitHub. Do not resend until you know none is pending.
+
+## Repository Analysis Does Not Advance
+
+**Evidence:**
+
+```sh
+docker compose ps profile-analyzer
+docker compose logs --tail=100 profile-analyzer
+docker inspect --format '{{json .State.Health}}' "$(docker compose ps -q profile-analyzer)"
+```
+
+Look for clone, authentication, lease, cleanup or phase-timeout errors.
+**Next:** confirm the analyzer shares the dashboard's `DATA_DIR` and its
+`ANALYSIS_DIR` is writable with room. Fix the cause, then run
+`docker compose restart profile-analyzer`. An interrupted job is reclaimed after
+its lease expires. Retry failed jobs from the profile page. For
+`insufficient_workspace`, free or add space first; see
+[Repository Analysis](deployment.md#repository-analysis).
 
 ## SSH Or Archive Transfer Fails
 
-Confirm the administrative host, port, username, private key, and pinned
-SHA-256 host-key fingerprint. Verify that `ARCHIVE_DIR` is absolute and shared
-with the configured exporter volume. Check archive size limits before retrying.
-
-Never bypass host-key verification to diagnose production transfers.
+**Evidence:** the host, port, username, key and pinned SHA-256 fingerprint, and
+whether `ARCHIVE_DIR` is absolute and backed by `EXPORTER_ARCHIVE_VOLUME`.
+**Next:** fix the setting or archive size limit and retry. Never bypass host-key
+verification.
 
 ## A Migration Requires Confirmation
 
-`reconciliation_required` means a remote write may have completed but the
-dashboard cannot prove its outcome. Inspect the source, target, persisted event
-log, and GHES import state. For GHES, inspect the **saved GUID** on the appliance.
-A missing target repository is not proof that the import never ran. A known
-audit or unlock checkpoint continues on that GUID; do not submit another import
-or erase its checkpoint. Use the confirmation endpoint/UI only after deciding
-that the next operation is safe.
+`reconciliation_required` (**Review required**) means a remote write may have
+happened and the dashboard cannot prove it.
 
-A GitLab-to-GHES import that needs review holds the appliance slot the same
-way. After verifying that its remote operation is inactive and the appliance
-lock is free, an administrator can send `POST /api/migrate/:id/confirm-restart`
-with `{"confirmation":"<targetOrg>/<targetRepo>"}` using the exact saved target.
-The dashboard records the review, retains the import checkpoint, marks the
-migration failed, and drains eligible work. A saved GUID at import or later
-still blocks a new import.
+**Evidence:** the source, target, event log and, for GHES, the saved import GUID
+on the appliance (`ghe-migrator audit -g <GUID>`). A missing repository does not
+prove the import never ran.
+**Next:** do not submit another import or clear the checkpoint. Once the remote
+operation is inactive and the appliance lock is free, an administrator chooses
+**Confirm remote status** and types the exact `<targetOrg>/<targetRepo>`. The
+migration becomes failed and the checkpoint is kept. If GHES never started an
+import, it can then be restarted; once an import started (a saved GUID), restart
+stays unavailable.
 
-A legacy failed Bitbucket Server-to-GHES import can hold queued siblings in its
-batch. After verifying the saved import is inactive and the appliance lock is
-free, an administrator can use the same endpoint and exact target confirmation.
-The failed attempt retains its checkpoint and GUID. Only eligible queued work
-can proceed. Restart remains unavailable for the reviewed import.
+What a stopped GHES job holds:
+
+- **Appliance.** A **Review required** GHES import holds every GHES migration on
+  the appliance until it is confirmed.
+- **Batch.** In a GitLab or Bitbucket Data Center → GHES batch, any failed or
+  **Review required** member keeps its queued siblings waiting. An ordinary
+  failed member is fixed with **Restart**; its siblings run after it.
+- **Failed Bitbucket import that cannot restart.** A failed Bitbucket Data Center
+  → GHES attempt whose import already started has no **Restart**. After
+  verifying it is inactive, an administrator releases the batch with
+  `POST /api/migrate/:id/confirm-restart` and
+  `{"confirmation":"<targetOrg>/<targetRepo>"}`. The attempt keeps its GUID and
+  checkpoint and stays unrestartable.
 
 ## Live Progress Disconnects
 
-The UI reconnects with a durable event cursor. Check proxy buffering and idle
-timeouts for `text/event-stream`, and ensure the proxy does not strip
-`Last-Event-ID`. Reloading is safe; the bounded replay restores recent history.
+The UI reconnects from a durable event cursor, and reloading is safe. Check proxy
+buffering and idle timeouts for `text/event-stream`, and keep `Last-Event-ID`.
 
 ## Collect Diagnostics
 
-Record the dashboard version, provider and target type, migration/profile ID,
-terminal state, relevant event messages, and sanitized container logs. Do not
-include tokens, private keys, session cookies, or archive contents.
+Record the dashboard version, provider and target, migration or profile ID,
+final state, relevant events and sanitized logs. Never include tokens, private
+keys, session cookies or archive contents.
