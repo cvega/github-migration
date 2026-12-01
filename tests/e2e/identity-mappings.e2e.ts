@@ -94,6 +94,11 @@ test("GHES draft coverage and download follow the selected identity type", async
 });
 
 test("confirms both sides of the GHES panel and returns keyboard focus", async ({ page }, info) => {
+  const host = "bitbucket.engineering-platform-and-release-infrastructure.example";
+  await page.route("**/mannequins?target=enterprise", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replaceAll("bitbucket.invalid", host) });
+  });
   await page.goto("/mannequins?target=enterprise");
   await page.route("**/mannequins/lookup?**", route => {
     const params = new URL(route.request().url()).searchParams;
@@ -108,27 +113,38 @@ test("confirms both sides of the GHES panel and returns keyboard focus", async (
     const add = page.getByRole("button", { name: team ? "Add team mapping" : "Add user mapping" });
     await expect(add).toBeEnabled();
     await add.press("Enter");
-    const input = page.getByLabel(team ? "Source group" : "Source username");
+    const input = page.getByLabel(team ? "Group" : "Username", {exact:true});
     await expect(input).toBeFocused();
     await input.fill(team ? "project_admin_access" : "root");
     await page.getByLabel(team ? "Existing team" : "Existing GHES username", {exact:true}).fill(team ? "project_admin_access" : "ghe-admin");
     await expect(page.getByRole("button", {name:"Save mapping"})).toBeEnabled();
-    await expect(page.getByText(/^Found in profile/)).toBeVisible();
+    await expect(page.getByText(team ? /project_admin_access · in PROF01/ : /Administrator · active in 14/)).toBeVisible();
     for (const width of [1280, 850, 390]) {
       await page.setViewportSize({ width, height: 960 });
       await input.focus();
       const target = page.locator('input[name="targetLogin"]');
-      await expect(input).toHaveCSS("height", "40px");
-      await expect(target).toHaveCSS("height", "40px");
-      await expect(page.getByTitle("Bitbucket Data Center · bitbucket.invalid")).toBeVisible();
+      await expect(input).toHaveCSS("height", "36px");
+      await expect(target).toHaveCSS("height", "36px");
+      const sourceField = page.getByTitle(`Bitbucket Data Center · ${host}`);
+      await expect(sourceField).toBeVisible();
+      expect(await sourceField.getByText(host, {exact:true}).evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
       const control = page.getByRole("group", {name:"Decision"});
-      const options = await control.locator("label").evaluateAll(labels =>
-        labels.map(label => ({width:label.clientWidth, height:label.getBoundingClientRect().height})));
-      expect(options.every(option => option.height === 32 && option.width === options[0]?.width)).toBe(true);
+      if (team) {
+        await expect(control).toHaveCount(0);
+        await expect(page.getByText("A source group can only be merged into an existing GHES team.")).toBeVisible();
+      } else {
+        const options = await control.locator("label").evaluateAll(labels => labels.map(label => label.clientWidth));
+        expect(options).toHaveLength(2);
+        expect(Math.abs(options[0]! - options[1]!)).toBeLessThanOrEqual(1);
+        expect((await control.boundingBox())!.y).toBeLessThan((await input.boundingBox())!.y);
+      }
+      const [sourceBox, targetBox] = await Promise.all([input.boundingBox(), target.boundingBox()]);
       if (width > 760) {
-        const [sourceBox, targetBox, decisionBox] = await Promise.all([input.boundingBox(), target.boundingBox(), control.boundingBox()]);
         expect(sourceBox!.y).toEqual(targetBox!.y);
-        expect(Math.abs(sourceBox!.y + 20 - decisionBox!.y - decisionBox!.height / 2)).toBeLessThan(1);
+        expect(sourceBox!.x + sourceBox!.width).toBeLessThan(targetBox!.x);
+      } else {
+        expect(sourceBox!.y).toBeLessThan(targetBox!.y);
+        await expect(page.getByRole("button", {name:"Save mapping"})).toHaveCSS("height", "44px");
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.locator("form").filter({has:input}).screenshot({path:info.outputPath(`panel-${team ? "team" : "user"}-${width}.png`)});
@@ -152,7 +168,7 @@ test("mapping lookup feedback follows the current name and decision", async ({ p
   });
   await page.getByRole("button", { name: "Add user mapping" }).click();
   const save = page.getByRole("button", {name:"Save mapping"});
-  await page.getByLabel("Source username").fill("unseen");
+  await page.getByLabel("Username", {exact:true}).fill("unseen");
   await expect(page.getByText("Not in the profile yet. You can still save it.")).toBeVisible();
   const login = page.locator('input[name="targetLogin"]');
   const request = page.waitForRequest(r => r.url().includes("name=slow"));
@@ -183,13 +199,13 @@ test("mapping lookup feedback follows the current name and decision", async ({ p
   await login.fill("offline");
   await expect(page.getByText("Couldn’t check GHES right now.")).toBeVisible();
   await expect(save).toBeEnabled();
-  await page.getByRole("radio", {name:"Keep separate"}).press("ArrowLeft");
+  await page.getByRole("radio", {name:/Keep.*separate/i}).press("ArrowLeft");
   await expect(page.getByText("Couldn’t check GHES right now.")).toBeVisible();
   await expect(save).toBeEnabled();
   await page.getByRole("button",{name:"Cancel"}).press("Enter");
   await page.getByRole("button",{name:/^Teams/}).click();
   await page.getByRole("button",{name:"Add team mapping"}).click();
-  await page.getByLabel("Source group").fill("team");
+  await page.getByLabel("Group", {exact:true}).fill("team");
   await page.getByLabel("Existing team",{exact:true}).fill("absent");
   await expect(page.getByText("No GHES team named absent")).toBeVisible();
   await expect(save).toBeDisabled();
