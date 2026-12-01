@@ -148,6 +148,9 @@ including long repository names, keyboard use, and relevant error/empty states.
 
 ## Verification and generated files
 
+- Attach UI screenshots to the PR description or comments; never commit them
+  to the repository. The only committed design images live on draft reference
+  PRs that are never merged.
 - During development, run the nearest behavior tests and relevant gates, e.g.
   `bun run verify boundaries` after changing server imports.
 - Use existing dependency-injection test hooks for external I/O/time. Restore
