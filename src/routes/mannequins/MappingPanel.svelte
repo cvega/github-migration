@@ -14,6 +14,7 @@
   let login = $state("");
   let decision = $state("map");
   const source = $derived(sources.find(s => s.provider === provider) ?? sources[0]!);
+  const sourceLabel = $derived(source.label.split(" · "));
   const organization = $derived(selectedOrg || destination.organization);
   const sourceKind = $derived(`ghe-migrator:${source.provider}${team ? ":team" : ""}`);
   type Card = { name: string; detail: string };
@@ -51,59 +52,81 @@
   const checked = $derived(to.result && (to.result.failure === "unavailable" || (!to.result.failure && (separate ? !to.result.card : !!to.result.card))));
 </script>
 
-{#snippet confirmation(card: Card, badge: string)}
-  <div class="confirmation" role="status"><b class="avatar">{#if team}<Octicon name="people" size={16} />{:else}{badge}{/if}</b><div class="min-w-0 flex-1"><strong>{card.name}</strong><p>{card.detail}</p></div><Octicon name="check" size={16} /></div>
-{/snippet}
 {#snippet feedback(message: string, tone: "neutral" | "danger" | "success" = "neutral")}
-  <div role="status" class="feedback {tone}">{message}</div>
+  <span class={tone}>{#if tone === "success"}<Octicon name="check" size={16} /> {/if}{message}</span>
 {/snippet}
 <form method="POST" {action} use:enhance={submit} class="overflow-hidden rounded-xl border border-gray-700 bg-gray-900 text-sm">
   <input type="hidden" name="target" value={destination.target} /><input type="hidden" name="organization" value={organization} />
   <input type="hidden" name="sourceKind" value={sourceKind} /><input type="hidden" name="source" value={source.label} />
-  <header class="flex items-center justify-between gap-3 border-b border-gray-800 p-4 sm:p-5">
+  <header class="flex items-center justify-between gap-3 p-4 sm:p-5">
     <div><h3 class="text-base font-semibold">New {team ? "team" : "user"} mapping</h3>
-      <p class:desktop-scope={!team}>{team ? "Applies to this group in every project migrated into the organization." : `Applies to every repository migrated to ${destination.host}.`}</p>{#if !team}<p class="phone-scope">Applies to this GHES instance.</p>{/if}</div>
+      <p class={{"desktop-scope":!team}}>{team ? "Applies to this group in every project migrated into the organization." : `Applies to every repository migrated to ${destination.host}.`}</p>{#if !team}<p class="phone-scope">Applies to this GHES instance.</p>{/if}</div>
     <button type="button" aria-label="Close mapping panel" onclick={close} disabled={busy}><Octicon name="x" size={16} /></button>
   </header>
-  <div class="path">
-    <section><div class="endpoint"><span>From</span><div class="chip source-chip" title={source.label}><b data-provider={source.provider}>{getSourceProviderAdapter(source.provider).presentation.initials}</b>
-      <span class="source-name">{source.label}</span><span aria-hidden="true">⌄</span>
-      <select aria-label="Configured source" value={source.provider} onchange={e => provider = e.currentTarget.value}>
-        {#each sources as s (s.provider)}<option value={s.provider}>{s.label}</option>{/each}
-      </select></div></div>
-      <label for="mapping-source">{team ? "Source group" : "Source username"}</label>
-      <div class={["input-field", {user:!team}]}><input id="mapping-source" required name="sourceIdentity" maxlength="2048" bind:value={sourceName} {@attach el => el.focus()} /></div>
-      {#if sourceName}
-        {#if !from.result}{@render feedback("Checking…")}
-        {:else if from.result.failure}{@render feedback("Could not check this name.")}
-        {:else if from.result.card}{@render confirmation(from.result.card, from.result.card.name.charAt(0))}
-        {:else}{@render feedback("Not in the profile yet. You can still save it.")}{/if}
-      {/if}
-    </section>
-    <fieldset class="connector"><legend class="sr-only">Decision</legend>
-      {#each (team ? ["map"] : ["map", "separate"]) as value (value)}
-        <label><input type="radio" class="sr-only" name="decision" {value} bind:group={decision} />{team ? "Merge into" : value === "map" ? "Map to" : "Keep separate"}</label>
-      {/each}
-    </fieldset>
-    <section><div class="endpoint"><span>To</span><div class={["flex min-w-0 items-center gap-2", {chip:team}]}><b>GH</b>
-      {#if team}<select aria-label="GHES organization" value={organization} onchange={e => selectedOrg = e.currentTarget.value}>
-        {#each scopes.filter(s => s.target === destination.target) as s (s.organization)}<option>{s.organization}</option>{/each}
-      </select>{:else}{destination.host}{/if}</div></div>
-      <label for="mapping-login">{team ? "Existing team" : separate ? "New GHES username" : "Existing GHES username"}</label>
-      <div class={["input-field", {user:!team}]}><input id="mapping-login" required name="targetLogin" maxlength={team ? 100 : 39} bind:value={login} /></div>
-      {#if login}
-        {#if !to.result}{@render feedback("Checking…")}
-        {:else if to.result.failure === "invalid"}{@render feedback("Enter a valid destination name.", "danger")}
-        {:else if to.result.failure}{@render feedback("Couldn’t check GHES right now.")}
-        {:else if separate && to.result.card}{@render feedback(`${login} already exists on GHES`, "danger")}
-        {:else if separate}{@render feedback("Will be imported as a new suspended user", "success")}
-        {:else if to.result.card}{@render confirmation(to.result.card, to.result.card.name.charAt(0))}
-        {:else}{@render feedback(`No GHES ${team ? "team" : "user"} named ${login}`, "danger")}{/if}
-      {/if}
-    </section>
+  <div class="body">
+    {#if team}
+      <input type="hidden" name="decision" value="map" />
+      <p class="info"><Octicon name="info" /> A source group can only be merged into an existing GHES team.</p>
+    {:else}
+      <fieldset><legend class="sr-only">Decision</legend>
+        {#each ["map", "separate"] as value (value)}
+          <label><input type="radio" class="sr-only" name="decision" {value} bind:group={decision} />
+            <span class="desktop-scope">{value === "map" ? "Map to an existing user" : "Keep as a separate user"}</span>
+            <span class="phone-scope">{value === "map" ? "Map to existing" : "Keep separate"}</span>
+          </label>
+        {/each}
+      </fieldset>
+    {/if}
+    <div class="path">
+      <section>
+        <span>Source</span>
+        <div class="endpoint" title={source.label}>
+          <Octicon name={getSourceProviderAdapter(source.provider).presentation.icon} size={16} />
+          <span>{sourceLabel[0]}</span><small>{sourceLabel[1]}</small><Octicon name="chevron-down" />
+          <select aria-label="Configured source" value={source.provider} onchange={e => provider = e.currentTarget.value}>
+            {#each sources as s (s.provider)}<option value={s.provider}>{s.label}</option>{/each}
+          </select>
+        </div>
+        <label for="mapping-source">{team ? "Group" : "Username"}</label>
+        <div class={["input-field", {user:!team}]}><input id="mapping-source" required name="sourceIdentity" maxlength="2048" bind:value={sourceName} {@attach el => el.focus()} /></div>
+        <div class="feedback" role="status">
+          {#if sourceName}
+            {#if !from.result}{@render feedback("Checking…")}
+            {:else if from.result.failure}{@render feedback("Could not check this name.")}
+            {:else if from.result.card}<b class="avatar">{from.result.card.name.charAt(0)}</b><span>{from.result.card.name} · {from.result.card.detail.replace(/^Found in profile · /, "")}</span>
+            {:else}{@render feedback("Not in the profile yet. You can still save it.")}{/if}
+          {/if}
+        </div>
+      </section>
+      <div class="arrow"><Octicon name="arrow-right" /></div>
+      <section>
+        <span>{team ? "Organization" : "Destination"}</span>
+        <div class={["endpoint", {readonly:!team}]} title={team ? `${organization} · ${destination.host}` : destination.host}>
+          <Octicon name="mark-github" size={16} />
+          {#if team}<span>{organization}</span>{:else}<span class="desktop-scope">GitHub Enterprise Server</span><span class="phone-scope">GHES</span>{/if}
+          <small>{destination.host}</small>
+          {#if team}<Octicon name="chevron-down" /><select aria-label="GHES organization" value={organization} onchange={e => selectedOrg = e.currentTarget.value}>
+            {#each scopes.filter(s => s.target === destination.target) as s (s.organization)}<option>{s.organization}</option>{/each}
+          </select>{/if}
+        </div>
+        <label for="mapping-login">{team ? "Existing team" : separate ? "New GHES username" : "Existing GHES username"}</label>
+        <div class={["input-field", {user:!team}]}><input id="mapping-login" required name="targetLogin" maxlength={team ? 100 : 39} bind:value={login} aria-invalid={!!(separate && to.result?.card)} /></div>
+        <div class="feedback" role="status">
+          {#if login}
+            {#if !to.result}{@render feedback("Checking…")}
+            {:else if to.result.failure === "invalid"}{@render feedback("Enter a valid destination name.", "danger")}
+            {:else if to.result.failure}{@render feedback("Couldn’t check GHES right now.")}
+            {:else if separate && to.result.card}{@render feedback(`${login} already exists on GHES`, "danger")}
+            {:else if separate}{@render feedback("Will be imported as a new suspended user", "success")}
+            {:else if to.result.card}{@render feedback(`${to.result.card.name} exists on GHES`, "success")}
+            {:else}{@render feedback(`No GHES ${team ? "team" : "user"} named ${login}`, "danger")}{/if}
+          {/if}
+        </div>
+      </section>
+    </div>
   </div>
   <footer class="flex flex-wrap items-center gap-2 border-t border-gray-800 bg-gray-950 px-4 py-3 sm:px-5">
-    <p class={["mr-auto w-full sm:w-auto", {warning:team}]}>{#if team}<Octicon name="alert" size={16} /> Members of this team get access to the imported repositories.
+    <p class={["mr-auto flex-1", {warning:team}]}>{#if team}<Octicon name="alert" size={16} /> Members of this team get access to the imported repositories.
       {:else if separate}Imported as a new suspended user.
       {:else if sourceName && login}{sourceName}'s pull requests, reviews and comments will be credited to <code>@{login}</code>.
       {:else}Their history will be attributed to the existing GHES user.{/if}</p>
@@ -111,51 +134,47 @@
   </footer>
 </form>
 <style>
-  .path { display:grid; align-items:stretch; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); gap:12px; padding:24px 20px; }
-  section,.connector { min-width:0; background:var(--bgColor-default); border:1px solid var(--borderColor-muted); border-radius:10px; padding:18px; }
-  section { grid-row:1 / span 4; display:grid; grid-template-rows:subgrid; grid-template-columns:minmax(0,1fr); row-gap:inherit; overflow-wrap:anywhere; }
+  .body { padding:0 20px 22px; }
+  fieldset,.info { padding:4px; border:1px solid var(--borderColor-default); border-radius:7px; background:var(--bgColor-default); }
+  fieldset { display:grid; grid-template-columns:1fr 1fr; }
+  fieldset label { display:grid; place-items:center; height:32px; color:var(--fgColor-muted); cursor:pointer; border-radius:4px; }
+  fieldset label:has(:checked) { background:var(--bgColor-neutral-muted); color:var(--fgColor-default); font-weight:600; }
+  fieldset label:has(:focus-visible),.endpoint:focus-within,section input:focus-visible { outline:2px solid var(--fgColor-accent); outline-offset:1px; }
+  .info { display:flex; align-items:center; gap:8px; padding:8px 12px; }
+  .path { display:grid; grid-template-columns:minmax(0,1fr) 16px minmax(0,1fr); gap:6px 16px; margin-top:20px; }
+  section { display:grid; grid-row:1 / span 5; grid-template-rows:subgrid; grid-template-columns:minmax(0,1fr); min-width:0; }
   section:last-child { grid-column:3; }
-  .endpoint,.chip { display:flex; align-items:center; gap:6px; }
-  .endpoint { justify-content:space-between; color:var(--fgColor-muted); }
-  .endpoint > span,.endpoint b { flex:none; }
-  .endpoint b { padding:3px; border-radius:5px; background:var(--bgColor-neutral-muted); font-size:13px; }
-  b[data-provider="gitlab"] { background:var(--bgColor-attention-muted); color:var(--fgColor-attention); }
-  b[data-provider="bitbucket-server"] { background:var(--bgColor-accent-muted); color:var(--fgColor-accent); }
-  .chip { min-width:0; border:1px solid var(--borderColor-default); padding:3px 8px; border-radius:20px; background:var(--bgColor-muted); }
-  .source-chip { position:relative; line-height:1.3; }
-  .source-name { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-  .source-chip select { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; }
-  .source-chip:focus-within { outline:2px solid var(--fgColor-accent); }
-  select { min-width:0; max-width:100%; color:var(--fgColor-default); }
-  section input { width:100%; height:40px; border:1px solid var(--borderColor-default); border-radius:7px; background:var(--bgColor-inset); padding:10px 12px; font-family:var(--font-mono); }
-  .input-field { position:relative; align-self:center; }
-  .input-field.user::before { content:"@"; position:absolute; bottom:11px; left:12px; color:var(--fgColor-muted); }
-  .input-field.user input { padding-left:32px; }
-  section input:focus-visible { outline:none; box-shadow:0 0 0 2px var(--fgColor-accent); }
-  .desktop-scope { display:block; } .phone-scope { display:none; }
-  @media(max-width:600px) { .desktop-scope {display:none;} .phone-scope {display:block;} }
-  .connector { grid-area:3 / 2; position:relative; align-self:center; display:grid; padding:4px; }
-  .connector::before,.connector::after { content:""; position:absolute; top:50%; width:13px; height:2px; background:var(--borderColor-accent-muted); }
-  .connector::before { right:100%; } .connector::after { left:100%; }
-  .connector label { display:grid; place-items:center; cursor:pointer; height:32px; padding:0 12px; border:1px solid transparent; border-radius:6px; }
-  .connector label:has(:checked) { border-color:var(--fgColor-accent); color:var(--fgColor-accent); background:var(--bgColor-accent-muted); }
-  .connector label:has(:focus-visible) { outline:2px solid var(--fgColor-accent); }
-  p { color:var(--fgColor-muted); overflow-wrap:anywhere; }
-  .feedback { padding:12px; border:1px solid var(--borderColor-muted); border-radius:8px; background:var(--bgColor-muted); color:var(--fgColor-muted); }
-  .danger { border-color:var(--borderColor-danger-muted); background:var(--bgColor-danger-muted); color:var(--fgColor-danger); }
-  .success { border-color:var(--borderColor-success-muted); background:var(--bgColor-success-muted); color:var(--fgColor-success); }
-  .confirmation { display:flex; align-items:center; gap:12px; padding:12px; border:1px solid var(--borderColor-success-muted); border-radius:8px; background:var(--bgColor-success-muted); color:var(--fgColor-success); }
-  .confirmation strong { color:var(--fgColor-default); }
-  .avatar { display:grid; place-items:center; flex:none; width:36px; height:36px; border-radius:50%; background:var(--bgColor-accent-muted); color:var(--fgColor-accent); }
+  section > label { margin-top:10px; }
+  .arrow { grid-area:4 / 2; align-self:center; color:var(--fgColor-muted); }
+  .endpoint,section input { height:36px; width:100%; border:1px solid var(--borderColor-default); border-radius:6px; background:var(--bgColor-default); }
+  .endpoint { position:relative; display:flex; align-items:center; gap:8px; padding:0 10px; }
+  .endpoint span,.endpoint small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .endpoint small { flex:1; color:var(--fgColor-muted); font-size:inherit; }
+  .endpoint :global(svg),.info :global(svg) { flex:none; }
+  .endpoint select { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; }
+  .readonly { background:transparent; border-color:var(--borderColor-muted); }
+  .input-field { position:relative; }
+  section input { background:var(--bgColor-inset); padding:0 10px; font-family:var(--font-mono); }
+  .user::before { content:"@"; position:absolute; top:50%; transform:translateY(-50%); left:10px; color:var(--fgColor-muted); pointer-events:none; }
+  .user input { padding-left:27px; }
+  input[aria-invalid=true] { border-color:var(--fgColor-danger); }
+  p,.feedback { color:var(--fgColor-muted); overflow-wrap:anywhere; }
+  .feedback { display:flex; align-items:center; gap:6px; font-size:13px; }
+  .danger { color:var(--fgColor-danger); }
+  .success { color:var(--fgColor-success); }
+  .avatar { display:grid; place-items:center; flex:none; width:18px; height:18px; border-radius:50%; background:var(--bgColor-neutral-muted); }
   footer button { padding:6px 14px; border:1px solid var(--borderColor-default); border-radius:6px; background:var(--bgColor-muted); }
   footer button[type=submit] { color:white; background:var(--bgColor-success-emphasis); }
   button:disabled { opacity:.5; }
   .warning { display:flex; align-items:center; gap:6px; color:var(--fgColor-attention); }
+  .phone-scope { display:none; }
   @media(max-width:760px) {
-    .path { grid-template-columns:minmax(0,1fr); padding:16px; }
-    section,section:last-child { grid-area:auto; grid-template-rows:auto; }
-    .connector { grid-area:auto; grid-auto-flow:column; grid-auto-columns:1fr; }
-    .connector::before,.connector::after { display:none; }
-    footer button { flex:1; }
+    .desktop-scope { display:none; } .phone-scope { display:block; }
+    .body { padding:0 16px 18px; }
+    .path { grid-template-columns:minmax(0,1fr); row-gap:12px; }
+    section,section:last-child { grid-area:auto; grid-template-rows:auto; row-gap:6px; }
+    .arrow { grid-area:auto; justify-self:center; transform:rotate(90deg); }
+    footer p { flex-basis:100%; }
+    footer button { flex:1; height:44px; }
   }
 </style>
