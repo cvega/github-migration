@@ -35,6 +35,8 @@ export async function collectCloudIdentities(
   fetchPage: (url: URL, path: string) => Promise<unknown>,
   signal?: AbortSignal,
 ) {
+  // Share a small allowance across members and PR activity to leave capacity for exports.
+  const requestBudget = { remaining: 50 };
   const workspace = inventory.namespace;
   function read(endpoint: string, query: string, parse: (row: unknown) => Identity[]) {
     const first = new URL(`${BITBUCKET_CLOUD_API_URL + endpoint}?pagelen=100${query}`);
@@ -43,7 +45,7 @@ export async function collectCloudIdentities(
       const next = data.next;
       return { values: data.values, next: next ? () => get(new URL(next)) : undefined };
     }
-    return identityPages(() => get(first), parse, signal);
+    return identityPages(() => get(first), parse, signal, requestBudget);
   }
   const members = await read(`/workspaces/${workspace}/members`, "", (row) => [
     person(member.parse(row).user),

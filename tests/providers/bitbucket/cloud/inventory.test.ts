@@ -5,6 +5,7 @@ import {mappingKey} from "$lib/source/mapping-key";
  * not exactly the admitted workspace.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { withIdentityCounts } from "$lib/server/profile/collection/identity-counts";
 import { CloudInventoryClient } from "$lib/server/source/bitbucket/cloud-inventory";
 import type { SourceInventoryProgress } from "$lib/source/types";
 
@@ -155,6 +156,44 @@ describe("Bitbucket Cloud inventory", () => {
       },
       teams: { kind: "unavailable", reason: "unsupported" },
     });
+  });
+
+  test.each([true, false])("bounds all workspace identity pages (has member: %s)", async (hasMember) => {
+    const client = new CloudInventoryClient();
+    const repos = Array.from({ length: 60 }, (_, i) => item(`r${i}`));
+    const inventory = await client.inventory("example", {}, transport([{ values: repos }]).send);
+    const member = { uuid: "{aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1}", display_name: "Member" };
+    const author = { uuid: "{aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2}", display_name: "Author" };
+    const seen: URL[] = [];
+    const records = await client.identities(inventory, {}, async (request) => {
+      const url = new URL(request.url);
+      seen.push(url);
+      if (url.pathname.endsWith("/members")) {
+        return Response.json(url.searchParams.has("page")
+          ? { values: hasMember ? [{ user: member }] : [] }
+          : { values: [], next: `${url}&page=2` });
+      }
+      return Response.json({
+        values: [{ author, participants: [] }],
+        next: url.pathname.includes("/r47/") && !url.searchParams.has("page") ? `${url}&page=2` : undefined,
+      });
+    });
+    expect(withIdentityCounts(inventory, records).identityCounts?.all.people).toEqual({
+      kind: "at-least",
+      value: hasMember ? 2 : 1,
+    });
+    expect(seen).toHaveLength(50);
+    expect(seen.at(-1)?.pathname).toBe("/2.0/repositories/example/r47/pullrequests");
+    expect(records.get("{r46}")?.people.kind).toBe("exact");
+    expect(records.get("{r47}")?.people).toMatchObject({
+      kind: "at-least",
+      records: (hasMember ? [member, author] : [author]).map(u => ({ displayName: u.display_name })),
+    });
+    for (const repo of repos.slice(48)) {
+      expect(records.get(repo.uuid)?.people).toMatchObject(hasMember
+        ? { kind: "at-least", records: [{ displayName: "Member" }] }
+        : { kind: "unavailable", reason: "request-budget" });
+    }
   });
 
   test("passes the caller's abort signal with the request timeout", async () => {

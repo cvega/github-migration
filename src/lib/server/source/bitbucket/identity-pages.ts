@@ -29,11 +29,17 @@ export interface IdentityPage {
   next?: () => Promise<IdentityPage>;
 }
 
+function unavailableReason(error: unknown): Missing["reason"] {
+  const status = error instanceof Error && "status" in error ? error.status : undefined;
+  return status === 403 || status === 401 ? "forbidden" : "not-reported";
+}
+
 /** Stop each evidence source after 100 entries or ten pages, retaining partial observations. */
 export async function identityPages(
   first: () => Promise<IdentityPage>,
   parse: (row: unknown) => Identity[],
   signal?: AbortSignal,
+  requestBudget?: { remaining: number },
 ): Promise<Identities> {
   const records: Identity[] = [];
   let read = 0;
@@ -42,6 +48,13 @@ export async function identityPages(
   try {
     for (let pages = 0; next && pages < 10 && read < 100; pages++) {
       signal?.throwIfAborted();
+      if (requestBudget) {
+        if (requestBudget.remaining === 0) {
+          missing = "request-budget";
+          break;
+        }
+        requestBudget.remaining--;
+      }
       const page: IdentityPage = await next();
       for (const row of page.values.slice(0, 100 - read)) {
         try {
@@ -55,8 +68,7 @@ export async function identityPages(
     }
   } catch (error) {
     signal?.throwIfAborted();
-    const status = error instanceof Error && "status" in error ? error.status : undefined;
-    missing = status === 403 || status === 401 ? "forbidden" : "not-reported";
+    missing = unavailableReason(error);
   }
   if (missing && !records.length) return { kind: "unavailable", reason: missing };
   return { kind: next || missing || read > 100 ? "at-least" : "exact", records };
