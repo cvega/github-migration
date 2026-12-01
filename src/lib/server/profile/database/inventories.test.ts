@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { MAX_PROFILE_PLAN_REPOS } from "$lib/profile/migration-plan";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { gitLabMetricFixtures } from "$lib/source/gitlab-metrics/fixtures";
+import { mappingKey } from "$lib/source/mapping-key";
 import type {
   BitbucketProfileEnrichment,
   ProfileNumericMetric,
@@ -80,13 +81,13 @@ describe("profile source inventories", () => {
       projectCount: { kind: "exact", value: 2 },
     });
     const person = (login: string) => ({
-      sourceIdentity: `https://gitlab.example.com/users/${login}`,
+      sourceIdentity: mappingKey("https://gitlab.example.com/api/v4", login),
       login,
       displayName: login,
       email: `${login}@example.com`,
     });
     const team = {
-      sourceIdentity: "https://gitlab.example.com/groups/operations",
+      sourceIdentity: mappingKey("https://gitlab.example.com/api/v4", "operations"),
       displayName: "Operations",
     };
     const observations = new Map<string, RepositoryIdentities>([

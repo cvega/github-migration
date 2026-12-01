@@ -8,6 +8,7 @@ import type { Migration } from "$lib/migrate/types";
 import { config } from "$lib/server/core/config";
 import { closeStore, initStore } from "$lib/server/core/db";
 import type { BitbucketGhesTargetExecutionConfig } from "$lib/server/core/ghes-target";
+import { mappingKey } from "$lib/source/mapping-key";
 import { saveApprovedMapping } from "../database/identity-mappings.fixture";
 import { getGhesImportJobByMigrationId, insertGhesImportJob } from "../database/import-jobs";
 import { insertMigration } from "../database/migrations";
@@ -104,12 +105,12 @@ test.each(["import", "audit"] as const)(
     const dir = await mkdtemp(join(tmpdir(), "bbdc-ghes-"));
     const sourceOrg = "https://bitbucket.example/projects/PLATFORM";
     const sourceRepo = `${sourceOrg}/repos/service`;
-    const sourceTeam = `${sourceOrg}/groups/maintainers`;
+    const sourceTeam = "https://bitbucket.example/admin/groups/view?name=maintainers#PLATFORM";
     saveApprovedMapping({
       targetApiUrl: record.targetApiUrl,
       targetOrg: record.targetOrg,
       sourceKind: "ghe-migrator:bitbucket-server:team",
-      sourceIdentity: sourceTeam,
+      sourceIdentity: mappingKey(record.sourceApiUrl, "maintainers"),
       targetLogin: "service-owners",
     });
     const archive = Bun.gzipSync(

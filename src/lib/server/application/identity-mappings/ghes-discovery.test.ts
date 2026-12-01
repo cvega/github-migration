@@ -15,6 +15,7 @@ import {
   splitAt,
   utf8,
 } from "$lib/server/migrate/ghes/ssh-bytes.fixture";
+import { mappingKey } from "$lib/source/mapping-key";
 import { discoverConflicts } from "./ghes-discovery";
 
 const keys = [
@@ -100,6 +101,7 @@ function insertFailedImport(): Migration {
 async function discoverWith(stdout: string) {
   const migration = insertFailedImport();
   const stubs = [
+    spyOn(GhesSshClient.prototype, "mappingRecords").mockResolvedValue({ stdout: "", stderr: "" }),
     spyOn(GhesSshClient.prototype, "connect").mockResolvedValue(undefined),
     spyOn(GhesSshClient.prototype, "disconnect").mockReturnValue(undefined),
     spyOn(GhesSshClient.prototype, "conflicts").mockResolvedValue({
@@ -129,20 +131,14 @@ test("manual discovery records exact keys and names rejected URLs by safe displa
       "user,ftp://inert-host/users/other,,map\n",
   );
   expect(result).toEqual({
-    success:
-      "Found 1 GHES user and 1 team conflict(s). 2 reported URL(s) could not be recorded: " +
-      "gitlab.example (unrecognized identity URL); unrecognized identity URL.",
+    success: "Found 0 GHES user and 1 team conflict(s). 3 reported URL(s) could not be recorded.",
   });
   expect(JSON.stringify(result)).not.toContain("inert");
   // The exact reported URL is the key, its query included; it stays in SQLite.
   expect(listIdentityMappings(api, "server-org")).toMatchObject([
     {
-      sourceKind: "ghe-migrator:gitlab",
-      sourceIdentity: "https://gitlab.example/users/jsmith?private_token=inert-token",
-    },
-    {
       sourceKind: "ghe-migrator:gitlab:team",
-      sourceIdentity: "https://gitlab.example/groups/project_admin_access",
+      sourceIdentity: mappingKey("https://gitlab.example/api/v4", "project_admin_access"),
     },
   ]);
   expect(JSON.stringify(listIdentityMappings(api, "server-org"))).not.toMatch(
@@ -161,39 +157,41 @@ test("manual discovery records case, explicit-port and encoding variants as sepa
   ];
   const result = await discoverWith(header + variants.map((url) => `user,${url},,map\n`).join(""));
   expect(result).toEqual({
-    success: "Found 6 GHES user and 0 team conflict(s).",
+    success: "Found 2 GHES user and 0 team conflict(s). 4 reported URL(s) could not be recorded.",
   });
   expect(
     listIdentityMappings(api, "server-org")
       .map((mapping) => mapping.sourceIdentity)
       .sort(),
-  ).toEqual([...variants].sort());
+  ).toEqual(
+    ["jsmith", "JSmith"].map((name) => mappingKey("https://gitlab.example/api/v4", name)).sort(),
+  );
 });
 
 test.each([
   [
     "a leading space",
     " https://gitlab.example/users/jsmith?private_token=inert-token",
-    "gitlab.example (unrecognized identity URL)",
+    "unrecognized identity",
     "whitespace at the start or end",
   ],
   [
     "a trailing space",
     '"https://gitlab.example/users/jsmith "',
     // The raw text is never trimmed to recognize it.
-    "gitlab.example (unrecognized identity URL)",
+    "unrecognized identity",
     "whitespace at the start or end",
   ],
   [
     "a trailing tab",
     '"https://gitlab.example/users/jsmith?private_token=inert-token\t"',
-    "gitlab.example (unrecognized identity URL)",
+    "unrecognized identity",
     "control characters",
   ],
   [
     "an embedded control",
     '"https://gitlab.example/users/js\u0000mith?private_token=inert-token"',
-    "gitlab.example (unrecognized identity URL)",
+    "unrecognized identity",
     "control characters",
   ],
 ])(
@@ -253,10 +251,10 @@ test.each(MULTIBYTE_SPLITS)(
     const result = await discoverOverBytes(
       splitAt(utf8(`${header}user,${user},,map\n`), utf8(prefix).length + offset),
     );
-    expect(result).toEqual({ success: "Found 1 GHES user and 0 team conflict(s)." });
-    expect(listIdentityMappings(api, "server-org").map((row) => row.sourceIdentity)).toEqual([
-      user,
-    ]);
+    expect(result).toEqual({
+      success: "Found 0 GHES user and 0 team conflict(s). 1 reported URL(s) could not be recorded.",
+    });
+    expect(listIdentityMappings(api, "server-org").map((row) => row.sourceIdentity)).toEqual([]);
   },
 );
 

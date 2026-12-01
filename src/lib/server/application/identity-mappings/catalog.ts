@@ -8,6 +8,7 @@ import {
   isMannequinTargetAuthAvailable,
   mannequinTargetCredentialError,
 } from "$lib/server/application/mannequins";
+import { configuredGrantSource } from "$lib/server/application/self-service/grants";
 import { getMigrationTargetProfile, getMigrationTargetProfiles } from "$lib/server/core/targets";
 import {
   type IdentityMapping,
@@ -15,11 +16,7 @@ import {
   listOrganizationIdentityMappings,
 } from "$lib/server/migrate/database/identity-mappings";
 import { isIdentitySourceKind } from "$lib/server/migrate/identity-input";
-import {
-  ghesSourceName,
-  sourceIdentityDisplay,
-  sourceIdentityRef,
-} from "$lib/server/migrate/source-identity";
+import { mappingParts, mappingSource } from "$lib/source/mapping-key";
 
 function selectedOrganization(url: URL, organizations: string[]): string | null {
   const requested = url.searchParams.get("org");
@@ -37,7 +34,7 @@ type TargetProfile = ReturnType<typeof getMigrationTargetProfiles>[number];
  */
 function ghesSuggestion(mapping: IdentityMapping) {
   const kind = mapping.sourceKind;
-  const name = canKeepSeparate(kind) ? ghesSourceName(kind, mapping.sourceIdentity) : null;
+  const name = canKeepSeparate(kind) ? (mappingParts(mapping.sourceIdentity)?.name ?? null) : null;
   if (name === null) return { suggestedSeparate: null, reservedLogin: false };
   const source = kind.includes("bitbucket") ? "bitbucket" : "gitlab";
   return {
@@ -46,25 +43,17 @@ function ghesSuggestion(mapping: IdentityMapping) {
   };
 }
 
-/**
- * The client-safe row for a stored mapping. The source key is an exact
- * reported URL that can carry a token, so the page gets only its safe display
- * and the opaque ref that forms post back. `targetOrg` is null for a GHES user
- * decision, which applies to the whole instance; `organization` is the
- * configured organization its forms post, which the server resolves to the
- * same instance-wide row.
- */
 function mappingRow(profile: TargetProfile, organization: string, mapping: IdentityMapping) {
-  const display = sourceIdentityDisplay(mapping.sourceKind, mapping.sourceIdentity);
+  const parts = mappingParts(mapping.sourceIdentity);
   return {
     targetId: profile.id,
     host: new URL(profile.webUrl).host,
     targetOrg: mapping.targetOrg,
     organization,
     sourceKind: mapping.sourceKind,
-    sourceRef: sourceIdentityRef(mapping.sourceKind, mapping.sourceIdentity),
-    sourceLabel: display.label,
-    sourceRecognized: display.recognized,
+    sourceKey: mapping.sourceIdentity,
+    sourceLabel: parts?.name ?? mapping.sourceIdentity,
+    sourceDescription: parts ? mappingSource(mapping.sourceKind, parts.api) : null,
     targetLogin: mapping.targetLogin,
     decision: mapping.decision,
     status: mapping.status,
@@ -182,6 +171,10 @@ export function identityMappingSummary(url: URL) {
     scopes,
     targetOrganizations,
     organization,
+    mappingSources: (["bitbucket-server", "gitlab"] as const).flatMap((provider) => {
+      const api = configuredGrantSource(provider);
+      return api ? [{ provider, label: mappingSource(provider, api) }] : [];
+    }),
     targetAuthReady,
     error: credentialError,
   };

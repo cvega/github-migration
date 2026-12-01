@@ -413,6 +413,7 @@ describe("provider rules carried by the adapters", () => {
       status: "supported",
       executor: "gitlab-ghes",
       mappingsUpfront: false,
+      identityOrigin: "repository",
       serializesBatches: true,
       archiveWriteFailure: "GitLab exporter could not write the migration archive",
     });
@@ -420,6 +421,7 @@ describe("provider rules carried by the adapters", () => {
       status: "supported",
       executor: "bitbucket-server-ghes",
       mappingsUpfront: true,
+      identityOrigin: "configured",
       serializesBatches: true,
       archiveWriteFailure: "Bitbucket exporter could not write the migration archive",
     });

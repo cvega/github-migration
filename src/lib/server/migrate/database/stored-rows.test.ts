@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import { mappingKey } from "$lib/source/mapping-key";
 import {
   getBatchListItem,
   getBatchMigrations,
@@ -452,15 +453,21 @@ describe("stored migration reads", () => {
   test("reads identity decisions in source order and guards saved targets", () => {
     const api = "https://api.github.com";
     saveIdentityMappings(api, "acme", "ghe-migrator:gitlab", [
-      { sourceIdentity: "https://source/users/zed", targetLogin: "Zed-Cloud" },
-      { sourceIdentity: "https://source/users/amy", targetLogin: "amy-cloud" },
+      {
+        sourceIdentity: mappingKey("https://source/rest/api/1.0", "zed"),
+        targetLogin: "Zed-Cloud",
+      },
+      {
+        sourceIdentity: mappingKey("https://source/rest/api/1.0", "amy"),
+        targetLogin: "amy-cloud",
+      },
     ]);
     expect(listIdentityMappings(api, "ACME")).toEqual([
       {
         targetApiUrl: api,
         targetOrg: null,
         sourceKind: "ghe-migrator:gitlab",
-        sourceIdentity: "https://source/users/amy",
+        sourceIdentity: mappingKey("https://source/rest/api/1.0", "amy"),
         targetLogin: "amy-cloud",
         decision: "map",
         status: "approved",
@@ -469,26 +476,33 @@ describe("stored migration reads", () => {
         targetApiUrl: api,
         targetOrg: null,
         sourceKind: "ghe-migrator:gitlab",
-        sourceIdentity: "https://source/users/zed",
+        sourceIdentity: mappingKey("https://source/rest/api/1.0", "zed"),
         targetLogin: "Zed-Cloud",
         decision: "map",
         status: "approved",
       },
     ]);
     saveIdentityMappings(api, "acme", "ghe-migrator:gitlab", [
-      { sourceIdentity: "https://source/users/zed", targetLogin: "zed-cloud" },
+      {
+        sourceIdentity: mappingKey("https://source/rest/api/1.0", "zed"),
+        targetLogin: "zed-cloud",
+      },
     ]);
     expect(() =>
       saveIdentityMappings(api, "acme", "ghe-migrator:gitlab", [
-        { sourceIdentity: "https://source/users/zed", targetLogin: "other" },
+        { sourceIdentity: mappingKey("https://source/rest/api/1.0", "zed"), targetLogin: "other" },
       ]),
     ).toThrow("A different target is already saved for zed.");
     getDb().run(
-      "UPDATE migration_identity_mappings SET status = 'invitation_sent' WHERE source_identity = 'https://source/users/amy'",
+      "UPDATE migration_identity_mappings SET status = 'invitation_sent' WHERE source_identity = ?",
+      [mappingKey("https://source/rest/api/1.0", "amy")],
     );
     expect(() =>
       saveIdentityMappings(api, "acme", "ghe-migrator:gitlab", [
-        { sourceIdentity: "https://source/users/amy", targetLogin: "amy-cloud" },
+        {
+          sourceIdentity: mappingKey("https://source/rest/api/1.0", "amy"),
+          targetLogin: "amy-cloud",
+        },
       ]),
     ).toThrow("An invitation for amy is already in progress or sent.");
   });

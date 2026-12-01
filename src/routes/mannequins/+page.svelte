@@ -22,10 +22,7 @@
 	const key = (s: {target: string; organization: string}) => `${s.target}/${s.organization}`;
 	const scope = $derived(options.find(s => key(s) === selection) ?? options.find(s => s.target === data.target.id && s.organization === data.organization) ?? options[0]);
 	const sources = $derived([
-		...(scope?.platform === "ghes" ? [
-			[`ghe-migrator:bitbucket-server${teams ? ":team" : ""}`, teams ? "Bitbucket group" : "Bitbucket user"],
-			[`ghe-migrator:gitlab${teams ? ":team" : ""}`, "GitLab URL"],
-		] : []),
+		...(scope?.platform === "ghes" ? data.mappingSources.map(s => [`ghe-migrator:${s.provider}${teams ? ":team" : ""}`,s.label]) : []),
 		...(!teams ? [["mannequin-login", "Mannequin login"], ["mannequin-id", "Mannequin node ID"]] : []),
 	]);
 	const sourceKind = $derived(sources.some(([id]) => id === source) ? source : sources[0]?.[0]);
@@ -38,7 +35,7 @@
 	const isGhesUser = (kind: string | undefined) => isGhes(kind) && !kind?.endsWith(":team");
 	/** Where a row's decision applies: the whole GHES instance for a user, one organization otherwise. */
 	const place = (row: { host: string; targetOrg: string | null }) => row.targetOrg ? `${row.host}/${row.targetOrg}` : row.host;
-	const csvHeader = $derived(teams ? "source_identity,target_team_slug" : isGhesUser(sourceKind) ? "source_identity,target_username,decision" : "source_identity,target_username");
+	const csvHeader = $derived(teams ? "source,source_group,organization,ghes_team" : isGhesUser(sourceKind) ? "source,source_username,ghes_username,decision" : "source_identity,target_username");
 	/** The saved decision in plain words; a GHES row says what the import will do with it. */
 	function decisionText(row: (typeof data.identityMappings)[number]): string | null {
 		if (!isGhes(row.sourceKind) || row.targetLogin === null) return null;
@@ -96,7 +93,7 @@
 			<h3 class="font-semibold">{pending ? `Decide ${editing.sourceLabel}` : `Edit ${kind} mapping for ${editing.sourceLabel}`}</h3>
 			<p class="text-sm text-gray-400">In <span class="break-all font-mono text-gray-200">{place(editing)}</span>{#if isGhes(editing.sourceKind)}. {editing.targetOrg ? `Team decisions apply to ${editing.targetOrg}.` : "User decisions apply to this GHES instance."}{/if}</p>
 			<input type="hidden" name="target" value={editing.targetId} /><input type="hidden" name="organization" value={editing.organization} />
-			<input type="hidden" name="sourceKind" value={editing.sourceKind} /><input type="hidden" name="sourceRef" value={editing.sourceRef} />
+			<input type="hidden" name="sourceKind" value={editing.sourceKind} /><input type="hidden" name="sourceKey" value={editing.sourceKey} />
 			{#if !pending}<input type="hidden" name="previousLogin" value={editing.targetLogin} /><input type="hidden" name="previousDecision" value={editing.decision} />{/if}
 			{#key rowEditor}
 				{#if isGhes(editing.sourceKind)}
@@ -149,15 +146,9 @@
 			</div>
 			{#if isGhesUser(sourceKind)}<p class="text-sm text-gray-400">User decisions apply to this GHES instance.</p>{/if}
 			{#if editor === "manual"}
-				<div class="grid gap-3 {sourceKind === 'ghe-migrator:bitbucket-server:team' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}">
-					{#if sourceKind === "ghe-migrator:bitbucket-server:team"}
-						<label>Bitbucket project key<input name="projectKey" required placeholder="PROF01" /></label>
-						<label>Bitbucket group name<input name="groupName" required placeholder="project_admin_access" maxlength="2048" /></label>
-					{:else if sourceKind === "ghe-migrator:bitbucket-server"}
-						<label>Bitbucket username<input name="sourceUsername" required maxlength="2048" /></label>
-					{:else}
-						<label>{teams ? "Source group or team URL" : "Source identity"}<input name="sourceIdentity" required maxlength="2048" /></label>
-					{/if}
+				{#if isGhes(sourceKind)}<input type="hidden" name="source" value={sources.find(([id]) => id === sourceKind)?.[1]} />{/if}
+				<div class="grid gap-3 sm:grid-cols-2">
+					<label>{teams ? "Source group" : isGhes(sourceKind) ? "Source username" : "Source identity"}<input name="sourceIdentity" required maxlength="2048" /></label>
 					{#if !isGhes(sourceKind)}<label>{teams ? "Target team slug" : "Target username"}<input name="targetLogin" required maxlength={teams ? 100 : 39} /></label>{/if}</div>
 				{#if isGhes(sourceKind)}
 					{#key `${key(scope)}\0${sourceKind}`}<DecisionFields team={teams} disabled={busy} />{/key}
@@ -178,16 +169,16 @@
 	{#if form?.error || form?.success}<p role="status" class="text-sm {form.error ? 'text-red-400' : 'text-green-400'}">{form.error ?? form.success}</p>{/if}
 	<div class="overflow-hidden rounded-md border border-gray-700">
 		<div class="hidden grid-cols-[1fr_1fr_5rem] gap-4 bg-gray-900 px-4 py-2 text-sm text-gray-400 sm:grid"><span>Source {teams ? "group or team" : "user"}</span><span>GitHub {kind}</span></div>
-		{#each rows as row ([row.targetId,row.targetOrg,row.sourceKind,row.sourceRef].join("\0"))}
+		{#each rows as row ([row.targetId,row.targetOrg,row.sourceKind,row.sourceKey].join("\0"))}
 			<div class="grid items-center gap-2 border-t border-gray-800 px-4 py-3 sm:grid-cols-[1fr_1fr_5rem] sm:gap-4">
-				<span class="min-w-0"><span class="block break-words font-mono text-sm">{row.sourceLabel}</span>{#if !row.sourceRecognized}<span class="block text-[13px] text-gray-400">Unrecognized identity URL</span>{/if}{#if row.reservedLogin}<span class="block text-[13px] text-gray-400">Reserved login on GitHub</span>{/if}<span class="block break-all text-[13px] text-gray-400">{place(row)}</span></span>
+				<span class="min-w-0"><span class="block break-words font-mono text-sm">{row.sourceLabel}</span><span class="block break-all text-[13px] text-gray-400">{row.sourceDescription ?? place(row)}</span>{#if row.reservedLogin}<span class="block text-[13px] text-gray-400">Reserved login on GitHub</span>{/if}</span>
 				{#if row.targetLogin === null}
 					<span class="text-sm text-gray-400">Needs a decision</span>
 				{:else}
 					<span class="min-w-0"><span class="block break-words font-mono text-sm">{teams ? "" : "@"}{row.targetLogin}</span>{#if decisionText(row)}<span class="block text-[13px] text-gray-400">{decisionText(row)}</span>{/if}</span>
 				{/if}
 				<form method="POST" action={action("removeMapping")} use:enhance={submit} class="flex gap-2 sm:justify-end">
-					<input type="hidden" name="target" value={row.targetId} /><input type="hidden" name="organization" value={row.organization} /><input type="hidden" name="sourceKind" value={row.sourceKind} /><input type="hidden" name="sourceRef" value={row.sourceRef} />
+					<input type="hidden" name="target" value={row.targetId} /><input type="hidden" name="organization" value={row.organization} /><input type="hidden" name="sourceKind" value={row.sourceKind} /><input type="hidden" name="sourceKey" value={row.sourceKey} />
 					<button type="button" disabled={!interactive || busy} aria-label={row.targetLogin === null ? `Decide ${row.sourceLabel} in ${place(row)}` : `Edit mapping for ${row.sourceLabel}`} title={row.targetLogin === null ? "Decide" : "Edit mapping"} class="row-action hover:text-blue-400" onclick={(event) => editor = { row, trigger: event.currentTarget }}><Octicon name="pencil" /></button>
 					<button type="submit" disabled={busy} aria-label={`Remove mapping for ${row.sourceLabel}`} title="Remove mapping" class="row-action hover:text-red-400"><Octicon name="trash" /></button>
 				</form>
@@ -203,7 +194,7 @@
 					<button type="submit" formaction={action("applyMappings")} disabled={busy} class="secondary">Send matched invitations</button>
 				</form>
 			{/each}
-			{#each form?.checked ?? [] as item (item.sourceKind + item.sourceRef)}<p class="mt-2 text-sm">{item.sourceLabel}: {item.user}{item.match ? ` · ${item.match}` : ""}{item.invitationStatus ? ` · ${item.invitationStatus}` : ""}{item.claimant ? ` · @${item.claimant}` : ""}</p>{/each}
+			{#each form?.checked ?? [] as item (item.sourceKind + item.sourceKey)}<p class="mt-2 text-sm">{item.sourceLabel}: {item.user}{item.match ? ` · ${item.match}` : ""}{item.invitationStatus ? ` · ${item.invitationStatus}` : ""}{item.claimant ? ` · @${item.claimant}` : ""}</p>{/each}
 			{#each form?.outcomes ?? [] as item (item.sourceKind + item.sourceIdentity)}<p class="mt-2 text-sm">{item.sourceIdentity}: {item.outcome}</p>{/each}
 		</details>
 	{/if}

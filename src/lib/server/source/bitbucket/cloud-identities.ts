@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { BITBUCKET_CLOUD_API_URL, BITBUCKET_CLOUD_REPO_SLUG } from "$lib/source/editions";
+import { mappingKey } from "$lib/source/mapping-key";
 import type { SourceNamespaceInventory } from "$lib/source/types";
 import {
   type Identities,
@@ -22,7 +23,7 @@ const page = z.object({ values: z.array(z.unknown()), next: z.url().optional() }
 function person(u: z.infer<typeof account>): Identity {
   // The migration archive's user URL contains the brace-free Bitbucket UUID.
   return {
-    sourceIdentity: `https://bitbucket.org/${u.uuid.slice(1, -1)}`,
+    sourceIdentity: mappingKey(BITBUCKET_CLOUD_API_URL, u.uuid.slice(1, -1)),
     displayName: u.display_name,
     accountId: u.account_id,
     nickname: u.nickname,

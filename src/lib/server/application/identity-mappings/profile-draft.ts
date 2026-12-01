@@ -7,15 +7,11 @@ import { getMigrationTargetClient } from "$lib/server/core/targets";
 import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
 import type { IdentitySourceKind } from "$lib/server/migrate/identity-input";
 import {
-  exportedSourceIdentity,
-  ghesSourceName,
-  sourceIdentityRef,
-} from "$lib/server/migrate/source-identity";
-import {
   getProfileInventorySummary,
   getProfileRepositoryIdentities,
 } from "$lib/server/profile/database/inventories";
 import { latestSourceReports } from "$lib/server/profile/database/runs";
+import { mappingParts } from "$lib/source/mapping-key";
 import { isNamespaceInScope } from "$lib/source-provider";
 
 type Target = MigrationTargetProfile;
@@ -84,25 +80,10 @@ function addRecords(
 ) {
   for (const row of rows) {
     const name = kind.endsWith(":team")
-      ? (ghesSourceName(kind, row.sourceIdentity) ?? row.displayName)
+      ? (mappingParts(row.sourceIdentity)?.name ?? row.displayName)
       : row.login;
     records.set(row.sourceIdentity, name ?? records.get(row.sourceIdentity));
   }
-}
-
-// A profile-only key has no saved mapping. Bind its opaque reference to the destination
-// and resolve it from currently authorized profile evidence at import time.
-function draftRef(target: Target, org: string, kind: IdentitySourceKind, identity: string) {
-  return sourceIdentityRef(JSON.stringify([target.apiUrl, org, kind]), identity);
-}
-
-export function profileDraftRefs(target: Target, org: string, kind: IdentitySourceKind) {
-  return new Map(
-    Array.from(profileRecords(target, org, kind).records.keys(), (identity) => [
-      draftRef(target, org, kind, identity),
-      identity,
-    ]),
-  );
 }
 
 export function profileDraft(target: Target, org: string, kind: IdentitySourceKind) {
@@ -112,11 +93,8 @@ export function profileDraft(target: Target, org: string, kind: IdentitySourceKi
       records.delete(saved.sourceIdentity);
   }
   const rows = Array.from(records, ([identity, name]) => {
-    const source = exportedSourceIdentity(kind, identity);
-    if (source.sourceIdentity.startsWith("ref:"))
-      source.sourceIdentity = `ref:${draftRef(target, org, kind, identity)}`;
     const reserved = !kind.endsWith(":team") && !!name && isReservedGhesLogin(name);
-    return { ...source, name, reserved };
+    return { sourceIdentity: identity, name, reserved };
   });
   return {
     rows,

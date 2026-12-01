@@ -24,7 +24,7 @@ import {
 } from "../exporters/worker";
 import type { MigrationEventEmitter } from "../github/monitor";
 import { isMigrationRetirement } from "../runs/retirement";
-import { ghesExporterAliases } from "../source-identity";
+import { reportedKey } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
 import type { GhesImportJob, GhesImportJobPhase } from "./job";
 import {
@@ -38,6 +38,7 @@ import {
   type GhesPendingDecision,
   getGhesIdentityConflicts,
   getGhesPendingDecisions,
+  gitlabArchiveBase,
   MalformedGhesRow,
 } from "./mapping";
 import {
@@ -512,25 +513,25 @@ async function prepareImport(
   return reloadJob(run.migration.id);
 }
 
-/** Exact approvals win. An exporter spelling shared by conflicting choices needs its own decision. */
-function approvedMappings(migration: Migration, kind: string): Map<string, ApprovedIdentity> {
-  const exact = new Map<string, ApprovedIdentity>();
-  const aliases = new Map<string, ApprovedIdentity | null>();
+function approvedMappings(
+  migration: Migration,
+  kind: string,
+  publicBase?: string,
+): ApprovedIdentities {
+  const approvals = new Map<string, ApprovedIdentity>();
   for (const mapping of listIdentityMappings(migration.targetApiUrl, migration.targetOrg)) {
-    if (mapping.status !== "approved" || mapping.sourceKind !== kind || !mapping.targetLogin)
-      continue;
-    const choice = { target: mapping.targetLogin, decision: mapping.decision };
-    exact.set(mapping.sourceIdentity, choice);
-    for (const key of ghesExporterAliases(kind, migration.sourceApiUrl, mapping.sourceIdentity)) {
-      const prior = aliases.get(key);
-      const agrees =
-        prior === undefined ||
-        (prior?.target === choice.target && prior.decision === choice.decision);
-      aliases.set(key, agrees ? choice : null);
-    }
+    if (mapping.status === "approved" && mapping.sourceKind === kind && mapping.targetLogin)
+      approvals.set(mapping.sourceIdentity, {
+        target: mapping.targetLogin,
+        decision: mapping.decision,
+      });
   }
-  for (const [key, choice] of aliases) if (choice && !exact.has(key)) exact.set(key, choice);
-  return exact;
+  return {
+    get(raw) {
+      const key = reportedKey(kind, migration.sourceApiUrl, raw, publicBase);
+      return key ? approvals.get(key) : undefined;
+    },
+  };
 }
 
 /**
@@ -623,7 +624,7 @@ function targetLookups(run: StartedImport) {
  * Teams are only ever merged, and the merge target is the administrator's
  * explicit choice, so they need no lookup. These are reads; nothing is written.
  */
-function decisionVerifier(run: StartedImport, users: ApprovedIdentities) {
+function decisionVerifier(run: StartedImport, users: ApprovedIdentities, publicBase?: string) {
   const lookups = targetLookups(run);
   const checked = new Map<string, boolean>();
   return async (reported: ReadonlySet<string>): Promise<GhesPendingDecision[]> => {
@@ -640,7 +641,16 @@ function decisionVerifier(run: StartedImport, users: ApprovedIdentities) {
         );
       }
       if (checked.get(key))
-        taken.push({ kind: "user", sourceIdentity: identity, name: decision.target });
+        taken.push({
+          kind: "user",
+          sourceIdentity: reportedKey(
+            `ghe-migrator:${run.migration.sourceProvider}`,
+            run.migration.sourceApiUrl,
+            identity,
+            publicBase,
+          ),
+          name: decision.target,
+        });
     }
     return taken;
   };
@@ -721,6 +731,32 @@ async function applyMappingPass(
   return conflicts;
 }
 
+function mappingDecisions(run: StartedImport, sourceKind: string, records: string) {
+  const { sourceOrg, sourceRepo, sourceApiUrl } = run.migration;
+  const route = getSourceProviderAdapter(run.source.provider).ghes;
+  const publicBase =
+    route.identityOrigin === "repository"
+      ? gitlabArchiveBase(records, sourceOrg, sourceRepo)
+      : undefined;
+  const users = approvedMappings(run.migration, sourceKind, publicBase);
+  const teams = approvedMappings(run.migration, `${sourceKind}:team`, publicBase);
+  return {
+    users,
+    teams,
+    verifyDecisions: decisionVerifier(run, users, publicBase),
+    pending: (conflicts: string, records: string) =>
+      getGhesPendingDecisions(
+        conflicts,
+        records,
+        users,
+        teams,
+        sourceKind,
+        sourceApiUrl,
+        publicBase,
+      ),
+  };
+}
+
 /**
  * Bitbucket archives send approved mappings upfront; other sources start from
  * GHES conflicts. Each pass may reveal new conflicts, so passes repeat until
@@ -742,17 +778,11 @@ async function applyMappings(
   run.signal?.throwIfAborted();
   requireExactRows(run, guid, conflicts, "conflicts");
   requireExactRows(run, guid, records, "mapping records");
-  const users = approvedMappings(run.migration, sourceKind);
-  const teams = approvedMappings(run.migration, `${sourceKind}:team`);
+  const { users, teams, pending, verifyDecisions } = mappingDecisions(run, sourceKind, records);
   if (upfront) records = approvedBitbucketRecords(records, users, teams);
-  const verifyDecisions = decisionVerifier(run, users);
   const applied = new Set<string>();
   for (;;) {
-    stopForMissingDecisions(
-      run,
-      guid,
-      getGhesPendingDecisions(conflicts, records, users, teams, sourceKind),
-    );
+    stopForMissingDecisions(run, guid, pending(conflicts, records));
     const taken = await verifyDecisions(reportedUsers(conflicts, records));
     run.signal?.throwIfAborted();
     stopForMissingDecisions(run, guid, taken);

@@ -1,28 +1,23 @@
 import { fail } from "@sveltejs/kit";
 import { MAX_CSV_BYTES } from "$lib/migrate/csv-limits";
 import { type GhesDecision, isGhesDecision } from "$lib/migrate/ghes-decisions";
+import { configuredGrantSource } from "$lib/server/application/self-service/grants";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import {
   editIdentityMapping,
-  findIdentityMappingByRef,
-  listIdentityMappings,
+  findIdentityMapping,
   removeIdentityMapping,
   saveIdentityMappings,
 } from "$lib/server/migrate/database/identity-mappings";
 import {
-  bitbucketGroupIdentity,
-  bitbucketUserIdentity,
   type IdentitySourceKind,
   isIdentitySourceKind,
   type ParsedIdentityCsv,
   parseIdentityCsv,
   validateIdentityInput,
 } from "$lib/server/migrate/identity-input";
-import { sourceIdentityAuditId, sourceIdentityRef } from "$lib/server/migrate/source-identity";
-import { getBitbucketServerSourceConfig } from "$lib/server/source/bitbucket/config";
-
-import { profileDraftRefs } from "./profile-draft";
+import { mappingKey, mappingSource } from "$lib/source/mapping-key";
 
 const STALE_ROW = "The mapping changed or was removed. Reload before editing.";
 
@@ -37,17 +32,14 @@ function formDecision(data: FormData, field = "decision"): GhesDecision {
   return value;
 }
 
-/** The stored key a form's opaque `sourceRef` names; forms never carry the key itself. */
 function referencedIdentity(
   targetApiUrl: string,
   organization: string,
   sourceKind: string,
   data: FormData,
 ): string | null {
-  const ref = String(data.get("sourceRef") ?? "");
-  return (
-    findIdentityMappingByRef(targetApiUrl, organization, sourceKind, ref)?.sourceIdentity ?? null
-  );
+  const key = String(data.get("sourceKey") ?? "");
+  return findIdentityMapping(targetApiUrl, organization, sourceKind, key)?.sourceIdentity ?? null;
 }
 
 export function editSavedMapping(data: FormData, locals: App.Locals) {
@@ -79,7 +71,7 @@ export function editSavedMapping(data: FormData, locals: App.Locals) {
   recordOperatorAuditEvent(locals, {
     action: "migration.identity_mapping_edited",
     resourceType: "migration_identity",
-    resourceId: sourceIdentityAuditId(sourceKind, mapping.sourceIdentity),
+    resourceId: mapping.sourceIdentity,
     metadata: {
       targetProfileId: target.id,
       organization,
@@ -111,7 +103,7 @@ export function removeSavedMapping(data: FormData, locals: App.Locals) {
   recordOperatorAuditEvent(locals, {
     action: "migration.identity_mapping_removed",
     resourceType: "migration_identity",
-    resourceId: sourceIdentityAuditId(sourceKind, sourceIdentity),
+    resourceId: sourceIdentity,
     metadata: { targetProfileId: target.id, organization, sourceKind },
   });
   return { success: "Mapping removed. Existing GitHub invitations are unchanged." };
@@ -133,36 +125,6 @@ export function isMappingScope(
   );
 }
 
-/**
- * The form's source identity: the stored key a pending row's ref names, the
- * exact identity URL built from Bitbucket parts, or the entered identity.
- */
-function formSourceIdentity(
-  data: FormData,
-  target: MappingTarget,
-  organization: string,
-  sourceKind: IdentitySourceKind,
-): string {
-  // Parts of a key are used as entered; padded parts are refused when the key is built.
-  const field = (name: string) => String(data.get(name) ?? "");
-  if (data.has("sourceRef")) {
-    const key = referencedIdentity(target.apiUrl, organization, sourceKind, data);
-    if (key === null) throw new Error(STALE_ROW);
-    return key;
-  }
-  if (sourceKind === "ghe-migrator:bitbucket-server:team" && data.has("projectKey")) {
-    return bitbucketGroupIdentity(
-      getBitbucketServerSourceConfig().apiUrl,
-      field("projectKey"),
-      field("groupName"),
-    );
-  }
-  if (sourceKind === "ghe-migrator:bitbucket-server" && data.has("sourceUsername")) {
-    return bitbucketUserIdentity(getBitbucketServerSourceConfig().apiUrl, field("sourceUsername"));
-  }
-  return String(data.get("sourceIdentity") ?? "");
-}
-
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
 
 /**
@@ -179,40 +141,33 @@ async function uploadedCsvText(file: File): Promise<string> {
   }
 }
 
-/**
- * Every decision in a nonempty uploaded CSV, or else the single mapping in the
- * form. An exported `ref:` resolves only to a row listed in this same target,
- * organization and identity type. Returns null for a CSV over the size limit
- * and throws for invalid input.
- */
+export function configuredMappingApi(sourceKind: IdentitySourceKind) {
+  return sourceKind.startsWith("ghe-migrator:")
+    ? configuredGrantSource(sourceKind.includes("gitlab") ? "gitlab" : "bitbucket-server")
+    : "";
+}
+
 async function submittedMappings(
   data: FormData,
   target: MappingTarget,
   organization: string,
   sourceKind: IdentitySourceKind,
 ): Promise<ParsedIdentityCsv | null> {
+  const api = configuredMappingApi(sourceKind);
+  if (data.has("source") && (!api || data.get("source") !== mappingSource(sourceKind, api)))
+    throw new Error("The configured source changed. Reload before saving.");
+  const name = String(data.get("sourceIdentity") ?? "");
   const file = data.get("csv");
   if (file instanceof File && file.size > 0) {
     if (file.size > MAX_CSV_BYTES) return null;
-    let savedRefs: Map<string, string> | undefined;
-    let draftRefs: Map<string, string> | undefined;
-    return parseIdentityCsv(sourceKind, await uploadedCsvText(file), (ref) => {
-      savedRefs ??= new Map(
-        listIdentityMappings(target.apiUrl, organization)
-          .filter((mapping) => mapping.sourceKind === sourceKind)
-          .map((mapping) => [
-            sourceIdentityRef(sourceKind, mapping.sourceIdentity),
-            mapping.sourceIdentity,
-          ]),
-      );
-      const key = savedRefs.get(ref);
-      if (key !== undefined) return key;
-      draftRefs ??= profileDraftRefs(target, organization, sourceKind);
-      return draftRefs.get(ref) ?? null;
-    });
+    return parseIdentityCsv(sourceKind, await uploadedCsvText(file), api, organization);
   }
   const mapping = validateIdentityInput(sourceKind, {
-    sourceIdentity: formSourceIdentity(data, target, organization, sourceKind),
+    sourceIdentity: data.has("sourceKey")
+      ? (referencedIdentity(target.apiUrl, organization, sourceKind, data) ?? "")
+      : sourceKind.startsWith("ghe-migrator:")
+        ? mappingKey(api, name)
+        : name,
     targetLogin: String(data.get("targetLogin") ?? ""),
     decision: formDecision(data),
   });

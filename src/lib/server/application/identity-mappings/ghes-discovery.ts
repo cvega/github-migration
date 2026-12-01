@@ -8,47 +8,50 @@ import { getMigration } from "$lib/server/migrate/database/migrations";
 import {
   checkGhesRows,
   getGhesIdentityConflicts,
-  getGhesRejectedIdentities,
+  gitlabArchiveBase,
   MalformedGhesRow,
 } from "$lib/server/migrate/ghes/mapping";
 import { GhesOutputEncodingError, GhesSshClient } from "$lib/server/migrate/ghes/ssh";
+import { reportedKey } from "$lib/server/migrate/source-identity";
+import { getSourceProviderAdapter } from "$lib/source-provider";
 
-/** At most this many rejected URLs are named, by safe display only, in the result. */
-const MAX_NAMED_REJECTIONS = 5;
-
-/**
- * Records each conflicting user and team as pending by its exact reported URL,
- * as the importer does; teams use the team identity kind. A reported URL that
- * is rejected as a key is not recorded and is named only by its safe display.
- */
 function recordConflicts(
   targetApiUrl: string,
   organization: string,
   sourceProvider: string,
+  api: string,
   conflicts: string,
-): { users: number; teams: number; rejected: string[] } {
+  publicBase?: string,
+): { users: number; teams: number; rejected: number } {
   // A row that could be used only by trimming or cleaning it is refused before anything is recorded.
   checkGhesRows(conflicts, "conflicts", `ghe-migrator:${sourceProvider}`);
   const counts = { users: 0, teams: 0 };
-  const rejected: string[] = [];
+  let rejected = 0;
   for (const [model, kind] of [
     ["user", `ghe-migrator:${sourceProvider}`],
     ["team", `ghe-migrator:${sourceProvider}:team`],
   ] as const) {
     const keys = [...new Set(getGhesIdentityConflicts(conflicts, model))];
-    for (const key of keys) discoverIdentityMapping(targetApiUrl, organization, kind, key);
-    counts[model === "user" ? "users" : "teams"] = keys.length;
-    rejected.push(...getGhesRejectedIdentities(conflicts, model, kind));
+    const identities = new Set<string>();
+    for (const raw of keys) {
+      const key = reportedKey(kind, api, raw, publicBase);
+      if (!key) {
+        rejected++;
+        continue;
+      }
+      identities.add(key);
+    }
+    for (const key of identities) discoverIdentityMapping(targetApiUrl, organization, kind, key);
+    counts[model === "user" ? "users" : "teams"] = identities.size;
   }
-  return { ...counts, rejected: [...new Set(rejected)] };
+  return { ...counts, rejected };
 }
 
 function discoveryResult(found: ReturnType<typeof recordConflicts>): string {
   const summary = `Found ${found.users} GHES user and ${found.teams} team conflict(s).`;
-  if (found.rejected.length === 0) return summary;
-  const named = found.rejected.slice(0, MAX_NAMED_REJECTIONS).join("; ");
-  const more = found.rejected.length - MAX_NAMED_REJECTIONS;
-  return `${summary} ${found.rejected.length} reported URL(s) could not be recorded: ${named}${more > 0 ? `; and ${more} more` : ""}.`;
+  return found.rejected
+    ? `${summary} ${found.rejected} reported URL(s) could not be recorded.`
+    : summary;
 }
 
 /** The 502 result for a failed discovery, naming only causes our code wrote. */
@@ -89,7 +92,23 @@ export async function discoverConflicts(formData: FormData) {
     ssh = new GhesSshClient(config);
     await ssh.connect();
     const conflicts = (await ssh.conflicts(job.ghesImportId)).stdout;
-    const found = recordConflicts(target.apiUrl, organization, migration.sourceProvider, conflicts);
+    const route = getSourceProviderAdapter(migration.sourceProvider).ghes;
+    const base =
+      route.identityOrigin === "repository"
+        ? gitlabArchiveBase(
+            (await ssh.mappingRecords(job.ghesImportId)).stdout,
+            migration.sourceOrg,
+            migration.sourceRepo,
+          )
+        : undefined;
+    const found = recordConflicts(
+      target.apiUrl,
+      organization,
+      migration.sourceProvider,
+      migration.sourceApiUrl,
+      conflicts,
+      base,
+    );
     return { success: discoveryResult(found) };
   } catch (error) {
     return discoveryFailure(error);

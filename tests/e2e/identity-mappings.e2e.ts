@@ -69,7 +69,7 @@ test("saves and imports mappings before target users exist", async ({ page }) =>
 test("GHES draft coverage and download follow the selected identity type", async ({ page }) => {
   await page.goto("/mannequins?target=enterprise");
   await page.route("**/mannequins/export?**draft=summary", route =>
-    route.fulfill({ json: route.request().url().includes("gitlab")
+    route.fulfill({ json: route.request().url().includes("%3Ateam")
       ? { status: "unavailable", count: null, reserved: null }
       : { status: "at-least", count: 12, reserved: 2 } }));
   const openExport = page.getByRole("button", { name: "Export CSV" });
@@ -86,7 +86,9 @@ test("GHES draft coverage and download follow the selected identity type", async
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.screenshot({path:test.info().outputPath(`draft-${width}.png`)});
   }
-  await page.getByLabel("Source identity type").selectOption("ghe-migrator:gitlab");
+  await page.getByRole("button", {name:"Cancel"}).click();
+  await page.getByRole("button",{name:/^Teams/}).click();
+  await openExport.press("Enter");
   await expect(page.getByText("Profile identity counts are unavailable.")).toBeVisible();
   await expect(page.getByRole("link", { name: "Download draft CSV" })).toHaveCount(0);
 });

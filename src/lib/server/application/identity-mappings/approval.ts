@@ -9,10 +9,9 @@ import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import {
   approvePendingIdentityMapping,
-  findIdentityMappingByRef,
+  findIdentityMapping,
   type IdentityMapping,
 } from "$lib/server/migrate/database/identity-mappings";
-import { sourceIdentityAuditId } from "$lib/server/migrate/source-identity";
 
 const LOGIN_PATTERN = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
 const NODE_ID_PATTERN = /^[a-zA-Z0-9_=-]{1,200}$/;
@@ -112,14 +111,13 @@ async function verifiedGhesUser(
   }
 }
 
-/** The undecided row a form's opaque ref names, or why it cannot be approved. */
 function pendingIdentity(
   targetApiUrl: string,
   organization: string,
   sourceKind: string,
-  sourceRef: string,
+  sourceKey: string,
 ): { mapping: IdentityMapping } | { failure: 400 | 409; error: string } {
-  const mapping = findIdentityMappingByRef(targetApiUrl, organization, sourceKind, sourceRef);
+  const mapping = findIdentityMapping(targetApiUrl, organization, sourceKind, sourceKey);
   if (!mapping) return { failure: 400, error: "The source identity was not found." };
   // Approval decides only an undecided row; changing a saved decision is an explicit edit.
   if (mapping.status !== "unmapped" || mapping.targetLogin !== null)
@@ -131,9 +129,7 @@ export async function approveMapping(locals: App.Locals, formData: FormData) {
   const targetId = String(formData.get("target") ?? "").trim();
   const organization = String(formData.get("organization") ?? "").trim();
   const sourceKind = String(formData.get("sourceKind") ?? "").trim();
-  // Forms post the row's opaque ref; the exact source key never leaves the server.
-  // Neither is trimmed: the ref must match exactly and a padded login is refused.
-  const sourceRef = String(formData.get("sourceRef") ?? "");
+  const sourceKey = String(formData.get("sourceKey") ?? "");
   const targetLogin = String(formData.get("targetLogin") ?? "");
   const target = targetId ? getMigrationTargetProfile(targetId) : null;
   if (
@@ -141,19 +137,19 @@ export async function approveMapping(locals: App.Locals, formData: FormData) {
     !target.organizations.includes(organization) ||
     !["ghe-migrator:bitbucket-server", "ghe-migrator:gitlab"].includes(sourceKind)
   ) {
-    return fail(400, { sourceRef, error: "Choose a configured GHES target and source." });
+    return fail(400, { sourceKey, error: "Choose a configured GHES target and source." });
   }
   if (!LOGIN_PATTERN.test(targetLogin)) {
-    return fail(400, { sourceRef, error: "Enter a valid GitHub username." });
+    return fail(400, { sourceKey, error: "Enter a valid GitHub username." });
   }
   if (!isMannequinTargetAuthAvailable(target)) {
-    return fail(503, { sourceRef, error: "GHES authentication is not configured." });
+    return fail(503, { sourceKey, error: "GHES authentication is not configured." });
   }
-  const pending = pendingIdentity(target.apiUrl, organization, sourceKind, sourceRef);
-  if ("failure" in pending) return fail(pending.failure, { sourceRef, error: pending.error });
+  const pending = pendingIdentity(target.apiUrl, organization, sourceKind, sourceKey);
+  if ("failure" in pending) return fail(pending.failure, { sourceKey, error: pending.error });
   const { mapping } = pending;
   const user = await verifiedGhesUser(target, targetLogin);
-  if ("failure" in user) return fail(user.failure, { sourceRef, error: user.error });
+  if ("failure" in user) return fail(user.failure, { sourceKey, error: user.error });
   const approved = approvePendingIdentityMapping({
     targetApiUrl: target.apiUrl,
     targetOrg: organization,
@@ -162,15 +158,15 @@ export async function approveMapping(locals: App.Locals, formData: FormData) {
     targetLogin: user.login,
   });
   // A decision recorded during the lookup wins; nothing is written or audited for this approval.
-  if (!approved) return fail(409, { sourceRef, error: STALE_APPROVAL });
+  if (!approved) return fail(409, { sourceKey, error: STALE_APPROVAL });
   recordOperatorAuditEvent(locals, {
     action: "migration.identity_mapping_approved",
     resourceType: "migration_identity",
-    resourceId: sourceIdentityAuditId(sourceKind, mapping.sourceIdentity),
+    resourceId: mapping.sourceIdentity,
     metadata: { targetProfileId: target.id, organization, sourceKind, targetLogin: user.login },
   });
   return {
-    sourceRef,
+    sourceKey,
     success: `Mapped to @${user.login}. Restart the migration to apply it.`,
   };
 }

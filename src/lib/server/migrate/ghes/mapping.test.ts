@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parse } from "csv-parse/sync";
 import type { GhesDecision } from "$lib/migrate/ghes-decisions";
+import { mappingKey } from "$lib/source/mapping-key";
 import {
   approvedBitbucketRecords,
   buildGhesMigrationMap,
@@ -84,27 +85,28 @@ describe("GHES migration mapping", () => {
       mapped([["https://gitlab.example/users/approved", "approved"]]),
       mapped([["https://gitlab.example/groups/approved", "approved"]]),
       "ghe-migrator:bitbucket-server",
+      "https://bb/rest/api/1.0",
     );
     expect(decisions).toEqual([
       // Percent-encoding is never decoded to show a name.
       {
         kind: "user",
-        sourceIdentity: "https://bb/users/j%2Esmith",
-        name: "bb (unrecognized identity URL)",
+        sourceIdentity: mappingKey("https://bb/rest/api/1.0", "j.smith"),
+        name: "j.smith",
       },
-      { kind: "user", sourceIdentity: "https://gitlab.example/users/alice", name: "alice" },
+      { kind: "user", sourceIdentity: null, name: "alice" },
       {
         kind: "team",
-        sourceIdentity: "https://bb/admin/groups/view?name=project_admin_access#PROF01",
-        name: "PROF01 / project_admin_access",
+        sourceIdentity: mappingKey("https://bb/rest/api/1.0", "project_admin_access"),
+        name: "project_admin_access",
       },
-      { kind: "team", sourceIdentity: "https://gitlab.example/groups/ops", name: "ops-team" },
-      { kind: "user", sourceIdentity: null, name: "unrecognized identity URL" },
-      { kind: "user", sourceIdentity: null, name: "unrecognized identity URL" },
+      { kind: "team", sourceIdentity: null, name: "ops-team" },
+      { kind: "user", sourceIdentity: null, name: "unrecognized identity" },
+      { kind: "user", sourceIdentity: null, name: "unrecognized identity" },
       {
         kind: "user",
-        sourceIdentity: "https://bb/users/%E0%A4%A",
-        name: "bb (unrecognized identity URL)",
+        sourceIdentity: null,
+        name: "unrecognized identity",
       },
     ]);
   });
@@ -119,48 +121,20 @@ describe("GHES migration mapping", () => {
       new Map(),
       new Map(),
       "ghe-migrator:gitlab",
+      "https://gitlab.example/api/v4",
     );
     expect(decisions.map(({ name }) => name)).toEqual([
-      "gitlab.example (unrecognized identity URL)",
-      "gitlab.example (unrecognized identity URL)",
-      "gitlab.example (unrecognized identity URL)",
+      "unrecognized identity",
+      "unrecognized identity",
+      "unrecognized identity",
     ]);
     // A credential in the authority is rejected as a key; the others are kept exactly.
-    expect(decisions.map(({ sourceIdentity }) => sourceIdentity)).toEqual([
-      null,
-      `https://gitlab.example/users/b?private_token=${secret}`,
-      `https://gitlab.example/groups/g#${secret}`,
-    ]);
-  });
-
-  test("a GitLab reserved extension or subgroup route is named by host and keeps its exact key", () => {
-    const host = "gitlab.example (unrecognized identity URL)";
-    const sources: Array<["user" | "team", string, string]> = [
-      ["user", "https://gitlab.example/fixture.patch", host],
-      ["user", "https://gitlab.example/users/fixture.md", host],
-      ["team", "https://gitlab.example/groups/platform/badges", host],
-      ["team", "https://gitlab.example/groups/o", host],
-      ["team", "https://gitlab.example/groups/platform/help", "platform/help"],
-    ];
-    const csv = sources
-      .map(([kind, source]) => `${kind},${source},,${kind === "user" ? "map" : "merge"}\n`)
-      .join("");
-    const decisions = getGhesPendingDecisions(
-      `${header}${csv}`,
-      "",
-      new Map(),
-      new Map(),
-      "ghe-migrator:gitlab",
-    );
-    expect(decisions.map(({ name }) => name)).toEqual(sources.map(([, , name]) => name));
-    expect(decisions.map(({ sourceIdentity }) => sourceIdentity)).toEqual(
-      sources.map(([, source]) => source),
-    );
+    expect(decisions.map(({ sourceIdentity }) => sourceIdentity)).toEqual([null, null, null]);
   });
 
   test("names a GHES user or team only from an exact raw target shape", () => {
     const secret = "inert-target-marker";
-    const unrecognized = "gitlab.example (unrecognized identity URL)";
+    const unrecognized = "unrecognized identity";
     const targets: Array<["user" | "team", string, string]> = [
       ["user", "https://ghes.example/jsmith", "jsmith"],
       ["team", "https://ghes.example/orgs/acme/teams/release_team.v2", "release_team.v2"],
@@ -192,6 +166,7 @@ describe("GHES migration mapping", () => {
       new Map(),
       new Map(),
       "ghe-migrator:gitlab",
+      "https://gitlab.example/api/v4",
     );
     expect(decisions.map(({ name }) => name)).toEqual(targets.map(([, , name]) => name));
     expect(JSON.stringify(decisions)).not.toContain(secret);
@@ -210,12 +185,19 @@ describe("GHES migration mapping", () => {
       `team,https://bb.example/admin/groups/view?name=admins#P2,,merge\n` +
       `team,https://bb.example/admin/groups/view?name=ops#P1,,merge\n` +
       `team,https://bb.example/admin/groups/view?name=admins#P1,,merge\n`;
-    const pending = getGhesPendingDecisions(conflicts, "", users, teams, "ghe-migrator:gitlab");
+    const pending = getGhesPendingDecisions(
+      conflicts,
+      "",
+      users,
+      teams,
+      "ghe-migrator:gitlab",
+      "https://gitlab.example/api/v4",
+    );
     expect(pending.map(({ sourceIdentity }) => sourceIdentity)).toEqual([
-      "https://gitlab.example/users/alice",
-      "https://gitlab.example/users/alice?x=2",
-      "https://bb.example/admin/groups/view?name=admins#P2",
-      "https://bb.example/admin/groups/view?name=ops#P1",
+      mappingKey("https://gitlab.example/api/v4", "alice"),
+      null,
+      null,
+      null,
     ]);
     const approved =
       `${header}user,https://gitlab.example/users/alice?x=1,,map\n` +
@@ -288,7 +270,14 @@ describe("GHES keep-separate decisions in the map", () => {
     const users = mapped([["https://bb/users/jsmith", "jsmith-bitbucket"]], "separate");
     const records = `${header}repository,https://bb/projects/P/repos/r,,exported\nuser,https://bb/users/jsmith,,exported\n`;
     expect(
-      getGhesPendingDecisions(records, "", users, new Map(), "ghe-migrator:bitbucket-server"),
+      getGhesPendingDecisions(
+        records,
+        "",
+        users,
+        new Map(),
+        "ghe-migrator:bitbucket-server",
+        "https://bb/rest/api/1.0",
+      ),
     ).toEqual([]);
     expect(approvedBitbucketRecords(records, users, new Map())).toContain(
       "user,https://bb/users/jsmith",
@@ -303,31 +292,42 @@ describe("GHES keep-separate decisions in the map", () => {
       `user,http://bitbucket:7990/users/jsmith,https://ghes.example/jsmith,map\n` +
       `team,http://bitbucket:7990/admin/groups/view?name=admin#P,,merge\n`;
     expect(
-      getGhesPendingDecisions(conflicts, "", new Map(), new Map(), "ghe-migrator:bitbucket-server"),
+      getGhesPendingDecisions(
+        conflicts,
+        "",
+        new Map(),
+        new Map(),
+        "ghe-migrator:bitbucket-server",
+        "http://bitbucket:7990/rest/api/1.0",
+      ),
     ).toEqual([
       {
         kind: "user",
-        sourceIdentity: "http://bitbucket:7990/users/admin",
+        sourceIdentity: mappingKey("http://bitbucket:7990/rest/api/1.0", "admin"),
         name: "admin",
         reserved: true,
       },
       {
         kind: "user",
-        sourceIdentity: "http://bitbucket:7990/users/ROOT",
+        sourceIdentity: mappingKey("http://bitbucket:7990/rest/api/1.0", "ROOT"),
         name: "ROOT",
         reserved: true,
       },
       {
         kind: "user",
-        sourceIdentity: "https://bitbucket.org/1f2e3d4c",
+        sourceIdentity: null,
         name: "ghost",
         reserved: true,
       },
-      { kind: "user", sourceIdentity: "http://bitbucket:7990/users/jsmith", name: "jsmith" },
+      {
+        kind: "user",
+        sourceIdentity: mappingKey("http://bitbucket:7990/rest/api/1.0", "jsmith"),
+        name: "jsmith",
+      },
       {
         kind: "team",
-        sourceIdentity: "http://bitbucket:7990/admin/groups/view?name=admin#P",
-        name: "P / admin",
+        sourceIdentity: mappingKey("http://bitbucket:7990/rest/api/1.0", "admin"),
+        name: "admin",
       },
     ]);
   });
@@ -348,10 +348,15 @@ describe("exact ghe-migrator source keys", () => {
     const csv = `${conflictsHeader}${[approved, ...variants].map((url) => `user,${url},,map\n`).join("")}`;
     const users = mapped([[approved, "alice"]]);
     expect(
-      getGhesPendingDecisions(csv, "", users, new Map(), "ghe-migrator:gitlab").map(
-        (decision) => decision.sourceIdentity,
-      ),
-    ).toEqual(variants);
+      getGhesPendingDecisions(
+        csv,
+        "",
+        users,
+        new Map(),
+        "ghe-migrator:gitlab",
+        "https://gitlab.example/api/v4",
+      ).map((decision) => decision.sourceIdentity),
+    ).toEqual([null, mappingKey("https://gitlab.example/api/v4", "Alice"), null, null, null]);
     expect(getGhesIdentityConflicts(csv, "user")).toEqual([approved, ...variants]);
   });
 
@@ -403,7 +408,15 @@ describe("exact ghe-migrator source keys", () => {
     const users = mapped([[approved, "alice"]]);
     for (const read of [
       () => getGhesIdentityConflicts(csv, "user"),
-      () => getGhesPendingDecisions(csv, "", users, new Map(), "ghe-migrator:gitlab"),
+      () =>
+        getGhesPendingDecisions(
+          csv,
+          "",
+          users,
+          new Map(),
+          "ghe-migrator:gitlab",
+          "https://gitlab.example/api/v4",
+        ),
       () => buildGhesMigrationMap(csv, "", "https://ghes.example", "org", "repo", users),
     ])
       expect(read).toThrow(MalformedGhesRow);

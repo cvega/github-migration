@@ -1,3 +1,4 @@
+import {mappingKey} from "$lib/source/mapping-key";
 /**
  * Characterizes the Bitbucket Cloud repository inventory: the projection of each
  * listed repository, progress per page, and every refusal of a listing that is
@@ -146,7 +147,7 @@ describe("Bitbucket Cloud inventory", () => {
       people: {
         kind: "at-least",
         records: [1, 2].map((id) => ({
-          sourceIdentity: `https://bitbucket.org/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa${id}`,
+          sourceIdentity: mappingKey("https://api.bitbucket.org/2.0",`aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa${id}`),
           accountId: `account:${id}`,
           displayName: `Person ${id}`,
           nickname: `nick${id}`,

@@ -9,10 +9,15 @@ import {
   splitAt,
   utf8,
 } from "$lib/server/migrate/ghes/ssh-bytes.fixture";
+import { writeIdentityCsv } from "$lib/server/migrate/identity-input";
 import { DOMAIN_STORES } from "$lib/server/schemas";
+import { GitLabClient } from "$lib/server/source/gitlab/client";
+import { collectGitLabIdentities } from "$lib/server/source/gitlab/identities";
+import { mappingKey } from "$lib/source/mapping-key";
 import { saveMappingInput } from "./saved";
 
 const keys = [
+  "GITLAB_SOURCE_API_URL",
   "GH_TARGET_PAT",
   "GH_TARGET_ORG",
   "GHES_TARGET_API_URL",
@@ -106,8 +111,7 @@ describe("saving identity mappings", () => {
       form({
         ...ghes,
         sourceKind: "ghe-migrator:bitbucket-server",
-        sourceUsername: "jane.doe",
-        sourceIdentity: "https://ignored.example/users/x",
+        sourceIdentity: "jane.doe",
         targetLogin: "jane",
       }),
       locals,
@@ -115,17 +119,19 @@ describe("saving identity mappings", () => {
 
     expect(result).toEqual({ success: "Saved 1 mapping(s)." });
     expect(listIdentityMappings(GHES_API, "server-org")).toMatchObject([
-      { sourceIdentity: "https://bitbucket.example.com/users/jane.doe", targetLogin: "jane" },
+      {
+        sourceIdentity: mappingKey("https://bitbucket.example.com/rest/api/1.0", "jane.doe"),
+        targetLogin: "jane",
+      },
     ]);
   });
 
-  test("builds a Bitbucket group identity from a project key and group name", async () => {
+  test("builds a Bitbucket group identity from its configured source and group name", async () => {
     const result = await saveMappingInput(
       form({
         ...ghes,
         sourceKind: "ghe-migrator:bitbucket-server:team",
-        projectKey: "PRJ",
-        groupName: "Release Team",
+        sourceIdentity: "Release Team",
         targetLogin: "release-team",
       }),
       locals,
@@ -134,7 +140,7 @@ describe("saving identity mappings", () => {
     expect(result).toEqual({ success: "Saved 1 mapping(s)." });
     expect(listIdentityMappings(GHES_API, "server-org")).toMatchObject([
       {
-        sourceIdentity: "https://bitbucket.example.com/admin/groups/view?name=Release%20Team#PRJ",
+        sourceIdentity: mappingKey("https://bitbucket.example.com/rest/api/1.0", "Release Team"),
         targetLogin: "release-team",
       },
     ]);
@@ -162,23 +168,14 @@ describe("saving identity mappings", () => {
       "a padded Bitbucket username",
       {
         sourceKind: "ghe-migrator:bitbucket-server",
-        sourceUsername: " jane.doe",
+        sourceIdentity: " jane.doe",
       },
     ],
     [
       "a padded Bitbucket group name",
       {
         sourceKind: "ghe-migrator:bitbucket-server:team",
-        projectKey: "PRJ",
-        groupName: "Release Team ",
-      },
-    ],
-    [
-      "a padded Bitbucket project key",
-      {
-        sourceKind: "ghe-migrator:bitbucket-server:team",
-        projectKey: " PRJ",
-        groupName: "Release Team",
+        sourceIdentity: "Release Team ",
       },
     ],
   ])("refuses %s and saves nothing", async (_name, fields) => {
@@ -192,30 +189,13 @@ describe("saving identity mappings", () => {
     expect(listIdentityMappings("https://api.github.com", "cloud-org")).toEqual([]);
   });
 
-  test("uses the source identity field when no Bitbucket parts are sent", async () => {
-    const result = await saveMappingInput(
-      form({
-        ...ghes,
-        sourceKind: "ghe-migrator:bitbucket-server",
-        sourceIdentity: "https://bitbucket.example.com/users/kim",
-        targetLogin: "kim",
-      }),
-      locals,
-    );
-
-    expect(result).toEqual({ success: "Saved 1 mapping(s)." });
-    expect(listIdentityMappings(GHES_API, "server-org")).toMatchObject([
-      { sourceIdentity: "https://bitbucket.example.com/users/kim" },
-    ]);
-  });
-
   test("reports why a Bitbucket identity cannot be built", async () => {
     delete process.env.BITBUCKET_SERVER_URL;
     const result = await saveMappingInput(
       form({
         ...ghes,
         sourceKind: "ghe-migrator:bitbucket-server",
-        sourceUsername: "jane",
+        sourceIdentity: "jane",
         targetLogin: "jane",
       }),
       locals,
@@ -223,7 +203,7 @@ describe("saving identity mappings", () => {
 
     expect(result).toMatchObject({
       status: 400,
-      data: { error: "Configure the Bitbucket source before adding a user mapping." },
+      data: { error: "Choose a configured source." },
     });
     expect(listIdentityMappings(GHES_API, "server-org")).toEqual([]);
   });
@@ -291,33 +271,39 @@ describe("saving identity mappings", () => {
   describe("uploaded CSV bytes", () => {
     // Uploaded fields become exact keys, so the file is decoded once from all
     // of its bytes and invalid UTF-8 is refused instead of replaced.
-    const header = "source_identity,target_username\n";
+    const header = "source,source_username,ghes_username,decision\n";
     const upload = (parts: Uint8Array<ArrayBuffer>[]) =>
       saveMappingInput(
-        form({ ...ghes, sourceKind: "ghe-migrator:gitlab", csv: new File(parts, "users.csv") }),
+        form({
+          ...ghes,
+          sourceKind: "ghe-migrator:bitbucket-server",
+          csv: new File(parts, "users.csv"),
+        }),
         locals,
       );
 
     test.each(MULTIBYTE_SPLITS)(
       "saves a URL with %s split after byte %i of it as the exact key",
       async (char, offset) => {
-        const prefix = `\uFEFF${header}https://gitlab.example/users/j`;
-        const user = `https://gitlab.example/users/j${char}rg`;
-        const bytes = utf8(`\uFEFF${header}${user},alice\n`);
+        const prefix = `\uFEFF${header}Bitbucket Data Center · bitbucket.example.com,j`;
+        const user = `j${char}rg`;
+        const bytes = utf8(
+          `\uFEFF${header}Bitbucket Data Center · bitbucket.example.com,${user},alice,map\n`,
+        );
 
         expect(await upload(splitAt(bytes, utf8(prefix).length + offset))).toEqual({
           success: "Saved 1 mapping(s).",
         });
         // The leading BOM is dropped, as before; nothing else changes.
         expect(listIdentityMappings(GHES_API, "server-org").map((m) => m.sourceIdentity)).toEqual([
-          user,
+          mappingKey("https://bitbucket.example.com/rest/api/1.0", user),
         ]);
       },
     );
 
     test.each(INVALID_UTF8)("refuses a file with %s, saving nothing", async (_defect, bytes) => {
       const result = await upload([
-        bytesOf(`${header}https://gitlab.example/users/j`, bytes, "rg,alice\n"),
+        bytesOf(`${header}Bitbucket Data Center · bitbucket.example.com,j`, bytes, "rg,alice\n"),
       ]);
 
       expect(result).toMatchObject({
@@ -328,4 +314,65 @@ describe("saving identity mappings", () => {
       expect(listAuditEvents()).toEqual([]);
     });
   });
+});
+
+test("typed and profiled GitLab identities round-trip through CSV to the same approval", async () => {
+  process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example/api/v4";
+  const client = new GitLabClient({
+    baseUrl: process.env.GITLAB_SOURCE_API_URL,
+    token: "fixture",
+    fetch: async (url) => {
+      const path = new URL(url.toString()).pathname;
+      if (path.endsWith("/user")) return Response.json({ is_admin: false });
+      return Response.json(
+        path.endsWith("/members/all") ? [{ username: "jsmith", name: "J Smith" }] : [],
+      );
+    },
+  });
+  const report = await collectGitLabIdentities(
+    client,
+    { projects: [{ sourceId: "1" }] },
+    { apiCallCeiling: 4 },
+  );
+  const observed = report.get("1")?.people;
+  if (observed?.kind !== "exact") throw new Error("Expected an exact profile");
+  const form = new FormData();
+  const kind = "ghe-migrator:gitlab";
+  for (const [field, value] of Object.entries({
+    target: "ghes",
+    organization: "server-org",
+    sourceKind: kind,
+    sourceIdentity: "jsmith",
+    targetLogin: "chosen",
+  }))
+    form.set(field, value);
+  const locals = { authEnabled: false } as App.Locals;
+  expect(await saveMappingInput(form, locals)).toEqual({ success: "Saved 1 mapping(s)." });
+  const [person] = observed.records;
+  if (!person) throw new Error("Missing profiled identity");
+  const csv = writeIdentityCsv(
+    kind,
+    [{ sourceIdentity: person.sourceIdentity, targetLogin: "chosen", decision: "map" }],
+    "server-org",
+  );
+  form.set("csv", new File([csv], "people.csv"));
+  expect(await saveMappingInput(form, locals)).toEqual({ success: "Saved 1 mapping(s)." });
+  expect(listIdentityMappings(GHES_API, "server-org").map((row) => row.sourceIdentity)).toEqual([
+    person.sourceIdentity,
+  ]);
+});
+
+test("a form opened before a source change cannot write to the replacement source", async () => {
+  const result = await saveMappingInput(
+    form({
+      ...ghes,
+      sourceKind: "ghe-migrator:bitbucket-server",
+      source: "Bitbucket Data Center · previous.example.com",
+      sourceIdentity: "jsmith",
+      targetLogin: "chosen",
+    }),
+    locals,
+  );
+  expect(result).toMatchObject({ status: 400 });
+  expect(listIdentityMappings(GHES_API, "server-org")).toEqual([]);
 });

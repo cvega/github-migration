@@ -6,11 +6,7 @@ import {
 } from "$lib/migrate/ghes-decisions";
 import { getDb, queryAll, queryOne } from "$lib/server/core/db";
 import type { IdentityInput, IdentitySourceKind } from "../identity-input";
-import {
-  isStorableSourceIdentity,
-  sourceIdentityRef,
-  sourceIdentityText,
-} from "../source-identity";
+import { isStorableSourceIdentity, sourceIdentityText } from "../source-identity";
 
 export interface IdentityMapping {
   targetApiUrl: string;
@@ -118,18 +114,15 @@ export function listOrganizationIdentityMappings(
   return targetOrg === WHOLE_INSTANCE ? [] : storedMappings(targetApiUrl, [targetOrg]);
 }
 
-/** The stored mapping a form's opaque ref names in this scope, or null when it is gone. */
-export function findIdentityMappingByRef(
+export function findIdentityMapping(
   targetApiUrl: string,
   targetOrg: string,
   sourceKind: string,
-  sourceRef: string,
+  sourceKey: string,
 ): IdentityMapping | null {
   return (
     listIdentityMappings(targetApiUrl, targetOrg).find(
-      (mapping) =>
-        mapping.sourceKind === sourceKind &&
-        sourceIdentityRef(mapping.sourceKind, mapping.sourceIdentity) === sourceRef,
+      (mapping) => mapping.sourceKind === sourceKind && mapping.sourceIdentity === sourceKey,
     ) ?? null
   );
 }
@@ -140,7 +133,6 @@ export function discoverIdentityMapping(
   sourceKind: string,
   sourceIdentity: string,
 ): void {
-  // The exact reported URL is the key; one with credentials in its authority is never persisted.
   if (!isStorableSourceIdentity(sourceKind, sourceIdentity))
     throw new TypeError("Refusing to record an unsafe GHES source identity");
   getDb()
