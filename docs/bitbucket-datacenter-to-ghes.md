@@ -1,54 +1,31 @@
-# Getting started: Bitbucket Data Center to GitHub Enterprise Server
+# Bitbucket Data Center to GHES: one-repository pilot
 
-Use this guide to deploy the dashboard and migrate **one repository** before
-starting a batch. The example moves `PLAT/widgets` from Bitbucket Data Center to
-`pilot-imports/widgets` on your GHES appliance. The dashboard calls the source
-**Bitbucket Server**. This is not the Bitbucket Cloud or GitHub Enterprise Cloud route.
+Migrate **one repository** before any batch. The example moves `PLAT/widgets`
+from Bitbucket Data Center (**Bitbucket Server** in the dashboard) to
+`pilot-imports/widgets` on GHES. A one-shot `bbs-exporter` container writes an
+archive; the dashboard copies it over SSH and runs `ghe-migrator`. **The pilot
+writes to GHES.** The exporter does not lock Bitbucket, so freeze source writes
+for a final cutover.
 
-The dashboard profiles Bitbucket over its REST API. For a migration, a one-shot
-`bbs-exporter` container reads the repository and writes an archive; the dashboard
-copies it to GHES over SSH and runs `ghe-migrator` there. **Launching the pilot
-writes to GHES.** The exporter does not lock Bitbucket. For a final cutover,
-arrange a source write freeze rather than expecting later changes to be copied.
+## Prerequisites
 
-## 1. Prepare the source, destination, and deployment host
-
-| Where | What you need before starting |
+| Where | What you need |
 |---|---|
-| Bitbucket Data Center | A project **key** (`PLAT`), repository slug (`widgets`), and service account that can read the project, clone the repository over HTTPS, and read its PR and permission metadata. Use its username and a password or user token accepted for Basic authentication. The dashboard's inventory check requires Bitbucket 5.14 or later; confirm exporter compatibility with your version separately. |
-| GHES web/API | Create or select the **organization**, not the repository. Use a test organization and verify that the target repository name is unused. Obtain a **GHES site administrator's** username and PAT issued on **that appliance**. `ghe-migrator` uses the PAT to authenticate the site admin; the dashboard also needs API access to the target org, users, and migrated repository. |
-| GHES management SSH | Have the appliance administrator add the deployment **public** key in **Management Console → SSH access**. Obtain the SSH host key's OpenSSH `SHA256:` fingerprint through a trusted, independent channel. This is the **server's** fingerprint, not the deployment key's. The remote staging directory must exist, be writable by the SSH account, and have room for the archive. |
-| Deployment host | Use a trusted Linux host with Docker Engine, Compose v2, and persistent storage. Both the dashboard and the exporter need DNS, trusted TLS, and HTTPS access to Bitbucket. The dashboard also needs GHES HTTPS and administrative SSH (normally TCP 122; the management and web hostnames may differ). Reserve space for the archive on the Docker host and for staging and import on GHES. |
+| Bitbucket Data Center 5.14+ | A project key (`PLAT`), repository slug, and a service account that can read the project, clone over HTTPS and read PR and permission metadata, using a password or [HTTP access token](https://confluence.atlassian.com/bitbucketserver/http-access-tokens-939515499.html) |
+| GHES web/API | An existing test **organization** with the target name unused, and a site administrator's username and a [PAT issued on that appliance](https://docs.github.com/en/enterprise-server@latest/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) |
+| GHES management SSH | The deployment public key added in **Management Console → SSH access**, the appliance host-key `SHA256:` fingerprint from a trusted channel, and a writable staging directory with room for the archive |
+| Deployment host | Linux with Docker Engine, Compose v2 and persistent storage. The dashboard and exporter both need DNS, trusted TLS and HTTPS to Bitbucket; the dashboard also needs GHES HTTPS and SSH (normally port 122) |
+| Exporter release | The `bbs-exporter` release folder or `.tar.gz` from your migration team or [GitHub Expert Services](https://github.com/services/). The toolkit does not ship it |
 
-**Bring the `bbs-exporter` release supplied by your migration team.** You can
-[use the folder as-is](#use-an-existing-exporter-folder) or
-[pass the `.tar.gz` directly](#build-the-exporter-from-the-release-tarball). Both use
-the [Bitbucket build recipe](../deploy/bitbucket/Dockerfile.bitbucket-exporter). The dashboard does not ship the exporter, and you do
-not need access to the exporter repository. If you have not received the release, contact
-your migration lead or [GitHub Expert Services](https://github.com/services/);
-GitHub lists this as an [expert-led migration path](https://docs.github.com/en/migrations/overview/migration-paths-to-github#bitbucket-server-or-bitbucket-data-center-to-github-enterprise-server).
+No GitHub.com credential or Bitbucket SSH is needed. See GitHub's
+[GHES import guide](https://docs.github.com/en/enterprise-server@latest/migrations/using-ghe-migrator/migrating-data-to-github-enterprise-server)
+for appliance requirements.
 
-No GitHub.com PAT, GitHub App, Bitbucket administrative SSH key, or Bitbucket
-shared-home mount is needed. Source-side SFTP is for **Bitbucket → GHEC**.
-For the two web credentials, see [Bitbucket user HTTP access tokens](https://confluence.atlassian.com/bitbucketserver/http-access-tokens-939515499.html)
-and [creating a PAT on GHES](https://docs.github.com/en/enterprise-server@latest/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
-See GitHub's [GHES shell setup](https://docs.github.com/en/enterprise-server@latest/admin/administering-your-instance/administering-your-instance-from-the-command-line/accessing-the-administrative-shell-ssh)
-and [GHES import guide](https://docs.github.com/en/enterprise-server@latest/migrations/using-ghe-migrator/migrating-data-to-github-enterprise-server)
-for appliance-side requirements; select your GHES version.
+## 1. Configure
 
-## 2. Configure a fresh checkout
-
-From the root of a clean checkout of the dashboard release you intend to deploy:
-
-```sh
-umask 077
-test ! -e .env && cp .env.example .env
-```
-
-Edit `.env` privately. **Replace** the template's `GH_MIGRATE_ALLOW_UNAUTHENTICATED=true`
-line; do not leave unauthenticated mode enabled. Substitute your own endpoints and
-secret values for the examples below. Do not commit the file, source it as a shell
-script, or share expanded Compose output.
+In a clean checkout of the release, run
+`umask 077 && test ! -e .env && cp .env.example .env` and edit `.env` privately,
+replacing the unauthenticated line ([variables](configuration.md)).
 
 ```dotenv
 COMPOSE_FILE=docker-compose.yml:deploy/bitbucket/compose.bitbucket-exporter.yml
@@ -62,197 +39,91 @@ BITBUCKET_SERVER_USERNAME=bb-migration
 BITBUCKET_SERVER_PASSWORD='<Bitbucket service-account credential>'
 BITBUCKET_SERVER_PROJECT_KEYS=PLAT
 
-GHES_TARGET_ID=ghes
 GHES_TARGET_NAME='GHES pilot'
 GHES_TARGET_API_URL=https://github.example.com/api/v3
 GHES_TARGET_ORG=pilot-imports
 GHES_TARGET_ADMIN_USERNAME=ghes-migration-admin
 GHES_TARGET_ADMIN_PAT='<PAT for this GHES site administrator>'
 GHES_TARGET_SSH_HOST=ghes-admin.example.com
-GHES_TARGET_SSH_PORT=122
-GHES_TARGET_SSH_USERNAME=admin
 GHES_TARGET_SSH_PRIVATE_KEY='<one-line base64 of the deployment private key>'
 GHES_TARGET_SSH_HOST_KEY_SHA256='SHA256:<verified appliance host fingerprint>'
-GHES_TARGET_REMOTE_DIR=/home/admin
 
 BBS_EXPORTER_IMAGE=gh-migrate/bitbucket-exporter:1.13.0
 EXPORTER_ARCHIVE_VOLUME=pilot-migration-archives
-EXPORTER_NETWORK=bridge
 ```
 
-- The dashboard login, GHES site-admin login, and GHES shell account are separate.
-  The SSH client accepts PEM or base64-encoded PEM and must be able to load the key
-  noninteractively. Base64 is not encryption; protect it as a private key.
-- Leave port 3000 bound to loopback for initial setup. For a reverse proxy, set
-  `ORIGIN` to the exact browser-visible HTTPS origin **before** startup. Even
-  `localhost` and `127.0.0.1` are different browser origins.
-- Keep the project and organization lists explicit; use commas for multiple entries.
-  `PROFILE_CONNECTION_SCOPE=bitbucket-server` optionally broadens **profiling only**.
-  It does not allow operators to migrate additional projects.
-- Compose mounts the same named volume at `/archives` in the dashboard and
-  `/workspace` in each exporter. Keep the volume name stable and dedicated to this
-  deployment. The exporter override mounts the Docker socket **in the dashboard**;
-  treat access to that service as privileged access to its Docker host.
-- **Only for the local Bitbucket Compose stack:** start that stack first. Set
-  `COMPOSE_FILE=docker-compose.yml:deploy/bitbucket/compose.bitbucket-exporter.yml:deploy/bitbucket/compose.bitbucket-local.yml`
-  and `EXPORTER_NETWORK=bitbucket-local_default`. Use the Bitbucket service's
-  reachable URL, not `localhost`; `BITBUCKET_SERVER_ALLOW_INSECURE_HTTP=true`
-  is for an explicitly trusted HTTP test source only. An external Bitbucket does
-  not need this override.
+The dashboard login, GHES site admin and GHES shell account are separate; base64
+is not encryption. The exporter override gives the dashboard the Docker socket.
+For a local test source, see
+[local source containers](configuration.md#run-bun-run-dev-against-local-source-containers).
 
-## 3. Make the exporter available and start the dashboard
+## 2. Build and verify the exporter
 
-Run these commands from the **dashboard repository root** on the Docker host
-the dashboard will use. The build takes no dashboard, Bitbucket, or GHES credentials.
-
-### Use an existing exporter folder
-
-Point at the private release folder containing `Gemfile.lock` and
-`bbs_exporter.gemspec`. For example, set this in your build shell:
+Use the release folder (containing `Gemfile.lock`) or tarball; if you have its
+SHA-256, compare it first and stop on a mismatch.
 
 ```sh
-release=/private/bbs-exporter-1.13.0
-```
-
-Continue to [build the exporter image](#build-the-exporter-image). You do not
-need to copy the folder or create a tarball.
-
-### Build the exporter from the release tarball
-
-Use the authorized **exporter software release**, not a migration archive or a
-saved Docker image. If your migration team supplied a SHA-256, compare it before
-building and stop on a mismatch. Do not unpack it or run `docker load`.
-
-```sh
-release="$HOME/Downloads/bbs-exporter-1.13.0.tar.gz"
-sha256sum "$release"
-```
-
-### Build the exporter image
-
-With Python 3.9+ and Docker Compose v2, run the same command for either input:
-
-```sh
+release=/private/bbs-exporter-1.13.0   # or a .tar.gz path
 python3 scripts/packaging/build-exporter.py bitbucket "$release"
-```
-
-The local image is `gh-migrate/bitbucket-exporter:1.13.0`; it is not a
-published download. The helper does not read the dashboard `.env`. For a custom
-tag, export `BBS_EXPORTER_IMAGE` for this command as well. Do **not** start an exporter service. Continue to
-[verify the image](#verify-the-exporter-image); the dashboard will start a
-short-lived container for each repository.
-
-### Use an approved prebuilt image
-
-Skip this section if you built the image locally. If your organization distributes
-the approved build to other hosts via a private registry, set `BBS_EXPORTER_IMAGE`
-to its immutable `registry/image@sha256:…` reference instead of the local tag.
-Authenticate to the registry with your normal credential helper, then pull and check the digest:
-
-```sh
-image=$(docker compose --profile bitbucket-tools config --images bitbucket-exporter)
-docker pull "$image"
-docker image inspect --format '{{json .RepoDigests}}' "$image"
-```
-
-### Verify the exporter image
-
-For either path, run the **same image reference** Compose will give the
-dashboard. This prints the version without contacting Bitbucket or GHES,
-mounting archives, or passing credentials:
-
-```sh
 image=$(docker compose --profile bitbucket-tools config --images bitbucket-exporter)
 docker run --rm --pull=never --network none --read-only --user 65534:65534 \
   --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp -e HOME=/tmp \
   "$image" bbs-exporter --version
 ```
 
-For the example build, expect `bbs-exporter 1.13.0`. If the image is missing,
-check the Docker context and `BBS_EXPORTER_IMAGE`; if the version differs from
-your approved release, stop before launching a migration.
+Expect `bbs-exporter 1.13.0`; the dashboard starts one container per repository.
+For an approved registry image, set `BBS_EXPORTER_IMAGE` to its `@sha256:` digest,
+pull it and run the same check.
 
-### Start the dashboard
+## 3. Start and check
 
 ```sh
 docker compose config --quiet
 docker compose up -d --build --wait gh-migrate profile-analyzer
-docker compose ps
 curl --fail --silent --show-error http://127.0.0.1:3000/api/ready
 docker compose exec -T --user app gh-migrate docker version --format '{{.Server.Version}}'
 docker compose exec -T --user app gh-migrate test -w /archives
-```
-
-Expect a `ready` response, a Docker server version, and a successful archive
-permission check. From a trusted admin terminal on the deployment network, you
-can also check the two HTTPS reads below. Replace the examples first; enter the
-respective password/token at curl's prompt, not in the command line. Both should
-return `200`. Use the same accounts configured for the dashboard.
-
-```sh
-curl --silent --show-error --output /dev/null --write-out '%{http_code}\n' \
-  --user bb-migration https://bitbucket.example.com/rest/api/1.0/projects/PLAT/repos/widgets
-curl --silent --show-error --output /dev/null --write-out '%{http_code}\n' \
-  --user ghes-migration-admin https://github.example.com/api/v3/orgs/pilot-imports
-```
-
-For SSH, use the deployment key and a `known_hosts` entry verified against the
-appliance fingerprint. This checks the management endpoint without preparing or
-importing anything:
-
-```sh
 ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
   -i /secure/ghes-deployment-key -p 122 admin@ghes-admin.example.com \
   'command -v ghe-migrator && test -w /home/admin'
 ```
 
-Sign in at the configured `ORIGIN`. In **Setup → Targets**,
-look for **Ready** on the **Bitbucket Server** row of the **GHES** target, not
-Cloud. These are process and configuration checks; none tests a real import.
-Once sign-in works, remove both bootstrap login values from the deployment
-environment and recreate the services while idle. Keep the same Compose files
-and volumes; `docker compose restart` alone does not reload environment changes.
+Sign in at `ORIGIN`; **Setup → Targets** should show **Ready** for **Bitbucket
+Server** on the **GHES** target. None of this tests an import. Then remove the
+bootstrap values as in [Deployment](deployment.md#first-start).
 
-## 4. Profile a project and run one repository
+## 4. Run the pilot
 
-1. As a dashboard admin, open **Profile → New profile**, choose **Bitbucket
-   Server**, select the single-namespace scope, and use **Discover namespaces**
-   to pick `PLAT`. Click **Start profile**. Wait for the report to complete and
-   check that it lists `PLAT/widgets`. This reads the source; it does not write
-   to GHES.
-2. In **Manage targets**, verify `pilot-imports` belongs to the **Server**
-   connection. An org in `GHES_TARGET_ORG` is listed automatically; listing it
-   neither creates the org on GHES nor grants anyone access. If someone else will
-   run the pilot, use **Manage users → user → Migration access** to assign
-   `PLAT` to that Server destination with **View and migrate**.
-3. If identities need translating, use **Mappings** as an admin: map a Bitbucket
-   username to its existing GHES login, or a Bitbucket project key and group name
-   to an existing team slug in the target org. These decisions apply to imports;
-   they are not dashboard access grants. A suggested team merge is not an approval.
-4. In the profile's **Build migration plan**, select **only** `PLAT/widgets`.
-   Verify the GHES host, `pilot-imports` organization, and unused target name.
-   Choose **Launch batch**. One selected repository is a one-repository batch;
-   there is no dry run for this import.
-5. Open the migration in **Migrations**. Expect export, archive transfer,
-   preparation, mapping, import, audit, and unlock. After **Succeeded**, open
-   `pilot-imports/widgets` on GHES. Compare the default branch and commit,
-   branches, tags, a representative PR and its attribution, and intended access.
-   If the source uses LFS, fetch a representative object; a pointer alone is not
-   proof the payload arrived. Git tags are preserved, but the exporter excludes
-   release metadata. Approve a larger batch only after the pilot checks pass.
+1. **Profile.** Open **Profile → New profile**, choose **Bitbucket Server**, use
+   **Discover namespaces** to pick `PLAT`, and **Start profile**. Confirm the
+   report lists `PLAT/widgets`. Profiling only reads the source.
+2. **Grant.** Organizations in `GHES_TARGET_ORG` appear in **Manage targets**.
+   For another operator, assign `PLAT` to that destination with **View and
+   migrate** in **Manage users → user → Migration access**.
+3. **Map.** In **Mappings**, map Bitbucket usernames to existing GHES logins and
+   Bitbucket groups to existing teams. Unmapped identities stop the import before
+   it writes; see [Getting started](getting-started.md#map-identities).
+4. **Migrate.** In **Build migration plan**, select only `PLAT/widgets`, confirm
+   the GHES host, organization and unused name, and **Launch batch**. There is
+   no dry run.
+5. **Check.** After **Succeeded**, compare on GHES the default branch and head
+   commit, branches, tags, a representative PR and its attribution, and access.
+   For LFS, fetch a real object. Release metadata is not exported.
 
-## If the pilot stops
+Approve a larger batch only after these checks pass.
 
-| Symptom | Next check |
+## Stop conditions
+
+| Symptom | Safe next action |
 |---|---|
-| Source profiles, but the exporter cannot start or reach Bitbucket | Check the image on the **same daemon**, the exporter override and socket, archive volume, and exporter network/DNS. A working dashboard API connection does not prove exporter connectivity. |
-| Missing destination or **View only** | Check the GHES instance, project and org allowlists, and the user's exact source–destination grant. Do not broaden credential scope to work around a missing grant. |
-| SSH authentication or host verification fails | Confirm management hostname, port, authorized public key, and the appliance's trusted fingerprint. Never disable verification. |
-| Name or identity conflict | Choose an unused destination for a new pilot rather than deleting a repository. For an identity conflict, have an admin review the detailed event and approve the exact mapping before retrying. |
-| **Review required** | Stop. Record the migration ID and saved GHES GUID. Have the appliance admin inspect that GUID, for example with read-only `ghe-migrator audit -g <GUID>`. Do not infer that an import is inactive from an absent repo, clear its checkpoint, or submit another import. Audit/unlock recovery uses the same GUID. |
+| The profile works but the exporter cannot start or reach Bitbucket | Check the image on the same Docker daemon, the exporter override, archive volume and `EXPORTER_NETWORK` DNS. The dashboard's API access does not prove exporter connectivity |
+| Destination missing or **View only** | Check the organization and project allowlists and the user's exact grant. Do not widen credentials to work around a grant |
+| SSH authentication or host verification fails | Check the host, port, authorized key and trusted fingerprint. Never disable verification |
+| Name or identity conflict | Use an unused name for a new pilot instead of deleting a repository. Map or approve the identity, then retry |
+| **Review required** | Stop. Record the migration ID and GHES GUID and have the appliance admin inspect it with `ghe-migrator audit -g <GUID>`. Do not clear the checkpoint or submit another import |
 
-GHES imports run one at a time; a failed or held Bitbucket job keeps the rest of
-its batch queued. Keep `/data` and `/archives` for recovery. Before a production
-cutover, follow [Deployment: promotion and rollback](deployment.md#promotion-and-rollback)
-for quiescing, paired backups, and restore. Restoring the dashboard does not
-undo an import on GHES.
+GHES imports run one at a time; a failed or held job keeps its batch queued
+([Troubleshooting](troubleshooting.md#a-migration-requires-confirmation)). Keep
+`/data` and `/archives`, and before cutover follow
+[promotion and rollback](deployment.md#promotion-and-rollback). Restoring the
+dashboard does not undo a GHES import.
