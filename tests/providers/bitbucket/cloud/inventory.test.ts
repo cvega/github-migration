@@ -116,6 +116,46 @@ describe("Bitbucket Cloud inventory", () => {
     expect(client.getApiCalls()).toBe(2);
   });
 
+  test("profiles Cloud authors, participants and workspace members with archive keys and private account metadata", async () => {
+    const client = new CloudInventoryClient();
+    const listed = transport([{ values: [item("service")] }]);
+    const inventory = await client.inventory("example", {}, listed.send);
+    const user = (id: number) => ({
+      uuid: `{aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa${id}}`,
+      account_id: `account:${id}`,
+      display_name: `Person ${id}`,
+      nickname: `nick${id}`,
+      username: "ignored",
+      email: "ignored@example.test",
+    });
+    const requests: string[] = [];
+    const records = await client.identities(inventory, {}, async (request) => {
+      requests.push(request.url);
+      expect(request.redirect).toBe("error");
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/members")) return Response.json({ values: [{ user: user(1) }] });
+      return Response.json({
+        values: [{ author: user(1), participants: [{ user: user(2) }] }],
+        next: "https://elsewhere.example/2.0/repositories/example/service/pullrequests",
+      });
+    });
+    expect(requests).toHaveLength(2);
+    expect(client.getApiCalls()).toBe(3);
+    expect(new URL(requests[1] ?? "").searchParams.get("sort")).toBe("-created_on");
+    expect(records.get("{service}")).toEqual({
+      people: {
+        kind: "at-least",
+        records: [1, 2].map((id) => ({
+          sourceIdentity: `https://bitbucket.org/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa${id}`,
+          accountId: `account:${id}`,
+          displayName: `Person ${id}`,
+          nickname: `nick${id}`,
+        })),
+      },
+      teams: { kind: "unavailable", reason: "unsupported" },
+    });
+  });
+
   test("passes the caller's abort signal with the request timeout", async () => {
     const controller = new AbortController();
     let signal: AbortSignal | null | undefined;

@@ -8,6 +8,7 @@ import type {
   SourceProjectInventory,
 } from "$lib/source/types";
 import { BitbucketCloudDiscovery } from "./cloud-discovery";
+import { collectCloudIdentities } from "./cloud-identities";
 
 const repo = z.object({
   uuid: z.string().min(1),
@@ -78,21 +79,21 @@ class InventoryProjects {
   }
 }
 
-/** Fetch and parse one repository list page, bounded in time and size. */
-async function fetchPage(request: Request, transport: Transport, signal?: AbortSignal) {
+/** Fetch and parse one Cloud API page, bounded in time and size. */
+async function fetchJson(request: Request, transport: Transport, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(30_000);
   const res = await transport(request, {
     signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
   });
   if (!res.ok) {
     await discardBody(res);
-    throw new Error("Bitbucket Cloud repository list failed");
+    throw Object.assign(new Error("Bitbucket Cloud repository list failed"), {
+      status: res.status,
+    });
   }
-  return page.parse(
-    JSON.parse(
-      await readBoundedBody(res, 8 * 1024 ** 2, () => new Error("Repository list too large")),
-    ),
-  );
+  return JSON.parse(
+    await readBoundedBody(res, 8 * 1024 ** 2, () => new Error("Repository list too large")),
+  ) as unknown;
 }
 
 export class CloudInventoryClient {
@@ -100,6 +101,35 @@ export class CloudInventoryClient {
   #calls = 0;
   getApiCalls() {
     return this.#calls;
+  }
+  async identities(
+    inventory: SourceNamespaceInventory,
+    { signal }: { signal?: AbortSignal },
+    transport: Transport = fetch,
+  ) {
+    const settings = config.sources.bitbucket;
+    const scoped = new BitbucketCloudDiscovery(settings.cloudCredentials());
+    return collectCloudIdentities(
+      inventory,
+      async (url, path) => {
+        if (
+          settings.edition() !== "cloud" ||
+          url.origin !== "https://api.bitbucket.org" ||
+          url.pathname !== path ||
+          url.username ||
+          url.password ||
+          url.hash
+        )
+          throw new Error("Invalid Bitbucket Cloud identity request");
+        const request = new Request(url, {
+          redirect: "error",
+          headers: scoped.headers(inventory.namespace),
+        });
+        this.#calls++;
+        return fetchJson(request, transport, signal);
+      },
+      signal,
+    );
   }
   async inventory(
     namespace: string,
@@ -115,7 +145,7 @@ export class CloudInventoryClient {
       // The discovery client refuses a continuation outside the workspace before it is sent.
       const request = client.request(namespace, next);
       this.#calls++;
-      const data = await fetchPage(request, transport, options.signal);
+      const data = page.parse(await fetchJson(request, transport, options.signal));
       for (const item of data.values) listed.add(item);
       options.onProgress?.({
         provider: "bitbucket-server",

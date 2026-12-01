@@ -11,6 +11,7 @@ import {
 import { BitbucketServerApiError } from "$lib/server/source/bitbucket/client";
 import { CloudInventoryClient } from "$lib/server/source/bitbucket/cloud-inventory";
 import { getBitbucketServerSourceClient } from "$lib/server/source/bitbucket/config";
+import { collectBitbucketIdentities } from "$lib/server/source/bitbucket/identities";
 import { discoverBitbucketInventory } from "$lib/server/source/bitbucket/inventory";
 import { collectBitbucketProfileEnrichment } from "$lib/server/source/bitbucket/profile";
 import { GitLabApiError, type GitLabClient } from "$lib/server/source/gitlab/client";
@@ -88,6 +89,8 @@ export const profileStarters = {
         buildSourceClient: () => new CloudInventoryClient(),
         run: (client, input, onProgress) =>
           runBitbucketInventoryProfile(client, input, onProgress, {
+            collectIdentities: (source, inventory, options) =>
+              source.identities(inventory, options),
             discover: (source, workspace, options) => source.inventory(workspace, options),
           }),
         newId: () => Bun.randomUUIDv7(),
@@ -102,6 +105,7 @@ export const profileStarters = {
               includeStorage: true,
               checkLfs: true,
             }),
+          collectIdentities: collectBitbucketIdentities,
           enrich: collectBitbucketProfileEnrichment,
           isApiError: (error) => error instanceof BitbucketServerApiError,
         }),
