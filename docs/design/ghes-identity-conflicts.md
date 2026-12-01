@@ -54,7 +54,7 @@ post back to the same `target` and `org`, so a refusal keeps the destination's
 pending rows listed. Sources are shown by
 name only for known URL shapes: a Bitbucket user (`…/users/{slug}`) by its
 username, a Bitbucket group (`…/admin/groups/view?name={group}#{project key}`)
-as `{project key} / {group}`, such as `PROF01 / project_admin_access`, a GitLab
+by group name, such as `project_admin_access`, a GitLab
 user (`/{username}` or `/users/{username}`) by username, and a GitLab group
 (`/groups/{path}`) by its full path. The shape is checked against the key's
 exact text, not the parsed URL, and each name is shown exactly as written:
@@ -140,51 +140,27 @@ Invitations in progress are not exported.
 
 | Identity type | Header |
 |---|---|
-| GHES user | `source_identity,target_username,decision,source` |
-| GHES team | `source_identity,target_team_slug,source` |
+| GHES user | `source,source_username,ghes_username,decision` |
+| GHES team | `source,source_group,organization,ghes_team` |
 | Mannequin login or node ID | `source_identity,target_username` |
 
-- `decision` is `map` or `keep_separate`, the interface words, never `rename`.
-  A team has no decision column, because it can only be merged.
-- `source_identity` is the exact key only when its exact text is already the
-  canonical form of a provider shape at the instance root, built from plain
-  characters: `{origin}/users/{slug}` or
-  `{origin}/admin/groups/view?name={group}#{PROJECT}` for Bitbucket, and
-  `{origin}/{username}`, `{origin}/users/{username}` or
-  `{origin}/groups/{path}` for GitLab, recognized as above. A recognized
-  display alone is not enough, because URL parsing lowercases the host and
-  drops a default port and empty credentials, and the display leaves out a
-  Bitbucket context path; any of these can hide a token in text the page
-  never shows. Every
-  other GHES key is written as `ref:` and the row's opaque digest. Mannequin
-  logins and node IDs are written as they are.
-- `source` is for people; import ignores it. It is the same text as the page
-  display. When there is no recognized name it is `{host} (unrecognized identity URL)`: no path, query or
-  fragment text is written. A value that a spreadsheet would read as a formula
-  (starting with `=`, `+`, `-`, `@`, tab or carriage return) is written with a
-  leading `'`.
+GHES import expects the columns in the order shown. The `source` value is the
+configured source label, for example `GitLab · gitlab.example`. User rows carry
+the source username. Team rows carry the source group name and the destination
+organization. Import checks the source and, for a team, the organization
+before saving the mapping.
 
-Import accepts the two-column header as before, or the exported header; the
-`decision` column (users only) and the `source` column are optional but keep
-that order. A `ref:` resolves only to a row still listed for the same target,
-organization (or instance, for a user) and identity type, so a ref from another
-scope or a removed row is refused with `CSV row {n}: No listed identity matches
-this ref; export the CSV again.` A GHES row with an empty target and decision
-stays undecided and is counted, not saved; a target without a decision is
-refused with `Enter map or keep_separate as the decision.` The result reads
-`Saved mapping for {source name}.` for one mapping or `Saved {n} mappings.` otherwise, followed by `{m} left undecided.` when there are some.
-A file with no decision to save is refused with `The CSV has no decisions to
-save. Fill in {target column} for a row.` Every other rule is unchanged: the
-file is strictly decoded, at most 5000 rows and 2560 KiB, a padded or malformed
-row refuses the whole file by row number, a duplicate (including a ref and its
-key) is refused, and saving never replaces a different saved decision. So a
-file imported unchanged saves the same decisions on the same exact keys, and
-filling in its pending rows decides them.
+A filled `ghes_username` with an empty decision or `map` maps to an existing
+login. With `keep_separate`, it names the new suspended user. A filled
+`ghes_team` merges into that team's slug in the named organization.
+A blank target leaves the GHES row undecided. Import counts those rows and
+saves the filled rows. If every target is blank, it asks for at least one
+decision. Import accepts up to 5000 rows and 2560 KiB. A malformed CSV or a
+duplicate source identity among the filled rows rejects the whole file.
 
 The download is a `GET` of `/mannequins/export`, an administrator route like
 the page. Its response is `no-store`, and the audit record
-`migration.identity_mappings_exported` keeps only the scope and counts (rows,
-pending rows and rows written by ref), never a key or display.
+`migration.identity_mappings_exported` keeps only the scope and counts.
 
 
 ### Migration detail, when a mapping is missing at import
@@ -254,20 +230,10 @@ The run ends **Failed**, not **Review required**.
   finishes or fails for another reason. A project that was already archived
   before export is never unarchived. Other failures keep their existing
   release.
-- The exact reported `source_url`, including its query and fragment, is the
-  key a mapping is recorded, saved and matched against. Nothing is trimmed or
-  normalized: two URLs that differ only in query, fragment, group name, project
-  key, letter case (scheme, host or path), an explicit default port or
-  percent-encoding have separate storage keys. At import an exact approval wins.
-  A recognized source name can also use an unambiguous approval for an exporter
-  spelling on the admitted source instance. Bitbucket team decisions include
-  the project key. SQLite compares the key byte for byte. URL parsing is used only
-  to validate a key and to build its display, never to rewrite it. The
-  key goes back to `ghe-migrator` in the mapping CSV and otherwise stays in
-  SQLite, except that an administrator's Mappings CSV export writes a key whose
-  exact text is a canonical provider shape (see Mappings CSV). Page data, form fields, form results, events, failure reasons, audit
-  records and logs carry only the display above; forms refer to a row by an
-  opaque digest that the server resolves again.
+- GHES approvals use the configured source instance and source username or
+  group name. At migration time the worker matches the archive identity to
+  that decision and sends the reported source URL to `ghe-migrator`. The
+  administrator's Mappings CSV uses the source label and name.
 - A reported URL is rejected as a key when it is not HTTP(S), has credentials
   before the host, has control characters or surrounding space, or is longer
   than 2048 characters. A rejected URL still stops the run and is named by its

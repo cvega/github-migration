@@ -273,30 +273,27 @@ another login. If the new login already exists on GHES, the import stops before
 mapping and names it.
 Use the pencil on a saved user or team mapping to change its GitHub target or decision without
 changing the source identity. The trash button removes the saved mapping.
-For a manual Bitbucket team mapping, enter the **Bitbucket project key** and
-**Bitbucket group name**. Project-scoped rows show `{project key} / {group}`
-in the source column and only the GitHub team slug in the destination column. The importer still
-matches the exact archive identity. A GHES user decision applies to every organization on
-that GHES instance; a team merge and a mannequin mapping apply to one organization.
-User CSV header: `source_identity,target_username`, optionally followed by `decision`
-(`map` or `keep_separate`, GHES users only) and `source`. Team CSV header:
-`source_identity,target_team_slug`, optionally followed by `source`. **Export CSV**
-downloads a scope in that format, including names that still need a decision with an
-empty target; fill those in and import the file. An exported `source` column is for
-reading only. A source URL is exported exactly only when it is already the plain,
-canonical user or group URL at the instance root; any other source URL, including one
-under a Bitbucket context path, is exported as `ref:` and an opaque digest, and its
-`source` shows only a validated name or the host, so a token anywhere in it is never written. Keep the exact source URL, including any query and a Bitbucket
-group's project fragment: an approval applies only to that exact URL. Nothing is
-trimmed or normalized: letter case, an explicit `:443` port and percent-encoding are
-part of the key. A form value or CSV field with spaces at the start or end, or with
-control characters, is refused and the whole CSV is not saved. Mappings
-shows a source URL of an unrecognized shape by its host only. A name is shown
-exactly as the URL spells it, never decoded or trimmed, so a name with a space,
-percent-encoding or `;` parameters, or one longer than 200 characters, is shown by
-host too, as is a URL whose host is percent-encoded or has credentials, and a GitLab
-name outside GitLab's current username or group rules; its decision still applies to
-its exact URL. Mannequin mappings use an exact mannequin login or node ID.
+For a manual Bitbucket team mapping, choose the source and enter the Bitbucket
+group name and destination team slug. GHES user decisions apply across the
+destination instance. Team merges and mannequin mappings apply to one organization.
+
+Under **Mappings**, choose **Export CSV** for the source and destination you
+want to map. Keep the header and column order when you import the edited file.
+
+| Mapping | CSV header |
+|---|---|
+| GHES users | `source,source_username,ghes_username,decision` |
+| GHES teams | `source,source_group,organization,ghes_team` |
+| GHEC mannequins | `source_identity,target_username` |
+
+For GHES rows, keep the exported source label (for example, `GitLab · gitlab.example`)
+and the source username or group name. For a user, enter an existing GHES login
+in `ghes_username` and leave `decision` blank or enter `map`. To keep a user
+separate, enter a new login and set `decision` to `keep_separate`. For a team,
+keep the destination `organization` and enter its existing team slug in `ghes_team`.
+Leave the target blank for any GHES row you want to leave undecided.
+Mannequin mappings use an exact mannequin login or node ID.
+
 GHES prepares the archive, queries conflicts, applies matching approved users and teams
 and rechecks before import. A team merge requires a saved decision. If a decision is
 missing, the run stops before import: save the indicated mapping, review the run status,
