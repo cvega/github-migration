@@ -35,6 +35,7 @@ function authorizedRepositories(
   run: ReturnType<typeof latestSourceReports>[number],
   target: Target,
   org: string,
+  directOnly: boolean,
 ) {
   const provider = run.sourceProvider;
   const allowed = (path: string) =>
@@ -44,7 +45,10 @@ function authorizedRepositories(
       targetProfileId: target.id,
       targetOrg: org,
     });
-  const repos = getProfileRepositoryIdentities(run.id).filter(
+  const repos = getProfileRepositoryIdentities(
+    run.id,
+    directOnly ? run.namespace : undefined,
+  ).filter(
     (repo) =>
       isNamespaceInScope(provider, repo.path.slice(0, repo.path.lastIndexOf("/")), run.namespace) &&
       allowed(repo.path),
@@ -65,17 +69,22 @@ export function profileRecords(
   org: string,
   kind: IdentitySourceKind,
   provider: SourceProvider = draftProvider(kind),
+  scopedReports?: ReturnType<typeof latestSourceReports>,
 ) {
   const teams = kind.endsWith(":team");
   const records = new Map<string, ProfileRecord>();
   const api = configuredGrantSource(provider);
   let complete = true;
+  let applicable = false;
   let observed = false;
   let unavailable = false;
-  for (const run of latestSourceReports(null)) {
-    if (run.sourceProvider !== provider || run.sourceApiUrl !== api) continue;
-    const repos = authorizedRepositories(run, target, org);
+  const reports = (scopedReports ?? latestSourceReports(null)).filter(
+    (run) => run.sourceProvider === provider && run.sourceApiUrl === api,
+  );
+  for (const run of reports) {
+    const repos = authorizedRepositories(run, target, org, scopedReports !== undefined);
     if (!repos) continue;
+    applicable = true;
     const coverage = getProfileInventorySummary(run.id)?.projectCount;
     if (coverage?.kind !== "exact") complete = false;
     if (coverage?.kind === "exact" && coverage.value === 0) observed = true;
@@ -90,9 +99,15 @@ export function profileRecords(
     }
   }
   const missing = !observed || (unavailable && !records.size);
+  const status: "unavailable" | "exact" | "at-least" = missing
+    ? "unavailable"
+    : complete
+      ? "exact"
+      : "at-least";
   return {
     records: mappingRecords(api, records),
-    status: missing ? "unavailable" : complete ? "exact" : "at-least",
+    applicable,
+    status,
   };
 }
 
@@ -130,11 +145,27 @@ function addRecords(
   }
 }
 
-export function profileDraft(target: Target, org: string, kind: IdentitySourceKind) {
-  const { records, status } = profileRecords(target, org, kind);
+export function profileDraft(
+  target: Target,
+  org: string,
+  kind: IdentitySourceKind,
+  scopedReports?: ReturnType<typeof latestSourceReports>,
+) {
+  const { records, status, applicable } = profileRecords(
+    target,
+    org,
+    kind,
+    undefined,
+    scopedReports,
+  );
+  const mapped: string[] = [];
   for (const saved of listIdentityMappings(target.apiUrl, org)) {
-    if (saved.sourceKind === kind && saved.status === "approved")
-      records.delete(saved.sourceIdentity);
+    if (
+      saved.sourceKind === kind &&
+      saved.status === "approved" &&
+      records.delete(saved.sourceIdentity)
+    )
+      mapped.push(saved.sourceIdentity);
   }
   const rows = Array.from(records, ([identity, { name }]) => {
     const reserved = !kind.endsWith(":team") && !!name && isReservedGhesLogin(name);
@@ -142,10 +173,16 @@ export function profileDraft(target: Target, org: string, kind: IdentitySourceKi
   });
   return {
     rows,
+    mapped,
+    applicable,
     summary:
       status === "unavailable"
-        ? { status, count: null, reserved: null }
-        : { status, count: rows.length, reserved: rows.filter((row) => row.reserved).length },
+        ? ({ status, count: null, reserved: null } as const)
+        : ({
+            status,
+            count: rows.length,
+            reserved: rows.filter((row) => row.reserved).length,
+          } as const),
   };
 }
 
@@ -154,16 +191,19 @@ export async function draftCsvRows(
   org: string,
   kind: IdentitySourceKind,
   draft: ReturnType<typeof profileDraft>,
+  suggest = true,
 ) {
   const candidates = new Map<string, string>();
   try {
-    const client = getMigrationTargetClient(target);
-    const names = kind.endsWith(":team")
-      ? (await client.teams.list({ org, per_page: 100 })).data.map((team) => team.slug)
-      : (await client.users.list({ per_page: 100 })).data
-          .filter((user) => user.type === "User")
-          .map((user) => user.login);
-    for (const name of names) candidates.set(name.toLowerCase(), name);
+    if (suggest) {
+      const client = getMigrationTargetClient(target);
+      const names = kind.endsWith(":team")
+        ? (await client.teams.list({ org, per_page: 100 })).data.map((team) => team.slug)
+        : (await client.users.list({ per_page: 100 })).data
+            .filter((user) => user.type === "User")
+            .map((user) => user.login);
+      for (const name of names) candidates.set(name.toLowerCase(), name);
+    }
   } catch {
     // Suggestions are optional. Missing GHES access leaves every target blank.
   }

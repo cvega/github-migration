@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { parse } from "csv-parse/sync";
+import { homeSummary } from "$lib/server/application/dashboard/home";
+import { assignGrant } from "$lib/server/application/self-service/grants";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import * as targets from "$lib/server/core/targets";
 import {
@@ -7,6 +9,7 @@ import {
   listIdentityMappings,
   saveIdentityMappings,
 } from "$lib/server/migrate/database/identity-mappings";
+import { saveReclaimObservations } from "$lib/server/migrate/database/reclaim-observations";
 import type { RepositoryIdentities } from "$lib/server/profile/collection/identity-records";
 import { settleProfileInventoryRun } from "$lib/server/profile/database/inventories";
 import { createProfileRun } from "$lib/server/profile/database/runs";
@@ -249,6 +252,7 @@ describe("profile mapping drafts", () => {
     records: RepositoryIdentities[],
     provider: "gitlab" | "bitbucket-server" = "gitlab",
     sourceApiUrl = api,
+    namespace = "platform",
   ) {
     process.env.GITLAB_SOURCE_API_URL = api;
     process.env.GITLAB_SOURCE_NAMESPACE = "platform/allowed";
@@ -256,12 +260,12 @@ describe("profile mapping drafts", () => {
       id: "sample",
       sourceProvider: provider,
       sourceApiUrl,
-      org: "platform",
+      org: namespace,
     });
     const inventory: SourceNamespaceInventory = {
       version: 1,
       provider,
-      namespace: "platform",
+      namespace,
       sourceApiUrl,
       projectCount: { kind: "exact", value: paths.length },
       projects: paths.map((path, index) => ({
@@ -495,6 +499,156 @@ describe("profile mapping drafts", () => {
       client.mockRestore();
     }
   });
+  test("home counts GHES decisions per instance and downloads the same scoped draft offline", async () => {
+    seedProfile(
+      ["platform/allowed/a", "platform/allowed/b", "platform/outside/c"],
+      [
+        {
+          people: { kind: "exact", records: [person("shared"), person("missing")] },
+          teams: missing,
+        },
+        { people: { kind: "exact", records: [person("shared")] }, teams: missing },
+        { people: { kind: "exact", records: [person("outside")] }, teams: missing },
+      ],
+    );
+    saveIdentityMappings(API, "server-org", kind, [
+      { sourceIdentity: mappingKey(api, "shared"), targetLogin: "mapped" },
+    ]);
+    const client = spyOn(targets, "getMigrationTargetClient").mockImplementation(() => {
+      throw new Error("Unexpected provider client");
+    });
+    try {
+      const summary = homeSummary({ authEnabled: false } as App.Locals);
+      expect(summary.profile).toEqual({ sources: 1, people: 3, status: "exact" });
+      expect(summary.mapping).toMatchObject({ mapped: 1, missing: 1, teams: 0 });
+      expect(summary.mapping?.exports).toHaveLength(2);
+      for (const { href } of summary.mapping?.exports ?? []) {
+        const url = new URL(href, "http://localhost");
+        const response = await GET({ url, locals: { authEnabled: false } } as never);
+        expect(parse(await response.text())).toEqual([
+          ["source", "source_username", "ghes_username", "decision"],
+          ["GitLab · gitlab.example", "missing", "", ""],
+        ]);
+        expect(() =>
+          GET({ url, locals: { authEnabled: true, user: { role: "operator" } } } as never),
+        ).toThrow(expect.objectContaining({ status: 403 }));
+      }
+      expect(client).not.toHaveBeenCalled();
+      saveIdentityMappings(API, "server-org", kind, [
+        { sourceIdentity: mappingKey(api, "missing"), targetLogin: "mapped" },
+      ]);
+      saveIdentityMappings(API, "server-org", `${kind}:team`, [
+        { sourceIdentity: mappingKey(api, "ops"), targetLogin: "ops" },
+      ]);
+      expect(homeSummary({ authEnabled: false } as App.Locals).mapping).toEqual({
+        mapped: 2,
+        status: "exact",
+        missing: 0,
+        teams: 1,
+        exports: [],
+      });
+    } finally {
+      client.mockRestore();
+    }
+  });
+
+  test("home shows only the operator's granted counts and omits export links", () => {
+    seedProfile(
+      ["platform/allowed/direct", "platform/allowed/child/private"],
+      [
+        { people: { kind: "exact", records: [person("direct")] }, teams: missing },
+        { people: { kind: "exact", records: [person("private")] }, teams: missing },
+      ],
+      "gitlab",
+      api,
+      "platform/allowed",
+    );
+    const db = getDb();
+    const user =
+      db.query(`INSERT INTO app_users (id, username, password_hash, role, created_at, updated_at)
+      VALUES (?, ?, 'hash', ?, 'now', 'now')`);
+    user.run("admin", "admin", "admin");
+    user.run("operator", "operator", "operator");
+    assignGrant("admin", "operator", {
+      sourceProvider: "gitlab",
+      sourceApiUrl: api,
+      namespace: "platform/allowed",
+      targetProfileId: "ghes",
+      targetOrg: "server-org",
+      canMigrate: false,
+    });
+    const job = db.query(`INSERT INTO migrations
+      (id, state, source_provider, source_api_url, source_org, source_repo,
+       target_profile_id, target_platform, target_api_url, target_org, target_repo, started_at)
+      VALUES (?, ?, 'gitlab', ?, ?, 'direct', 'ghes', 'ghes', ?, 'server-org', 'direct', '2026-01-01')`);
+    job.run("queued", "queued", api, "platform/allowed", API);
+    job.run("running", "running", api, "platform/allowed", API);
+    job.run("outside", "cancelling", api, "platform/outside", API);
+    expect(homeSummary({ authEnabled: false } as App.Locals).activeMigrations).toBe(2);
+    expect(
+      homeSummary({ authEnabled: true, user: { id: "operator", role: "operator" } } as App.Locals),
+    ).toMatchObject({
+      profile: { sources: 1, people: 1 },
+      mapping: { mapped: 0, missing: 1, teams: 0, exports: [] },
+      canExport: false,
+      activeMigrations: 1,
+    });
+  });
+
+  test.each([
+    ["unavailable", [{ people: missing, teams: missing }], 0],
+    ["at-least", [{ people: { kind: "at-least", records: [person("known")] }, teams: missing }], 1],
+    ["exact", [{ people: { kind: "exact", records: [] }, teams: missing }], 0],
+  ] as const)("home preserves %s identity evidence", (status, rows, count) => {
+    seedProfile(
+      ["platform/allowed/repo"],
+      rows.map(({ people, teams }) => ({
+        people:
+          people.kind === "unavailable" ? people : { ...people, records: [...people.records] },
+        teams,
+      })),
+    );
+    const summary = homeSummary({ authEnabled: false } as App.Locals);
+    expect(summary.profile).toMatchObject({ status, people: count });
+    expect(summary.mapping).toMatchObject({ status, missing: count });
+    expect(summary.mapping?.exports.length).toBe(count ? 2 : 0);
+    if (count) {
+      saveIdentityMappings(API, "server-org", kind, [
+        { sourceIdentity: mappingKey(api, "known"), targetLogin: "mapped" },
+      ]);
+      expect(homeSummary({ authEnabled: false } as App.Locals).mapping).toMatchObject({
+        status: "at-least",
+        mapped: 1,
+        missing: 0,
+      });
+    }
+  });
+
+  test("home uses saved ready-to-invite statuses without a GHES destination", () => {
+    delete process.env.GHES_TARGET_API_URL;
+    const cloud = "https://api.github.com";
+    saveIdentityMappings(cloud, "cloud-org", "mannequin-login", [
+      { sourceIdentity: "alice", targetLogin: "alice" },
+      { sourceIdentity: "bob", targetLogin: "bob" },
+    ]);
+    saveReclaimObservations(
+      new Map(
+        listIdentityMappings(cloud, "cloud-org").map((mapping) => [
+          mapping,
+          mapping.sourceIdentity === "alice"
+            ? { text: "Ready to invite", ready: "alice" }
+            : { text: "Mapped · ready to invite after import" },
+        ]),
+      ),
+      new Date().toISOString(),
+    );
+    expect(homeSummary({ authEnabled: false } as App.Locals)).toMatchObject({
+      mapping: null,
+      readyToInvite: 1,
+      activeMigrations: 0,
+    });
+  });
+
   test("unavailable evidence differs from measured empty evidence", async () => {
     seedProfile(
       ["platform/allowed/repo"],
