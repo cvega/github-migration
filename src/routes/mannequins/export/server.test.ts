@@ -519,7 +519,7 @@ describe("profile mapping drafts", () => {
     });
     try {
       const summary = homeSummary({ authEnabled: false } as App.Locals);
-      expect(summary.profile).toEqual({ sources: 1, people: 3 });
+      expect(summary.profile).toEqual({ sources: 1, people: 3, status: "exact" });
       expect(summary.mapping).toMatchObject({ mapped: 1, missing: 1, teams: 0 });
       expect(summary.mapping?.exports).toHaveLength(2);
       for (const { href } of summary.mapping?.exports ?? []) {
@@ -542,6 +542,7 @@ describe("profile mapping drafts", () => {
       ]);
       expect(homeSummary({ authEnabled: false } as App.Locals).mapping).toEqual({
         mapped: 2,
+        status: "exact",
         missing: 0,
         teams: 1,
         exports: [],
@@ -576,13 +577,51 @@ describe("profile mapping drafts", () => {
       targetOrg: "server-org",
       canMigrate: false,
     });
+    const job = db.query(`INSERT INTO migrations
+      (id, state, source_provider, source_api_url, source_org, source_repo,
+       target_profile_id, target_platform, target_api_url, target_org, target_repo, started_at)
+      VALUES (?, ?, 'gitlab', ?, ?, 'direct', 'ghes', 'ghes', ?, 'server-org', 'direct', '2026-01-01')`);
+    job.run("queued", "queued", api, "platform/allowed", API);
+    job.run("running", "running", api, "platform/allowed", API);
+    job.run("outside", "cancelling", api, "platform/outside", API);
+    expect(homeSummary({ authEnabled: false } as App.Locals).activeMigrations).toBe(2);
     expect(
       homeSummary({ authEnabled: true, user: { id: "operator", role: "operator" } } as App.Locals),
     ).toMatchObject({
       profile: { sources: 1, people: 1 },
       mapping: { mapped: 0, missing: 1, teams: 0, exports: [] },
       canExport: false,
+      activeMigrations: 1,
     });
+  });
+
+  test.each([
+    ["unavailable", [{ people: missing, teams: missing }], 0],
+    ["at-least", [{ people: { kind: "at-least", records: [person("known")] }, teams: missing }], 1],
+    ["exact", [{ people: { kind: "exact", records: [] }, teams: missing }], 0],
+  ] as const)("home preserves %s identity evidence", (status, rows, count) => {
+    seedProfile(
+      ["platform/allowed/repo"],
+      rows.map(({ people, teams }) => ({
+        people:
+          people.kind === "unavailable" ? people : { ...people, records: [...people.records] },
+        teams,
+      })),
+    );
+    const summary = homeSummary({ authEnabled: false } as App.Locals);
+    expect(summary.profile).toMatchObject({ status, people: count });
+    expect(summary.mapping).toMatchObject({ status, missing: count });
+    expect(summary.mapping?.exports.length).toBe(count ? 2 : 0);
+    if (count) {
+      saveIdentityMappings(API, "server-org", kind, [
+        { sourceIdentity: mappingKey(api, "known"), targetLogin: "mapped" },
+      ]);
+      expect(homeSummary({ authEnabled: false } as App.Locals).mapping).toMatchObject({
+        status: "at-least",
+        mapped: 1,
+        missing: 0,
+      });
+    }
   });
 
   test("home uses saved ready-to-invite statuses without a GHES destination", () => {

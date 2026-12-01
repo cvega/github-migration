@@ -1,4 +1,4 @@
-import { isActiveMigrationState } from "$lib/migration-state";
+import { isCapacityMigrationState } from "$lib/migration-state";
 import type { MigrationTargetProfile } from "$lib/migration-target";
 import { profileDraft } from "$lib/server/application/identity-mappings/profile-draft";
 import { type Grant, listGrants } from "$lib/server/application/self-service/grants";
@@ -7,7 +7,10 @@ import { getMigrationTargetProfiles } from "$lib/server/core/targets";
 import { listOrganizationIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
 import { savedReclaimStatuses } from "$lib/server/migrate/database/reclaim-observations";
 import { getActiveMigrationCount } from "$lib/server/migrate/database/stats";
-import { getProfileRepositoryIdentities } from "$lib/server/profile/database/inventories";
+import {
+  getProfileInventorySummary,
+  getProfileRepositoryIdentities,
+} from "$lib/server/profile/database/inventories";
 import { latestSourceReports } from "$lib/server/profile/database/runs";
 
 type Reports = ReturnType<typeof latestSourceReports>;
@@ -18,22 +21,37 @@ const sourceLabels = {
   "ghe-migrator:bitbucket-server": "Bitbucket",
 };
 
-function profileCounts(reports: Reports, scoped: boolean) {
-  const people = new Set<string>();
-  for (const report of reports) {
-    for (const repo of getProfileRepositoryIdentities(
-      report.id,
-      scoped ? report.namespace : undefined,
-    )) {
-      if (repo.people.kind === "unavailable") continue;
-      for (const person of repo.people.records)
+type EvidenceStatus = "exact" | "at-least" | "unavailable";
+
+function evidenceStatus(observations: EvidenceStatus[]): EvidenceStatus {
+  if (!observations.some((status) => status !== "unavailable")) return "unavailable";
+  return observations.every((status) => status === "exact") ? "exact" : "at-least";
+}
+
+function profileEvidence(report: Reports[number], scoped: boolean, people: Set<string>) {
+  const coverage = getProfileInventorySummary(report.id)?.projectCount;
+  const repos = getProfileRepositoryIdentities(report.id, scoped ? report.namespace : undefined);
+  const observations = repos.map(({ people: observation }) => {
+    if (observation.kind !== "unavailable") {
+      for (const person of observation.records)
         people.add(JSON.stringify([report.sourceProvider, person.sourceIdentity]));
     }
-  }
-  return { sources: reports.length, people: people.size };
+    return observation.kind;
+  });
+  if (!observations.length && coverage?.kind === "exact" && (scoped || coverage.value === 0))
+    return "exact";
+  const status = evidenceStatus(observations);
+  return status === "exact" && coverage?.kind !== "exact" ? "at-least" : status;
+}
+
+function profileCounts(reports: Reports, scoped: boolean) {
+  const people = new Set<string>();
+  const observations = reports.map((report) => profileEvidence(report, scoped, people));
+  return { sources: reports.length, people: people.size, status: evidenceStatus(observations) };
 }
 
 function ghesCounts(targets: MigrationTargetProfile[], grants: Grant[] | null, canExport: boolean) {
+  const observations: EvidenceStatus[] = [];
   const mapped = new Set<string>();
   const missing = new Set<string>();
   const teams = new Set<string>();
@@ -47,6 +65,7 @@ function ghesCounts(targets: MigrationTargetProfile[], grants: Grant[] | null, c
       const reports = scoped && latestSourceReports(scoped);
       for (const sourceKind of peopleKinds) {
         const draft = profileDraft(target, org, sourceKind, reports);
+        if (draft.applicable) observations.push(draft.summary.status);
         const key = (identity: string) => JSON.stringify([target.apiUrl, sourceKind, identity]);
         for (const identity of draft.mapped) mapped.add(key(identity));
         for (const row of draft.rows) missing.add(key(row.sourceIdentity));
@@ -75,7 +94,13 @@ function ghesCounts(targets: MigrationTargetProfile[], grants: Grant[] | null, c
       }
     }
   }
-  return { mapped: mapped.size, missing: missing.size, teams: teams.size, exports };
+  return {
+    mapped: mapped.size,
+    missing: missing.size,
+    teams: teams.size,
+    exports,
+    status: evidenceStatus(observations),
+  };
 }
 
 function readyToInvite(targets: MigrationTargetProfile[], grants: Grant[] | null) {
@@ -110,7 +135,7 @@ export function homeSummary(locals: App.Locals) {
     mapping: enterprise.length ? ghesCounts(enterprise, grants, canExport) : null,
     readyToInvite: enterprise.length ? 0 : readyToInvite(targets, grants),
     activeMigrations: operator
-      ? listVisibleJobs(operator.id).filter((job) => isActiveMigrationState(job.state)).length
+      ? listVisibleJobs(operator.id).filter((job) => isCapacityMigrationState(job.state)).length
       : getActiveMigrationCount(),
   };
 }

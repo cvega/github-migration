@@ -43,7 +43,10 @@ test("admin and operator use the same report and migration pages, with disjoint 
       await page.getByRole("button", { name: "Sign in" }).click();
       await expect(page.getByRole("heading", { name: "Profile, map, and migrate" })).toBeVisible();
       const map = page.getByRole("region", { name: "Map people" });
-      await expect(map.getByText("0 of 0 people mapped")).toBeVisible();
+      await expect(map.getByText("Mapping counts unavailable")).toBeVisible();
+      await expect(map.getByText("Done", { exact: true })).toHaveCount(0);
+      await expect(page.getByText("Mapping readiness is unknown.")).toBeVisible();
+      await expect(page.getByText("Everyone profiled is mapped.")).toHaveCount(0);
       await expect(map.getByRole("link")).toHaveCount(0);
       expect((await context.request.get("/mannequins/export?draft=stored-csv")).status()).toBe(404);
       const nav = page.getByRole("navigation", { name: "Primary" });

@@ -75,6 +75,7 @@ export function profileRecords(
   const records = new Map<string, ProfileRecord>();
   const api = configuredGrantSource(provider);
   let complete = true;
+  let applicable = false;
   let observed = false;
   let unavailable = false;
   const reports = (scopedReports ?? latestSourceReports(null)).filter(
@@ -83,6 +84,7 @@ export function profileRecords(
   for (const run of reports) {
     const repos = authorizedRepositories(run, target, org, scopedReports !== undefined);
     if (!repos) continue;
+    applicable = true;
     const coverage = getProfileInventorySummary(run.id)?.projectCount;
     if (coverage?.kind !== "exact") complete = false;
     if (coverage?.kind === "exact" && coverage.value === 0) observed = true;
@@ -97,9 +99,15 @@ export function profileRecords(
     }
   }
   const missing = !observed || (unavailable && !records.size);
+  const status: "unavailable" | "exact" | "at-least" = missing
+    ? "unavailable"
+    : complete
+      ? "exact"
+      : "at-least";
   return {
     records: mappingRecords(api, records),
-    status: missing ? "unavailable" : complete ? "exact" : "at-least",
+    applicable,
+    status,
   };
 }
 
@@ -143,7 +151,13 @@ export function profileDraft(
   kind: IdentitySourceKind,
   scopedReports?: ReturnType<typeof latestSourceReports>,
 ) {
-  const { records, status } = profileRecords(target, org, kind, undefined, scopedReports);
+  const { records, status, applicable } = profileRecords(
+    target,
+    org,
+    kind,
+    undefined,
+    scopedReports,
+  );
   const mapped: string[] = [];
   for (const saved of listIdentityMappings(target.apiUrl, org)) {
     if (
@@ -160,10 +174,15 @@ export function profileDraft(
   return {
     rows,
     mapped,
+    applicable,
     summary:
       status === "unavailable"
-        ? { status, count: null, reserved: null }
-        : { status, count: rows.length, reserved: rows.filter((row) => row.reserved).length },
+        ? ({ status, count: null, reserved: null } as const)
+        : ({
+            status,
+            count: rows.length,
+            reserved: rows.filter((row) => row.reserved).length,
+          } as const),
   };
 }
 
