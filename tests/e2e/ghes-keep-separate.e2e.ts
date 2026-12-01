@@ -133,7 +133,7 @@ test("saves keep-separate and merge decisions from the keyboard and refuses a re
 	await page.keyboard.press("Tab");
 	await expect(page.getByLabel("New login")).toBeFocused();
 	await page.keyboard.press("Enter");
-	await expect(page.getByRole("status")).toHaveText("Saved 1 mapping(s).");
+	await expect(page.getByRole("status")).toHaveText("Saved mapping for jsmith.");
 	await expect(page.getByText("@jsmith-bitbucket", { exact: true })).toBeVisible();
 	await expect(page.getByText("Kept separate as a new suspended user")).toHaveCount(2);
 
@@ -144,7 +144,7 @@ test("saves keep-separate and merge decisions from the keyboard and refuses a re
 	await expect(page.getByLabel("Existing team slug")).toBeFocused();
 	await page.keyboard.type("release-managers");
 	await page.keyboard.press("Enter");
-	await expect(page.getByRole("status")).toHaveText("Saved 1 mapping(s).");
+	await expect(page.getByRole("status")).toHaveText("Saved mapping for release_managers.");
 	await expect(page.getByText("release-managers", { exact: true })).toBeVisible();
 	await expect(page.getByText("Merged into the existing team", { exact: true })).toBeVisible();
 	expect(await noHorizontalScroll(page)).toBe(true);
@@ -209,7 +209,7 @@ test("exports user decisions with exact keys and imports filled-in rows back", a
 	await expect(page.getByText("source,source_username,ghes_username,decision", { exact: true })).toBeVisible();
 	await page.getByLabel("CSV file").setInputFiles({ name: "users.csv", mimeType: "text/csv", buffer: Buffer.from(filled) });
 	await page.getByRole("button", { name: "Import mappings" }).click();
-	await expect(page.getByRole("status")).toHaveText("Saved 3 mapping(s). 1 left undecided.");
+	await expect(page.getByRole("status")).toHaveText("Saved 3 mappings. 1 left undecided.");
 	await expect(page.getByText("@admin-bitbucket", { exact: true })).toBeVisible();
 	await expect(page.getByText("Needs a decision")).toHaveCount(1);
 	expect(await noHorizontalScroll(page)).toBe(true);
