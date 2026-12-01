@@ -1,64 +1,97 @@
 # GitHub Migration Toolkit
 
-Plan and track repository migrations to GitHub Enterprise from a dashboard you host.
-Profile a source to find repositories that need attention, choose their destination,
-and verify one import before moving the rest.
+[![CI](https://github.com/cvega/github-migration/actions/workflows/main.yml/badge.svg?branch=main)](https://github.com/cvega/github-migration/actions/workflows/main.yml)
+[![Release](https://img.shields.io/github/v/release/cvega/github-migration)](https://github.com/cvega/github-migration/releases)
+[![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/cvega/github-migration/badges/coverage.json)](https://github.com/cvega/github-migration/actions/workflows/main.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-## Choose your destination
+A self-hosted dashboard for moving repositories from GitHub, GitLab and
+Bitbucket into GitHub Enterprise. It does three things:
 
-| Destination | Supported sources | Start here |
+- **Profile.** Inventory a source before you move anything: repositories, size,
+  activity, the people who worked in them, and what needs attention.
+- **Map.** Decide who each source user and team is on GitHub, ahead of time, in
+  one list or one CSV file.
+- **Migrate.** Start one repository or a batch. It imports, or it stops before
+  importing anything and tells you which mappings are missing.
+
+## Supported routes
+
+| Source | GitHub Enterprise Cloud | GitHub Enterprise Server |
 |---|---|---|
-| GitHub Enterprise Cloud (GHEC) | GitHub, GitLab, Bitbucket Server / Data Center | [Configure your source and Cloud target](docs/getting-started.md#configure-providers) |
-| GitHub Enterprise Server (GHES) | Bitbucket Server / Data Center | [Deploy the dashboard and run a pilot](docs/bitbucket-datacenter-to-ghes.md) |
+| GitHub.com and GitHub Enterprise Server | Yes | No |
+| GitLab self-managed | Yes | Yes |
+| GitLab.com | Yes | Yes |
+| Bitbucket Data Center | Yes | Yes |
+| Bitbucket Cloud | Yes | Yes |
 
-## Your first migration
+Every route has offline contract tests. Live end-to-end evidence differs by
+route; the [route matrix](docs/route-matrix.md) lists what each one has been
+verified against.
 
-1. **Profile the source.** Pick one repository from the report and review its warnings before planning the import. Profiling does not write to the destination.
-2. **Migrate one repository.** Choose the destination organization, confirm the repository name is available, and launch the migration.
-3. **Verify the result.** Compare the default branch and its latest commit with the source. Check repository access and the metadata your team relies on before migrating a batch.
+## Quick start
 
-## Quick Start
-
-Use the base stack below for a local preview. Before running a migration,
-[configure your source and destination](docs/getting-started.md#configure-providers),
-including any archive storage or exporter your route requires.
-The base stack runs from the repository root; optional exporter and local-network
-files are [grouped by provider under `deploy/`](docs/deployment.md#compose-file-layout).
+Run a local preview with Docker:
 
 ```bash
 cp .env.example .env
 docker compose up -d --build --wait
 ```
 
-The template enables unauthenticated access for a trusted local network. Before
-exposing the service, configure first-administrator bootstrap credentials. The
-dashboard stores Argon2id password hashes and revocable sessions in SQLite.
-Open `http://localhost:3000` and choose **Profile**, **New migration**, or
-**Mannequins**.
+Open `http://localhost:3000`. The example configuration skips sign-in so you can
+try it on your own machine. Before anyone else can reach the dashboard, set
+`GH_MIGRATE_ALLOW_UNAUTHENTICATED=false` and choose a password in
+`GH_MIGRATE_PASS`.
 
-For source development:
+## Your first migration
+
+1. **Connect** your source and destination under **Setup**.
+   [Configure providers](docs/getting-started.md#configure-providers)
+2. **Profile** the source and pick a repository to pilot.
+   [Profile](docs/getting-started.md#profile)
+3. **Map people and teams.** In **Mappings**, choose **Export people to map**,
+   fill in the GitHub names, and **Import CSV**. Into GitHub Enterprise Cloud,
+   people reclaim their history after the import through **Send invitations**.
+   [Map identities](docs/getting-started.md#map-identities)
+4. **Migrate one repository**, compare it with the source, then run the rest as
+   a batch. [Migrate](docs/getting-started.md#migrate)
+
+Moving Bitbucket Data Center to GitHub Enterprise Server needs an exporter and
+appliance access first: follow the
+[Bitbucket Data Center pilot](docs/bitbucket-datacenter-to-ghes.md).
+
+## Documentation
+
+**Run migrations**
+
+- [Getting started](docs/getting-started.md): profile, map and migrate
+- [Bitbucket Data Center → GHES pilot](docs/bitbucket-datacenter-to-ghes.md)
+- [Troubleshooting](docs/troubleshooting.md)
+
+**Host the dashboard**
+
+- [Configuration](docs/configuration.md): every setting
+- [Deployment](docs/deployment.md): containers, volumes, upgrades
+
+**Work on the code**
+
+- [Contributing](CONTRIBUTING.md) and [Development](docs/development.md)
+- [Architecture](docs/architecture.md) and [Code map](docs/code-map.md)
+- [Provider contracts](docs/provider-contracts.md) and [Route matrix](docs/route-matrix.md)
+- [API reference](docs/api.md)
+- [Migration Workbench design system](docs/design-system/migration-workbench.md)
+
+## Development
 
 ```bash
 bun install
 bun run dev
-bun run test
 bun run verify
 ```
 
-## Documentation
+This project is pre-1.0. An upgrade can require a fresh data directory; the
+release notes say when.
 
-| Guide | Audience |
-|---|---|
-| [Getting Started](docs/getting-started.md) | First-time operators and task-oriented paths |
-| [Bitbucket Data Center → GHES](docs/bitbucket-datacenter-to-ghes.md) | Deployers setting up the exporter, GHES appliance access, and a one-repository pilot |
-| [Configuration](docs/configuration.md) | Deployment owners |
-| [Deployment](docs/deployment.md) | Container and proxy operators |
-| [Architecture](docs/architecture.md) | Developers and reviewers |
-| [Code Map](docs/code-map.md) | Contributors and agents finding where code lives |
-| [API Reference](docs/api.md) | Integrators |
-| [Provider Contracts](docs/provider-contracts.md) | Provider maintainers |
-| [GitHub Resource Migration Design](docs/github-resource-migration.md) | Migration designers and implementers |
-| [Development](docs/development.md) | Contributors |
-| [Migration Workbench](docs/design-system/migration-workbench.md) | Designers and frontend contributors |
-| [Troubleshooting](docs/troubleshooting.md) | Operators and developers |
-| [Contributing](CONTRIBUTING.md) | Contributors |
+## License
+
+[MIT](LICENSE)
