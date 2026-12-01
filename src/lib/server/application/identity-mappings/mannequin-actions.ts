@@ -12,8 +12,13 @@ import {
 import type { GitHubClient } from "$lib/server/core/github";
 import { safeErrorReason } from "$lib/server/core/safe-error";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
-import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
+import {
+  type IdentityMapping,
+  listIdentityMappings,
+} from "$lib/server/migrate/database/identity-mappings";
 import { sourceIdentityText } from "$lib/server/migrate/source-identity";
+
+import { readyKey } from "./reclaim-status";
 
 function mappingTarget(data: FormData) {
   const targetId = String(data.get("target") ?? "").trim();
@@ -37,9 +42,10 @@ async function applyMannequinMatch(
   target: MigrationTargetProfile,
   organization: string,
   match: MannequinMatch | undefined,
-  targetLogin: string | null,
+  mapping: IdentityMapping,
   locals: App.Locals,
 ) {
+  const targetLogin = mapping.targetLogin;
   if (!targetLogin || !match || match.kind !== "matched") return match?.kind ?? "missing";
   const mannequin = match.mannequin;
   if (mannequin.claimant)
@@ -54,9 +60,28 @@ async function applyMannequinMatch(
     return "target check failed";
   }
   if (readiness !== "ready") return readiness;
-  return (
-    await inviteMappedMannequin(client, target, organization, mannequin.id, targetLogin, locals)
-  ).outcome;
+  // An approval can change while checking membership. Confirm its unique owner before reserving the invitation.
+  const approvals = approvedMappings(target, organization);
+  const owner = approvals.find(
+    (row) => row.sourceKind === mapping.sourceKind && row.sourceIdentity === mapping.sourceIdentity,
+  );
+  if (
+    !owner ||
+    owner.targetLogin !== targetLogin ||
+    matchMannequins(approvals, [mannequin]).get(owner)?.kind !== "matched"
+  )
+    return "mapping changed";
+  const invitation = await inviteMappedMannequin(
+    client,
+    target,
+    organization,
+    mannequin.id,
+    targetLogin,
+    locals,
+  );
+  return invitation.outcome === "invitation rejected"
+    ? `GitHub rejected the invitation (HTTP ${invitation.status})`
+    : invitation.outcome;
 }
 
 export async function checkMappings(data: FormData) {
@@ -116,38 +141,80 @@ export async function checkMappings(data: FormData) {
   }
 }
 
+function approvedMappings(target: MigrationTargetProfile, org: string) {
+  return listIdentityMappings(target.apiUrl, org).filter(
+    (row) =>
+      row.sourceKind.startsWith("mannequin-") && row.status === "approved" && row.targetLogin,
+  );
+}
+
+async function applyOrganization(
+  target: MigrationTargetProfile,
+  org: string,
+  locals: App.Locals,
+  selected?: Set<FormDataEntryValue>,
+) {
+  const mappings = approvedMappings(target, org);
+  const outcomes: Array<{ sourceKind: string; sourceIdentity: string; outcome: string }> = [];
+  if (!mappings.length) return outcomes;
+  const client = getTargetMannequinClient(target);
+  const mannequins = await listAllOrganizationMannequins(client, org);
+  for (const [mapping, match] of matchMannequins(mappings, mannequins)) {
+    if (
+      selected &&
+      (match.kind !== "matched" || !selected.has(readyKey(org, mapping, match.mannequin.id)))
+    )
+      continue;
+    const outcome = await applyMannequinMatch(client, target, org, match, mapping, locals);
+    outcomes.push({
+      sourceKind: mapping.sourceKind,
+      sourceIdentity: mapping.sourceIdentity,
+      outcome,
+    });
+  }
+  return outcomes;
+}
+
+async function sendReady(target: MigrationTargetProfile, data: FormData, locals: App.Locals) {
+  let sent = 0;
+  let uncertain = 0;
+  const failures = new Map<string, number>();
+  for (const org of target.organizations) {
+    const selected = new Set(data.getAll(`ready:${org}`));
+    if (!selected.size) continue;
+    const outcomes = await applyOrganization(target, org, locals, selected);
+    for (const { outcome } of outcomes) {
+      if (outcome === "invitation sent") sent++;
+      else if (
+        outcome === "invitation outcome uncertain" ||
+        outcome === "invitation already sent or uncertain"
+      )
+        uncertain++;
+      else failures.set(outcome, (failures.get(outcome) ?? 0) + 1);
+    }
+    const changed = selected.size - outcomes.length;
+    if (changed > 0)
+      failures.set(
+        "mapping no longer ready",
+        (failures.get("mapping no longer ready") ?? 0) + changed,
+      );
+  }
+  const failed = [...failures].map(
+    ([reason, n]) => `Couldn't send ${n} invitation${n === 1 ? "" : "s"}: ${reason}.`,
+  );
+  if (uncertain) failed.push("Invitation may have been sent · check GitHub before sending again.");
+  return { success: [`Sent ${sent} invitation${sent === 1 ? "" : "s"}.`, ...failed].join(" ") };
+}
+
 export async function applyMappings(data: FormData, locals: App.Locals) {
   const scope = mappingTarget(data);
   if (scope.failure) return scope.failure;
   const { target, organization } = scope;
-  const mappings = listIdentityMappings(target.apiUrl, organization).filter(
-    (mapping) =>
-      mapping.sourceKind.startsWith("mannequin-") &&
-      mapping.status === "approved" &&
-      mapping.targetLogin,
-  );
-  if (!mappings.length)
-    return fail(400, { error: "No approved mannequin mappings are available." });
   try {
-    const client = getTargetMannequinClient(target);
-    const mannequins = await listAllOrganizationMannequins(client, organization);
-    const matches = matchMannequins(mappings, mannequins);
-    const outcomes: Array<{ sourceKind: string; sourceIdentity: string; outcome: string }> = [];
-    for (const mapping of mappings) {
-      const outcome = await applyMannequinMatch(
-        client,
-        target,
-        organization,
-        matches.get(mapping),
-        mapping.targetLogin,
-        locals,
-      );
-      outcomes.push({
-        sourceKind: mapping.sourceKind,
-        sourceIdentity: mapping.sourceIdentity,
-        outcome,
-      });
-    }
+    if (target.platform === "ghec") return await sendReady(target, data, locals);
+    const outcomes = await applyOrganization(target, organization, locals);
+    if (!outcomes.length)
+      return fail(400, { error: "No approved mannequin mappings are available." });
     return { success: "Finished processing mannequin mappings.", outcomes };
   } catch (error) {
     console.error(safeErrorReason(error, "[mannequins] mapping application failed"));

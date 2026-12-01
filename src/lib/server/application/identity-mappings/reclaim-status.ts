@@ -1,41 +1,87 @@
 import type { MigrationTargetProfile } from "$lib/migration-target";
-import { matchMannequins } from "$lib/server/application/mannequin-matches";
+import { type MannequinMatch, matchMannequins } from "$lib/server/application/mannequin-matches";
 import {
   getTargetMannequinClient,
+  getTargetUserReadiness,
   listAllOrganizationMannequins,
 } from "$lib/server/application/mannequins";
-import { listOrganizationIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
+import {
+  type IdentityMapping,
+  listOrganizationIdentityMappings,
+} from "$lib/server/migrate/database/identity-mappings";
+
+type Status = { text: string; tone?: "success" | "danger" | "warning"; ready?: string };
+const unavailable = { text: "Status unavailable right now" };
+export function readyKey(org: string, mapping: IdentityMapping, id: string) {
+  return JSON.stringify([org, mapping.sourceKind, mapping.sourceIdentity, id, mapping.targetLogin]);
+}
+
+async function statusForMatch(
+  target: MigrationTargetProfile,
+  org: string,
+  mapping: IdentityMapping,
+  match: MannequinMatch,
+  invitations: Map<string, IdentityMapping>,
+): Promise<Status> {
+  if (match.kind === "missing") return { text: "Mapped · ready to invite after import" };
+  if (match.kind !== "matched" || !mapping.targetLogin) return { text: "" };
+  const { id, claimant } = match.mannequin;
+  if (claimant)
+    return claimant.login.toLowerCase() === mapping.targetLogin.toLowerCase()
+      ? { text: "Claimed their history", tone: "success" }
+      : { text: `Claimed by @${claimant.login}`, tone: "danger" };
+  const invitation = invitations.get(id);
+  if (invitation?.status === "invitation_pending")
+    return {
+      text: "Invitation may have been sent · check GitHub before sending again",
+      tone: "warning",
+    };
+  if (invitation?.status === "invitation_sent")
+    return {
+      text:
+        invitation.targetLogin?.toLowerCase() === mapping.targetLogin.toLowerCase()
+          ? "Invitation sent · waiting for them to accept"
+          : "",
+    };
+  try {
+    if (
+      (await getTargetUserReadiness(getTargetMannequinClient(target), org, mapping.targetLogin)) ===
+      "ready"
+    ) {
+      return { text: "Ready to invite", ready: readyKey(org, mapping, id) };
+    }
+  } catch {
+    return unavailable;
+  }
+  return { text: "" };
+}
 
 export async function reclaimStatuses(target: MigrationTargetProfile, org: string) {
   const rows = listOrganizationIdentityMappings(target.apiUrl, org);
   const approvals = rows.filter(
     (row) => row.sourceKind.startsWith("mannequin-") && row.status === "approved",
   );
-  const statuses: Record<string, "claimed" | "sent" | "mapped"> = {};
+  const statuses: Record<string, Status> = {};
   if (!approvals.length) return statuses;
+  let mannequins: Awaited<ReturnType<typeof listAllOrganizationMannequins>>;
   try {
-    const mannequins = await listAllOrganizationMannequins(getTargetMannequinClient(target), org);
-    const invitations = new Map(
-      rows.filter((row) => row.sourceKind === "mannequin").map((row) => [row.sourceIdentity, row]),
-    );
-    for (const [row, match] of matchMannequins(approvals, mannequins)) {
-      const key = JSON.stringify([row.sourceKind, row.sourceIdentity]);
-      if (match.kind === "missing") statuses[key] = "mapped";
-      if (match.kind !== "matched") continue;
-      const { id, claimant } = match.mannequin;
-      const invitation = invitations.get(id);
-      if (claimant) {
-        if (claimant.login.toLowerCase() === row.targetLogin?.toLowerCase())
-          statuses[key] = "claimed";
-      } else if (!invitation || invitation.status === "unmapped") statuses[key] = "mapped";
-      else if (
-        invitation.status === "invitation_sent" &&
-        invitation.targetLogin?.toLowerCase() === row.targetLogin?.toLowerCase()
-      )
-        statuses[key] = "sent";
-    }
+    mannequins = await listAllOrganizationMannequins(getTargetMannequinClient(target), org);
   } catch {
-    // A lost read cannot establish the outcome of an invitation.
+    for (const row of approvals)
+      statuses[JSON.stringify([row.sourceKind, row.sourceIdentity])] = unavailable;
+    return statuses;
+  }
+  const invitations = new Map(
+    rows.filter((row) => row.sourceKind === "mannequin").map((row) => [row.sourceIdentity, row]),
+  );
+  for (const [row, match] of matchMannequins(approvals, mannequins)) {
+    statuses[JSON.stringify([row.sourceKind, row.sourceIdentity])] = await statusForMatch(
+      target,
+      org,
+      row,
+      match,
+      invitations,
+    );
   }
   return statuses;
 }

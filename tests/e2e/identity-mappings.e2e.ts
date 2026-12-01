@@ -28,6 +28,17 @@ test("saves an organization member reclaim and imports mappings", async ({ page 
   }
   await page.getByRole("button", { name: "Save mapping" }).click();
   await expect(page.getByText("identity-e2e-alice", { exact: true })).toBeVisible();
+  const send = page.getByRole("button", {name:"Send invitations (0 ready)"});
+  await expect(send).toBeDisabled();
+  await page.getByRole("link",{name:"Refresh",exact:true}).click();
+  await expect(send).toBeDisabled();
+  await expect(page.getByText("Status unavailable right now", {exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Check mappings"})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Add user mapping"})).toBeEnabled();
+  for (const width of [1280,390]) {
+    await page.setViewportSize({width,height:844});
+    await page.screenshot({path:test.info().outputPath(`invitations-${width}.png`),fullPage:true});
+  }
   await page.getByRole("button", { name: "Import CSV" }).click();
   await page.getByLabel("CSV file").setInputFiles({
     name: "mappings.csv",

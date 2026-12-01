@@ -161,7 +161,7 @@
   </div>
   <footer class="flex flex-wrap items-center gap-2 border-t border-gray-800 bg-gray-950 px-4 py-3 sm:px-5">
     <p class={["mr-auto flex-1", {warning:team}]}>{#if team}<Octicon name="alert" size={16} /> Members of this team get access to the imported repositories.
-      {:else if reclaim}After import, {#if login}<code>@{login}</code>{:else}the organization member{/if} gets an invitation to claim {sourceName ? `${sourceName}'s` : "this user's"} history. It moves when they accept.
+      {:else if reclaim}After import, send an invitation for {#if login}<code>@{login}</code>{:else}the organization member{/if} to claim {sourceName ? `${sourceName}'s` : "this user's"} history. It moves when they accept.
       {:else if separate}Imported as a new suspended user.
       {:else if sourceDisplayName && login}{sourceDisplayName}'s pull requests, reviews and comments will be credited to <code>@{login}</code>.
       {:else}Their history will be attributed to the existing GHES user.{/if}</p>
