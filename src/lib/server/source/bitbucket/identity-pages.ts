@@ -6,7 +6,6 @@ export interface Identity {
   login?: string;
   email?: string;
   accountId?: string;
-  active?: boolean;
   nickname?: string;
 }
 type Missing = Extract<NumericObservation, { kind: "unavailable" }>;

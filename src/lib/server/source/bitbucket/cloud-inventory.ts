@@ -8,7 +8,7 @@ import type {
   SourceProjectInventory,
 } from "$lib/source/types";
 import { BitbucketCloudDiscovery } from "./cloud-discovery";
-import { cloudMember, collectCloudIdentities } from "./cloud-identities";
+import { collectCloudIdentities } from "./cloud-identities";
 
 const repo = z.object({
   uuid: z.string().min(1),
@@ -101,29 +101,6 @@ export class CloudInventoryClient {
   #calls = 0;
   getApiCalls() {
     return this.#calls;
-  }
-  async workspaceAccount(accountId: string, transport: Transport = fetch) {
-    const settings = config.sources.bitbucket;
-    if (settings.edition() !== "cloud") throw new Error("Bitbucket Cloud is not active");
-    const connection = settings.cloudCredentials();
-    const scoped = new BitbucketCloudDiscovery(connection);
-    if (!/^[a-zA-Z0-9:-]{1,128}$/.test(accountId)) return null;
-    const url = new URL(
-      `${this.apiUrl}/workspaces/${connection.workspace}/members/${encodeURIComponent(accountId)}`,
-    );
-    const request = new Request(url, {
-      headers: scoped.headers(connection.workspace),
-      redirect: "error",
-    });
-    try {
-      const { user } = cloudMember.parse(await fetchJson(request, transport));
-      return user.account_id === accountId
-        ? { identity: user.uuid.slice(1, -1), name: user.display_name, detail: user.nickname ?? "" }
-        : null;
-    } catch (cause) {
-      if (cause instanceof Error && "status" in cause && cause.status === 404) return null;
-      throw cause;
-    }
   }
   async identities(
     inventory: SourceNamespaceInventory,

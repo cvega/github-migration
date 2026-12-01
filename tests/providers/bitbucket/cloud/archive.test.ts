@@ -1,3 +1,5 @@
+import { reportedKey } from "$lib/server/migrate/source-identity";
+import { mappingKey } from "$lib/source/mapping-key";
 import { CloudInventoryClient } from "$lib/server/source/bitbucket/cloud-inventory";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
@@ -37,6 +39,7 @@ afterEach(async () => {
 });
 
 test("combined archive preserves the Git ref, repository identity, PR metadata and author relationship", async () => {
+  const accountId = "712020:aaaaaaaa-bbbb-cccc-dddd-111111111111";
   let sha = "";
   const archive = await buildCloudArchive("example", "widget", undefined, {
     runGit: async (program, args, options) => {
@@ -96,7 +99,7 @@ test("combined archive preserves the Git ref, repository identity, PR metadata a
             title: "Land widget",
             description: "Body",
             state: "MERGED",
-            author: { uuid: "{aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa}", display_name: "Fixture" },
+            author: { account_id: accountId, uuid: "{aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa}", display_name: "Fixture" },
             created_on: repo.created_on,
             updated_on: repo.created_on,
             source: ref,
@@ -111,6 +114,9 @@ test("combined archive preserves the Git ref, repository identity, PR metadata a
   const [repository] = JSON.parse(member("repositories_000001.json"));
   const [pr] = JSON.parse(member("pull_requests_000001.json"));
   const [author] = JSON.parse(member("users_000001.json"));
+  expect(reportedKey("ghe-migrator:bitbucket-server", "https://api.bitbucket.org/2.0", author.url))
+    .toBe(mappingKey("https://api.bitbucket.org/2.0", accountId));
+  expect(author.login).toBe("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
   expect(repository.git_url).toBe("tarball://root/repositories/example/widget.git");
   expect(pr).toMatchObject({
     title: "Land widget",

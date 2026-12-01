@@ -133,7 +133,7 @@ describe("Bitbucket Cloud archive manifests", () => {
 
     expect(seen).toEqual([
       API,
-      `${API}/pullrequests?state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED`,
+      `${API}/pullrequests?state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED&fields=%2Bvalues.author.account_id`,
       second,
     ]);
     expect(member(archive, "schema.json")).toEqual({ version: "1.0.1" });
@@ -238,7 +238,7 @@ describe("Bitbucket Cloud archive refusals", () => {
         serve([
           {
             values: [],
-            next: `${API}/pullrequests?state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED`,
+            next: `${API}/pullrequests?state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED&fields=%2Bvalues.author.account_id`,
           },
         ]),
     ],

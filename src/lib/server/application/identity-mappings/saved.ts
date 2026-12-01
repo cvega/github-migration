@@ -18,7 +18,10 @@ import {
   parseIdentityCsv,
   validateIdentityInput,
 } from "$lib/server/migrate/identity-input";
+import { isAtlassianAccountId } from "$lib/source/bitbucket-cloud-account";
+import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { mappingKey, mappingParts, mappingSource } from "$lib/source/mapping-key";
+import { profileRecords } from "./profile-draft";
 
 const STALE_ROW = "The mapping changed or was removed. Reload before editing.";
 
@@ -148,6 +151,24 @@ export function configuredMappingApi(sourceKind: IdentitySourceKind) {
     : "";
 }
 
+function manualSourceKey(
+  api: string,
+  kind: IdentitySourceKind,
+  target: MappingTarget,
+  org: string,
+  name: string,
+) {
+  const key = mappingKey(api, name);
+  if (
+    api === BITBUCKET_CLOUD_API_URL &&
+    kind === "ghe-migrator:bitbucket-server" &&
+    !isAtlassianAccountId(name) &&
+    !profileRecords(target, org, kind).records.has(key)
+  )
+    throw new Error("Choose a profiled person or enter an Atlassian account ID.");
+  return key;
+}
+
 async function submittedMappings(
   data: FormData,
   target: MappingTarget,
@@ -169,7 +190,7 @@ async function submittedMappings(
     sourceIdentity: data.has("sourceKey")
       ? (referencedIdentity(target.apiUrl, organization, sourceKind, data) ?? "")
       : sourceKind.startsWith("ghe-migrator:")
-        ? mappingKey(api, name)
+        ? manualSourceKey(api, sourceKind, target, organization, name)
         : name,
     targetLogin: String(data.get("targetLogin") ?? ""),
     decision: formDecision(data),

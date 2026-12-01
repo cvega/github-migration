@@ -320,7 +320,7 @@ describe("profile mapping drafts", () => {
     return response.json();
   }
 
-  test("Cloud searches scoped names, nicknames and account IDs and counts only observed activity", async () => {
+  test("Cloud searches scoped names, nicknames and account IDs and counts distinct repositories in the profile", async () => {
     const cloud = "https://api.bitbucket.org/2.0";
     const cloudKind = "ghe-migrator:bitbucket-server";
     process.env.BITBUCKET_SOURCE_EDITION = "cloud";
@@ -329,20 +329,20 @@ describe("profile mapping drafts", () => {
       sourceIdentity: mappingKey(cloud, "uuid"),
       displayName: "Maria Lopez",
       nickname: "mlo",
-      accountId: "abc:123",
+      accountId: "557058:c0b72ad0-1cb5-4018-9cdc-0cde8492c443",
     };
     seedProfile(
       ["platform/one", "platform/two"],
-      [true, false].map((active) => ({
-        people: { kind: "exact", records: [{ ...row, active }] },
+      [1, 2].map(() => ({
+        people: { kind: "exact", records: [row] },
         teams: missing,
       })),
       "bitbucket-server",
       cloud,
     );
-    for (const query of ["MARIA", "mLo", "abc:123"])
+    for (const query of ["MARIA", "mLo", row.accountId])
       expect(await checkName(query, "people", cloudKind)).toEqual([
-        { identity: "uuid", name: "Maria Lopez", detail: "mlo · active in 1 repository" },
+        { identity: row.accountId, name: "Maria Lopez", detail: "mlo · seen in 2 repositories" },
       ]);
     process.env.BITBUCKET_CLOUD_WORKSPACE = "other";
     expect(await checkName("mlo", "people", cloudKind)).toEqual([]);

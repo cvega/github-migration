@@ -106,6 +106,31 @@ describe("saving identity mappings", () => {
     ]);
   });
 
+  test("only an Atlassian account ID can be saved as an unprofiled Cloud person", async () => {
+    process.env.BITBUCKET_SOURCE_EDITION = "cloud";
+    const fields = { ...ghes, sourceKind: "ghe-migrator:bitbucket-server", targetLogin: "maria" };
+    for (const sourceIdentity of [
+      "maria",
+      "712020:maria",
+      "aaaaaaaa-bbbb-cccc-dddd-111111111111",
+    ]) {
+      expect(await saveMappingInput(form({ ...fields, sourceIdentity }), locals)).toMatchObject({
+        status: 400,
+      });
+    }
+    for (const sourceIdentity of [
+      "5b10ac8d82e05b22cc7d4ef5",
+      "712020:aaaaaaaa-bbbb-cccc-dddd-111111111111",
+    ]) {
+      expect(await saveMappingInput(form({ ...fields, sourceIdentity }), locals)).toMatchObject({
+        success: expect.any(String),
+      });
+      expect(
+        listIdentityMappings(GHES_API, "server-org").map((row) => row.sourceIdentity),
+      ).toContain(mappingKey("https://api.bitbucket.org/2.0", sourceIdentity));
+    }
+  });
+
   test("builds a Bitbucket user identity from a username", async () => {
     const result = await saveMappingInput(
       form({

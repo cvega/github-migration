@@ -9,7 +9,6 @@ const person = account.extend({
   email: z.string().optional(),
   bot: z.boolean().optional(),
   accountId: z.string().optional(),
-  active: z.boolean().optional(),
   nickname: z.string().optional(),
 });
 const unavailable = z

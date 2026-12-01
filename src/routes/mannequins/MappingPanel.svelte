@@ -1,6 +1,7 @@
 <script lang="ts">
   import { enhance } from "$app/forms";
   import Octicon from "$lib/components/Octicon.svelte";
+  import { isAtlassianAccountId } from "$lib/source/bitbucket-cloud-account";
   import { getSourceProviderAdapter } from "$lib/source-provider";
   import type { PageData } from "./$types";
 
@@ -21,7 +22,6 @@
   const chip = $derived(cloud ? `Bitbucket Cloud · ${source.workspace}` : source.label);
   const sourceLabel = $derived(chip.split(" · "));
   let query = $state("");
-  let pasted = $state(false);
   let personId = $state("");
   function initials(name: string) {
     return name.trim().split(/\s+/).slice(0, 2).map(word => word.charAt(0)).join("");
@@ -33,7 +33,6 @@
     $effect(() => {
       const name = getName();
       const params = new URLSearchParams({ side, name, sourceKind, target: destination.target, org: organization });
-      if (side === "people" && pasted) params.set("account", "1");
       if (side === "to") params.set("decision", decision);
       result = null;
       if (!name) return;
@@ -59,7 +58,9 @@
   const from = lookup("from", () => cloud ? "" : sourceName);
   const people = lookup<Person[]>("people", () => cloud ? query : "");
   const chosen = $derived(people.result?.card?.find(row => row.identity === personId));
-  const sourceDisplayName = $derived(cloud ? chosen?.name : sourceName);
+  const unseenAccount = $derived(people.result?.card?.length === 0 && isAtlassianAccountId(query) ? query : "");
+  const cloudIdentity = $derived(chosen?.identity ?? unseenAccount);
+  const sourceDisplayName = $derived(cloud ? chosen?.name ?? unseenAccount : sourceName);
   const to = lookup("to", () => login);
   const separate = $derived(decision === "separate");
   const checked = $derived(to.result && (to.result.failure === "unavailable" || (!to.result.failure && (separate ? !to.result.card : !!to.result.card))));
@@ -103,8 +104,8 @@
         {#if cloud}
           <label for="cloud-person">Person</label>
           <div class="input-field person"><Octicon name="search" size={16} /><input id="cloud-person" maxlength="128" value={query} {@attach el => el.focus()}
-            oninput={e => { query = e.currentTarget.value; personId = ""; pasted = e instanceof InputEvent && e.inputType === "insertFromPaste"; }} /></div>
-          <input type="hidden" name="sourceIdentity" value={chosen?.identity ?? ""} /><input type="hidden" name="workspace" value={source.workspace} />
+            oninput={e => { query = e.currentTarget.value; personId = ""; }} /></div>
+          <input type="hidden" name="sourceIdentity" value={cloudIdentity} /><input type="hidden" name="workspace" value={source.workspace} />
           <div class="people">
             {#each people.result?.card ?? [] as row (row.identity)}
               <button type="button" aria-pressed={personId === row.identity} onclick={() => personId = row.identity}>
@@ -112,7 +113,7 @@
                 <span><strong>{row.name}</strong><small>{row.detail}</small></span>
               </button>
             {/each}
-            <p role="status">{people.result?.failure ? "Could not check this name." : "Not listed? Profile the workspace, or paste an Atlassian account ID."}</p>
+            <p role="status">{people.result?.failure ? "Could not check this name." : unseenAccount ? "Account ID, not in the profile. You can still save it." : "Not listed? Profile the workspace, or paste an Atlassian account ID."}</p>
           </div>
         {:else}
           <label for="mapping-source">{team ? "Group" : "Username"}</label>
@@ -159,7 +160,7 @@
       {:else if separate}Imported as a new suspended user.
       {:else if sourceDisplayName && login}{sourceDisplayName}'s pull requests, reviews and comments will be credited to <code>@{login}</code>.
       {:else}Their history will be attributed to the existing GHES user.{/if}</p>
-    <button type="button" onclick={close} disabled={busy}>Cancel</button><button type="submit" disabled={busy || !checked || !(cloud ? chosen : sourceName)}>Save mapping</button>
+    <button type="button" onclick={close} disabled={busy}>Cancel</button><button type="submit" disabled={busy || !checked || !(cloud ? cloudIdentity : sourceName)}>Save mapping</button>
   </footer>
 </form>
 <style>

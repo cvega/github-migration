@@ -1,0 +1,39 @@
+import { expect, test } from "@playwright/test";
+
+test("searches profiled Cloud people and saves a previously unseen account ID", async ({ page }, info) => {
+  const accountId = "557058:c0b72ad0-1cb5-4018-9cdc-0cde8492c443";
+  await page.route("**/mannequins/lookup?**", async route => {
+    const query = new URL(route.request().url()).searchParams;
+    if (query.get("side") === "to")
+      return route.fulfill({ json: { name: "Maria Lopez", detail: "Exists on GHES" } });
+    if (query.get("name") !== "maria") return route.continue();
+    return route.fulfill({ json: [
+      {name:"Maria Lopez", detail:"maria-l · seen in 12 repositories", identity:"5b10ac8d82e05b22cc7d4ef5"},
+      {name:"Maria Chen", detail:"mchen · seen in 3 repositories", identity:"5b10ac8d82e05b22cc7d4ef6"},
+    ] });
+  });
+  await page.goto("/mannequins?target=enterprise");
+  await page.getByRole("button", {name:"Add user mapping"}).click();
+  const input = page.getByLabel("Person", {exact:true});
+  await input.fill("maria");
+  await page.getByLabel("Existing GHES username", {exact:true}).fill("mlopez");
+  const save = page.getByRole("button", {name:"Save mapping"});
+  await expect(save).toBeDisabled();
+  await page.getByRole("button", {name:/Maria Lopez/}).press("Enter");
+  await expect(save).toBeEnabled();
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({width, height:960});
+    await input.focus();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.locator("form").filter({has:input}).screenshot({path:info.outputPath(`cloud-${width}.png`)});
+  }
+  await input.fill("712020:maria");
+  await expect(save).toBeDisabled();
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate(id => navigator.clipboard.writeText(id), accountId);
+  await input.press("Control+a");
+  await input.press("Control+v");
+  await expect(page.getByRole("status").filter({hasText:"Account ID, not in the profile. You can still save it."})).toBeVisible();
+  await save.click();
+  await expect(page.getByText(accountId, {exact:true})).toBeVisible();
+});

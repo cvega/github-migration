@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { config } from "$lib/server/core/config";
 import { discardBody, readBoundedBody } from "$lib/server/core/http/body";
+import { isAtlassianAccountId } from "$lib/source/bitbucket-cloud-account";
 import { BITBUCKET_CLOUD_REPO_SLUG } from "$lib/source/editions";
 import { BitbucketCloudDiscovery } from "./cloud-discovery";
 
@@ -22,6 +23,7 @@ const branch = z.object({
   commit: z.object({ hash: z.string().regex(/^[a-f0-9]{7,40}$/) }),
 });
 const author = z.object({
+  account_id: z.string().optional(),
   uuid: z.string().regex(/^\{[a-f0-9-]{36}\}$/i),
   display_name: z.string(),
 });
@@ -201,7 +203,12 @@ async function pullRequestRecord(
   signal?: AbortSignal,
 ) {
   const login = pr.author.uuid.slice(1, -1);
-  const user = `https://bitbucket.org/${login}`;
+  // Keep the importer login UUID-based. The source URL carries the exact
+  // account ID an operator can map before this workspace has a profile.
+  const identity = isAtlassianAccountId(pr.author.account_id) ? pr.author.account_id : login;
+  const user = `https://bitbucket.org/${identity}`;
+  if (users.has(login) && users.get(login)?.url !== user)
+    throw new Error("Inconsistent Bitbucket Cloud author identity");
   users.set(login, { type: "user", url: user, login, name: pr.author.display_name, emails: [] });
   return {
     type: "pull_request",
@@ -235,7 +242,7 @@ async function writePullRequests(
   const visited = new Set<string>();
   const path = `${new URL(paths.api).pathname}/pullrequests`;
   let next: string | undefined =
-    `${paths.api}/pullrequests?state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED`;
+    `${paths.api}/pullrequests?state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED&fields=%2Bvalues.author.account_id`;
   while (next) {
     if (visited.has(next) || visited.size >= 1000)
       throw new Error("Invalid Bitbucket Cloud pagination");
