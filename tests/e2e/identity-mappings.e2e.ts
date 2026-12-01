@@ -92,3 +92,35 @@ test("GHES draft coverage and download follow the selected identity type", async
   await expect(page.getByText("Profile identity counts are unavailable.")).toBeVisible();
   await expect(page.getByRole("link", { name: "Download draft CSV" })).toHaveCount(0);
 });
+
+test("confirms both sides of the GHES panel and returns keyboard focus", async ({ page }, info) => {
+  await page.goto("/mannequins?target=enterprise");
+  await page.route("**/mannequins/lookup?**", route => {
+    const params = new URL(route.request().url()).searchParams;
+    const team = params.get("sourceKind")?.endsWith(":team");
+    const card = params.get("side") === "from"
+      ? { name: team ? "project_admin_access" : "Administrator", detail: team ? "Found in profile · in PROF01 and 2 more projects" : "Found in profile · active in 14 repositories" }
+      : { name: team ? "Project Admin Access" : "GHE Admin", detail: team ? "Exists in bitbucket-migration-test · 4 members" : "Exists on GHES · site administrator" };
+    return route.fulfill({ json: card });
+  });
+  for (const team of [false, true]) {
+    if (team) await page.getByRole("button", { name: /^Teams/ }).press("Enter");
+    const add = page.getByRole("button", { name: team ? "Add team mapping" : "Add user mapping" });
+    await expect(add).toBeEnabled();
+    await add.press("Enter");
+    const input = page.getByLabel(team ? "Source group" : "Source username");
+    await expect(input).toBeFocused();
+    await input.fill(team ? "project_admin_access" : "root");
+    await page.getByLabel(team ? "Existing team" : "Existing GHES username", {exact:true}).fill(team ? "project_admin_access" : "ghe-admin");
+    await expect(page.getByRole("button", {name:"Save mapping"})).toBeEnabled();
+    await expect(page.getByText(/^Found in profile/)).toBeVisible();
+    for (const width of [1280, 850, 390]) {
+      await page.setViewportSize({ width, height: 960 });
+      await input.focus();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.locator("form").filter({has:input}).screenshot({path:info.outputPath(`panel-${team ? "team" : "user"}-${width}.png`)});
+    }
+    await page.getByRole("button", {name:"Cancel"}).press("Enter");
+    await expect(add).toBeFocused();
+  }
+});

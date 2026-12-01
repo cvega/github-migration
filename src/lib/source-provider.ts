@@ -71,6 +71,7 @@ type GhesRoute =
 interface SourceProviderPresentation {
   /** Provider family name used in admission messages. */
   shortName: string;
+  initials: string;
   /** Name of the source connection in the new-profile form. */
   connectionName: string;
   icon: SourcePlatformIcon;
@@ -239,6 +240,7 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
     sourceArchiveOptions: true,
     presentation: {
       shortName: "GitHub",
+      initials: "GH",
       connectionName: "GitHub",
       icon: "mark-github",
       namespaceUnit: "organization",
@@ -303,6 +305,7 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
     sourceArchiveOptions: false,
     presentation: {
       shortName: "GitLab",
+      initials: "GL",
       connectionName: "GitLab",
       icon: "gitlab-logo",
       namespaceUnit: "group",
@@ -374,6 +377,7 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
     sourceArchiveOptions: false,
     presentation: {
       shortName: "Bitbucket",
+      initials: "BB",
       connectionName: "Bitbucket Data Center",
       icon: "bitbucket-logo",
       namespaceUnit: "project",

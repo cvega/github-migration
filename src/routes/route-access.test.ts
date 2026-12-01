@@ -51,6 +51,7 @@ const routes: Record<string, Record<string, Access>> = {
   "login/+page.server.ts": { load: "public", "actions.default": "public" },
   "logout/+server.ts": { POST: "public" },
   "mannequins/export/+server.ts": { GET: "admin" },
+  "mannequins/lookup/+server.ts": { GET: "admin" },
   "mannequins/+page.server.ts": {
     load: "admin",
     "actions.editMapping": "admin",
