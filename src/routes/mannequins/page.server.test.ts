@@ -132,7 +132,7 @@ describe("mannequin target selection", () => {
       expect(await check({ request: form("ghec", "cloud-org") } as never)).toMatchObject({
         checked: [{ user: "ready", match: "missing" }],
       });
-      expect(calls).toHaveLength(3);
+      expect(calls).toHaveLength(4);
       expect(calls.every((call) => call.url.startsWith("https://api.github.com/"))).toBe(true);
       expect(calls.every((call) => call.authorization === "token cloud-token")).toBe(true);
     } finally {
@@ -568,6 +568,10 @@ describe("mannequin target selection", () => {
       { sourceIdentity: "waiting", targetLogin: "target-d" },
     ]);
     let mutations = 0;
+    let editDuringCheck = false;
+    let mutationStatus = 403;
+    let active = true;
+    let listFails = false;
     const fakeFetch: typeof fetch = Object.assign(
       async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
         const request = new Request(input, init);
@@ -578,6 +582,8 @@ describe("mannequin target selection", () => {
           };
           if (body.query.includes("CreateAttributionInvitation")) {
             mutations++;
+            if (mutationStatus !== 200)
+              return Response.json({ message: "fixture" }, { status: mutationStatus });
             return Response.json({
               data: {
                 createAttributionInvitation: {
@@ -587,6 +593,7 @@ describe("mannequin target selection", () => {
               },
             });
           }
+          if (listFails) return Response.json({}, { status: 403 });
           const node = (id: string, login: string, claimant: object | null = null) => ({
             id,
             login,
@@ -603,7 +610,7 @@ describe("mannequin target selection", () => {
                   ? {
                       totalCount: 5,
                       pageInfo: { endCursor: null, hasNextPage: false },
-                      nodes: [node("M4", "dupe"), node("M5", "waiting")],
+                      nodes: [node("M4", "dupe"), node("M5", "waiting"), node("M6", "fresh")],
                     }
                   : {
                       totalCount: 5,
@@ -619,7 +626,16 @@ describe("mannequin target selection", () => {
           });
         }
         if (request.url.includes("/memberships/")) {
-          return Response.json({ state: request.url.endsWith("target-d") ? "pending" : "active" });
+          if (editDuringCheck && request.url.endsWith("target-e")) {
+            getDb()
+              .prepare(
+                "UPDATE migration_identity_mappings SET target_login = 'replacement' WHERE source_kind = 'mannequin-login' AND source_identity = 'fresh'",
+              )
+              .run();
+          }
+          return Response.json({
+            state: !active || request.url.endsWith("target-d") ? "pending" : "active",
+          });
         }
         if (request.url.includes("/members/")) return new Response(null, { status: 204 });
         if (request.url.includes("/users/"))
@@ -633,34 +649,67 @@ describe("mannequin target selection", () => {
       const data = new FormData();
       data.set("target", "ghec");
       data.set("organization", "cloud-org");
-      const apply = actions.applyMappings;
-      if (!apply) throw new Error("Missing apply action");
-      const result = await apply({
-        request: new Request("http://localhost/mannequins?/applyMappings", {
-          method: "POST",
-          body: data,
-        }),
-      } as never);
-      expect(result).toMatchObject({
-        outcomes: [
-          { sourceIdentity: "alice", outcome: "invitation sent" },
-          { sourceIdentity: "bob", outcome: "accepted" },
-          { sourceIdentity: "dupe", outcome: "ambiguous" },
-          { sourceIdentity: "waiting", outcome: "pending" },
-        ],
+      const statuses = async () =>
+        (await load({ url: new URL("http://localhost/mannequins?target=ghec") } as never))
+          ?.reclaimStatuses["cloud-org"];
+      const key = JSON.stringify(["mannequin-login", "alice"]);
+      listFails = true;
+      expect((await statuses())?.[key]).toEqual({ text: "Status unavailable right now" });
+      listFails = false;
+      const observed = await statuses();
+      const ready = observed?.[key];
+      expect(ready?.text).toBe("Ready to invite");
+      if (!ready?.ready) throw new Error("Missing ready identity");
+      expect(Object.keys(observed ?? {}).filter((key) => observed?.[key]?.ready)).toHaveLength(1);
+      const send = () =>
+        actions.applyMappings!({
+          request: new Request("http://localhost/mannequins?/applyMappings", {
+            method: "POST",
+            body: data,
+          }),
+        } as never);
+      expect(await send()).toMatchObject({ success: "Sent 0 invitations." });
+      data.append("ready:cloud-org", ready.ready);
+      active = false;
+      await send();
+      expect(mutations).toBe(0);
+      active = true;
+      expect(await send()).toMatchObject({
+        success:
+          "Sent 0 invitations. Couldn't send 1 invitation: GitHub rejected the invitation (HTTP 403).",
       });
-      expect(mutations).toBe(1);
-      expect(listIdentityMappings("https://api.github.com", "cloud-org")).toContainEqual(
-        expect.objectContaining({
-          sourceKind: "mannequin",
-          sourceIdentity: "M1",
-          status: "invitation_sent",
-        }),
-      );
+      expect((await statuses())?.[key]?.text).toBe("Ready to invite");
+      mutationStatus = 400;
+      expect(await send()).toMatchObject({
+        success: expect.stringContaining("may have been sent"),
+      });
+      expect((await statuses())?.[key]).toEqual({
+        text: "Invitation may have been sent · check GitHub before sending again",
+        tone: "warning",
+      });
+      mutationStatus = 200;
+      await send();
+      expect(mutations).toBe(2);
+      // A later explicit send selects a different ready mannequin. The uncertain one stays reserved.
+      saveIdentityMappings("https://api.github.com", "cloud-org", "mannequin-login", [
+        { sourceIdentity: "fresh", targetLogin: "target-e" },
+      ]);
+      const fresh = (await statuses())?.[JSON.stringify(["mannequin-login", "fresh"])]?.ready;
+      if (!fresh) throw new Error("Missing fresh ready identity");
+      data.set("ready:cloud-org", fresh);
+      editDuringCheck = true;
+      expect(await send()).toMatchObject({ success: expect.stringContaining("mapping changed") });
+      expect(mutations).toBe(2);
+      editDuringCheck = false;
+      const replacement = (await statuses())?.[JSON.stringify(["mannequin-login", "fresh"])]?.ready;
+      if (!replacement) throw new Error("Missing replacement identity");
+      data.set("ready:cloud-org", replacement);
+      expect(await send()).toMatchObject({ success: "Sent 1 invitation." });
+      expect(mutations).toBe(3);
     } finally {
       fetchMock.mockRestore();
     }
-  });
+  }, 45000);
 });
 
 describe("exact Mappings form text", () => {
@@ -1026,4 +1075,110 @@ describe("organization-scoped Mappings", () => {
     ]);
     expect(listIdentityMappings(api, "other-org")).toEqual([]);
   });
+});
+
+test("GHEC lookup confirms an active organization member and omits unobserved SSO", async () => {
+  const { GET } = await import("./lookup/+server");
+  const url = new URL(
+    "http://localhost/mannequins/lookup?target=ghec&org=cloud-org&provider=gitlab&sourceKind=mannequin-login&side=to&name=jordan_acme",
+  );
+  let active = false;
+  const fake = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (input: Parameters<typeof fetch>[0]) => {
+        const path = new URL(input instanceof Request ? input.url : input).pathname;
+        if (path === "/users/jordan_acme")
+          return Response.json({ login: "jordan_acme", name: "Jordan" });
+        if (path === "/orgs/cloud-org/memberships/jordan_acme")
+          return Response.json({ state: active ? "active" : "pending" });
+        throw new Error("Unexpected GitHub request");
+      },
+      { preconnect: fetch.preconnect },
+    ),
+  );
+  const lookup = async () => (await GET({ url, locals: { authEnabled: false } } as never)).json();
+  try {
+    expect(await lookup()).toBeNull();
+    active = true;
+    expect(await lookup()).toEqual({ name: "Jordan", detail: "Member of cloud-org" });
+    url.searchParams.set("org", "unconfigured");
+    await expect(lookup()).rejects.toMatchObject({ status: 400 });
+  } finally {
+    fake.mockRestore();
+  }
+});
+
+test("saved reclaim status requires matching claimant or confirmed invitation in the same organization", async () => {
+  const api = "https://api.github.com";
+  const org = "cloud-org";
+  for (const login of [
+    "claimed",
+    "sent",
+    "before-import",
+    "uncertain",
+    "other-claimant",
+    "edited",
+  ]) {
+    saveIdentityMappings(api, org, "mannequin-login", [
+      { sourceIdentity: login, targetLogin: "jordan_acme" },
+    ]);
+  }
+  const { beginIdentityInvitation, markIdentityInvitationSent } = await import(
+    "$lib/server/migrate/database/identity-mappings"
+  );
+  for (const id of ["sent", "uncertain", "edited"]) {
+    const invitation = {
+      targetApiUrl: api,
+      targetOrg: org,
+      sourceIdentity: id,
+      targetLogin: id === "edited" ? "previous-user" : "jordan_acme",
+    };
+    beginIdentityInvitation(invitation);
+    if (id !== "uncertain") markIdentityInvitationSent(invitation);
+  }
+  const nodes = ["claimed", "sent", "uncertain", "other-claimant", "edited"].map((login) => ({
+    id: login,
+    login,
+    claimant:
+      login === "claimed"
+        ? { login: "Jordan_ACME" }
+        : login === "other-claimant"
+          ? { login: "someone-else" }
+          : null,
+  }));
+  const fake = spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json({
+      data: {
+        organization: {
+          mannequins: { nodes, pageInfo: { hasNextPage: false } },
+        },
+      },
+    }),
+  );
+  try {
+    const page = await load({ url: new URL("http://localhost/mannequins?target=ghec") } as never);
+    expect(page?.reclaimStatuses[org]).toEqual({
+      [JSON.stringify(["mannequin-login", "claimed"])]: {
+        text: "Claimed their history",
+        tone: "success",
+      },
+      [JSON.stringify(["mannequin-login", "sent"])]: {
+        text: "Invitation sent · waiting for them to accept",
+      },
+      [JSON.stringify(["mannequin-login", "edited"])]: { text: "" },
+      [JSON.stringify(["mannequin-login", "uncertain"])]: {
+        text: "Invitation may have been sent · check GitHub before sending again",
+        tone: "warning",
+      },
+      [JSON.stringify(["mannequin-login", "other-claimant"])]: {
+        text: "Claimed by @someone-else",
+        tone: "danger",
+      },
+      [JSON.stringify(["mannequin-login", "before-import"])]: {
+        text: "Mapped · ready to invite after import",
+      },
+    });
+  } finally {
+    fake.mockRestore();
+  }
 });

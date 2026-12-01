@@ -1,3 +1,4 @@
+import { getSourceProviderAdapter, sourceBaseUrl } from "$lib/source-provider";
 import { BITBUCKET_CLOUD_API_URL } from "./editions";
 
 // Scope is the admitted API endpoint, including its instance context and port.
@@ -35,6 +36,10 @@ export function mappingParts(key: string): { api: string; name: string } | null 
 }
 
 export function mappingSource(kind: string, api: string): string {
+  if (kind === "github") {
+    const label = getSourceProviderAdapter("github").sourcePlatform(api).displayName;
+    return `${label} · ${new URL(sourceBaseUrl(api)).host}`;
+  }
   const provider = kind.includes("gitlab")
     ? "GitLab"
     : api === BITBUCKET_CLOUD_API_URL

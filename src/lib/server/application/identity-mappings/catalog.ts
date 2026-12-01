@@ -20,6 +20,8 @@ import { isIdentitySourceKind } from "$lib/server/migrate/identity-input";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { mappingParts, mappingSource } from "$lib/source/mapping-key";
 
+import { reclaimStatuses } from "./reclaim-status";
+
 function selectedOrganization(url: URL, organizations: string[]): string | null {
   const requested = url.searchParams.get("org");
   if (requested && organizations.includes(requested)) return requested;
@@ -55,7 +57,7 @@ function mappingRow(profile: TargetProfile, organization: string, mapping: Ident
     sourceKind: mapping.sourceKind,
     sourceKey: mapping.sourceIdentity,
     sourceLabel: parts?.name ?? mapping.sourceIdentity,
-    sourceDescription: parts ? mappingSource(mapping.sourceKind, parts.api) : null,
+    sourceDescription: parts ? mappingSource(mapping.sourceKind, parts.api) : mapping.sourceLabel,
     targetLogin: mapping.targetLogin,
     decision: mapping.decision,
     status: mapping.status,
@@ -139,7 +141,7 @@ function listedMappings(
   return { identityMappings, pendingElsewhere };
 }
 
-export function identityMappingSummary(url: URL) {
+export async function identityMappingSummary(url: URL) {
   const targets = getMigrationTargetProfiles();
   const cloud = getMigrationTargetProfile("ghec");
   const defaultTarget =
@@ -166,6 +168,16 @@ export function identityMappingSummary(url: URL) {
   });
 
   return {
+    reclaimStatuses:
+      target.platform === "ghec" && targetAuthReady && !credentialError
+        ? Object.fromEntries(
+            await Promise.all(
+              targetOrganizations.map(
+                async (org) => [org, await reclaimStatuses(target, org)] as const,
+              ),
+            ),
+          )
+        : {},
     targets,
     target,
     identityMappings,
@@ -173,6 +185,10 @@ export function identityMappingSummary(url: URL) {
     scopes,
     targetOrganizations,
     organization,
+    reclaimSources: (["github", "bitbucket-server", "gitlab"] as const).flatMap((provider) => {
+      const api = configuredGrantSource(provider);
+      return api ? [{ provider, label: mappingSource(provider, api) }] : [];
+    }),
     mappingSources: (["bitbucket-server", "gitlab"] as const).flatMap((provider) => {
       const api = configuredGrantSource(provider);
       const workspace =

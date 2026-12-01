@@ -88,6 +88,11 @@ export function validateIdentityInput(
     : { sourceIdentity, targetLogin };
 }
 
+/** GitHub.com appends the enterprise shortcode to a provisioned managed username. */
+export function isReclaimLogin(login: string): boolean {
+  return login.length <= 39 && /^[a-z0-9][a-z0-9-]*(?:_[a-z0-9]{3,8})?$/i.test(login);
+}
+
 /**
  * The target login or team slug for this decision. Only a GHES user can be
  * kept separate: ghe-migrator's documented team actions are `import` and
@@ -105,7 +110,11 @@ function validateTarget(kind: IdentitySourceKind, targetLogin: string, decision:
   if (kind.endsWith(":team")) {
     if (!/^[a-z0-9][a-z0-9_-]{0,99}$/.test(targetLogin))
       throw new Error("Enter the exact target GitHub team slug.");
-  } else if (!/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/.test(targetLogin)) {
+  } else if (
+    !(kind.startsWith("mannequin-")
+      ? isReclaimLogin(targetLogin)
+      : /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/.test(targetLogin))
+  ) {
     throw new Error(
       decision === "separate"
         ? "Enter a valid new GitHub login."

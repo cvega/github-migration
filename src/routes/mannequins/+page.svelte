@@ -24,6 +24,7 @@
 	const options = $derived(data.scopes.filter(s => !teams || s.platform === "ghes"));
 	const key = (s: {target: string; organization: string}) => `${s.target}/${s.organization}`;
 	const scope = $derived(options.find(s => key(s) === selection) ?? options.find(s => s.target === data.target.id && s.organization === data.organization) ?? options[0]);
+	const panelSources = $derived(scope?.platform === "ghec" ? data.reclaimSources : data.mappingSources);
 	const sources = $derived([
 		...(scope?.platform === "ghes" ? data.mappingSources.map(s => [`ghe-migrator:${s.provider}${teams ? ":team" : ""}`,s.label]) : []),
 		...(!teams ? [["mannequin-login", "Mannequin login"], ["mannequin-id", "Mannequin node ID"]] : []),
@@ -47,7 +48,8 @@
 		return team ? "Merged into the existing team" : "Mapped to the existing user";
 	}
 	const rows = $derived(data.identityMappings.filter(m => m.sourceKind.endsWith(":team") === teams));
-	const attributionScopes = $derived(data.scopes.filter(s => data.identityMappings.some(m =>
+	const ready = $derived(Object.entries(data.reclaimStatuses).flatMap(([org, statuses]) => Object.values(statuses).flatMap(s => s.ready ? [{org, key:s.ready}] : [])));
+	const attributionScopes = $derived(data.scopes.filter(s => s.platform === "ghes" && data.identityMappings.some(m =>
 		m.targetId === s.target && m.targetOrg === s.organization && m.sourceKind.startsWith("mannequin-"))));
 	async function openDraft() {
 		source = sources[0]?.[0] ?? "";
@@ -74,11 +76,11 @@
 </script>
 
 <svelte:head><title>Mappings - GitHub Migration Toolkit</title></svelte:head>
-<div class="mx-auto max-w-5xl space-y-5" class:panel-open={editor === "manual" && scope?.platform === "ghes" && data.mappingSources.length}>
+<div class="mx-auto max-w-5xl space-y-5" class:panel-open={editor === "manual" && scope && panelSources.length}>
 	<header><h1 class="text-2xl font-semibold text-gray-50">Mappings</h1>
 		<p class="mt-1 text-sm text-gray-400">Match source users and teams to GitHub identities across repositories.</p></header>
 	<fieldset class="flex gap-2 border-b border-gray-700"><legend class="sr-only">Mapping type</legend>
-		{#each [false, true] as isTeam (isTeam)}
+		{#each (scope?.platform === "ghec" ? [false] : [false, true]) as isTeam (isTeam)}
 			<button type="button" disabled={!interactive || busy} aria-pressed={teams === isTeam} onclick={() => {teams = isTeam; editor = null;}}
 				class="border-b-2 px-3 py-2 text-sm font-medium {teams === isTeam ? 'border-orange-400 text-gray-50' : 'border-transparent text-gray-400'}">
 				{isTeam ? "Teams" : "Users"} <span class="ml-1 rounded-full bg-gray-800 px-2">{data.identityMappings.filter(m => m.sourceKind.endsWith(":team") === isTeam).length}</span>
@@ -87,6 +89,14 @@
 	</fieldset>
 	<div class="flex flex-wrap items-center gap-2">
 		<h2 class="mr-auto w-full text-base font-semibold sm:w-auto">Saved {kind} mappings</h2>
+    {#if data.target.platform === "ghec" && !teams && data.organization}
+      <a href={page.url.pathname + page.url.search} data-sveltekit-reload class="text-sm text-blue-400 hover:underline">Refresh</a>
+      <form method="POST" action={action("applyMappings")} use:enhance={submit}>
+        <input type="hidden" name="target" value={data.target.id} /><input type="hidden" name="organization" value={data.organization} />
+        {#each ready as r (r.key)}<input type="hidden" name={`ready:${r.org}`} value={r.key} />{/each}
+        <button type="submit" class="secondary" disabled={busy || !ready.length}>Send invitations ({ready.length} ready)</button>
+      </form>
+    {/if}
 		{#if scope?.platform === "ghes" && data.mappingSources.length}
 			<button type="button" class="secondary" disabled={!interactive || busy} onclick={openDraft}>Export people to map</button>
 		{/if}
@@ -142,8 +152,8 @@
 				<div bind:this={draftSection} tabindex="-1"><DraftExport target={scope.target} org={scope.organization} {sourceKind} /></div>
 			{/if}
 		</form>
-	{:else if editor === "manual" && scope?.platform === "ghes" && data.mappingSources.length}
-		<MappingPanel destination={scope} scopes={data.scopes} sources={data.mappingSources} team={teams} action={action("saveMappings")} {submit} close={closeEditor} {busy} />
+	{:else if editor === "manual" && scope && panelSources.length}
+		<MappingPanel destination={scope} scopes={data.scopes} sources={panelSources} team={teams} action={action("saveMappings")} {submit} close={closeEditor} {busy} />
 	{:else if editor && scope}
 		<form method="POST" enctype="multipart/form-data" action={action("saveMappings")} use:enhance={submit} class="space-y-3 rounded-md border border-gray-700 bg-gray-900 p-4">
 			<h3 class="font-semibold">{editor === "csv" ? `Import ${kind} mappings` : `Add ${kind} mapping`}</h3>
@@ -184,12 +194,13 @@
 	<div class="overflow-hidden rounded-md border border-gray-700">
 		<div class="hidden grid-cols-[1fr_1fr_5rem] gap-4 bg-gray-900 px-4 py-2 text-sm text-gray-400 sm:grid"><span>Source {teams ? "group or team" : "user"}</span><span>GitHub {kind}</span></div>
 		{#each rows as row ([row.targetId,row.targetOrg,row.sourceKind,row.sourceKey].join("\0"))}
+      {@const reclaimStatus = row.targetId === data.target.id ? data.reclaimStatuses[row.organization]?.[JSON.stringify([row.sourceKind,row.sourceKey])] : null}
 			<div class="grid items-center gap-2 border-t border-gray-800 px-4 py-3 sm:grid-cols-[1fr_1fr_5rem] sm:gap-4">
 				<span class="min-w-0"><span class="block break-words font-mono text-sm">{row.sourceLabel}</span><span class="block break-all text-[13px] text-gray-400">{row.sourceDescription ?? place(row)}</span>{#if row.reservedLogin}<span class="block text-[13px] text-gray-400">Reserved login on GitHub</span>{/if}</span>
 				{#if row.targetLogin === null}
 					<span class="text-sm text-gray-400">Needs a decision</span>
 				{:else}
-					<span class="min-w-0"><span class="block break-words font-mono text-sm">{teams ? "" : "@"}{row.targetLogin}</span>{#if decisionText(row)}<span class="block text-[13px] text-gray-400">{decisionText(row)}</span>{/if}</span>
+					<span class="min-w-0"><span class="block break-words font-mono text-sm">{teams ? "" : "@"}{row.targetLogin}</span>{#if row.targetId === data.target.id && data.target.platform === "ghec" && row.sourceKind.startsWith("mannequin-") && reclaimStatus?.text !== ""}<span class="block text-[13px]" class:text-green-400={reclaimStatus?.tone === "success"} class:text-amber-400={reclaimStatus?.tone === "warning"} class:text-red-400={reclaimStatus?.tone === "danger"} class:text-gray-400={!reclaimStatus?.tone}>{reclaimStatus?.text ?? "Status unavailable right now"}</span>{:else if decisionText(row)}<span class="block text-[13px] text-gray-400">{decisionText(row)}</span>{/if}</span>
 				{/if}
 				<form method="POST" action={action("removeMapping")} use:enhance={submit} class="flex gap-2 sm:justify-end">
 					<input type="hidden" name="target" value={row.targetId} /><input type="hidden" name="organization" value={row.organization} /><input type="hidden" name="sourceKind" value={row.sourceKind} /><input type="hidden" name="sourceKey" value={row.sourceKey} />
@@ -199,7 +210,7 @@
 			</div>
 		{:else}<p class="px-4 py-3 text-sm text-gray-400">No saved {kind} mappings.</p>{/each}
 	</div>
-	{#if !teams && attributionScopes.length}
+	{#if data.target.platform === "ghes" && !teams && attributionScopes.length}
 		<details><summary class="cursor-pointer text-sm text-gray-300">Post-import mannequin attribution</summary>
 			{#each attributionScopes as s (key(s))}
 				<form method="POST" use:enhance={submit} class="mt-3 flex flex-wrap items-center gap-2">

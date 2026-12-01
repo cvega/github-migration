@@ -204,26 +204,38 @@ export async function listAllOrganizationMannequins(
   }
 }
 
-export async function getTargetUserReadiness(
+export async function lookupTargetMember(
   client: GitHubClient,
   organization: string,
   login: string,
-): Promise<"ready" | "pending" | "not_member" | "not_found"> {
+): Promise<{ state: "ready" | "pending" | "not_member" | "not_found"; name?: string }> {
+  let name: string;
   try {
-    await client.users.getByUsername({ username: login });
+    const { data } = await client.users.getByUsername({ username: login });
+    name = data.name || data.login;
   } catch (error) {
-    if (error instanceof Error && "status" in error && error.status === 404) return "not_found";
+    if (error instanceof Error && "status" in error && error.status === 404)
+      return { state: "not_found" };
     throw error;
   }
   try {
     const { data } = await client.orgs.getMembershipForUser({ org: organization, username: login });
-    if (data.state === "active") return "ready";
-    if (data.state === "pending") return "pending";
+    if (data.state === "active") return { state: "ready", name };
+    if (data.state === "pending") return { state: "pending" };
     throw new Error(`Unexpected organization membership state: ${data.state}`);
   } catch (error) {
-    if (error instanceof Error && "status" in error && error.status === 404) return "not_member";
+    if (error instanceof Error && "status" in error && error.status === 404)
+      return { state: "not_member" };
     throw error;
   }
+}
+
+export async function getTargetUserReadiness(
+  client: GitHubClient,
+  organization: string,
+  login: string,
+) {
+  return (await lookupTargetMember(client, organization, login)).state;
 }
 
 export async function createAttributionInvitation(

@@ -14,7 +14,7 @@ import { latestSourceReports } from "$lib/server/profile/database/runs";
 import { isAtlassianAccountId } from "$lib/source/bitbucket-cloud-account";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { mappingKey, mappingParts } from "$lib/source/mapping-key";
-import { isNamespaceInScope } from "$lib/source-provider";
+import { isNamespaceInScope, type SourceProvider } from "$lib/source-provider";
 
 type Target = MigrationTargetProfile;
 type ProfileIdentity = {
@@ -60,8 +60,12 @@ type ProfileRecord = {
   accountId?: string;
 };
 
-export function profileRecords(target: Target, org: string, kind: IdentitySourceKind) {
-  const provider = draftProvider(kind);
+export function profileRecords(
+  target: Target,
+  org: string,
+  kind: IdentitySourceKind,
+  provider: SourceProvider = draftProvider(kind),
+) {
   const teams = kind.endsWith(":team");
   const records = new Map<string, ProfileRecord>();
   const api = configuredGrantSource(provider);

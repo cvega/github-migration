@@ -1,15 +1,44 @@
 import { expect, test } from "@playwright/test";
 
-test("saves and imports mappings before target users exist", async ({ page }) => {
+test("saves an organization member reclaim and imports mappings", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/mannequins?target=ghec");
   await expect(page.getByRole("heading", { name: "Mappings", exact: true })).toBeVisible();
   await expect(page.getByRole("combobox")).toHaveCount(0);
   await page.getByRole("button", { name: "Add user mapping" }).click();
-  await page.getByLabel("Source identity", { exact: true }).fill("identity-e2e-alice");
-  await page.getByLabel("Target username", { exact: true }).fill("target-alice");
+  await page.route("**/mannequins/lookup?**", route => {
+    const params = new URL(route.request().url()).searchParams;
+    return route.fulfill({ json: params.get("side") === "from"
+      ? { name: "Alice", detail: "Found in profile · active in 9 repositories" }
+      : params.get("name") === "target-alice" ? { name: "Alice", detail: "Member of test-target-org" } : null });
+  });
+  await expect(page.getByText("Reclaim a mannequin as an organization member after import.")).toBeVisible();
+  await expect(page.getByRole("radio")).toHaveCount(0);
+  await expect(page.getByLabel("Username", { exact: true })).toBeFocused();
+  await page.getByLabel("Username", { exact: true }).fill("identity-e2e-alice");
+  await page.getByLabel("Organization member").fill("absent");
+  await expect(page.getByText("No active member named absent in test-target-org")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save mapping" })).toBeDisabled();
+  await page.getByLabel("Organization member").fill("target-alice");
+  await expect(page.getByText("Alice · Member of test-target-org", {exact:true})).toBeVisible();
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.screenshot({path:test.info().outputPath(`reclaim-${width}.png`),fullPage:true});
+  }
   await page.getByRole("button", { name: "Save mapping" }).click();
   await expect(page.getByText("identity-e2e-alice", { exact: true })).toBeVisible();
+  const send = page.getByRole("button", {name:"Send invitations (0 ready)"});
+  await expect(send).toBeDisabled();
+  await page.getByRole("link",{name:"Refresh",exact:true}).click();
+  await expect(send).toBeDisabled();
+  await expect(page.getByText("Status unavailable right now", {exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Check mappings"})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Add user mapping"})).toBeEnabled();
+  for (const width of [1280,390]) {
+    await page.setViewportSize({width,height:844});
+    await page.screenshot({path:test.info().outputPath(`invitations-${width}.png`),fullPage:true});
+  }
   await page.getByRole("button", { name: "Import CSV" }).click();
   await page.getByLabel("CSV file").setInputFiles({
     name: "mappings.csv",
@@ -33,7 +62,7 @@ test("saves and imports mappings before target users exist", async ({ page }) =>
     await expect(edit).toBeDisabled();
     await expect(page.getByRole("button", { name: "Import CSV" })).toBeDisabled();
     await expect(page.getByRole("button", { name: "Add user mapping" })).toBeDisabled();
-    await expect(page.getByRole("button", { name: /^Teams/ })).toBeDisabled();
+    await expect(page.getByRole("button", { name: /^Teams/ })).toHaveCount(0);
     await expect(remove).toBeEnabled();
   } finally {
     scripts.resolve();

@@ -401,3 +401,36 @@ test("a form opened before a source change cannot write to the replacement sourc
   expect(result).toMatchObject({ status: 400 });
   expect(listIdentityMappings(GHES_API, "server-org")).toEqual([]);
 });
+
+test("reclaim source labels survive CSV imports and refuse a replaced source", async () => {
+  const common = {
+    target: "ghec",
+    organization: "cloud-org",
+    sourceKind: "mannequin-login",
+    sourceIdentity: "jsmith",
+    targetLogin: "jordan-smith_acme",
+  };
+  const source = {
+    reclaimProvider: "bitbucket-server",
+    reclaimSource: "Bitbucket Data Center · bitbucket.example.com",
+  };
+  expect(await saveMappingInput(form({ ...common, ...source }), locals)).toEqual({
+    success: "Saved mapping for jsmith.",
+  });
+  expect(await saveMappingInput(form(common), locals)).toEqual({
+    success: "Saved mapping for jsmith.",
+  });
+  expect(listIdentityMappings("https://api.github.com", "cloud-org")[0]?.sourceLabel).toBe(
+    source.reclaimSource,
+  );
+  process.env.BITBUCKET_SERVER_URL = "https://replacement.example";
+  expect(await saveMappingInput(form({ ...common, ...source }), locals)).toMatchObject({
+    status: 400,
+  });
+  expect(
+    await saveMappingInput(
+      form({ ...common, ...source, reclaimSource: "Bitbucket Data Center · replacement.example" }),
+      locals,
+    ),
+  ).toMatchObject({ status: 400 });
+});
