@@ -10,7 +10,11 @@ import {
   listOrganizationIdentityMappings,
 } from "$lib/server/migrate/database/identity-mappings";
 
-type Status = { text: string; tone?: "success" | "danger" | "warning"; ready?: string };
+import {
+  type ReclaimStatus,
+  saveReclaimObservations,
+} from "$lib/server/migrate/database/reclaim-observations";
+
 const unavailable = { text: "Status unavailable right now" };
 export function readyKey(org: string, mapping: IdentityMapping, id: string) {
   return JSON.stringify([org, mapping.sourceKind, mapping.sourceIdentity, id, mapping.targetLogin]);
@@ -22,7 +26,7 @@ async function statusForMatch(
   mapping: IdentityMapping,
   match: MannequinMatch,
   invitations: Map<string, IdentityMapping>,
-): Promise<Status> {
+): Promise<ReclaimStatus> {
   if (match.kind === "missing") return { text: "Mapped · ready to invite after import" };
   if (match.kind !== "matched" || !mapping.targetLogin) return { text: "" };
   const { id, claimant } = match.mannequin;
@@ -56,32 +60,28 @@ async function statusForMatch(
   return { text: "" };
 }
 
-export async function reclaimStatuses(target: MigrationTargetProfile, org: string) {
+export async function refreshOrganizationStatuses(target: MigrationTargetProfile, org: string) {
   const rows = listOrganizationIdentityMappings(target.apiUrl, org);
   const approvals = rows.filter(
     (row) => row.sourceKind.startsWith("mannequin-") && row.status === "approved",
   );
-  const statuses: Record<string, Status> = {};
-  if (!approvals.length) return statuses;
+  if (!approvals.length) return;
+  const asOf = new Date().toISOString();
+  const observations = new Map<IdentityMapping, ReclaimStatus>();
   let mannequins: Awaited<ReturnType<typeof listAllOrganizationMannequins>>;
   try {
     mannequins = await listAllOrganizationMannequins(getTargetMannequinClient(target), org);
   } catch {
-    for (const row of approvals)
-      statuses[JSON.stringify([row.sourceKind, row.sourceIdentity])] = unavailable;
-    return statuses;
+    for (const row of approvals) observations.set(row, unavailable);
+    saveReclaimObservations(observations, asOf);
+    return;
   }
   const invitations = new Map(
     rows.filter((row) => row.sourceKind === "mannequin").map((row) => [row.sourceIdentity, row]),
   );
   for (const [row, match] of matchMannequins(approvals, mannequins)) {
-    statuses[JSON.stringify([row.sourceKind, row.sourceIdentity])] = await statusForMatch(
-      target,
-      org,
-      row,
-      match,
-      invitations,
-    );
+    const value = await statusForMatch(target, org, row, match, invitations);
+    observations.set(row, value);
   }
-  return statuses;
+  saveReclaimObservations(observations, asOf);
 }

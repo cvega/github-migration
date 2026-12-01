@@ -5,6 +5,7 @@ import { discoverConflicts } from "$lib/server/application/identity-mappings/ghe
 import {
   applyMappings,
   checkMappings,
+  refreshStatuses,
 } from "$lib/server/application/identity-mappings/mannequin-actions";
 import {
   editSavedMapping,
@@ -44,6 +45,7 @@ export const actions: Actions = {
   removeMapping: mappingAction(removeSavedMapping),
   saveMappings: mappingAction(saveMappingInput),
   checkMappings: mappingAction(checkMappings),
+  refreshStatuses: mappingAction(refreshStatuses),
   applyMappings: mappingAction(applyMappings),
   discover: mappingAction(discoverConflicts),
   invite: mappingAction((data, locals) => inviteIdentity(locals, data)),

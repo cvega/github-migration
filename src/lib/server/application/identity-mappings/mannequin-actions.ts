@@ -18,7 +18,7 @@ import {
 } from "$lib/server/migrate/database/identity-mappings";
 import { sourceIdentityText } from "$lib/server/migrate/source-identity";
 
-import { readyKey } from "./reclaim-status";
+import { readyKey, refreshOrganizationStatuses } from "./reclaim-status";
 
 function mappingTarget(data: FormData) {
   const targetId = String(data.get("target") ?? "").trim();
@@ -35,6 +35,15 @@ function mappingTarget(data: FormData) {
     } as const;
   }
   return { target, organization } as const;
+}
+
+export async function refreshStatuses(data: FormData) {
+  const scope = mappingTarget(data);
+  if (scope.failure) return scope.failure;
+  if (scope.target.platform !== "ghec") return fail(400, { error: "Select a GHEC target." });
+  for (const org of scope.target.organizations)
+    await refreshOrganizationStatuses(scope.target, org);
+  return { success: "Reclaim status check completed." };
 }
 
 async function applyMannequinMatch(
@@ -182,7 +191,9 @@ async function sendReady(target: MigrationTargetProfile, data: FormData, locals:
   for (const org of target.organizations) {
     const selected = new Set(data.getAll(`ready:${org}`));
     if (!selected.size) continue;
-    const outcomes = await applyOrganization(target, org, locals, selected);
+    const outcomes = await applyOrganization(target, org, locals, selected).finally(() =>
+      refreshOrganizationStatuses(target, org),
+    );
     for (const { outcome } of outcomes) {
       if (outcome === "invitation sent") sent++;
       else if (

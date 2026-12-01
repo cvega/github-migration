@@ -198,6 +198,14 @@ for (const payload of [
   decisionEvent.run(JSON.stringify(payload), decisionsAt);
 }
 
+db.prepare(
+  `INSERT INTO migration_identity_mappings
+   (target_api_url, target_org, source_kind, source_identity, target_login, status,
+    updated_at, reclaim_status, reclaim_checked_at)
+   VALUES ('https://api.github.com', 'archive-org', 'mannequin-login', 'archived-alice', 'archived-user',
+    'approved', ?, ?, ?)`,
+).run(completedAt, JSON.stringify({ text: "Claimed their history", tone: "success" }), completedAt);
+
 // GHES names that already exist without a decision, and one kept separate, for
 // Mappings. Identities belong to the configured Bitbucket source.
 // A user decision covers the whole GHES instance (empty organization); a team

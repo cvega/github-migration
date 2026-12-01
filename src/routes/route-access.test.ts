@@ -58,6 +58,7 @@ const routes: Record<string, Record<string, Access>> = {
     "actions.removeMapping": "admin",
     "actions.saveMappings": "admin",
     "actions.checkMappings": "admin",
+    "actions.refreshStatuses": "admin",
     "actions.applyMappings": "admin",
     "actions.discover": "admin",
     "actions.invite": "admin",

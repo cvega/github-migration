@@ -90,11 +90,14 @@
 	<div class="flex flex-wrap items-center gap-2">
 		<h2 class="mr-auto w-full text-base font-semibold sm:w-auto">Saved {kind} mappings</h2>
     {#if data.target.platform === "ghec" && !teams && data.organization}
-      <a href={page.url.pathname + page.url.search} data-sveltekit-reload class="text-sm text-blue-400 hover:underline">Refresh</a>
+      <form method="POST" action={action("refreshStatuses")} use:enhance={submit}>
+        <input type="hidden" name="target" value={data.target.id} /><input type="hidden" name="organization" value={data.organization} />
+        <button type="submit" class="secondary" disabled={busy || !data.targetAuthReady || !!data.error}>Refresh</button>
+      </form>
       <form method="POST" action={action("applyMappings")} use:enhance={submit}>
         <input type="hidden" name="target" value={data.target.id} /><input type="hidden" name="organization" value={data.organization} />
         {#each ready as r (r.key)}<input type="hidden" name={`ready:${r.org}`} value={r.key} />{/each}
-        <button type="submit" class="secondary" disabled={busy || !ready.length}>Send invitations ({ready.length} ready)</button>
+        <button type="submit" class="secondary" disabled={busy || !ready.length || !data.targetAuthReady || !!data.error}>Send invitations ({ready.length} ready)</button>
       </form>
     {/if}
 		{#if scope?.platform === "ghes" && data.mappingSources.length}
@@ -200,7 +203,23 @@
 				{#if row.targetLogin === null}
 					<span class="text-sm text-gray-400">Needs a decision</span>
 				{:else}
-					<span class="min-w-0"><span class="block break-words font-mono text-sm">{teams ? "" : "@"}{row.targetLogin}</span>{#if row.targetId === data.target.id && data.target.platform === "ghec" && row.sourceKind.startsWith("mannequin-") && reclaimStatus?.text !== ""}<span class="block text-[13px]" class:text-green-400={reclaimStatus?.tone === "success"} class:text-amber-400={reclaimStatus?.tone === "warning"} class:text-red-400={reclaimStatus?.tone === "danger"} class:text-gray-400={!reclaimStatus?.tone}>{reclaimStatus?.text ?? "Status unavailable right now"}</span>{:else if decisionText(row)}<span class="block text-[13px] text-gray-400">{decisionText(row)}</span>{/if}</span>
+					<span class="min-w-0">
+						<span class="block break-words font-mono text-sm">{teams ? "" : "@"}{row.targetLogin}</span>
+						{#if row.targetId === data.target.id && data.target.platform === "ghec" && row.sourceKind.startsWith("mannequin-")}
+							{#if reclaimStatus?.text !== ""}
+								<span class="block text-[13px]" class:text-green-400={reclaimStatus?.tone === "success"}
+									class:text-amber-400={reclaimStatus?.tone === "warning"} class:text-red-400={reclaimStatus?.tone === "danger"}
+									class:text-gray-400={!reclaimStatus?.tone}>
+									{reclaimStatus?.text ?? (data.targetAuthReady && !data.error ? "Status not checked yet" : "Status unavailable right now")}
+								</span>
+							{/if}
+							{#if reclaimStatus?.text}
+								<span class="block text-[13px] text-gray-400">As of <time datetime={reclaimStatus.asOf}>{reclaimStatus.asOf.slice(0, 19).replace("T", " ")} UTC</time></span>
+							{/if}
+						{:else if decisionText(row)}
+							<span class="block text-[13px] text-gray-400">{decisionText(row)}</span>
+						{/if}
+					</span>
 				{/if}
 				<form method="POST" action={action("removeMapping")} use:enhance={submit} class="flex gap-2 sm:justify-end">
 					<input type="hidden" name="target" value={row.targetId} /><input type="hidden" name="organization" value={row.organization} /><input type="hidden" name="sourceKind" value={row.sourceKind} /><input type="hidden" name="sourceKey" value={row.sourceKey} />

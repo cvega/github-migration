@@ -272,7 +272,7 @@ export function editIdentityMapping(
   return (
     getDb()
       .prepare(
-        `UPDATE migration_identity_mappings SET target_login = ?, decision = ?, updated_at = ?
+        `UPDATE migration_identity_mappings SET target_login = ?, decision = ?, updated_at = ?, reclaim_status = NULL, reclaim_checked_at = NULL
        WHERE target_api_url = ? AND target_org = ? AND source_kind = ? AND source_identity = ?
        AND status = 'approved' AND target_login = ? AND decision = ?`,
       )
