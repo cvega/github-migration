@@ -190,6 +190,7 @@ migration, identity invitation, deployment, or production data reset.
 - Use Conventional Commits for commit subjects, PR titles, and Beads issue
   titles. Use the types in `cliff.toml`. Put issue IDs only in the
   `Refs: <issue-id>` footers of commit messages and PR bodies, one per issue.
+  Keep issue IDs out of source, scripts, tests, comments, and agent guidance.
 - Do not include `Co-authored-by`, `Generated with`, or other tool-attribution
   trailers in commits or PR bodies. Record builder and reviewer details as
   factual metadata in the PR body, not as authorship credit or trailers.
