@@ -92,3 +92,92 @@ test("GHES draft coverage and download follow the selected identity type", async
   await expect(page.getByText("Profile identity counts are unavailable.")).toBeVisible();
   await expect(page.getByRole("link", { name: "Download draft CSV" })).toHaveCount(0);
 });
+
+test("confirms both sides of the GHES panel and returns keyboard focus", async ({ page }, info) => {
+  await page.goto("/mannequins?target=enterprise");
+  await page.route("**/mannequins/lookup?**", route => {
+    const params = new URL(route.request().url()).searchParams;
+    const team = params.get("sourceKind")?.endsWith(":team");
+    const card = params.get("side") === "from"
+      ? { name: team ? "project_admin_access" : "Administrator", detail: team ? "Found in profile · in PROF01 and 2 more projects" : "Found in profile · active in 14 repositories" }
+      : { name: team ? "Project Admin Access" : "GHE Admin", detail: team ? "Exists in bitbucket-migration-test · 4 members" : "Exists on GHES · site administrator" };
+    return route.fulfill({ json: card });
+  });
+  for (const team of [false, true]) {
+    if (team) await page.getByRole("button", { name: /^Teams/ }).press("Enter");
+    const add = page.getByRole("button", { name: team ? "Add team mapping" : "Add user mapping" });
+    await expect(add).toBeEnabled();
+    await add.press("Enter");
+    const input = page.getByLabel(team ? "Source group" : "Source username");
+    await expect(input).toBeFocused();
+    await input.fill(team ? "project_admin_access" : "root");
+    await page.getByLabel(team ? "Existing team" : "Existing GHES username", {exact:true}).fill(team ? "project_admin_access" : "ghe-admin");
+    await expect(page.getByRole("button", {name:"Save mapping"})).toBeEnabled();
+    await expect(page.getByText(/^Found in profile/)).toBeVisible();
+    for (const width of [1280, 850, 390]) {
+      await page.setViewportSize({ width, height: 960 });
+      await input.focus();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.locator("form").filter({has:input}).screenshot({path:info.outputPath(`panel-${team ? "team" : "user"}-${width}.png`)});
+    }
+    await page.getByRole("button", {name:"Cancel"}).press("Enter");
+    await expect(add).toBeFocused();
+  }
+});
+
+test("mapping lookup feedback follows the current name and decision", async ({ page }, info) => {
+  await page.goto("/mannequins?target=enterprise");
+  const pending = Promise.withResolvers<void>();
+  await page.route("**/mannequins/lookup?**", async route => {
+    const name = new URL(route.request().url()).searchParams.get("name");
+    if (name === "slow") await pending.promise;
+    if (name === "offline") return route.fulfill({ status: 502 });
+    if (name === "invalid!") return route.fulfill({ status: 400 });
+    return route.fulfill({ contentType: "application/json", body: JSON.stringify(
+      name === "taken" || name === "slow" ? { name: "Taken", detail: "Exists on GHES" } : null
+    ) });
+  });
+  await page.getByRole("button", { name: "Add user mapping" }).click();
+  const save = page.getByRole("button", {name:"Save mapping"});
+  await page.getByLabel("Source username").fill("unseen");
+  await expect(page.getByText("Not in the profile yet. You can still save it.")).toBeVisible();
+  const login = page.locator('input[name="targetLogin"]');
+  const request = page.waitForRequest(r => r.url().includes("name=slow"));
+  await login.fill("slow");
+  await request;
+  await expect(page.getByText("Checking…")).toBeVisible();
+  await expect(save).toBeDisabled();
+  await login.fill("absent");
+  await expect(page.getByText("No GHES user named absent")).toBeVisible();
+  pending.resolve();
+  await expect(save).toBeDisabled();
+  await page.getByRole("radio", {name:"Map to"}).press("ArrowRight");
+  await expect(page.getByLabel("New GHES username")).toHaveValue("absent");
+  await expect(page.getByText("Will be imported as a new suspended user", {exact:true})).toBeVisible();
+  await expect(save).toBeEnabled();
+  await login.fill("taken");
+  await expect(page.getByText("taken already exists on GHES")).toBeVisible();
+  await expect(save).toBeDisabled();
+  for (const width of [1280,390]) {
+    await page.setViewportSize({width,height:900});
+    const panel = page.locator("form").filter({has:login});
+    await panel.screenshot({path:info.outputPath(`feedback-${width}.png`)});
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+  await login.fill("invalid!");
+  await expect(page.getByText("Enter a valid destination name.")).toBeVisible();
+  await expect(save).toBeDisabled();
+  await login.fill("offline");
+  await expect(page.getByText("Couldn’t check GHES right now.")).toBeVisible();
+  await expect(save).toBeEnabled();
+  await page.getByRole("radio", {name:"Keep separate"}).press("ArrowLeft");
+  await expect(page.getByText("Couldn’t check GHES right now.")).toBeVisible();
+  await expect(save).toBeEnabled();
+  await page.getByRole("button",{name:"Cancel"}).press("Enter");
+  await page.getByRole("button",{name:/^Teams/}).click();
+  await page.getByRole("button",{name:"Add team mapping"}).click();
+  await page.getByLabel("Source group").fill("team");
+  await page.getByLabel("Existing team",{exact:true}).fill("absent");
+  await expect(page.getByText("No GHES team named absent")).toBeVisible();
+  await expect(save).toBeDisabled();
+});

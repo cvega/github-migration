@@ -14,6 +14,7 @@ import { DOMAIN_STORES } from "$lib/server/schemas";
 import { mappingKey } from "$lib/source/mapping-key";
 import type { SourceNamespaceInventory } from "$lib/source/types";
 import { actions } from "../+page.server";
+import { GET as lookup } from "../lookup/+server";
 import { GET } from "./+server";
 
 const keys = [
@@ -291,6 +292,85 @@ describe("profile mapping drafts", () => {
     displayName: login,
     email: `${login}@example.com`,
   });
+  async function checkName(
+    name: string,
+    side = "from",
+    sourceKind: string = kind,
+    org = "server-org",
+    decision = "map",
+  ) {
+    const url = new URL("http://localhost/mannequins/lookup");
+    url.search = new URLSearchParams({
+      name,
+      side,
+      sourceKind,
+      org,
+      target: "ghes",
+      decision,
+    }).toString();
+    const response = await lookup({ url, locals: { authEnabled: false } } as never);
+    return response.json();
+  }
+
+  test("confirms observed names and counts only authorized repositories", async () => {
+    const alice = { ...person("alice"), displayName: "Alice Example" };
+    const team = { sourceIdentity: mappingKey(api, "review"), displayName: "Reviewers" };
+    const repo = {
+      people: { kind: "at-least", records: [alice] },
+      teams: { kind: "exact", records: [team] },
+    } as const;
+    seedProfile(
+      ["platform/allowed/a", "platform/allowed/b", "platform/other/c"],
+      Array.from({ length: 3 }, () => ({
+        people: { ...repo.people, records: [alice] },
+        teams: { ...repo.teams, records: [team] },
+      })),
+    );
+    expect(await checkName("alice")).toEqual({
+      name: "Alice Example",
+      detail: "Found in profile · active in at least 2 repositories",
+    });
+    expect(await checkName("review", "from", `${kind}:team`)).toEqual({
+      name: "Reviewers",
+      detail: "Found in profile · in platform/allowed",
+    });
+    expect(await checkName("unknown")).toBeNull();
+    await expect(checkName("alice", "from", kind, "other")).rejects.toMatchObject({ status: 400 });
+  });
+
+  test("checks the exact GHES account or organization team, distinguishing missing from lookup failure", async () => {
+    const fake = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(
+        async (input: Parameters<typeof fetch>[0]) => {
+          const path = new URL(input instanceof Request ? input.url : input).pathname;
+          if (path.endsWith("/orgs/server-org/teams/review"))
+            return Response.json({ name: "Reviewers", members_count: 4 });
+          if (path.endsWith("/users/alice"))
+            return Response.json({ name: "Alice", site_admin: true });
+          return Response.json({}, { status: path.endsWith("denied") ? 403 : 404 });
+        },
+        { preconnect: fetch.preconnect },
+      ),
+    );
+    try {
+      expect(await checkName("review", "to", `${kind}:team`)).toEqual({
+        name: "Reviewers",
+        detail: "Exists in server-org · 4 members",
+      });
+      expect(await checkName("alice", "to")).toEqual({
+        name: "Alice",
+        detail: "Exists on GHES · site administrator",
+      });
+      await expect(checkName("root", "to", kind, "server-org", "separate")).rejects.toMatchObject({
+        status: 400,
+      });
+      expect(await checkName("unknown", "to")).toBeNull();
+      await expect(checkName("denied", "to")).rejects.toMatchObject({ status: 502 });
+    } finally {
+      fake.mockRestore();
+    }
+  });
+
   test("downloads only undecided identities in authorized nested namespaces and imports partial opaque references in scope", async () => {
     const opaque = person("hidden");
     const alice = person("alice");

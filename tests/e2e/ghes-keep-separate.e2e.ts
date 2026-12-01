@@ -92,10 +92,11 @@ test("offers map or keep separate for GHES users and merge for teams at every si
 		await shot("team-merge");
 		await page.getByRole("button", { name: "Cancel" }).click();
 	}
+  await page.route("**/mannequins/lookup?*side=to*", route => route.fulfill({ json: { name: "Release Engineers", detail: "Exists in bitbucket-migration-test · 4 members" } }));
   await page.getByRole("button",{name:"Add team mapping"}).click();
   await expect(page.getByRole("option",{name:"Bitbucket Data Center · bitbucket.invalid"})).toHaveCount(1);
   await page.getByLabel("Source group",{exact:true}).fill("Release Engineers");
-  await page.getByLabel("Existing team slug").fill("release-engineers");
+  await page.getByLabel("Existing team", {exact:true}).fill("release-engineers");
   await page.getByRole("button",{name:"Save mapping",exact:true}).click();
   await expect(page.getByText("Release Engineers",{exact:true})).toBeVisible();
   await page.getByRole("button",{name:"Remove mapping for Release Engineers"}).click();

@@ -6,6 +6,7 @@
 	import { MAX_CSV_ROWS } from "$lib/migrate/csv-limits";
 	import DecisionFields from "./DecisionFields.svelte";
 	import DraftExport from "./DraftExport.svelte";
+	import MappingPanel from "./MappingPanel.svelte";
 
 	let { data, form } = $props();
 	type RowEditor = { row: (typeof data.identityMappings)[number]; trigger: HTMLButtonElement };
@@ -13,9 +14,11 @@
 	onMount(() => { interactive = true; });
 	let teams = $state(false);
 	let editor = $state.raw<"manual" | "csv" | "export" | RowEditor | null>(null);
+	let draftSection = $state<HTMLDivElement>();
 	const rowEditor = $derived(typeof editor === "object" ? editor : null);
 	let selection = $state("");
 	let source = $state("");
+	let addButton: HTMLButtonElement;
 	let busy = $state(false);
 	const kind = $derived(teams ? "team" : "user");
 	const options = $derived(data.scopes.filter(s => !teams || s.platform === "ghes"));
@@ -46,8 +49,14 @@
 	const rows = $derived(data.identityMappings.filter(m => m.sourceKind.endsWith(":team") === teams));
 	const attributionScopes = $derived(data.scopes.filter(s => data.identityMappings.some(m =>
 		m.targetId === s.target && m.targetOrg === s.organization && m.sourceKind.startsWith("mannequin-"))));
+	async function openDraft() {
+		source = sources[0]?.[0] ?? "";
+		editor = "export";
+		await tick();
+		draftSection?.focus();
+	}
 	async function closeEditor() {
-		const trigger = rowEditor?.trigger;
+		const trigger = rowEditor?.trigger ?? (editor === "manual" ? addButton : null);
 		editor = null;
 		if (trigger) {
 			await tick();
@@ -65,7 +74,7 @@
 </script>
 
 <svelte:head><title>Mappings - GitHub Migration Toolkit</title></svelte:head>
-<div class="mx-auto max-w-5xl space-y-5">
+<div class="mx-auto max-w-5xl space-y-5" class:panel-open={editor === "manual" && scope?.platform === "ghes" && data.mappingSources.length}>
 	<header><h1 class="text-2xl font-semibold text-gray-50">Mappings</h1>
 		<p class="mt-1 text-sm text-gray-400">Match source users and teams to GitHub identities across repositories.</p></header>
 	<fieldset class="flex gap-2 border-b border-gray-700"><legend class="sr-only">Mapping type</legend>
@@ -78,9 +87,12 @@
 	</fieldset>
 	<div class="flex flex-wrap items-center gap-2">
 		<h2 class="mr-auto w-full text-base font-semibold sm:w-auto">Saved {kind} mappings</h2>
+		{#if scope?.platform === "ghes" && data.mappingSources.length}
+			<button type="button" class="secondary" disabled={!interactive || busy} onclick={openDraft}>Export people to map</button>
+		{/if}
 		<button type="button" class="secondary" disabled={!interactive || !options.length || busy} onclick={() => editor = "export"}>Export CSV</button>
 		<button type="button" class="secondary" disabled={!interactive || !options.length || busy} onclick={() => editor = "csv"}>Import CSV</button>
-		<button type="button" class="primary" disabled={!interactive || !options.length || busy} onclick={() => editor = "manual"}>Add {kind} mapping</button>
+		<button type="button" bind:this={addButton} hidden={editor === "manual"} class="primary" disabled={!interactive || !options.length || busy} onclick={() => editor = "manual"}>Add {kind} mapping</button>
 	</div>
 	<noscript><p class="text-sm text-gray-400">Enable JavaScript to add, import, or edit mappings and to switch mapping type.</p></noscript>
 	{#if !options.length}<p class="text-sm text-gray-400">{teams ? "Team merges are supported for GHES imports only." : "No target organizations configured."} <a href="/setup#targets" class="text-blue-400">Open Setup</a></p>{/if}
@@ -127,9 +139,11 @@
 			<div class="flex justify-end gap-2"><button type="button" class="secondary" onclick={() => editor = null}>Cancel</button>
 				<button type="submit" class="primary">Download CSV</button></div>
 			{#if sourceKind && isGhes(sourceKind)}
-				<DraftExport target={scope.target} org={scope.organization} {sourceKind} />
+				<div bind:this={draftSection} tabindex="-1"><DraftExport target={scope.target} org={scope.organization} {sourceKind} /></div>
 			{/if}
 		</form>
+	{:else if editor === "manual" && scope?.platform === "ghes" && data.mappingSources.length}
+		<MappingPanel destination={scope} scopes={data.scopes} sources={data.mappingSources} team={teams} action={action("saveMappings")} {submit} close={closeEditor} {busy} />
 	{:else if editor && scope}
 		<form method="POST" enctype="multipart/form-data" action={action("saveMappings")} use:enhance={submit} class="space-y-3 rounded-md border border-gray-700 bg-gray-900 p-4">
 			<h3 class="font-semibold">{editor === "csv" ? `Import ${kind} mappings` : `Add ${kind} mapping`}</h3>
@@ -200,6 +214,7 @@
 	{/if}
 </div>
 <style>
+	@media(max-width:600px) { .panel-open > header p, .panel-open > fieldset, .panel-open > div.flex { display:none; } }
 	.secondary,.primary { border:1px solid var(--color-gray-600);border-radius:6px;padding:6px 12px;font-size:14px;font-weight:500;background:var(--color-gray-900); }
 	.primary {border-color:var(--color-green-700);background:var(--color-green-700);color:white}
 	button:disabled {opacity:.5}

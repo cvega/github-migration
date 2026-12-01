@@ -44,10 +44,12 @@ function authorizedRepositories(
   return repos.length || allowed(`${run.namespace}/repo`) ? repos : null;
 }
 
-function profileRecords(target: Target, org: string, kind: IdentitySourceKind) {
+type ProfileRecord = { name?: string; displayName: string; repositories: Set<string> };
+
+export function profileRecords(target: Target, org: string, kind: IdentitySourceKind) {
   const provider = draftProvider(kind);
   const teams = kind.endsWith(":team");
-  const records = new Map<string, string | undefined>();
+  const records = new Map<string, ProfileRecord>();
   const api = configuredGrantSource(provider);
   let complete = true;
   let observed = false;
@@ -65,7 +67,7 @@ function profileRecords(target: Target, org: string, kind: IdentitySourceKind) {
       if (observation.kind === "unavailable") unavailable = true;
       else {
         observed = true;
-        addRecords(records, kind, observation.records);
+        addRecords(records, kind, observation.records, repo.path);
       }
     }
   }
@@ -74,15 +76,22 @@ function profileRecords(target: Target, org: string, kind: IdentitySourceKind) {
 }
 
 function addRecords(
-  records: Map<string, string | undefined>,
+  records: Map<string, ProfileRecord>,
   kind: IdentitySourceKind,
   rows: ProfileIdentity[],
+  path: string,
 ) {
   for (const row of rows) {
     const name = kind.endsWith(":team")
       ? (mappingParts(row.sourceIdentity)?.name ?? row.displayName)
       : row.login;
-    records.set(row.sourceIdentity, name ?? records.get(row.sourceIdentity));
+    const record = records.get(row.sourceIdentity) ?? {
+      displayName: row.displayName,
+      repositories: new Set<string>(),
+    };
+    record.name = name ?? record.name;
+    record.repositories.add(path);
+    records.set(row.sourceIdentity, record);
   }
 }
 
@@ -92,7 +101,7 @@ export function profileDraft(target: Target, org: string, kind: IdentitySourceKi
     if (saved.sourceKind === kind && saved.status === "approved")
       records.delete(saved.sourceIdentity);
   }
-  const rows = Array.from(records, ([identity, name]) => {
+  const rows = Array.from(records, ([identity, { name }]) => {
     const reserved = !kind.endsWith(":team") && !!name && isReservedGhesLogin(name);
     return { sourceIdentity: identity, name, reserved };
   });
