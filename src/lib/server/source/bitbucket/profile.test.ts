@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SourceNamespaceInventory } from "$lib/server/source/inventory";
 import { BitbucketServerClient } from "./client";
+import { collectBitbucketIdentities } from "./identities";
 import {
   BITBUCKET_BRANCHES_SCOPE,
   BITBUCKET_COMMITS_SCOPE,
@@ -428,5 +429,81 @@ describe("Bitbucket repository profile metrics", () => {
     for (const calls of callsByRepository.values()) {
       expect(calls).toEqual(["commits", "pull-requests", "branches", "tags", "forks"]);
     }
+  });
+});
+
+describe("Data Center profile identities", () => {
+  const member = (name: string) => ({
+    user: { name, displayName: name, emailAddress: `${name}@example.test` },
+  });
+  const group = { group: { name: "Release Team" } };
+  const pr = {
+    author: member("writer"),
+    reviewers: [member("reviewer")],
+    participants: [member("reader"), member("writer")],
+  };
+  test.each([200, 403])(
+    "collects the exact user and team mapping keys with admin status %i",
+    async (status) => {
+      const { client, calls } = clientWithResponses([
+        jsonResponse({}, status),
+        page([member("project")]),
+        page([group]),
+        page([pr]),
+        page([member("repo")]),
+        page([group]),
+      ]);
+      const record = (await collectBitbucketIdentities(client, inventory(), {})).get("7");
+      const names = ["project", "repo", "writer", "reviewer", "reader"];
+      expect(record?.people).toEqual({
+        kind: "exact",
+        records: names.map((login) => ({
+          login,
+          displayName: login,
+          sourceIdentity: `https://bitbucket.example.com/users/${login}`,
+          ...(status === 200 ? { email: `${login}@example.test` } : {}),
+        })),
+      });
+      expect(record?.teams).toEqual({
+        kind: "exact",
+        records: [
+          {
+            displayName: "Release Team",
+            sourceIdentity:
+              "https://bitbucket.example.com/admin/groups/view?name=Release%20Team#PC",
+          },
+        ],
+      });
+      expect(calls.map((url) => url.pathname.replace("/rest/api/1.0", ""))).toEqual([
+        "/admin/permissions/users",
+        "/projects/PC/permissions/users",
+        "/projects/PC/permissions/groups",
+        "/projects/PC/repos/service-api/pull-requests",
+        "/projects/PC/repos/service-api/permissions/users",
+        "/projects/PC/repos/service-api/permissions/groups",
+      ]);
+      expect(calls[3]?.searchParams.get("order")).toBe("NEWEST");
+      expect(calls[3]?.searchParams.get("state")).toBe("ALL");
+    },
+  );
+  test("retains activity from the latest hundred across pages when permissions are hidden", async () => {
+    const denied = () => jsonResponse({}, 403);
+    const { client, calls } = clientWithResponses([
+      denied(),
+      denied(),
+      denied(),
+      page(Array(50).fill(pr), { isLastPage: false, nextPageStart: 60 }),
+      page(Array(50).fill(pr), { isLastPage: false, nextPageStart: 151 }),
+      denied(),
+      denied(),
+    ]);
+    const record = (await collectBitbucketIdentities(client, inventory(), {})).get("7");
+    expect(record?.people).toMatchObject({
+      kind: "at-least",
+      records: [{ login: "writer" }, { login: "reviewer" }, { login: "reader" }],
+    });
+    expect(record?.teams).toEqual({ kind: "unavailable", reason: "forbidden" });
+    expect(calls[4]?.searchParams.get("start")).toBe("60");
+    expect(calls).toHaveLength(7);
   });
 });

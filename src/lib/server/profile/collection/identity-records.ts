@@ -24,6 +24,8 @@ const person = account.extend({
   login: z.string().optional(),
   email: z.string().optional(),
   bot: z.boolean().optional(),
+  accountId: z.string().optional(),
+  nickname: z.string().optional(),
 });
 const unavailable = z
   .object({ kind: z.literal("unavailable"), reason: z.enum(OBSERVATION_UNAVAILABLE_REASONS) })
