@@ -14,6 +14,7 @@ export interface ExporterArchiveRequest {
   migrationId: string;
   sourceProvider: ExporterSourceProvider;
   sourceApiUrl: string;
+  sourceHostOverride?: string | null;
   sourceOrg: string;
   sourceRepo: string;
   lockSource: boolean;
@@ -48,6 +49,7 @@ export class ExporterOwnershipError extends Error {
 }
 
 export interface ExporterWorker {
+  resolveSourceHost?(url: string): Promise<string | null>;
   identify?(request: ExporterArchiveRequest): string;
   submit(request: ExporterArchiveRequest, signal?: AbortSignal): Promise<{ jobId: string }>;
   inspect(jobId: string, migrationId: string, signal?: AbortSignal): Promise<ExporterJobStatus>;
@@ -92,6 +94,7 @@ export async function submitExporterArchive(
   worker: ExporterWorker,
   signal?: AbortSignal,
   sourceWasArchived: boolean | null = false,
+  sourceHostOverride?: string | null,
 ): Promise<GhesImportJob> {
   assertExporterMigration(migration);
   const now = new Date().toISOString();
@@ -113,6 +116,7 @@ export async function submitExporterArchive(
     migrationId: migration.id,
     sourceProvider: migration.sourceProvider,
     sourceApiUrl: migration.sourceApiUrl,
+    sourceHostOverride,
     sourceOrg: migration.sourceOrg,
     sourceRepo: migration.sourceRepo,
     lockSource: sourceWasArchived === false,

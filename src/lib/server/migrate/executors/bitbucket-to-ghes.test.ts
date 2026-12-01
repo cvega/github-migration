@@ -159,12 +159,17 @@ test.each(["import", "audit"] as const)(
     const trace: string[] = [];
     const mark = (operation: string) => trace.push(`${operation}@${checkpoint()?.phase}`);
     const worker = new BitbucketExporterWorker(settings);
+    worker.dependencies.resolveSourceHost = async () => "bitbucket.example:192.0.2.3";
     worker.dependencies.run = async (args, _signal, env) => {
       const operation = args[1]!;
       mark(operation);
       let stdout = "";
       if (operation === "create") {
         expect(checkpoint()?.exporterJobId).toBe(jobName);
+        expect(args.slice(args.indexOf("--add-host"), args.indexOf("--add-host") + 2)).toEqual([
+          "--add-host",
+          "bitbucket.example:192.0.2.3",
+        ]);
         expect(env?.BITBUCKET_SERVER_URL).toBe("https://bitbucket.example");
         expect(args.slice(args.indexOf("bbs-exporter"))).toEqual([
           "bbs-exporter",

@@ -12,6 +12,7 @@ test.each([0, 1, null])("inspects the sandboxed exporter with exit code %s", asy
   let owner: string | null = "Migration 1";
   let inspectedId = id;
   const dependencies: DockerExporterDependencies = {
+    resolveSourceHost: async () => null,
     run: async (args, _signal, environment) => {
       calls.push({ args, environment });
       if (args[1] === "inspect") {

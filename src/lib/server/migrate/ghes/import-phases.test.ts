@@ -18,6 +18,7 @@ import {
 } from "../database/import-jobs";
 import { insertMigration } from "../database/migrations";
 import { migrateStore } from "../database/schema";
+import { exporterHostOverride } from "../exporters/source-host";
 import { ExporterOwnershipError, type ExporterWorker } from "../exporters/worker";
 import { MigrationRetired } from "../runs/retirement";
 import {
@@ -873,6 +874,23 @@ describe("GHES import uncertain writes and reconciliation", () => {
     };
     expect((await h.run()).state).toBe("succeeded");
     expect(job(h)?.phase).toBe("succeeded");
+  });
+
+  test("an unresolved exporter source reaches the operator before checking source lock state", async () => {
+    const h = harness("unresolved-source");
+    h.worker.resolveSourceHost = (url) =>
+      exporterHostOverride(url, async () => {
+        throw new Error("ENOTFOUND");
+      });
+    expect(await h.run()).toMatchObject({
+      state: "failed",
+      failureReason: "Can't resolve gitlab.example from the dashboard; check the source URL",
+    });
+    expect(
+      h.calls.some(
+        (call) => call.startsWith("source.sourceWasLocked") || call.startsWith("worker.submit"),
+      ),
+    ).toBe(false);
   });
 
   test("an exporter ownership failure at submission requires reconciliation", async () => {

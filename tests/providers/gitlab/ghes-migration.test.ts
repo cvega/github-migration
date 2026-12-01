@@ -324,6 +324,7 @@ function containerRuntime(
     }
   };
   const dependencies: DockerExporterDependencies = {
+    resolveSourceHost: async () => null,
     run,
     hash: async (path) => {
       const digest = createHash("sha256");

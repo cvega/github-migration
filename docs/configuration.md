@@ -201,9 +201,12 @@ Then add the override as in [Compose file layout](deployment.md#compose-file-lay
     --opt device="$ARCHIVE_DIR" gh-migrate-archives-dev
   ```
 
-- **Network.** Set `EXPORTER_NETWORK` to the source stack's network, such as
-  `bitbucket-local_default`. Use the source's service hostname mapped to
-  `127.0.0.1` in `/etc/hosts`, published on the same port as inside the network.
+- **Network.** Configure the source URL once for the dashboard and exporter.
+  Exporters use dashboard-local hostname mappings and map loopback names to
+  the container host gateway. Publish the source port on an address reachable
+  from that gateway. Use a hostname for a loopback source because connections
+  to a literal loopback IP stay inside the container. `EXPORTER_NETWORK`
+  selects the Docker network (default `bridge`).
 - **TLS.** Trust a private CA on the host, start with
   `NODE_EXTRA_CA_CERTS=/path/to/ca.crt bun run dev`, and give exporters the same
   CA. Do not disable verification.

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { type DockerExporterDependencies, DockerExporterWorker } from "./docker";
+import { exporterHostOverride } from "./source-host";
 import { type ExporterArchiveRequest, ExporterOwnershipError } from "./worker";
 
 // Characterization of DockerExporterWorker.submit: the exact sandboxed create
@@ -20,6 +21,7 @@ function harness(
   options: {
     environment?: string[];
     directory?: boolean;
+    resolveSourceHost?: DockerExporterDependencies["resolveSourceHost"];
     create?: { exitCode: number; stdout: string; stderr?: string };
     start?: { exitCode: number; stdout?: string; stderr?: string };
     validate?: () => void;
@@ -28,6 +30,7 @@ function harness(
   const operations: string[] = [];
   const calls: Array<{ args: string[]; environment?: Record<string, string> }> = [];
   const dependencies: DockerExporterDependencies = {
+    resolveSourceHost: options.resolveSourceHost ?? (async () => null),
     run: async (args, _signal, environment) => {
       calls.push({ args, environment });
       operations.push(args[1]!);
@@ -199,4 +202,48 @@ test.each([
   const { worker, operations } = harness({ create, start });
   await expect(worker.submit(request)).rejects.toThrow(error);
   expect(operations).toEqual(["stat:/srv/archives", ...writes, "inspect", "rm"]);
+});
+
+test.each([
+  ["localhost", "127.0.0.1", [], "localhost:host-gateway"],
+  ["127.0.0.1", "127.0.0.1", [], "127.0.0.1:host-gateway"],
+  ["git.local", "192.0.2.4", [], "git.local:192.0.2.4"],
+  ["git.example", "192.0.2.4", ["192.0.2.4"], null],
+] as const)("launches %s on the configured network", async (host, address, dns, override) => {
+  const { worker, calls } = harness({
+    resolveSourceHost: (url) =>
+      exporterHostOverride(
+        url,
+        async (name) => {
+          expect(name).toBe(host);
+          return address;
+        },
+        async () => {
+          if (!dns.length) throw new Error("no DNS record");
+          return [...dns];
+        },
+      ),
+  });
+  await worker.submit({ ...request, sourceApiUrl: `http://${host}:8080/api/v4` });
+  const args = calls[0]!.args;
+  expect(args[args.indexOf("--network") + 1]).toBe("exporter-net");
+  if (override)
+    expect(args.slice(args.indexOf("--add-host"), args.indexOf("--add-host") + 2)).toEqual([
+      "--add-host",
+      override,
+    ]);
+  else expect(args).not.toContain("--add-host");
+});
+
+test("unresolved source stops before container creation", async () => {
+  const { worker, calls } = harness({
+    resolveSourceHost: (url) =>
+      exporterHostOverride(url, async () => {
+        throw new Error("ENOTFOUND");
+      }),
+  });
+  await expect(worker.submit(request)).rejects.toThrow(
+    "Can't resolve gitlab.example from the dashboard; check the source URL",
+  );
+  expect(calls).toEqual([]);
 });
