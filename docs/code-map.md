@@ -1,10 +1,7 @@
 # Code map
 
-Where the key pieces live, so agents and new contributors can start from the
-right file instead of searching. Each line names a file and what it owns.
-[AGENTS.md](../AGENTS.md) has the layer rules and the sensitive-path list; this
-page only says where things are. Every path here is a link, so `bun run docs:check`
-fails when one moves.
+Follow a request from admission to the executor and its durable checkpoints.
+[AGENTS.md](../AGENTS.md) lists layer rules and sensitive paths.
 
 ## Starting, queuing and restarting runs
 
@@ -20,16 +17,6 @@ constructs an executor.
 | [`migrate/runs/startup-recovery.ts`](../src/lib/server/migrate/runs/startup-recovery.ts) | Startup recovery and its saved-destination checks: fails local interruptions, quarantines uncertain remote writes |
 | [`migrate/runs/active.ts`](../src/lib/server/migrate/runs/active.ts), [`finish.ts`](../src/lib/server/migrate/runs/finish.ts), [`retirement.ts`](../src/lib/server/migrate/runs/retirement.ts) | Live run registry, settling a finished run, and shutdown or reload aborts that must not cancel remote work |
 | [`migrate/runs/events.ts`](../src/lib/server/migrate/runs/events.ts) | Run events and the event stream |
-
-The [run lifecycle diagram](architecture.md#run-lifecycle) shows every state, each transition's owning function and file, and where a run lands in Needs review.
-
-## Safety lists
-
-Each list has a completeness test, so a new step, field or route fails a test
-until it is classified here.
-
-| File | Owns |
-|---|---|
 | [`migrate/database/remote-write-steps.ts`](../src/lib/server/migrate/database/remote-write-steps.ts) | Every pipeline step and GHES phase, classified as local, resumable export, or needs review |
 | [`migrate/saved-destination.ts`](../src/lib/server/migrate/saved-destination.ts) | Every stored destination field, and the resolver that checks a run's destination before dispatch |
 | [`migrate/runs/dispatch-guard.test.ts`](../src/lib/server/migrate/runs/dispatch-guard.test.ts) | Enforces the single entry point and interruption cases for every supported route |
@@ -48,14 +35,15 @@ until it is classified here.
 
 | Route | Executor |
 |---|---|
-| GitHub.com, GHE.com or GHES → GHEC | [`github-to-ghec.ts`](../src/lib/server/migrate/executors/github-to-ghec.ts), with GHES archive exports in [`github/exports.ts`](../src/lib/server/migrate/github/exports.ts) |
+| GitHub → GHEC | [`github-to-ghec.ts`](../src/lib/server/migrate/executors/github-to-ghec.ts), with GHES archive exports in [`github/exports.ts`](../src/lib/server/migrate/github/exports.ts) |
 | GitLab → GHEC | [`gitlab-to-ghec.ts`](../src/lib/server/migrate/executors/gitlab-to-ghec.ts) |
 | Bitbucket Data Center → GHEC | [`bitbucket-to-ghec.ts`](../src/lib/server/migrate/executors/bitbucket-to-ghec.ts) |
 | Bitbucket Cloud → GHEC | [`bitbucket-cloud-to-ghec.ts`](../src/lib/server/migrate/executors/bitbucket-cloud-to-ghec.ts), archive built by [`source/bitbucket/cloud-archive.ts`](../src/lib/server/source/bitbucket/cloud-archive.ts) |
 | GitLab → GHES | [`gitlab-to-ghes.ts`](../src/lib/server/migrate/executors/gitlab-to-ghes.ts) |
 | Bitbucket Data Center → GHES | [`bitbucket-to-ghes.ts`](../src/lib/server/migrate/executors/bitbucket-to-ghes.ts) |
+| Bitbucket Cloud → GHES | [`bitbucket-cloud-to-ghes.ts`](../src/lib/server/migrate/executors/bitbucket-cloud-to-ghes.ts), using the shared Cloud archive builder |
 
-Shared by the GHEC executors:
+### Shared GHEC import code
 
 | File | Owns |
 |---|---|
@@ -65,7 +53,7 @@ Shared by the GHEC executors:
 | [`github/upload.ts`](../src/lib/server/migrate/github/upload.ts) | Archive upload to GitHub-owned storage |
 | [`github/monitor.ts`](../src/lib/server/migrate/github/monitor.ts) | Polling a submitted import |
 
-Shared by the GHES executors:
+### Shared GHES import code
 
 | File | Owns |
 |---|---|
@@ -76,13 +64,16 @@ Shared by the GHES executors:
 | [`exporters/worker.ts`](../src/lib/server/migrate/exporters/worker.ts), [`docker.ts`](../src/lib/server/migrate/exporters/docker.ts) | Exporter containers for GitLab and Bitbucket |
 | [`core/ghes-target.ts`](../src/lib/server/core/ghes-target.ts) | GHES target connection and execution settings |
 
-## Sources
+## Profiling and identity mapping
 
 | File | Owns |
 |---|---|
 | [`application/adapters/source-providers.ts`](../src/lib/server/application/adapters/source-providers.ts) | Provider adapters: the one place provider-specific rules live |
 | [`source/gitlab/`](../src/lib/server/source/gitlab) | GitLab client, pagination rules, discovery, profile metrics, archives |
 | [`source/bitbucket/`](../src/lib/server/source/bitbucket) | Bitbucket Data Center and Cloud clients, discovery, archives |
+| [Profile drafts](../src/lib/server/application/identity-mappings/profile-draft.ts) | Builds mapping candidates from private scoped profile evidence |
+| [Mappings actions](../src/routes/mannequins/+page.server.ts) | Approve decisions, discover GHES conflicts and apply mannequin reclaims |
+| [Inventory storage](../src/lib/server/profile/database/inventories.ts) | Public project inventory and private identity reads |
 | [`core/http/`](../src/lib/server/core/http) | The shared HTTP core: paging, retries, Link headers, request options, exact form text |
 | [`profile/`](../src/lib/server/profile) | Profile runs, collection and analysis |
 
@@ -99,32 +90,14 @@ Shared by the GHES executors:
 | [`application/self-service/`](../src/lib/server/application/self-service) | Grants and what each user may see and run |
 | [`core/known-failure.ts`](../src/lib/server/core/known-failure.ts), [`safe-error.ts`](../src/lib/server/core/safe-error.ts) | Named failure causes and safe user-facing messages |
 
-## Application services
-
-Routes call these and nothing below them. Each folder holds one use case per file.
+## Transport and checks
 
 | File | Owns |
 |---|---|
-| [`application/migrations/`](../src/lib/server/application/migrations) | Submitting, restarting, confirming and cancelling migrations, batches, history, detail, statistics and event streams |
-| [`application/profiles/`](../src/lib/server/application/profiles) | Profile queue, runs, detail, reports and events |
-| [`application/identity-mappings/`](../src/lib/server/application/identity-mappings) | Mannequins, saved identity mappings and GHES user discovery |
-| [`application/dashboard/`](../src/lib/server/application/dashboard) | Home page summary, status, metrics and onboarding |
-| [`application/operation-result.ts`](../src/lib/server/application/operation-result.ts) | The result shape services return to routes |
-
-## HTTP and pages
-
-| File | Owns |
-|---|---|
-| [`routes/api/migrate/`](../src/routes/api/migrate) | Migration API transport: start, batches, restart, confirm-restart, events |
-| [`routes/migrate/`](../src/routes/migrate) | Migration pages, including the run detail and its review dialog |
-| [`routes/profile/`](../src/routes/profile) | Profile pages |
-| [`hooks.server.ts`](../src/hooks.server.ts) | Request handling and dashboard startup |
-
-## Checks and test fixtures
-
-| File | Owns |
-|---|---|
-| [`scripts/gates.ts`](../scripts/gates.ts) | Every gate `bun run verify` runs |
-| [`scripts/checks/`](../scripts/checks) | Boundaries, config reads, provider rules, coverage and the other checks |
-| [`scripts/providers/record-cloud-fixtures.ts`](../scripts/providers/record-cloud-fixtures.ts) | Recording sanitized gitlab.com and Bitbucket Cloud responses ([guide](../scripts/providers/cloud-fixtures/README.md)) |
-| [`tests/providers/`](../tests/providers) | Provider contract tests and the local GitLab and Bitbucket instances |
+| [Request handler](../src/lib/server/core/request-handler.ts) | Session resolution, password-change requirement and operator route allowlist |
+| [Migration services](../src/lib/server/application/migrations) | Admission, batch commands, history and role-specific event responses |
+| [Profile services](../src/lib/server/application/profiles) | Profile queue, report views and operator repository selection |
+| [Server hook](../src/hooks.server.ts) | Wires dashboard startup, source runtime and operator job policy |
+| [Gate manifest](../scripts/gates.ts) | Commands run by verification |
+| [Provider tests](../tests/providers) | Offline route contracts and disposable provider harnesses |
+| [Cloud fixture guide](../scripts/providers/cloud-fixtures/README.md) | Recording sanitized source responses |

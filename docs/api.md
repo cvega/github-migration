@@ -1,47 +1,45 @@
 # API Reference
 
-Endpoints return JSON except Server-Sent Event streams and the Prometheus
-metrics endpoint. Protected deployments require the dashboard session cookie
-obtained from `/login`, except for metrics, which uses a separate bearer token.
-Validation failures return `{ "error": "..." }` with an appropriate 4xx
-status. Credentials are accepted only by documented migration requests and are
-never returned.
-
-Named operators can use only the profile and migration operations authorized by
-their assignments. Unassigned resources and administrative endpoints are not
-discoverable through the operator session; equivalent page and API access
-checks apply regardless of whether a link is visible.
+When login is enabled, protected requests require the dashboard session cookie.
+The health and readiness probes are public. Metrics scrapes use a separate bearer token.
+An unauthenticated protected API request receives JSON and HTTP 401. A session
+requiring a password change receives 403. A named operator requesting an
+administrative route receives a plain-text 404.
 
 ## Operations
 
+When login is enabled, operations require an administrator unless the table
+identifies a public, bearer-token, scoped or operator-only operation. A scoped read checks current resource access. Scoped
+cancel and restart also require ownership and current migration permission.
+
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/health` | Process liveness probe |
-| `GET` | `/api/ready` | Database and startup readiness probe |
-| `GET` | `/api/metrics` | Token-protected Prometheus migration metrics |
+| `GET` | `/api/health` | Public process liveness probe |
+| `GET` | `/api/ready` | Public readiness probe (503 when unavailable) |
+| `GET` | `/api/metrics` | Bearer-token Prometheus migration metrics |
 | `GET` | `/api/rate-limits` | Provider quotas, active count, and GitHub status |
-| `POST` | `/api/profile` | Start a provider profile |
-| `POST` | `/api/profile/queue` | Discover and queue enterprise profiles (`sourceProvider`, `scope: "enterprise"`, `enterprise`: GitHub enterprise slug or GitLab group). Returns `422` when no namespace remains after the configured scope and `502` with a safe `reason` when discovery fails |
+| `POST` | `/api/profile` | Start a provider profile (201, or 429 with Retry-After when busy) |
+| `POST` | `/api/profile/queue` | Discover and queue enterprise profiles (202) (`sourceProvider`, `scope: "enterprise"`, `enterprise`: GitHub enterprise slug or GitLab group). Returns `422` when no namespace remains after the configured scope and `502` with a safe `reason` when discovery fails |
 | `GET` | `/api/profile/queue` | Read pending and failed-to-start counts for `provider` |
 | `GET` | `/api/profile` | List profile runs |
 | `GET` | `/api/profile/discover` | Discover a page of visible namespaces for `provider`; pass the returned `next` as `cursor` |
-| `GET` | `/api/profile/:id` | Read profile status and paginated repository detail |
-| `POST` | `/api/profile/:id` | Queue `{ "grantId": "...", "repos": ["repo"] }` for an operator's assigned source and destination. The grant must belong to this user, match this report's source and permit migration. |
+| `GET` | `/api/profile/:id` | Scoped read of profile status and paginated repository detail |
+| `POST` | `/api/profile/:id` | Operator only. Queue `{ "grantId": "...", "repos": ["repo"] }` for an operator's assigned source and destination. The grant must belong to this user, match this report's source and permit migration. Returns 201 with the batch ID. |
 | `GET` | `/api/profile/:id/events` | Stream profile progress and terminal state |
-| `POST` | `/api/migrate` | Start one repository migration |
+| `POST` | `/api/migrate` | Create a migration (201 with the migration record) |
 | `GET` | `/api/migrate` | List or search migrations |
 | `GET` | `/api/migrate/activity` | List recent migration activity |
 | `GET` | `/api/migrate/events` | Stream events across all migrations |
-| `POST` | `/api/migrate/batches` | Start a normalized migration batch |
+| `POST` | `/api/migrate/batches` | Create a migration batch (201) |
 | `GET` | `/api/migrate/batches` | List migration batches |
 | `GET` | `/api/migrate/batches/:id` | Read a batch summary and paginated members |
 | `DELETE` | `/api/migrate/batches/:id` | Request cancellation for active batch members |
 | `POST` | `/api/migrate/batches/:id/restart` | Restart eligible batch members |
-| `GET` | `/api/migrate/:id` | Read migration detail and persisted events |
-| `DELETE` | `/api/migrate/:id` | Request migration cancellation |
-| `GET` | `/api/migrate/:id/events` | Replay and stream one migration's events |
-| `POST` | `/api/migrate/:id/confirm-restart` | Attest that remote work is inactive after review, including a legacy failed GHES import holding its batch |
-| `POST` | `/api/migrate/:id/restart` | Restart an eligible migration |
+| `GET` | `/api/migrate/:id` | Scoped read of the migration record |
+| `DELETE` | `/api/migrate/:id` | Scoped cancellation request |
+| `GET` | `/api/migrate/:id/events` | Scoped event access. Administrators receive SSE and operators receive JSON with recent visible events |
+| `POST` | `/api/migrate/:id/confirm-restart` | Submit `{"confirmation":"targetOrg/targetRepo"}` after review. Returns the migration record or 409 on conflict |
+| `POST` | `/api/migrate/:id/restart` | Restart an eligible migration. Operators submit an empty JSON object and receive `{"status":"restarted"}`. Administrators receive the migration record |
 
 ## Pagination
 
@@ -49,12 +47,10 @@ List endpoints accept positive `page` and `limit` query parameters and clamp
 limits to their route maximum. The migration list accepts `q`. Profile
 repository detail accepts `search` and `readiness`; `view=status` returns only
 run status and `view=repos` returns only the filtered repository page.
-For Bitbucket profiles, `view=lfs` downloads the captured repositories' default
-branches and root LFS tracking-rule observations (`found`, `none`, or `unknown`) as JSON.
+For Bitbucket profiles, `view=lfs` returns a JSON download of the captured repositories' default
+branches and root LFS tracking-rule observations (`found`, `none`, or `unknown`).
 `view=activity&page=1` returns paged repository review
 observations and coverage across the whole captured inventory.
-Statistics routes add their documented UI filters. Responses include the
-selected page, total rows, total pages, and effective limit.
 
 ## Starting Migrations
 
@@ -74,23 +70,23 @@ rejects missing, active, failed, or cancelled analysis jobs for those
 repositories. Clear repositories remain eligible without analysis, and GitLab
 and Bitbucket Server batches do not use this gate.
 
-The intentional cutover removed the former `/api/migrate/migrations` prefix.
-There are no compatibility aliases.
-
 ## Browser Workflows
 
 Repository analysis is started, cancelled, and retried through form actions on
 the profile detail page; its latest detail is returned by
-`GET /api/profile/:id`. Mannequin discovery and attribution invitations are
+`GET /api/profile/:id`. Mapping approvals, GHES conflict discovery, and mannequin invitations are
 form actions on `/mannequins`. Neither workflow currently exposes a public REST
 mutation endpoint.
 
 ## Server-Sent Events
 
-Event streams use `text/event-stream`. Migration event IDs are durable numeric
+For a single migration, `download=1` returns NDJSON. Administrators can download
+the retained history. Operators receive their recent visible events.
+
+Administrator event streams use `text/event-stream`. Migration event IDs are durable numeric
 cursors. Clients may reconnect with `Last-Event-ID` or the `after` query
-parameter; only non-negative integer cursors are accepted. A bounded replay is
-sent before the connection subscribes to live events. Terminal per-resource
+parameter; only non-negative integer cursors are accepted. With a cursor the server replays a bounded window, then delivers live events.
+A cursor outside the available window can produce a `cursor-stale` frame. Terminal per-resource
 streams close after their final frame.
 
 The global migration stream can contain events from any migration. Consumers
@@ -114,20 +110,6 @@ when disabled, 401 for a missing or incorrect token, and 503 for invalid token
 configuration. Protect the token in transit with TLS or a trusted private
 network; do not put it in a URL.
 
-Example Prometheus configuration (store the token in a protected file):
-
-```yaml
-scrape_configs:
-  - job_name: migration-toolkit
-    metrics_path: /api/metrics
-    scheme: https
-    authorization:
-      type: Bearer
-      credentials_file: /etc/prometheus/secrets/migration-toolkit-token
-    static_configs:
-      - targets: ["migrate.example.com"]
-```
-
 The endpoint returns Prometheus text exposition format 0.0.4. All metrics are
 gauges, grouped by `source` (`github`, `gitlab`, `bitbucket-server`), `target`
 (`ghec`, `ghes`, or `other`), `mode` (`single` or `batch`), and current
@@ -140,14 +122,5 @@ organization names, URLs, and failure messages are not labels.
 | `gh_migrate_migration_duration_observations` | Retained records with a nonnegative recorded duration |
 | `gh_migrate_migration_duration_observed_seconds` | Sum of those recorded durations in seconds |
 
-For example, `sum by (state) (gh_migrate_migrations)` graphs state counts.
-Average recorded duration for successful migrations is
-`sum(gh_migrate_migration_duration_observed_seconds{state="succeeded"}) / sum(gh_migrate_migration_duration_observations{state="succeeded"})`;
-the result is undefined when there are no recorded durations.
-
-These are snapshots of retained database rows, not lifetime event counters or
-histograms. Counts and duration sums can decrease when records are pruned,
-deleted, restarted, or change state; do not use `rate()` or `increase()` as a
-count of completed migrations. Scraping begins a new time series in
-Prometheus; it does not backfill historical changes, and short-lived states
-between scrapes may not be observed.
+Counts and duration sums describe retained rows at scrape time. They can decrease
+after pruning or a restart. A scrape can miss a short-lived migration state.
