@@ -357,7 +357,7 @@ describe("profile mapping drafts", () => {
       expect(rows[1]).toEqual(["GitLab · gitlab.example", "alice", "Alice", "map"]);
       expect(rows[2]).toEqual(["GitLab · gitlab.example", "hidden", "", ""]);
       expect(rows[3]![2]).toBe("");
-      const edited = csv.replace("hidden,,", "hidden,new-login,map");
+      const edited = csv.replace("hidden,,", "hidden,new-login,");
       expect(await upload("ghes", "server-org", kind, edited)).toEqual({
         success: "Saved 2 mapping(s). 1 left undecided.",
       });

@@ -97,3 +97,11 @@ test.each(["=formula", "+name", "@name", "'group"])(
     expect(parseIdentityCsv(kind, csv, api, "acme").mappings[0]?.sourceIdentity).toBe(key);
   },
 );
+
+test("rejects an unrecognized decision for a filled GHES user", () => {
+  const csv =
+    "source,source_username,ghes_username,decision\nGitLab · gitlab.example,alice,alice,merge\n";
+  expect(() =>
+    parseIdentityCsv("ghe-migrator:gitlab", csv, "https://gitlab.example/api/v4"),
+  ).toThrow("CSV row 2: Enter map or keep_separate as the decision.");
+});

@@ -132,6 +132,7 @@ function csvHeader(kind: IdentitySourceKind) {
 }
 
 function csvDecision(word: string): GhesDecision {
+  if (word === "") return "map";
   const decision = Object.hasOwn(CSV_DECISIONS, word) ? CSV_DECISIONS[word] : undefined;
   if (!decision) throw new Error("Enter map or keep_separate as the decision.");
   return decision;
