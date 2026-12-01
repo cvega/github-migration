@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ApiQuery } from "$lib/server/core/http/path";
+import { mappingKey } from "$lib/source/mapping-key";
 import type { SourceNamespaceInventory } from "$lib/source/types";
 import { type BitbucketServerClient, encodeBitbucketSegment } from "./client";
 import {
@@ -51,7 +52,7 @@ export async function collectBitbucketIdentities(
 ) {
   const project = inventory.namespace;
   const projectPath = `/projects/${encodeBitbucketSegment(project, "project key")}`;
-  const base = client.apiUrl.replace(/\/rest\/api\/1\.0$/, "");
+  const base = client.apiUrl;
   const read = dcReader(client, signal);
   // This global permissions resource requires an administrator. Never expand the configured credentials.
   const admin = await client.get("/admin/permissions/users", { limit: 1 }, { signal }).then(
@@ -59,7 +60,7 @@ export async function collectBitbucketIdentities(
     () => false,
   );
   const person = (u: z.infer<typeof user>) => ({
-    sourceIdentity: `${base}/users/${encodeURIComponent(u.name)}`,
+    sourceIdentity: mappingKey(base, u.name),
     displayName: u.displayName,
     login: u.name,
     ...(admin && u.emailAddress ? { email: u.emailAddress } : {}),
@@ -73,7 +74,7 @@ export async function collectBitbucketIdentities(
       } = groupPermission.parse(row);
       return [
         {
-          sourceIdentity: `${base}/admin/groups/view?name=${encodeURIComponent(name)}#${encodeURIComponent(project)}`,
+          sourceIdentity: mappingKey(base, name),
           displayName: name,
         },
       ];

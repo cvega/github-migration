@@ -11,9 +11,9 @@ import {
   type IdentitySourceKind,
   writeIdentityCsv,
 } from "$lib/server/migrate/identity-input";
-import { exportedSourceIdentity } from "$lib/server/migrate/source-identity";
+import { mappingParts } from "$lib/source/mapping-key";
 import { draftCsvRows, profileDraft } from "./profile-draft";
-import { isMappingScope, type MappingTarget } from "./saved";
+import { configuredMappingApi, isMappingScope, type MappingTarget } from "./saved";
 
 /**
  * The rows Mappings lists for one identity type in this scope: approved
@@ -25,9 +25,12 @@ function exportedMappings(
   organization: string,
   sourceKind: IdentitySourceKind,
 ): IdentityMapping[] {
+  const ghes = sourceKind.startsWith("ghe-migrator:");
+  const api = configuredMappingApi(sourceKind);
   return listIdentityMappings(target.apiUrl, organization).filter(
     (mapping) =>
       mapping.sourceKind === sourceKind &&
+      (!ghes || mappingParts(mapping.sourceIdentity)?.api === api) &&
       (mapping.status === "approved" ||
         (mapping.status === "unmapped" && sourceKind.startsWith("ghe-migrator:"))),
   );
@@ -40,13 +43,6 @@ function exportFileName(target: MappingTarget, organization: string, sourceKind:
   return `mappings-${part(new URL(target.webUrl).host)}-${part(organization)}-${part(kind)}.csv`;
 }
 
-/**
- * The Mappings CSV for one target, organization and identity type, as an
- * administrator's download. It is the only place stored keys leave SQLite
- * other than the map sent to ghe-migrator, so it writes a key only where its
- * raw text is a canonical root provider shape and an opaque ref otherwise; the
- * response is never cached and the audit record keeps counts only.
- */
 export async function exportMappingsCsv(url: URL, locals: App.Locals): Promise<Response> {
   const targetId = url.searchParams.get("target") ?? "";
   const target = targetId ? getMigrationTargetProfile(targetId) : null;
@@ -63,15 +59,11 @@ export async function exportMappingsCsv(url: URL, locals: App.Locals): Promise<R
     if (!draft.rows.length) error(404, "No profiled identities are available to export.");
     rows = await draftCsvRows(target, organization, sourceKind, draft);
   } else {
-    rows = exportedMappings(target, organization, sourceKind).map((mapping) => ({
-      ...exportedSourceIdentity(sourceKind, mapping.sourceIdentity),
-      targetLogin: mapping.targetLogin,
-      decision: mapping.decision,
-    }));
+    rows = exportedMappings(target, organization, sourceKind);
   }
   if (rows.length > MAX_CSV_ROWS)
     error(413, `This export exceeds the CSV import limit of ${MAX_CSV_ROWS} mappings.`);
-  const csv = writeIdentityCsv(sourceKind, rows, mode !== null);
+  const csv = writeIdentityCsv(sourceKind, rows, organization);
   if (Buffer.byteLength(csv, "utf8") > MAX_CSV_BYTES)
     error(413, `This export exceeds the CSV import limit of ${MAX_CSV_BYTES / 1024} KiB.`);
   recordOperatorAuditEvent(locals, {
@@ -84,7 +76,6 @@ export async function exportMappingsCsv(url: URL, locals: App.Locals): Promise<R
       sourceKind,
       count: rows.length,
       pending: rows.filter((row) => row.targetLogin === null).length,
-      byRef: rows.filter((row) => row.sourceIdentity.startsWith("ref:")).length,
     },
   });
   return new Response(csv, {

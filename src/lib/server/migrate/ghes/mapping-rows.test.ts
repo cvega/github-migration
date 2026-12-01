@@ -64,7 +64,9 @@ describe("ghe-migrator CSV records", () => {
     const csv = `${header}user,https://s/users/u1,\nteam,https://s/groups/t1,\nuser,https://inert:x@s/users/u2,x\nuser,https://s/users/u4?t=x#f,x\nuser,u3,\n`;
     expect(getGhesIdentityConflicts(csv, "user")).toEqual([
       "https://s/users/u1",
+      "https://inert:x@s/users/u2",
       "https://s/users/u4?t=x#f",
+      "u3",
     ]);
     expect(getGhesIdentityConflicts(csv, "team")).toEqual(["https://s/groups/t1"]);
   });

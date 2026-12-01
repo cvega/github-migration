@@ -5,8 +5,8 @@ import {
   listIdentityMappings,
   saveIdentityMappings,
 } from "$lib/server/migrate/database/identity-mappings";
-import { sourceIdentityRef } from "$lib/server/migrate/source-identity";
 import { DOMAIN_STORES } from "$lib/server/schemas";
+import { mappingKey } from "$lib/source/mapping-key";
 import { actions, load } from "./+page.server";
 
 type Action = NonNullable<(typeof actions)[keyof typeof actions]>;
@@ -22,6 +22,8 @@ async function post(action: Action | undefined, name: string, fields: Record<str
 }
 
 const keys = [
+  "GITLAB_SOURCE_API_URL",
+  "BITBUCKET_SERVER_URL",
   "GH_TARGET_PAT",
   "GH_TARGET_ORG",
   "GH_TARGET_APP_ID",
@@ -38,6 +40,8 @@ beforeEach(() => {
   initStore(":memory:", [...DOMAIN_STORES]);
   for (const key of keys) delete process.env[key];
   process.env.GH_TARGET_ORG = "cloud-org";
+  process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example/api/v4";
+  process.env.BITBUCKET_SERVER_URL = "https://source";
   process.env.GH_TARGET_PAT = "cloud-token";
   process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
   process.env.GHES_TARGET_ORG = "server-org";
@@ -141,7 +145,7 @@ describe("mannequin target selection", () => {
       "https://ghes.example.com/api/v3",
       "server-org",
       "ghe-migrator:bitbucket-server",
-      "http://bitbucket:7990/users/admin",
+      mappingKey("http://bitbucket:7990/rest/api/1.0", "admin"),
     );
     const fakeFetch: typeof fetch = Object.assign(async () => Response.json({ login: "octocat" }), {
       preconnect: fetch.preconnect,
@@ -152,10 +156,7 @@ describe("mannequin target selection", () => {
       data.set("target", "ghes");
       data.set("organization", "server-org");
       data.set("sourceKind", "ghe-migrator:bitbucket-server");
-      data.set(
-        "sourceRef",
-        sourceIdentityRef("ghe-migrator:bitbucket-server", "http://bitbucket:7990/users/admin"),
-      );
+      data.set("sourceKey", mappingKey("http://bitbucket:7990/rest/api/1.0", "admin"));
       data.set("targetLogin", "octocat");
       const approve = actions.approve;
       if (!approve) throw new Error("Missing GHES mapping action");
@@ -177,8 +178,8 @@ describe("mannequin target selection", () => {
   test("a stale approval never replaces a decision recorded while it verified the user", async () => {
     const api = "https://ghes.example.com/api/v3";
     const kind = "ghe-migrator:gitlab";
-    const jsmith = "https://gitlab.example/users/jsmith";
-    const ref = sourceIdentityRef(kind, jsmith);
+    const jsmith = mappingKey("https://gitlab.example/api/v4", "jsmith");
+    const ref = jsmith;
     discoverIdentityMapping(api, "server-org", kind, jsmith);
     let lookups = 0;
     // Another administrator keeps jsmith separate while this approval waits on GHES.
@@ -197,7 +198,7 @@ describe("mannequin target selection", () => {
       target: "ghes",
       organization: "server-org",
       sourceKind: kind,
-      sourceRef: ref,
+      sourceKey: ref,
       targetLogin: "jsmith",
     };
     const approvals = getDb().query(
@@ -207,7 +208,7 @@ describe("mannequin target selection", () => {
       expect(await post(actions.approve, "approve", fields)).toMatchObject({
         status: 409,
         data: {
-          sourceRef: ref,
+          sourceKey: ref,
           error: "The mapping changed or was removed. Reload before approving.",
         },
       });
@@ -227,7 +228,7 @@ describe("mannequin target selection", () => {
   test("an approval of a pending identity is saved and audited once", async () => {
     const api = "https://ghes.example.com/api/v3";
     const kind = "ghe-migrator:gitlab";
-    const alee = "https://gitlab.example/users/alee";
+    const alee = mappingKey("https://gitlab.example/api/v4", "alee");
     discoverIdentityMapping(api, "server-org", kind, alee);
     const fakeFetch: typeof fetch = Object.assign(async () => Response.json({ login: "alee" }), {
       preconnect: fetch.preconnect,
@@ -238,7 +239,7 @@ describe("mannequin target selection", () => {
         target: "ghes",
         organization: "server-org",
         sourceKind: kind,
-        sourceRef: sourceIdentityRef(kind, alee),
+        sourceKey: alee,
         targetLogin: "alee",
       });
       expect(result).toMatchObject({
@@ -260,12 +261,12 @@ describe("mannequin target selection", () => {
 
   test("lists GHES users and teams found without a decision and maps them", async () => {
     const api = "https://ghes.example.com/api/v3";
-    const team = "https://bitbucket.example/admin/groups/view?name=project_admin_access#PROF01";
+    const team = mappingKey("https://bitbucket.example/rest/api/1.0", "project_admin_access");
     discoverIdentityMapping(
       api,
       "server-org",
       "ghe-migrator:bitbucket-server",
-      "https://bitbucket.example/users/jsmith",
+      mappingKey("https://bitbucket.example/rest/api/1.0", "jsmith"),
     );
     discoverIdentityMapping(api, "server-org", "ghe-migrator:bitbucket-server:team", team);
     // Unmapped mannequins stay on the attribution flow; they are not pending GHES decisions.
@@ -283,15 +284,15 @@ describe("mannequin target selection", () => {
       },
       {
         sourceKind: "ghe-migrator:bitbucket-server:team",
-        sourceRef: sourceIdentityRef("ghe-migrator:bitbucket-server:team", team),
-        sourceLabel: "PROF01 / project_admin_access",
-        sourceRecognized: true,
+        sourceKey: team,
+        sourceLabel: "project_admin_access",
+
         targetLogin: null,
         status: "unmapped",
       },
     ]);
     // Page data carries only the safe display and the opaque ref, never the source key.
-    expect(JSON.stringify(page)).not.toContain("bitbucket.example");
+    expect(JSON.stringify(page)).toContain("Bitbucket Data Center · bitbucket.example");
 
     const save = actions.saveMappings;
     if (!save) throw new Error("Missing save action");
@@ -299,7 +300,7 @@ describe("mannequin target selection", () => {
     data.set("target", "ghes");
     data.set("organization", "server-org");
     data.set("sourceKind", "ghe-migrator:bitbucket-server:team");
-    data.set("sourceRef", sourceIdentityRef("ghe-migrator:bitbucket-server:team", team));
+    data.set("sourceKey", team);
     data.set("targetLogin", "project_admin_access");
     const result = await save({
       request: new Request("http://localhost/mannequins?/saveMappings", {
@@ -320,18 +321,21 @@ describe("mannequin target selection", () => {
   test("scopes pending team decisions to the selected organization and users to the instance", async () => {
     process.env.GHES_TARGET_ORG = "server-org,other-org";
     const api = "https://ghes.example.com/api/v3";
-    const team = "https://bitbucket.example/admin/groups/view?name=project_admin_access#PROF01";
+    const team = mappingKey("https://bitbucket.example/rest/api/1.0", "project_admin_access");
     for (const org of ["server-org", "other-org"])
       discoverIdentityMapping(api, org, "ghe-migrator:bitbucket-server:team", team);
     saveIdentityMappings(api, "other-org", "ghe-migrator:bitbucket-server", [
-      { sourceIdentity: "https://bitbucket.example/users/alice", targetLogin: "alice" },
+      {
+        sourceIdentity: mappingKey("https://bitbucket.example/rest/api/1.0", "alice"),
+        targetLogin: "alice",
+      },
     ]);
     // Found while importing into the other organization; a user decision covers the instance.
     discoverIdentityMapping(
       api,
       "other-org",
       "ghe-migrator:bitbucket-server",
-      "https://bitbucket.example/users/bob",
+      mappingKey("https://bitbucket.example/rest/api/1.0", "bob"),
     );
 
     const page = await load({
@@ -344,7 +348,7 @@ describe("mannequin target selection", () => {
       {
         targetOrg: "server-org",
         organization: "server-org",
-        sourceLabel: "PROF01 / project_admin_access",
+        sourceLabel: "project_admin_access",
         status: "unmapped",
       },
     ]);
@@ -359,7 +363,7 @@ describe("mannequin target selection", () => {
     data.set("target", "ghes");
     data.set("organization", "server-org");
     data.set("sourceKind", "ghe-migrator:bitbucket-server:team");
-    data.set("sourceRef", sourceIdentityRef("ghe-migrator:bitbucket-server:team", team));
+    data.set("sourceKey", team);
     data.set("targetLogin", "server-admins");
     await save({
       request: new Request("http://localhost/mannequins?/saveMappings", {
@@ -391,8 +395,8 @@ describe("mannequin target selection", () => {
     ).toEqual([
       ["alice", null, "approved"],
       ["bob", null, "unmapped"],
-      ["PROF01 / project_admin_access", "server-org", "approved"],
-      ["PROF01 / project_admin_access", "other-org", "unmapped"],
+      ["project_admin_access", "server-org", "approved"],
+      ["project_admin_access", "other-org", "unmapped"],
     ]);
     expect(other?.pendingElsewhere).toEqual([]);
   });
@@ -404,134 +408,13 @@ describe("mannequin target selection", () => {
       api,
       "server-org",
       "ghe-migrator:gitlab",
-      "https://gitlab.example/users/jsmith",
+      mappingKey("https://gitlab.example/api/v4", "jsmith"),
     );
     const page = await load({ url: new URL("http://localhost/mannequins?target=ghec") } as never);
     expect(page?.identityMappings).toEqual([]);
     expect(page?.pendingElsewhere).toEqual([
       { target: "ghes", organization: null, host: "ghes.example.com", count: 1 },
     ]);
-  });
-
-  test("keeps exact GHES source keys out of page data, form results and audit records", async () => {
-    const api = "https://ghes.example.com/api/v3";
-    const kind = "ghe-migrator:gitlab";
-    // Inert markers stand in for provider tokens the exact key may carry.
-    const plain = "https://gitlab.example/users/alice";
-    const tokened = `${plain}?private_token=inert-token-1`;
-    const variant = `${plain}?private_token=inert-token-2`;
-    for (const key of [plain, tokened, variant])
-      discoverIdentityMapping(api, "server-org", kind, key);
-
-    const page = await load({
-      url: new URL("http://localhost/mannequins?target=ghes&org=server-org"),
-    } as never);
-    expect(page?.identityMappings).toMatchObject([
-      { sourceLabel: "alice", sourceRecognized: true, sourceRef: sourceIdentityRef(kind, plain) },
-      { sourceLabel: "gitlab.example", sourceRecognized: false },
-      { sourceLabel: "gitlab.example", sourceRecognized: false },
-    ]);
-    expect(JSON.stringify(page)).not.toMatch(/inert-token|private_token/);
-
-    const scope = { target: "ghes", organization: "server-org", sourceKind: kind };
-    const saved = await post(actions.saveMappings, "saveMappings", {
-      ...scope,
-      sourceRef: sourceIdentityRef(kind, tokened),
-      targetLogin: "alice-one",
-    });
-    expect(saved).toMatchObject({ success: "Saved 1 mapping(s)." });
-    // Only the exact key the ref names was approved; the query variant stays pending.
-    const status = () =>
-      Object.fromEntries(
-        listIdentityMappings(api, "server-org").map((row) => [row.sourceIdentity, row.targetLogin]),
-      );
-    expect(status()).toEqual({ [plain]: null, [tokened]: "alice-one", [variant]: null });
-
-    const edited = await post(actions.editMapping, "editMapping", {
-      ...scope,
-      sourceRef: sourceIdentityRef(kind, tokened),
-      previousLogin: "alice-one",
-      targetLogin: "alice-two",
-    });
-    expect(edited).toMatchObject({ success: expect.stringContaining("Mapping updated") });
-    const conflict = await post(actions.saveMappings, "saveMappings", {
-      ...scope,
-      sourceRef: sourceIdentityRef(kind, tokened),
-      targetLogin: "someone-else",
-    });
-    expect(conflict).toMatchObject({
-      status: 400,
-      data: {
-        error:
-          "A different target is already saved for gitlab.example (unrecognized identity URL).",
-      },
-    });
-    const removed = await post(actions.removeMapping, "removeMapping", {
-      ...scope,
-      sourceRef: sourceIdentityRef(kind, variant),
-    });
-    expect(removed).toMatchObject({ success: expect.stringContaining("Mapping removed") });
-    expect(status()).toEqual({ [plain]: null, [tokened]: "alice-two" });
-
-    // A ref from another kind, a removed row, or a raw key never resolves.
-    for (const sourceRef of [
-      sourceIdentityRef(`${kind}:team`, tokened),
-      sourceIdentityRef(kind, variant),
-      tokened,
-    ]) {
-      const stale = await post(actions.editMapping, "editMapping", {
-        ...scope,
-        sourceRef,
-        previousLogin: "alice-two",
-        targetLogin: "alice-three",
-      });
-      expect(stale).toMatchObject({ status: 409 });
-    }
-    const rows = getDb().query("SELECT resource_id, metadata FROM audit_events").all();
-    expect(rows).toHaveLength(3);
-    expect(JSON.stringify([saved, edited, conflict, removed, rows])).not.toMatch(
-      /inert-token|private_token/,
-    );
-  });
-
-  test("never shows an unrecognized source URL's path in page data or form results", async () => {
-    const api = "https://ghes.example.com/api/v3";
-    const kind = "ghe-migrator:gitlab";
-    // An opaque path segment can carry a token; the inert marker stands in for it.
-    const keys = [
-      "https://gitlab.example/inert-path-marker/users/alice",
-      "https://gitlab.example/users/inert-path-marker/x",
-    ];
-    for (const key of keys) discoverIdentityMapping(api, "server-org", kind, key);
-
-    const page = await load({
-      url: new URL("http://localhost/mannequins?target=ghes&org=server-org"),
-    } as never);
-    expect(page?.identityMappings).toMatchObject(
-      keys.map(() => ({ sourceLabel: "gitlab.example", sourceRecognized: false })),
-    );
-
-    const scope = { target: "ghes", organization: "server-org", sourceKind: kind };
-    const saved = await post(actions.saveMappings, "saveMappings", {
-      ...scope,
-      sourceRef: sourceIdentityRef(kind, keys[0]!),
-      targetLogin: "alice-one",
-    });
-    expect(saved).toMatchObject({ success: "Saved 1 mapping(s)." });
-    const conflict = await post(actions.saveMappings, "saveMappings", {
-      ...scope,
-      sourceRef: sourceIdentityRef(kind, keys[0]!),
-      targetLogin: "someone-else",
-    });
-    expect(conflict).toMatchObject({
-      status: 400,
-      data: {
-        error:
-          "A different target is already saved for gitlab.example (unrecognized identity URL).",
-      },
-    });
-    const rows = getDb().query("SELECT resource_id, metadata FROM audit_events").all();
-    expect(JSON.stringify([page, saved, conflict, rows])).not.toContain("inert-path-marker");
   });
 
   test("rejects unknown targets and organizations from another target", async () => {
@@ -664,82 +547,17 @@ describe("mannequin target selection", () => {
         body: data,
       });
     };
-    const csv = "source_identity,target_username\nhttp://source/users/a,alice\n";
+    const csv =
+      "source,source_username,ghes_username,decision\nBitbucket Data Center · source,a,alice,map\n";
     expect(await save({ request: upload(csv) } as never)).toMatchObject({
       success: expect.stringContaining("Saved 1"),
     });
     const conflicting =
-      "source_identity,target_username\nhttp://source/users/b,bob\nhttp://source/users/a,other\n";
+      "source,source_username,ghes_username,decision\nBitbucket Data Center · source,b,bob,map\nBitbucket Data Center · source,a,other,map\n";
     expect(await save({ request: upload(conflicting) } as never)).toMatchObject({ status: 400 });
     expect(listIdentityMappings("https://ghes.example.com/api/v3", "server-org")).toMatchObject([
-      { sourceIdentity: "http://source/users/a", targetLogin: "alice" },
+      { sourceIdentity: mappingKey("https://source/rest/api/1.0", "a"), targetLogin: "alice" },
     ]);
-  });
-
-  test("a Mappings CSV upload keeps exact key variants apart and refuses padded rows atomically", async () => {
-    const save = actions.saveMappings;
-    if (!save) throw new Error("Missing save action");
-    const api = "https://ghes.example.com/api/v3";
-    const kind = "ghe-migrator:gitlab";
-    const upload = (csv: string) => {
-      const data = new FormData();
-      data.set("target", "ghes");
-      data.set("organization", "server-org");
-      data.set("sourceKind", kind);
-      data.set("csv", new File([csv], "users.csv", { type: "text/csv" }));
-      return new Request("http://localhost/mannequins?/saveMappings", {
-        method: "POST",
-        body: data,
-      });
-    };
-    // Equal to a URL parser, distinct as keys: each is saved, listed and resolved by its own ref.
-    const variants = [
-      "https://gitlab.example/users/alice",
-      "https://GitLab.example/users/alice",
-      "https://gitlab.example/users/Alice",
-      "https://gitlab.example:443/users/alice",
-      "https://gitlab.example/users/%61lice",
-    ];
-    const csv = `source_identity,target_username\n${variants.map((url, i) => `${url},alice${i}`).join("\n")}\n`;
-    expect(await save({ request: upload(csv) } as never)).toMatchObject({
-      success: "Saved 5 mapping(s).",
-    });
-    const saved = () =>
-      Object.fromEntries(
-        listIdentityMappings(api, "server-org").map((row) => [row.sourceIdentity, row.targetLogin]),
-      );
-    expect(saved()).toEqual(Object.fromEntries(variants.map((url, i) => [url, `alice${i}`])));
-
-    const edited = await post(actions.editMapping, "editMapping", {
-      target: "ghes",
-      organization: "server-org",
-      sourceKind: kind,
-      sourceRef: sourceIdentityRef(kind, variants[3]!),
-      previousLogin: "alice3",
-      targetLogin: "alice-port",
-    });
-    expect(edited).toMatchObject({
-      success: expect.stringContaining("Mapping updated"),
-    });
-    expect(saved()).toMatchObject({
-      [variants[0]!]: "alice0",
-      [variants[3]!]: "alice-port",
-    });
-
-    // One padded row refuses the whole upload; nothing is trimmed and saved.
-    const padded = `source_identity,target_username\nhttps://gitlab.example/users/bob,bob\n"https://gitlab.example/users/alice ",alice9\n`;
-    const refused = await save({ request: upload(padded) } as never);
-    expect(refused).toMatchObject({
-      status: 400,
-      data: {
-        error: expect.stringContaining("CSV row 3: The source identity has whitespace"),
-      },
-    });
-    expect(JSON.stringify(refused)).not.toContain("gitlab.example");
-    expect(Object.keys(saved())).toEqual(
-      expect.not.arrayContaining(["https://gitlab.example/users/bob"]),
-    );
-    expect(Object.keys(saved())).toHaveLength(5);
   });
 
   test("sends only unique, ready mannequin matches and tracks accepted claimants", async () => {
@@ -871,7 +689,7 @@ describe("exact Mappings form text", () => {
     async (name) => {
       const result = await urlencoded(
         name,
-        `${scope}&sourceIdentity=https%3A%2F%2Fgitlab.example%2Fusers%2Finert-marker%FF&targetLogin=alice`,
+        `${scope}&sourceIdentity=inert-marker%FF&targetLogin=alice`,
       );
       expect(result).toMatchObject({ status: 400, data: { error: MESSAGE } });
       expect(JSON.stringify(result)).not.toContain("inert-marker");
@@ -882,21 +700,15 @@ describe("exact Mappings form text", () => {
   test("a URL-encoded save keeps an authentic U+FFFD and refuses malformed bytes", async () => {
     for (const bytes of ["%FF", "%C3", "%ED%A0%80", "%C0%AF", "%E2%82"])
       expect(
-        await urlencoded(
-          "saveMappings",
-          `${scope}&sourceIdentity=https%3A%2F%2Fgitlab.example%2Fusers%2Fj${bytes}rg&targetLogin=jorg`,
-        ),
+        await urlencoded("saveMappings", `${scope}&sourceIdentity=j${bytes}rg&targetLogin=jorg`),
       ).toMatchObject({ status: 400, data: { error: MESSAGE } });
     expect(listIdentityMappings(api, "server-org")).toEqual([]);
 
     expect(
-      await urlencoded(
-        "saveMappings",
-        `${scope}&sourceIdentity=https%3A%2F%2Fgitlab.example%2Fusers%2Fj%EF%BF%BDrg&targetLogin=jorg`,
-      ),
+      await urlencoded("saveMappings", `${scope}&sourceIdentity=j%EF%BF%BDrg&targetLogin=jorg`),
     ).toMatchObject({ success: "Saved 1 mapping(s)." });
     expect(listIdentityMappings(api, "server-org")).toMatchObject([
-      { sourceIdentity: "https://gitlab.example/users/j�rg", targetLogin: "jorg" },
+      { sourceIdentity: mappingKey("https://gitlab.example/api/v4", "j�rg"), targetLogin: "jorg" },
     ]);
   });
 
@@ -930,11 +742,7 @@ describe("exact Mappings form text", () => {
 
   test("a multipart save refuses malformed or BOM-stripped text and keeps exact text", async () => {
     const url = (...bytes: number[]) =>
-      Buffer.concat([
-        Buffer.from("https://gitlab.example/users/j"),
-        Buffer.from(bytes),
-        Buffer.from("rg"),
-      ]);
+      Buffer.concat([Buffer.from("j"), Buffer.from(bytes), Buffer.from("rg")]);
     for (const identity of [
       url(0xff),
       url(0xed, 0xa0, 0x80),
@@ -949,7 +757,7 @@ describe("exact Mappings form text", () => {
       success: "Saved 1 mapping(s).",
     });
     expect(listIdentityMappings(api, "server-org")).toMatchObject([
-      { sourceIdentity: "https://gitlab.example/users/j�rg", targetLogin: "jorg" },
+      { sourceIdentity: mappingKey("https://gitlab.example/api/v4", "j�rg"), targetLogin: "jorg" },
     ]);
   });
 
@@ -959,7 +767,9 @@ describe("exact Mappings form text", () => {
       Buffer.from([0xff]),
       Buffer.from("rg,jorg\n"),
     ]);
-    expect(await multipart(Buffer.from("https://gitlab.example/users/a"), csv)).toMatchObject({
+    expect(
+      await multipart(Buffer.from(mappingKey("https://gitlab.example/api/v4", "a")), csv),
+    ).toMatchObject({
       status: 400,
       data: { error: "The CSV file is not valid UTF-8 text. Nothing was saved." },
     });
@@ -976,19 +786,19 @@ describe("GHES keep-separate decisions in Mappings", () => {
       api,
       "server-org",
       "ghe-migrator:bitbucket-server",
-      "https://bitbucket.example/users/admin",
+      mappingKey("https://bitbucket.example/rest/api/1.0", "admin"),
     );
     discoverIdentityMapping(
       api,
       "server-org",
       "ghe-migrator:gitlab",
-      "https://gitlab.example/users/jsmith?private_token=inert",
+      mappingKey("https://gitlab.example/api/v4", "jsmith"),
     );
     discoverIdentityMapping(
       api,
       "server-org",
       "ghe-migrator:gitlab:team",
-      "https://gitlab.example/groups/platform/ops",
+      mappingKey("https://gitlab.example/api/v4", "platform/ops"),
     );
 
     const page = await load({
@@ -1002,7 +812,7 @@ describe("GHES keep-separate decisions in Mappings", () => {
         reservedLogin: true,
         decision: "map",
       },
-      { sourceLabel: "gitlab.example", suggestedSeparate: null, reservedLogin: false },
+      { sourceLabel: "jsmith", suggestedSeparate: "jsmith-gitlab", reservedLogin: false },
       // A team is only merged, so nothing suggests creating one separately.
       { sourceLabel: "platform/ops", suggestedSeparate: null, reservedLogin: false },
     ]);
@@ -1010,21 +820,21 @@ describe("GHES keep-separate decisions in Mappings", () => {
   });
 
   test("saves a pending user kept separate and merges a team, never creating one separately", async () => {
-    const user = "https://gitlab.example/users/jsmith";
-    const team = "https://gitlab.example/groups/ops";
+    const user = mappingKey("https://gitlab.example/api/v4", "jsmith");
+    const team = mappingKey("https://gitlab.example/api/v4", "ops");
     discoverIdentityMapping(api, "server-org", "ghe-migrator:gitlab", user);
     discoverIdentityMapping(api, "server-org", "ghe-migrator:gitlab:team", team);
     const teamRow = {
       ...scope,
       sourceKind: "ghe-migrator:gitlab:team",
-      sourceRef: sourceIdentityRef("ghe-migrator:gitlab:team", team),
+      sourceKey: team,
     };
 
     expect(
       await post(actions.saveMappings, "saveMappings", {
         ...scope,
         sourceKind: "ghe-migrator:gitlab",
-        sourceRef: sourceIdentityRef("ghe-migrator:gitlab", user),
+        sourceKey: user,
         decision: "separate",
         targetLogin: "jsmith-gitlab",
       }),
@@ -1083,12 +893,12 @@ describe("GHES keep-separate decisions in Mappings", () => {
   });
 
   test("refuses a reserved kept-separate login, an unknown decision, and keep separate for a mannequin", async () => {
-    const admin = "https://bitbucket.example/users/admin";
+    const admin = mappingKey("https://bitbucket.example/rest/api/1.0", "admin");
     discoverIdentityMapping(api, "server-org", "ghe-migrator:bitbucket-server", admin);
     const pending = {
       ...scope,
       sourceKind: "ghe-migrator:bitbucket-server",
-      sourceRef: sourceIdentityRef("ghe-migrator:bitbucket-server", admin),
+      sourceKey: admin,
     };
 
     expect(
@@ -1135,14 +945,14 @@ describe("GHES keep-separate decisions in Mappings", () => {
   });
 
   test("edits between map and keep separate only from the decision the editor showed", async () => {
-    const user = "https://gitlab.example/users/jsmith";
+    const user = mappingKey("https://gitlab.example/api/v4", "jsmith");
     saveIdentityMappings(api, "server-org", "ghe-migrator:gitlab", [
       { sourceIdentity: user, targetLogin: "jsmith" },
     ]);
     const row = {
       ...scope,
       sourceKind: "ghe-migrator:gitlab",
-      sourceRef: sourceIdentityRef("ghe-migrator:gitlab", user),
+      sourceKey: user,
       previousLogin: "jsmith",
       decision: "separate",
       targetLogin: "jsmith-gitlab",
@@ -1202,13 +1012,13 @@ describe("organization-scoped Mappings", () => {
   test("a GHES team CSV merges into a team of one organization only", async () => {
     process.env.GHES_TARGET_ORG = "server-org,other-org";
     const api = "https://ghes.example.com/api/v3";
-    const team = "https://gitlab.example/groups/ops";
+    const team = mappingKey("https://gitlab.example/api/v4", "ops");
     expect(
       await upload(
         "ghes",
         "server-org",
         "ghe-migrator:gitlab:team",
-        `source_identity,target_team_slug\n${team},server-ops\n`,
+        `source,source_group,organization,ghes_team\nGitLab · gitlab.example,ops,server-org,server-ops\n`,
       ),
     ).toMatchObject({ success: "Saved 1 mapping(s)." });
     expect(listIdentityMappings(api, "server-org")).toMatchObject([

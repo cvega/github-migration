@@ -38,9 +38,9 @@ test("offers map or keep separate for GHES users and merge for teams at every si
 			page.screenshot({ path: info.outputPath(`ghes-${name}-${width}x${height}.png`), fullPage: true });
 
 		// Pending and decided users, with the reserved login and the separate decision explained.
-		// A user decision covers the instance, so each user row names the GHES host only.
+		// Each saved or pending user names the configured source on its second line.
 		await expect(page.getByText("Needs a decision")).toHaveCount(3);
-		await expect(page.getByText("ghes.example", { exact: true })).toHaveCount(4);
+		await expect(page.getByText("Bitbucket Data Center · bitbucket.invalid", { exact: true })).toHaveCount(4);
 		await expect(page.getByText("Reserved login on GitHub", { exact: true })).toBeVisible();
 		await expect(page.getByText("@alee-bitbucket", { exact: true })).toBeVisible();
 		await expect(page.getByText("Kept separate as a new suspended user", { exact: true })).toBeVisible();
@@ -74,7 +74,7 @@ test("offers map or keep separate for GHES users and merge for teams at every si
 		await page.getByRole("button", { name: "Cancel" }).click();
 
 		await page.getByRole("button", { name: /^Teams/ }).click();
-		await page.getByRole("button", { name: "Decide PROF01 / project_admin_access in ghes.example/bitbucket-migration-test" }).click();
+		await page.getByRole("button", { name: "Decide project_admin_access in ghes.example/bitbucket-migration-test" }).click();
 		await expect(
 			page.getByText("In ghes.example/bitbucket-migration-test. Team decisions apply to bitbucket-migration-test.", { exact: true }),
 		).toBeVisible();
@@ -92,6 +92,14 @@ test("offers map or keep separate for GHES users and merge for teams at every si
 		await shot("team-merge");
 		await page.getByRole("button", { name: "Cancel" }).click();
 	}
+  await page.getByRole("button",{name:"Add team mapping"}).click();
+  await expect(page.getByRole("option",{name:"Bitbucket Data Center · bitbucket.invalid"})).toHaveCount(1);
+  await page.getByLabel("Source group",{exact:true}).fill("Release Engineers");
+  await page.getByLabel("Existing team slug").fill("release-engineers");
+  await page.getByRole("button",{name:"Save mapping",exact:true}).click();
+  await expect(page.getByText("Release Engineers",{exact:true})).toBeVisible();
+  await page.getByRole("button",{name:"Remove mapping for Release Engineers"}).click();
+  await expect(page.getByText("Release Engineers",{exact:true})).toHaveCount(0);
 	expect(browserErrors).toEqual([]);
 });
 
@@ -129,7 +137,7 @@ test("saves keep-separate and merge decisions from the keyboard and refuses a re
 	await expect(page.getByText("Kept separate as a new suspended user")).toHaveCount(2);
 
 	await page.getByRole("button", { name: /^Teams/ }).click();
-	const decideTeam = page.getByRole("button", { name: "Decide PROF01 / release_managers in ghes.example/bitbucket-migration-test" });
+	const decideTeam = page.getByRole("button", { name: "Decide release_managers in ghes.example/bitbucket-migration-test" });
 	await decideTeam.focus();
 	await page.keyboard.press("Enter");
 	await expect(page.getByLabel("Existing team slug")).toBeFocused();
@@ -142,7 +150,7 @@ test("saves keep-separate and merge decisions from the keyboard and refuses a re
 	await page.screenshot({ path: info.outputPath("ghes-decided-390x844.png"), fullPage: true });
 
 	// Editing keeps the saved slug, and a team still offers no separate choice.
-	await page.getByRole("button", { name: "Edit mapping for PROF01 / release_managers" }).click();
+	await page.getByRole("button", { name: "Edit mapping for release_managers" }).click();
 	await expect(page.getByRole("radio")).toHaveCount(0);
 	await expect(page.getByLabel("Existing team slug")).toBeFocused();
 	await expect(page.getByLabel("Existing team slug")).toHaveValue("release-managers");
@@ -177,15 +185,15 @@ test("exports user decisions with exact keys and imports filled-in rows back", a
 	]);
 	expect(download.suggestedFilename()).toBe("mappings-ghes.example-bitbucket-migration-test-bitbucket-server.csv");
 	const csv = await readFile(await download.path(), "utf8");
-	const automation = `https://bitbucket.invalid/users/release-${"automation-".repeat(8)}bot`;
+	const automation = `Bitbucket Data Center · bitbucket.invalid,release-${"automation-".repeat(8)}bot`;
 	// Recognized Bitbucket user URLs are written exactly; pending rows wait with an empty target.
 	expect(csv).toBe(
 		[
-			"source_identity,target_username,decision,source",
-			"https://bitbucket.invalid/users/admin,,,admin",
-			"https://bitbucket.invalid/users/alee,alee-bitbucket,keep_separate,alee",
-			"https://bitbucket.invalid/users/jsmith,jsmith-bitbucket,keep_separate,jsmith",
-			`${automation},,,release-${"automation-".repeat(8)}bot`,
+			"source,source_username,ghes_username,decision",
+			"Bitbucket Data Center · bitbucket.invalid,admin,,",
+			"Bitbucket Data Center · bitbucket.invalid,alee,alee-bitbucket,keep_separate",
+			"Bitbucket Data Center · bitbucket.invalid,jsmith,jsmith-bitbucket,keep_separate",
+			`${automation},,`,
 			"",
 		].join("\n"),
 	);
@@ -193,11 +201,11 @@ test("exports user decisions with exact keys and imports filled-in rows back", a
 	await page.getByRole("button", { name: "Cancel" }).click();
 
 	// Fill one pending row in the exported file and import it unchanged otherwise.
-	const filled = csv.replace("users/admin,,,admin", "users/admin,admin-bitbucket,keep_separate,admin");
+	const filled = csv.replace("admin,,", "admin,admin-bitbucket,keep_separate");
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.getByRole("button", { name: "Import CSV" }).click();
 	await page.getByLabel("Source identity type").selectOption("ghe-migrator:bitbucket-server");
-	await expect(page.getByText("source_identity,target_username,decision", { exact: true })).toBeVisible();
+	await expect(page.getByText("source,source_username,ghes_username,decision", { exact: true })).toBeVisible();
 	await page.getByLabel("CSV file").setInputFiles({ name: "users.csv", mimeType: "text/csv", buffer: Buffer.from(filled) });
 	await page.getByRole("button", { name: "Import mappings" }).click();
 	await expect(page.getByRole("status")).toHaveText("Saved 3 mapping(s). 1 left undecided.");

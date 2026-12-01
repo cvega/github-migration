@@ -9,6 +9,7 @@ import { join } from "node:path";
 import type { Migration } from "$lib/migrate/types";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { KnownFailure } from "$lib/server/core/known-failure";
+import { mappingKey } from "$lib/source/mapping-key";
 import { saveApprovedMapping } from "../database/identity-mappings.fixture";
 import {
   deleteGhesImportJob,
@@ -265,7 +266,7 @@ describe("GHES import phase transitions", () => {
       targetApiUrl: h.record.targetApiUrl,
       targetOrg: h.record.targetOrg,
       sourceKind: "ghe-migrator:gitlab",
-      sourceIdentity: "https://gitlab.example/users/alice",
+      sourceIdentity: mappingKey("https://gitlab.example/api/v4", "alice"),
       targetLogin: "octocat",
     });
     let mapped = false;
@@ -805,7 +806,7 @@ describe("GHES import uncertain writes and reconciliation", () => {
       targetApiUrl: h.record.targetApiUrl,
       targetOrg: h.record.targetOrg,
       sourceKind: "ghe-migrator:gitlab:team",
-      sourceIdentity: "https://gitlab.example/groups/admin",
+      sourceIdentity: mappingKey("https://gitlab.example/api/v4", "admin"),
       targetLogin: "admin",
     });
     h.ssh.conflicts = async () => ({

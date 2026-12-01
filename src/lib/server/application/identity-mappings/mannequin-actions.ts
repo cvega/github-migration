@@ -13,7 +13,7 @@ import type { GitHubClient } from "$lib/server/core/github";
 import { safeErrorReason } from "$lib/server/core/safe-error";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
-import { sourceIdentityRef, sourceIdentityText } from "$lib/server/migrate/source-identity";
+import { sourceIdentityText } from "$lib/server/migrate/source-identity";
 
 function mappingTarget(data: FormData) {
   const targetId = String(data.get("target") ?? "").trim();
@@ -98,8 +98,7 @@ export async function checkMappings(data: FormData) {
         match?.kind === "matched" ? invitationStates.get(match.mannequin.id) : null;
       checked.push({
         sourceKind: mapping.sourceKind,
-        // GHES user rows are checked too, so only the ref and safe text are returned.
-        sourceRef: sourceIdentityRef(mapping.sourceKind, mapping.sourceIdentity),
+        sourceKey: mapping.sourceIdentity,
         sourceLabel: sourceIdentityText(mapping.sourceKind, mapping.sourceIdentity),
         user,
         match: match?.kind ?? null,

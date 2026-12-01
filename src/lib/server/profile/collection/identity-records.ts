@@ -1,24 +1,8 @@
 import { z } from "zod";
+import { mappingParts } from "$lib/source/mapping-key";
 import { OBSERVATION_UNAVAILABLE_REASONS } from "$lib/source/numeric-observation";
 
-// Mappings compares the collector's exact URL, including Bitbucket's group name query.
-const sourceIdentity = z
-  .string()
-  .min(1)
-  .max(2048)
-  .refine((raw) => {
-    if (!URL.canParse(raw) || raw !== raw.trim() || !raw.isWellFormed() || /\p{Cc}/u.test(raw))
-      return false;
-    const url = new URL(raw);
-    return (
-      ["https:", "http:"].includes(url.protocol) &&
-      !url.username &&
-      !url.password &&
-      (!(url.search || url.hash) ||
-        (url.pathname.endsWith("/admin/groups/view") &&
-          [...url.searchParams.keys()].every((key) => key === "name")))
-    );
-  });
+const sourceIdentity = z.string().refine((key) => mappingParts(key) !== null);
 const account = z.object({ sourceIdentity, displayName: z.string().min(1) }).strict();
 const person = account.extend({
   login: z.string().optional(),

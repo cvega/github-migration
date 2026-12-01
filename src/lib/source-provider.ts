@@ -54,12 +54,13 @@ interface SourceProfileFeatures {
 
 /** How a migration to GitHub Enterprise Server is carried out for this source. */
 type GhesRoute =
-  | { status: "unsupported" }
+  | { status: "unsupported"; identityOrigin?: never }
   | {
       status: "supported";
       executor: MigrationExecutor;
       /** Approved mappings are applied before conflicts are read from the archive. */
       mappingsUpfront: boolean;
+      identityOrigin: "repository" | "configured";
       /** A failed sibling holds the rest of its batch until it is resolved. */
       serializesBatches: boolean;
       /** Operator-facing reason for an exporter that could not write its archive. */
@@ -324,6 +325,7 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
       status: "supported",
       executor: "gitlab-ghes",
       mappingsUpfront: false,
+      identityOrigin: "repository",
       serializesBatches: true,
       archiveWriteFailure: "GitLab exporter could not write the migration archive",
     },
@@ -394,6 +396,7 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
       status: "supported",
       executor: "bitbucket-server-ghes",
       mappingsUpfront: true,
+      identityOrigin: "configured",
       serializesBatches: true,
       archiveWriteFailure: "Bitbucket exporter could not write the migration archive",
     },

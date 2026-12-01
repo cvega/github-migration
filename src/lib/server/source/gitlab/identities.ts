@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { mappingKey } from "$lib/source/mapping-key";
 import type { NumericObservation } from "$lib/source/types";
 import { GitLabApiError, type GitLabClient, GitLabRequestBudgetError } from "./client";
 import { PageTraversal } from "./pagination";
@@ -76,7 +77,7 @@ function observation<T>(entries: Map<string, T>, ...coverage: Coverage[]) {
 
 function person(base: string, account: z.infer<typeof user>, allowEmail: boolean) {
   return {
-    sourceIdentity: `${base}/${account.username}`,
+    sourceIdentity: mappingKey(base, account.username),
     login: account.username,
     displayName: account.name || account.username,
     ...(allowEmail && account.email ? { email: account.email } : {}),
@@ -90,7 +91,7 @@ async function projectIdentities(
   allowEmail: boolean,
   options: Options,
 ) {
-  const base = client.apiUrl.replace(/\/api\/v4$/, "");
+  const base = client.apiUrl;
   const path = `/projects/${encodeURIComponent(id)}`;
   const people = new Map<string, ReturnType<typeof person>>();
   const teams = new Map<string, { sourceIdentity: string; displayName: string }>();
@@ -125,7 +126,7 @@ async function projectIdentities(
     options,
     (entry) => {
       const row = group.parse(entry);
-      const sourceIdentity = `${base}/groups/${row.full_path}`;
+      const sourceIdentity = mappingKey(base, row.full_path);
       teams.set(sourceIdentity, { sourceIdentity, displayName: row.name });
     },
   );

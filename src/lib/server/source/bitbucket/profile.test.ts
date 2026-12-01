@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { SourceNamespaceInventory } from "$lib/server/source/inventory";
+import { mappingKey } from "$lib/source/mapping-key";
 import { BitbucketServerClient } from "./client";
 import { collectBitbucketIdentities } from "./identities";
 import {
@@ -460,7 +461,7 @@ describe("Data Center profile identities", () => {
         records: names.map((login) => ({
           login,
           displayName: login,
-          sourceIdentity: `https://bitbucket.example.com/users/${login}`,
+          sourceIdentity: mappingKey("https://bitbucket.example.com/rest/api/1.0", login),
           ...(status === 200 ? { email: `${login}@example.test` } : {}),
         })),
       });
@@ -469,8 +470,10 @@ describe("Data Center profile identities", () => {
         records: [
           {
             displayName: "Release Team",
-            sourceIdentity:
-              "https://bitbucket.example.com/admin/groups/view?name=Release%20Team#PC",
+            sourceIdentity: mappingKey(
+              "https://bitbucket.example.com/rest/api/1.0",
+              "Release Team",
+            ),
           },
         ],
       });

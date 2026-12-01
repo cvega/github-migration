@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { mappingKey } from "$lib/source/mapping-key";
 import { GitLabClient } from "./client";
 import { collectGitLabIdentities } from "./identities";
 
@@ -62,14 +63,14 @@ test.each([
   });
   expect(records?.teams).toEqual({
     kind: "exact",
-    records: [{ sourceIdentity: `${base}/groups/acme/dev`, displayName: "Dev" }],
+    records: [{ sourceIdentity: mappingKey(`${base}/api/v4`, "acme/dev"), displayName: "Dev" }],
   });
   const people = records?.people;
   if (people?.kind !== "exact") throw new Error("Expected exact people");
   expect(people.records).toHaveLength(5);
   expect(people.records[0]).toEqual({
     displayName: "Alice",
-    sourceIdentity: `${base}/alice`,
+    sourceIdentity: mappingKey(`${base}/api/v4`, "alice"),
     login: "alice",
     ...(admin ? { email: "alice@example.test" } : {}),
   });

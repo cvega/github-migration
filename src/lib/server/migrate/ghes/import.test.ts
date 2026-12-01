@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import type { Counts, Migration, MigrationEvent } from "$lib/migrate/types";
 import { closeStore, initStore } from "$lib/server/core/db";
+import { mappingKey } from "$lib/source/mapping-key";
 import { getEvents, insertEvent } from "../database/events";
 import { listIdentityMappings } from "../database/identity-mappings";
 import { saveApprovedMapping } from "../database/identity-mappings.fixture";
@@ -397,6 +398,7 @@ describe("GHES import execution", () => {
     async (blocked) => {
       const record = migration("bitbucket-upfront");
       record.sourceProvider = "bitbucket-server";
+      record.sourceApiUrl = "https://bb/rest/api/1.0";
       record.batchId = "bitbucket-batch";
       insertMigration(record);
       const sibling = {
@@ -411,7 +413,7 @@ describe("GHES import execution", () => {
         targetApiUrl: record.targetApiUrl,
         targetOrg: record.targetOrg,
         sourceKind: "ghe-migrator:bitbucket-server:team",
-        sourceIdentity: "https://bb/known",
+        sourceIdentity: mappingKey(record.sourceApiUrl, "known"),
         targetLogin: "approved-team",
       });
       const source = adapter({
@@ -430,7 +432,7 @@ describe("GHES import execution", () => {
       const ssh = source.createSshClient({} as never);
       const calls: string[] = [];
       const csv =
-        "model_name,source_url,target_url,state\nrepository,https://bb/repo,,exported\nteam,https://bb/known,,exported\nteam,https://bb/unknown,,exported\n";
+        "model_name,source_url,target_url,state\nrepository,https://bb/repo,,exported\nteam,https://bb/admin/groups/view?name=known#PROJ,,exported\nteam,https://bb/admin/groups/view?name=unknown#PROJ,,exported\n";
       source.localMappingRecords = async (path) => {
         expect(path).toBe("/tmp/bitbucket-upfront.tar.gz");
         calls.push("local");
@@ -448,16 +450,16 @@ describe("GHES import execution", () => {
       ssh.map = async (_guid, csv) => {
         calls.push("map");
         expect(csv).toContain(
-          "https://bb/known,https://ghes.example/orgs/target/teams/approved-team,merge",
+          "https://bb/admin/groups/view?name=known#PROJ,https://ghes.example/orgs/target/teams/approved-team,merge",
         );
-        expect(csv).not.toContain("https://bb/unknown");
+        expect(csv).not.toContain("https://bb/admin/groups/view?name=unknown#PROJ");
         return { stdout: "", stderr: "" };
       };
       ssh.conflicts = async () => {
         calls.push("conflicts");
         return {
           stdout: blocked
-            ? "model_name,source_url,target_url,recommended_action\nteam,https://bb/unknown,,merge\n"
+            ? "model_name,source_url,target_url,recommended_action\nteam,https://bb/admin/groups/view?name=unknown#PROJ,,merge\n"
             : "",
           stderr: "",
         };
@@ -478,7 +480,7 @@ describe("GHES import execution", () => {
       expect(result.state).toBe(blocked ? "failed" : "succeeded");
       if (blocked)
         expect(result.failureReason).toBe(
-          "1 decision needed before GHES import migration-guid-123: bb (unrecognized identity URL) already exists in target. Nothing was imported. The prepared archive is kept on GHES.",
+          "1 decision needed before GHES import migration-guid-123: unknown already exists in target. Nothing was imported. The prepared archive is kept on GHES.",
         );
       expect(getGhesImportJobByMigrationId(sibling.id)).toBeNull();
     },
@@ -503,7 +505,7 @@ describe("GHES import execution", () => {
       targetApiUrl: record.targetApiUrl,
       targetOrg: record.targetOrg,
       sourceKind: "ghe-migrator:gitlab",
-      sourceIdentity: "https://gitlab.example/users/alice",
+      sourceIdentity: mappingKey("https://gitlab.example/api/v4", "alice"),
       targetLogin: "octocat",
     });
     ssh.conflicts = async () => {
@@ -577,7 +579,7 @@ describe("GHES import execution", () => {
     ]);
     expect(listIdentityMappings(record.targetApiUrl, record.targetOrg)).toMatchObject([
       {
-        sourceIdentity: "https://gitlab.example/users/alice",
+        sourceIdentity: mappingKey("https://gitlab.example/api/v4", "alice"),
         targetLogin: "octocat",
         status: "approved",
       },
@@ -591,7 +593,7 @@ describe("GHES import execution", () => {
       targetApiUrl: record.targetApiUrl,
       targetOrg: record.targetOrg,
       sourceKind: `ghe-migrator:${record.sourceProvider}:team`,
-      sourceIdentity: "https://gitlab.example/groups/admin",
+      sourceIdentity: mappingKey("https://gitlab.example/api/v4", "admin"),
       targetLogin: "approved-team",
     });
     const source = adapter({
@@ -665,7 +667,7 @@ describe("GHES import execution", () => {
           targetApiUrl: record.targetApiUrl,
           targetOrg: record.targetOrg,
           sourceKind: `ghe-migrator:${record.sourceProvider}:team`,
-          sourceIdentity: `https://gitlab.example/groups/admin-${index}`,
+          sourceIdentity: mappingKey(record.sourceApiUrl, `admin-${index}`),
           targetLogin: "admin",
         });
       }
@@ -788,7 +790,7 @@ describe("GHES import execution", () => {
     expect(result.state).toBe("failed");
     expect(listIdentityMappings(record.targetApiUrl, record.targetOrg)).toMatchObject([
       {
-        sourceIdentity: "https://gitlab.example/users/alice",
+        sourceIdentity: mappingKey("https://gitlab.example/api/v4", "alice"),
         targetLogin: null,
         status: "unmapped",
       },
@@ -816,7 +818,7 @@ describe("GHES import execution", () => {
           targetApiUrl: record.targetApiUrl,
           targetOrg: record.targetOrg,
           sourceKind: "ghe-migrator:gitlab",
-          sourceIdentity: "https://gitlab.example/users/alice",
+          sourceIdentity: mappingKey("https://gitlab.example/api/v4", "alice"),
           targetLogin: "missing",
         });
       const header = "model_name,source_url,target_url,recommended_action\n";
@@ -853,7 +855,10 @@ describe("GHES import execution", () => {
         expect(calls).toEqual(["map-org", "verify", "map-user", "import"]);
       } else if (scenario === "late-unmapped") {
         expect(listIdentityMappings(record.targetApiUrl, record.targetOrg)).toMatchObject([
-          { status: "unmapped", sourceIdentity: "https://gitlab.example/users/alice" },
+          {
+            status: "unmapped",
+            sourceIdentity: mappingKey("https://gitlab.example/api/v4", "alice"),
+          },
         ]);
         expect(result.state).toBe("failed");
         expect(result.failureReason).toContain("1 decision needed before GHES import");

@@ -13,6 +13,7 @@ import { saveTargetNameExceptions } from "../../src/lib/server/profile/database/
 import type { RepoSignals } from "../../src/lib/server/profile/types";
 import { DOMAIN_STORES } from "../../src/lib/server/schemas";
 import { gitLabMetricFixtures } from "../../src/lib/source/gitlab-metrics/fixtures";
+import { mappingKey } from "../../src/lib/source/mapping-key";
 
 const dataDir = ".e2e-data";
 rmSync(dataDir, { recursive: true, force: true });
@@ -134,7 +135,7 @@ db.prepare(
    ) VALUES ('seed-e2e-unsupported-review', 'https://api.github.com', 'source-review', 'legacy',
      'target-review', ?, 'ghes', 'enterprise', 'https://ghes.example/api/v3', 'saved-import',
      'reconciliation_required', ?, 'No executor is available for this route.')`,
-).run("legacy-" + "repository".repeat(7), startedAt);
+).run(`legacy-${"repository".repeat(7)}`, startedAt);
 
 for (const [id, state] of [
   ["seed-ghes-review", "reconciliation_required"],
@@ -198,58 +199,35 @@ for (const payload of [
 }
 
 // GHES names that already exist without a decision, and one kept separate, for
-// Mappings. Bitbucket keys are exact source URLs; the page shows only their display.
+// Mappings. Identities belong to the configured Bitbucket source.
 // A user decision covers the whole GHES instance (empty organization); a team
 // merge belongs to its organization.
 const identity = db.prepare(`INSERT INTO migration_identity_mappings
   (target_api_url, target_org, source_kind, source_identity, target_login, decision, status, updated_at)
   VALUES ('https://ghes.example/api/v3',
     CASE WHEN ?1 LIKE '%:team' THEN 'bitbucket-migration-test' ELSE '' END, ?1, ?2, ?3, ?4, ?5, ?6)`);
-for (const [kind, url, login, decision, status] of [
+for (const [kind, name, login, decision, status] of [
+  ["ghe-migrator:bitbucket-server", "jsmith", null, "map", "unmapped"],
+  ["ghe-migrator:bitbucket-server", "admin", null, "map", "unmapped"],
   [
     "ghe-migrator:bitbucket-server",
-    "https://bitbucket.invalid/users/jsmith",
+    `release-${"automation-".repeat(8)}bot`,
     null,
     "map",
     "unmapped",
   ],
-  [
-    "ghe-migrator:bitbucket-server",
-    "https://bitbucket.invalid/users/admin",
-    null,
-    "map",
-    "unmapped",
-  ],
-  [
-    "ghe-migrator:bitbucket-server",
-    `https://bitbucket.invalid/users/release-${"automation-".repeat(8)}bot`,
-    null,
-    "map",
-    "unmapped",
-  ],
-  [
-    "ghe-migrator:bitbucket-server",
-    "https://bitbucket.invalid/users/alee",
-    "alee-bitbucket",
-    "separate",
-    "approved",
-  ],
-  [
-    "ghe-migrator:bitbucket-server:team",
-    "https://bitbucket.invalid/admin/groups/view?name=project_admin_access#PROF01",
-    null,
-    "map",
-    "unmapped",
-  ],
-  [
-    "ghe-migrator:bitbucket-server:team",
-    "https://bitbucket.invalid/admin/groups/view?name=release_managers#PROF01",
-    null,
-    "map",
-    "unmapped",
-  ],
+  ["ghe-migrator:bitbucket-server", "alee", "alee-bitbucket", "separate", "approved"],
+  ["ghe-migrator:bitbucket-server:team", "project_admin_access", null, "map", "unmapped"],
+  ["ghe-migrator:bitbucket-server:team", "release_managers", null, "map", "unmapped"],
 ] as const) {
-  identity.run(kind, url, login, decision, status, decisionsAt);
+  identity.run(
+    kind,
+    mappingKey("https://bitbucket.invalid/rest/api/1.0", name),
+    login,
+    decision,
+    status,
+    decisionsAt,
+  );
 }
 
 db.prepare(
@@ -581,7 +559,7 @@ const gitLabProjects = [
 ] as const;
 const records = (...names: string[]) =>
   names.map((displayName) => ({
-    sourceIdentity: `https://gitlab.example.com/users/${displayName}`,
+    sourceIdentity: mappingKey("https://gitlab.example.com/api/v4", displayName),
     displayName,
   }));
 const fixtureIdentities = new Map<string, RepositoryIdentities>([
