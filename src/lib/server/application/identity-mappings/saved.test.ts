@@ -97,7 +97,7 @@ describe("saving identity mappings", () => {
       { authEnabled: true } as App.Locals,
     );
 
-    expect(result).toEqual({ success: "Saved 1 mapping(s)." });
+    expect(result).toEqual({ success: "Saved mapping for M_1." });
     expect(listIdentityMappings("https://api.github.com", "cloud-org")).toMatchObject([
       { sourceKind: "mannequin-id", sourceIdentity: "M_1", targetLogin: "octocat" },
     ]);
@@ -117,7 +117,7 @@ describe("saving identity mappings", () => {
       locals,
     );
 
-    expect(result).toEqual({ success: "Saved 1 mapping(s)." });
+    expect(result).toEqual({ success: "Saved mapping for jane.doe." });
     expect(listIdentityMappings(GHES_API, "server-org")).toMatchObject([
       {
         sourceIdentity: mappingKey("https://bitbucket.example.com/rest/api/1.0", "jane.doe"),
@@ -137,7 +137,7 @@ describe("saving identity mappings", () => {
       locals,
     );
 
-    expect(result).toEqual({ success: "Saved 1 mapping(s)." });
+    expect(result).toEqual({ success: "Saved mapping for Release Team." });
     expect(listIdentityMappings(GHES_API, "server-org")).toMatchObject([
       {
         sourceIdentity: mappingKey("https://bitbucket.example.com/rest/api/1.0", "Release Team"),
@@ -232,7 +232,7 @@ describe("saving identity mappings", () => {
       locals,
     );
 
-    expect(result).toEqual({ success: "Saved 2 mapping(s)." });
+    expect(result).toEqual({ success: "Saved 2 mappings." });
     expect(listIdentityMappings(GHES_API, "server-org").map((m) => m.targetLogin)).toEqual([
       "alice",
       "bob",
@@ -250,7 +250,7 @@ describe("saving identity mappings", () => {
       }),
       locals,
     );
-    expect(result).toEqual({ success: "Saved 1 mapping(s)." });
+    expect(result).toEqual({ success: "Saved mapping for M3." });
   });
 
   test("rejects a CSV file over 2560 KiB", async () => {
@@ -292,7 +292,7 @@ describe("saving identity mappings", () => {
         );
 
         expect(await upload(splitAt(bytes, utf8(prefix).length + offset))).toEqual({
-          success: "Saved 1 mapping(s).",
+          success: `Saved mapping for ${user}.`,
         });
         // The leading BOM is dropped, as before; nothing else changes.
         expect(listIdentityMappings(GHES_API, "server-org").map((m) => m.sourceIdentity)).toEqual([
@@ -347,7 +347,7 @@ test("typed and profiled GitLab identities round-trip through CSV to the same ap
   }))
     form.set(field, value);
   const locals = { authEnabled: false } as App.Locals;
-  expect(await saveMappingInput(form, locals)).toEqual({ success: "Saved 1 mapping(s)." });
+  expect(await saveMappingInput(form, locals)).toEqual({ success: "Saved mapping for jsmith." });
   const [person] = observed.records;
   if (!person) throw new Error("Missing profiled identity");
   const csv = writeIdentityCsv(
@@ -356,7 +356,7 @@ test("typed and profiled GitLab identities round-trip through CSV to the same ap
     "server-org",
   );
   form.set("csv", new File([csv], "people.csv"));
-  expect(await saveMappingInput(form, locals)).toEqual({ success: "Saved 1 mapping(s)." });
+  expect(await saveMappingInput(form, locals)).toEqual({ success: "Saved mapping for jsmith." });
   expect(listIdentityMappings(GHES_API, "server-org").map((row) => row.sourceIdentity)).toEqual([
     person.sourceIdentity,
   ]);

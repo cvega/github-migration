@@ -17,7 +17,7 @@ import {
   parseIdentityCsv,
   validateIdentityInput,
 } from "$lib/server/migrate/identity-input";
-import { mappingKey, mappingSource } from "$lib/source/mapping-key";
+import { mappingKey, mappingParts, mappingSource } from "$lib/source/mapping-key";
 
 const STALE_ROW = "The mapping changed or was removed. Reload before editing.";
 
@@ -201,8 +201,13 @@ export async function saveMappingInput(data: FormData, locals: App.Locals) {
         undecided,
       },
     });
+    const identity = mappings[0]?.sourceIdentity;
+    const saved =
+      mappings.length === 1 && identity
+        ? `Saved mapping for ${mappingParts(identity)?.name ?? identity}.`
+        : `Saved ${mappings.length} mappings.`;
     return {
-      success: `Saved ${mappings.length} mapping(s).${undecided ? ` ${undecided} left undecided.` : ""}`,
+      success: `${saved}${undecided ? ` ${undecided} left undecided.` : ""}`,
     };
   } catch (error) {
     return fail(400, {

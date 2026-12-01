@@ -66,12 +66,13 @@
     <button type="button" aria-label="Close mapping panel" onclick={close} disabled={busy}><Octicon name="x" size={16} /></button>
   </header>
   <div class="path">
-    <section><div class="endpoint"><span>From</span><div class="chip source-chip"><b data-provider={source.provider}>{getSourceProviderAdapter(source.provider).presentation.initials}</b>
-      <span>{source.label}</span><span aria-hidden="true">⌄</span>
+    <section><div class="endpoint"><span>From</span><div class="chip source-chip" title={source.label}><b data-provider={source.provider}>{getSourceProviderAdapter(source.provider).presentation.initials}</b>
+      <span class="source-name">{source.label}</span><span aria-hidden="true">⌄</span>
       <select aria-label="Configured source" value={source.provider} onchange={e => provider = e.currentTarget.value}>
         {#each sources as s (s.provider)}<option value={s.provider}>{s.label}</option>{/each}
       </select></div></div>
-      <label class:user={!team}>{team ? "Source group" : "Source username"}<input required name="sourceIdentity" maxlength="2048" bind:value={sourceName} {@attach el => el.focus()} /></label>
+      <label for="mapping-source">{team ? "Source group" : "Source username"}</label>
+      <div class={["input-field", {user:!team}]}><input id="mapping-source" required name="sourceIdentity" maxlength="2048" bind:value={sourceName} {@attach el => el.focus()} /></div>
       {#if sourceName}
         {#if !from.result}{@render feedback("Checking…")}
         {:else if from.result.failure}{@render feedback("Could not check this name.")}
@@ -88,7 +89,8 @@
       {#if team}<select aria-label="GHES organization" value={organization} onchange={e => selectedOrg = e.currentTarget.value}>
         {#each scopes.filter(s => s.target === destination.target) as s (s.organization)}<option>{s.organization}</option>{/each}
       </select>{:else}{destination.host}{/if}</div></div>
-      <label class:user={!team}>{team ? "Existing team" : separate ? "New GHES username" : "Existing GHES username"}<input required name="targetLogin" maxlength={team ? 100 : 39} bind:value={login} /></label>
+      <label for="mapping-login">{team ? "Existing team" : separate ? "New GHES username" : "Existing GHES username"}</label>
+      <div class={["input-field", {user:!team}]}><input id="mapping-login" required name="targetLogin" maxlength={team ? 100 : 39} bind:value={login} /></div>
       {#if login}
         {#if !to.result}{@render feedback("Checking…")}
         {:else if to.result.failure === "invalid"}{@render feedback("Enter a valid destination name.", "danger")}
@@ -111,7 +113,8 @@
 <style>
   .path { display:grid; align-items:stretch; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); gap:12px; padding:24px 20px; }
   section,.connector { min-width:0; background:var(--bgColor-default); border:1px solid var(--borderColor-muted); border-radius:10px; padding:18px; }
-  section { display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:14px; overflow-wrap:anywhere; }
+  section { grid-row:1 / span 4; display:grid; grid-template-rows:subgrid; grid-template-columns:minmax(0,1fr); row-gap:inherit; overflow-wrap:anywhere; }
+  section:last-child { grid-column:3; }
   .endpoint,.chip { display:flex; align-items:center; gap:6px; }
   .endpoint { justify-content:space-between; color:var(--fgColor-muted); }
   .endpoint > span,.endpoint b { flex:none; }
@@ -120,21 +123,21 @@
   b[data-provider="bitbucket-server"] { background:var(--bgColor-accent-muted); color:var(--fgColor-accent); }
   .chip { min-width:0; border:1px solid var(--borderColor-default); padding:3px 8px; border-radius:20px; background:var(--bgColor-muted); }
   .source-chip { position:relative; line-height:1.3; }
-  .source-chip span { min-width:0; }
+  .source-name { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
   .source-chip select { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; }
   .source-chip:focus-within { outline:2px solid var(--fgColor-accent); }
   select { min-width:0; max-width:100%; color:var(--fgColor-default); }
-  section input { width:100%; margin-top:7px; border:1px solid var(--borderColor-default); border-radius:7px; background:var(--bgColor-inset); padding:10px 12px; font-family:var(--font-mono); }
-  section label { position:relative; }
-  section label.user::before { content:"@"; position:absolute; bottom:11px; left:12px; color:var(--fgColor-muted); }
-  section label.user input { padding-left:32px; }
-  section input:focus-visible { outline:2px solid var(--fgColor-accent); outline-offset:1px; }
+  section input { width:100%; height:40px; border:1px solid var(--borderColor-default); border-radius:7px; background:var(--bgColor-inset); padding:10px 12px; font-family:var(--font-mono); }
+  .input-field { position:relative; align-self:center; }
+  .input-field.user::before { content:"@"; position:absolute; bottom:11px; left:12px; color:var(--fgColor-muted); }
+  .input-field.user input { padding-left:32px; }
+  section input:focus-visible { outline:none; box-shadow:0 0 0 2px var(--fgColor-accent); }
   .desktop-scope { display:block; } .phone-scope { display:none; }
   @media(max-width:600px) { .desktop-scope {display:none;} .phone-scope {display:block;} }
-  .connector { position:relative; align-self:center; display:grid; padding:4px; }
+  .connector { grid-area:3 / 2; position:relative; align-self:center; display:grid; padding:4px; }
   .connector::before,.connector::after { content:""; position:absolute; top:50%; width:13px; height:2px; background:var(--borderColor-accent-muted); }
   .connector::before { right:100%; } .connector::after { left:100%; }
-  .connector label { cursor:pointer; text-align:center; padding:7px 12px; border:1px solid transparent; border-radius:6px; }
+  .connector label { display:grid; place-items:center; cursor:pointer; height:32px; padding:0 12px; border:1px solid transparent; border-radius:6px; }
   .connector label:has(:checked) { border-color:var(--fgColor-accent); color:var(--fgColor-accent); background:var(--bgColor-accent-muted); }
   .connector label:has(:focus-visible) { outline:2px solid var(--fgColor-accent); }
   p { color:var(--fgColor-muted); overflow-wrap:anywhere; }
@@ -150,7 +153,8 @@
   .warning { display:flex; align-items:center; gap:6px; color:var(--fgColor-attention); }
   @media(max-width:760px) {
     .path { grid-template-columns:minmax(0,1fr); padding:16px; }
-    .connector { grid-auto-flow:column; grid-auto-columns:1fr; }
+    section,section:last-child { grid-area:auto; grid-template-rows:auto; }
+    .connector { grid-area:auto; grid-auto-flow:column; grid-auto-columns:1fr; }
     .connector::before,.connector::after { display:none; }
     footer button { flex:1; }
   }

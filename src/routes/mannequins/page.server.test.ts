@@ -308,7 +308,7 @@ describe("mannequin target selection", () => {
         body: data,
       }),
     } as never);
-    expect(result).toMatchObject({ success: "Saved 1 mapping(s)." });
+    expect(result).toMatchObject({ success: "Saved mapping for project_admin_access." });
     expect(listIdentityMappings(api, "server-org")).toContainEqual(
       expect.objectContaining({
         sourceIdentity: team,
@@ -550,7 +550,7 @@ describe("mannequin target selection", () => {
     const csv =
       "source,source_username,ghes_username,decision\nBitbucket Data Center · source,a,alice,map\n";
     expect(await save({ request: upload(csv) } as never)).toMatchObject({
-      success: expect.stringContaining("Saved 1"),
+      success: "Saved mapping for a.",
     });
     const conflicting =
       "source,source_username,ghes_username,decision\nBitbucket Data Center · source,b,bob,map\nBitbucket Data Center · source,a,other,map\n";
@@ -706,7 +706,7 @@ describe("exact Mappings form text", () => {
 
     expect(
       await urlencoded("saveMappings", `${scope}&sourceIdentity=j%EF%BF%BDrg&targetLogin=jorg`),
-    ).toMatchObject({ success: "Saved 1 mapping(s)." });
+    ).toMatchObject({ success: "Saved mapping for j�rg." });
     expect(listIdentityMappings(api, "server-org")).toMatchObject([
       { sourceIdentity: mappingKey("https://gitlab.example/api/v4", "j�rg"), targetLogin: "jorg" },
     ]);
@@ -754,7 +754,7 @@ describe("exact Mappings form text", () => {
     expect(listIdentityMappings(api, "server-org")).toEqual([]);
 
     expect(await multipart(url(0xef, 0xbf, 0xbd))).toMatchObject({
-      success: "Saved 1 mapping(s).",
+      success: "Saved mapping for j�rg.",
     });
     expect(listIdentityMappings(api, "server-org")).toMatchObject([
       { sourceIdentity: mappingKey("https://gitlab.example/api/v4", "j�rg"), targetLogin: "jorg" },
@@ -838,7 +838,7 @@ describe("GHES keep-separate decisions in Mappings", () => {
         decision: "separate",
         targetLogin: "jsmith-gitlab",
       }),
-    ).toMatchObject({ success: "Saved 1 mapping(s)." });
+    ).toMatchObject({ success: "Saved mapping for jsmith." });
     // ghe-migrator documents no rename for teams, so a separate team is refused and nothing is saved.
     expect(
       await post(actions.saveMappings, "saveMappings", {
@@ -859,7 +859,7 @@ describe("GHES keep-separate decisions in Mappings", () => {
         decision: "map",
         targetLogin: "ops",
       }),
-    ).toMatchObject({ success: "Saved 1 mapping(s)." });
+    ).toMatchObject({ success: "Saved mapping for ops." });
     // A saved merge cannot be edited into a separate team either.
     expect(
       await post(actions.editMapping, "editMapping", {
@@ -941,7 +941,7 @@ describe("GHES keep-separate decisions in Mappings", () => {
         decision: "separate",
         targetLogin: "admin-bitbucket",
       }),
-    ).toMatchObject({ success: "Saved 1 mapping(s)." });
+    ).toMatchObject({ success: "Saved mapping for admin." });
   });
 
   test("edits between map and keep separate only from the decision the editor showed", async () => {
@@ -1002,7 +1002,7 @@ describe("organization-scoped Mappings", () => {
         "mannequin-login",
         "source_identity,target_username\nghost,octocat\n",
       ),
-    ).toMatchObject({ success: "Saved 1 mapping(s)." });
+    ).toMatchObject({ success: "Saved mapping for ghost." });
     expect(listIdentityMappings("https://api.github.com", "cloud-org")).toMatchObject([
       { sourceKind: "mannequin-login", sourceIdentity: "ghost", targetLogin: "octocat" },
     ]);
@@ -1020,7 +1020,7 @@ describe("organization-scoped Mappings", () => {
         "ghe-migrator:gitlab:team",
         `source,source_group,organization,ghes_team\nGitLab · gitlab.example,ops,server-org,server-ops\n`,
       ),
-    ).toMatchObject({ success: "Saved 1 mapping(s)." });
+    ).toMatchObject({ success: "Saved mapping for ops." });
     expect(listIdentityMappings(api, "server-org")).toMatchObject([
       { sourceIdentity: team, targetLogin: "server-ops" },
     ]);

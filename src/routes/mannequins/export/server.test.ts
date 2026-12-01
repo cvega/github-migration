@@ -100,7 +100,7 @@ describe("Mappings CSV size limits", () => {
     );
     const csv = await (await download("ghes", "server-org", kind)).text();
     expect(await upload("ghes", "server-org", kind, csv)).toEqual({
-      success: "Saved 5000 mapping(s).",
+      success: "Saved 5000 mappings.",
     });
     discoverIdentityMapping(
       API,
@@ -140,7 +140,7 @@ describe("Mappings CSV size limits", () => {
     const csv = await (await download("ghes", "server-org", kind)).text();
     expect(new Blob([csv]).size).toBe(2560 * 1024);
     expect(await upload("ghes", "server-org", kind, csv)).toEqual({
-      success: "Saved 5000 mapping(s).",
+      success: "Saved 5000 mappings.",
     });
     getDb()
       .query(
@@ -192,7 +192,7 @@ describe("Mappings CSV scope", () => {
         other.replace("other-org,\n", "other-org,other-ops\n"),
       ),
     ).toEqual({
-      success: "Saved 1 mapping(s).",
+      success: "Saved mapping for ops.",
     });
     expect(
       listIdentityMappings(API, "server-org").filter((row) => row.status === "approved"),
@@ -212,7 +212,7 @@ describe("Mappings CSV scope", () => {
       "source_identity,target_username\n",
     );
     expect(await upload("ghec", "cloud-org", "mannequin-login", csv)).toEqual({
-      success: "Saved 1 mapping(s).",
+      success: "Saved mapping for ghost.",
     });
     // A mannequin file has no decision column; keep separate is for GHES users only.
     expect(
@@ -439,7 +439,7 @@ describe("profile mapping drafts", () => {
       expect(rows[3]![2]).toBe("");
       const edited = csv.replace("hidden,,", "hidden,new-login,");
       expect(await upload("ghes", "server-org", kind, edited)).toEqual({
-        success: "Saved 2 mapping(s). 1 left undecided.",
+        success: "Saved 2 mappings. 1 left undecided.",
       });
       expect(decisions("server-org", kind)[opaque.sourceIdentity]).toEqual([
         "new-login",

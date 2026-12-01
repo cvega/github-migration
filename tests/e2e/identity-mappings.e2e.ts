@@ -117,6 +117,19 @@ test("confirms both sides of the GHES panel and returns keyboard focus", async (
     for (const width of [1280, 850, 390]) {
       await page.setViewportSize({ width, height: 960 });
       await input.focus();
+      const target = page.locator('input[name="targetLogin"]');
+      await expect(input).toHaveCSS("height", "40px");
+      await expect(target).toHaveCSS("height", "40px");
+      await expect(page.getByTitle("Bitbucket Data Center · bitbucket.invalid")).toBeVisible();
+      const control = page.getByRole("group", {name:"Decision"});
+      const options = await control.locator("label").evaluateAll(labels =>
+        labels.map(label => ({width:label.clientWidth, height:label.getBoundingClientRect().height})));
+      expect(options.every(option => option.height === 32 && option.width === options[0]?.width)).toBe(true);
+      if (width > 760) {
+        const [sourceBox, targetBox, decisionBox] = await Promise.all([input.boundingBox(), target.boundingBox(), control.boundingBox()]);
+        expect(sourceBox!.y).toEqual(targetBox!.y);
+        expect(Math.abs(sourceBox!.y + 20 - decisionBox!.y - decisionBox!.height / 2)).toBeLessThan(1);
+      }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.locator("form").filter({has:input}).screenshot({path:info.outputPath(`panel-${team ? "team" : "user"}-${width}.png`)});
     }
