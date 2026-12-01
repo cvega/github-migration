@@ -1,6 +1,5 @@
-import type { graphql } from "@octokit/graphql";
 import { z } from "zod";
-import { countByPagination, type GitHubClient } from "$lib/server/core/github";
+import { countByPagination, type GitHubClient, type GitHubGraphQL } from "$lib/server/core/github";
 import type { DiscoveredRepo, RepoSignals } from "../types";
 
 const count = z.number().int().nonnegative();
@@ -159,7 +158,7 @@ function timeout(error: unknown): boolean {
   );
 }
 async function augment<TOut>(
-  gql: typeof graphql,
+  gql: GitHubGraphQL,
   repos: DiscoveredRepo[],
   build: (count: number) => string,
   map: (repo: DiscoveredRepo, node: unknown) => TOut,
@@ -197,7 +196,7 @@ async function augment<TOut>(
   });
 }
 export function augmentRepoCounts(
-  gql: typeof graphql,
+  gql: GitHubGraphQL,
   repos: DiscoveredRepo[],
 ): Promise<RepoCounts[]> {
   return augment(
@@ -208,7 +207,7 @@ export function augmentRepoCounts(
   );
 }
 export function augmentRepoDetails(
-  gql: typeof graphql,
+  gql: GitHubGraphQL,
   repos: DiscoveredRepo[],
   options: { scanReleases?: boolean } = {},
 ): Promise<RepoDetails[]> {

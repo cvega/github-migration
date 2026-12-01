@@ -1,5 +1,4 @@
-import type { graphql } from "@octokit/graphql";
-import type { GitHubClient } from "$lib/server/core/github";
+import type { GitHubClient, GitHubGraphQL } from "$lib/server/core/github";
 import { safeErrorReason } from "$lib/server/core/safe-error";
 import { getSourceProviderAdapter } from "$lib/source-provider";
 import { analyzeRepo } from "./analysis/repos";
@@ -28,7 +27,7 @@ import {
 } from "./types";
 
 export interface ProfileClients {
-  gql: typeof graphql;
+  gql: GitHubGraphQL;
   rest: GitHubClient & { drainProfileRequests?(): Promise<void> };
   getApiCalls: () => number;
 }

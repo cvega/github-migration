@@ -5,7 +5,6 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createAppAuth } from "@octokit/auth-app";
-import type { graphql } from "@octokit/graphql";
 import { retry } from "@octokit/plugin-retry";
 import { throttling } from "@octokit/plugin-throttling";
 import { Octokit } from "@octokit/rest";
@@ -25,12 +24,13 @@ type GitHubFetch = (url: RequestInfo | URL, init?: RequestInit) => Promise<Respo
 
 /** An authenticated Octokit client (REST + GraphQL), with retry + throttling. */
 export type GitHubClient = InstanceType<typeof RetryOctokit>;
+export type GitHubGraphQL = Octokit["graphql"];
 
 export interface GitHubClients {
   source: InstanceType<typeof RetryOctokit>;
-  sourceGraphql: typeof graphql;
+  sourceGraphql: GitHubGraphQL;
   target: InstanceType<typeof RetryOctokit>;
-  targetGraphql: typeof graphql;
+  targetGraphql: GitHubGraphQL;
   /** Get a fresh source token (auto-refreshes for GitHub App auth). */
   getSourceToken: () => Promise<string>;
   /** Get a fresh target token (auto-refreshes for GitHub App auth). */
@@ -46,7 +46,7 @@ export function createTargetClients(targetAuth: AuthInput, apiUrl: string): GitH
   const { client, getToken } = buildSide(targetAuth, apiUrl, makeThrottleOptions());
   return {
     target: client,
-    targetGraphql: client.graphql as typeof graphql,
+    targetGraphql: client.graphql,
     getTargetToken: getToken,
   };
 }
@@ -218,7 +218,7 @@ export function createClients(opts: {
   return {
     ...createTargetClients(opts.targetAuth, tgtBaseUrl),
     source: srcSide.client,
-    sourceGraphql: srcSide.client.graphql as typeof graphql,
+    sourceGraphql: srcSide.client.graphql,
     getSourceToken: srcSide.getToken,
   };
 }
@@ -500,7 +500,7 @@ export async function getRepoSize(
 
 export async function getRepoCounts(
   client: InstanceType<typeof RetryOctokit>,
-  gql: typeof graphql,
+  gql: GitHubGraphQL,
   owner: string,
   repo: string,
 ): Promise<Counts> {
