@@ -1,6 +1,6 @@
-import type { graphql } from "@octokit/graphql";
+import type { GitHubGraphQL } from "$lib/server/core/github";
 
-export async function getOrgId(gql: typeof graphql, org: string): Promise<string> {
+export async function getOrgId(gql: GitHubGraphQL, org: string): Promise<string> {
   const result = await gql<{ organization: { id: string } }>(
     `query($login: String!) { organization(login: $login) { id } }`,
     { login: org },
@@ -8,7 +8,7 @@ export async function getOrgId(gql: typeof graphql, org: string): Promise<string
   return result.organization.id;
 }
 
-export async function getOrgDatabaseId(gql: typeof graphql, org: string): Promise<string> {
+export async function getOrgDatabaseId(gql: GitHubGraphQL, org: string): Promise<string> {
   const result = await gql<{ organization: { databaseId: number } }>(
     `query($login: String!) { organization(login: $login) { databaseId } }`,
     { login: org },
@@ -17,7 +17,7 @@ export async function getOrgDatabaseId(gql: typeof graphql, org: string): Promis
 }
 
 export async function createGitHubMigrationSource(
-  gql: typeof graphql,
+  gql: GitHubGraphQL,
   orgId: string,
 ): Promise<string> {
   return createTypedMigrationSource(gql, orgId, {
@@ -28,7 +28,7 @@ export async function createGitHubMigrationSource(
 }
 
 export async function createBitbucketCloudMigrationSource(
-  gql: typeof graphql,
+  gql: GitHubGraphQL,
   orgId: string,
 ): Promise<string> {
   return createTypedMigrationSource(gql, orgId, {
@@ -39,7 +39,7 @@ export async function createBitbucketCloudMigrationSource(
 }
 
 export async function createBitbucketMigrationSource(
-  gql: typeof graphql,
+  gql: GitHubGraphQL,
   orgId: string,
 ): Promise<string> {
   return createTypedMigrationSource(gql, orgId, {
@@ -50,7 +50,7 @@ export async function createBitbucketMigrationSource(
 }
 
 export async function createGitLabMigrationSource(
-  gql: typeof graphql,
+  gql: GitHubGraphQL,
   orgId: string,
 ): Promise<string> {
   return createTypedMigrationSource(gql, orgId, {
@@ -61,7 +61,7 @@ export async function createGitLabMigrationSource(
 }
 
 async function createTypedMigrationSource(
-  gql: typeof graphql,
+  gql: GitHubGraphQL,
   orgId: string,
   source: { name: string; sourceUrl: string; type: string },
 ): Promise<string> {
@@ -101,7 +101,7 @@ export interface StartMigrationOptions {
 }
 
 export async function startRepositoryMigration(
-  gql: typeof graphql,
+  gql: GitHubGraphQL,
   options: StartMigrationOptions,
 ): Promise<string> {
   const mutation = `mutation startRepositoryMigration(
@@ -155,7 +155,7 @@ export interface GitHubMigrationStatus {
 }
 
 export async function getRepositoryMigration(
-  gql: typeof graphql,
+  gql: GitHubGraphQL,
   migrationId: string,
 ): Promise<GitHubMigrationStatus> {
   const result = await gql<{ node: GitHubMigrationStatus }>(
@@ -173,7 +173,7 @@ export async function getRepositoryMigration(
 }
 
 export async function abortRepositoryMigration(
-  gql: typeof graphql,
+  gql: GitHubGraphQL,
   migrationId: string,
 ): Promise<boolean> {
   const result = await gql<{ abortRepositoryMigration: { success: boolean } }>(
@@ -186,7 +186,7 @@ export async function abortRepositoryMigration(
 }
 
 export async function getRepositoryNodeId(
-  gql: typeof graphql,
+  gql: GitHubGraphQL,
   owner: string,
   name: string,
 ): Promise<string> {
@@ -200,7 +200,7 @@ export async function getRepositoryNodeId(
 }
 
 export async function archiveRepository(
-  gql: typeof graphql,
+  gql: GitHubGraphQL,
   repositoryId: string,
 ): Promise<boolean> {
   const result = await gql<{ archiveRepository: { repository: { isArchived: boolean } } }>(

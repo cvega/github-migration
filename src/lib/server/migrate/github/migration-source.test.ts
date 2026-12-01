@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { graphql } from "@octokit/graphql";
-import { createTargetClients } from "$lib/server/core/github";
+import { createTargetClients, type GitHubGraphQL } from "$lib/server/core/github";
 import {
   abortRepositoryMigration,
   archiveRepository,
@@ -16,9 +15,9 @@ import {
 
 function gqlMock(
   handler: (query: string, variables: Record<string, unknown>) => unknown,
-): typeof graphql {
+): GitHubGraphQL {
   return (async (query: string, variables: Record<string, unknown>) =>
-    handler(query, variables)) as typeof graphql;
+    handler(query, variables)) as GitHubGraphQL;
 }
 
 describe("GitHub migration GraphQL operations", () => {

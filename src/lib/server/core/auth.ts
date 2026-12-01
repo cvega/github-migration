@@ -20,13 +20,13 @@
  * request it takes precedence over the GitHub App token.
  */
 
-import type { graphql } from "@octokit/graphql";
 import type { AppAuth, AuthInput } from "$lib/migrate/types";
 import { config, decodeBase64Pem } from "./config";
 import {
   createProfileClient,
   createSingleClient,
   type GitHubClient,
+  type GitHubGraphQL,
   getRateLimit,
   normalizeGitHubApiUrl,
   type RateLimitInfo,
@@ -220,7 +220,7 @@ export function resolveSourceAuth(requestToken?: string, requestApp?: AppAuth): 
  * is configured (callers map that to a 400).
  */
 export function getSourceClients(signal?: AbortSignal): {
-  gql: typeof graphql;
+  gql: GitHubGraphQL;
   rest: GitHubClient;
   sourceApiUrl: string;
   getApiCalls: () => number;
@@ -239,7 +239,7 @@ export function getSourceClients(signal?: AbortSignal): {
     ? createProfileClient(sourceAuth, sourceApiUrl, signal, { fetch })
     : rateLimitDependencies.createSingleClient(sourceAuth, sourceApiUrl, { fetch });
   return {
-    gql: client.graphql as typeof graphql,
+    gql: client.graphql,
     rest: client,
     sourceApiUrl,
     getApiCalls: () => apiCalls,
