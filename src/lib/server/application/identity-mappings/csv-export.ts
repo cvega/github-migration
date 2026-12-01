@@ -1,4 +1,5 @@
-import { error } from "@sveltejs/kit";
+import { error, json } from "@sveltejs/kit";
+import { MAX_CSV_BYTES, MAX_CSV_ROWS } from "$lib/migrate/csv-limits";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import {
@@ -6,12 +7,12 @@ import {
   listIdentityMappings,
 } from "$lib/server/migrate/database/identity-mappings";
 import {
+  type IdentityCsvRow,
   type IdentitySourceKind,
-  MAX_CSV_BYTES,
-  MAX_CSV_ROWS,
   writeIdentityCsv,
 } from "$lib/server/migrate/identity-input";
 import { exportedSourceIdentity } from "$lib/server/migrate/source-identity";
+import { draftCsvRows, profileDraft } from "./profile-draft";
 import { isMappingScope, type MappingTarget } from "./saved";
 
 /**
@@ -46,22 +47,31 @@ function exportFileName(target: MappingTarget, organization: string, sourceKind:
  * raw text is a canonical root provider shape and an opaque ref otherwise; the
  * response is never cached and the audit record keeps counts only.
  */
-export function exportMappingsCsv(url: URL, locals: App.Locals): Response {
+export async function exportMappingsCsv(url: URL, locals: App.Locals): Promise<Response> {
   const targetId = url.searchParams.get("target") ?? "";
   const target = targetId ? getMigrationTargetProfile(targetId) : null;
   const organization = url.searchParams.get("org") ?? "";
   const sourceKind = url.searchParams.get("sourceKind") ?? "";
   if (!target || !isMappingScope(target, organization, sourceKind))
     error(400, "Choose a configured target, organization, and identity type.");
-  const mappings = exportedMappings(target, organization, sourceKind);
-  if (mappings.length > MAX_CSV_ROWS)
+  const mode = url.searchParams.get("draft");
+  let rows: IdentityCsvRow[];
+  if (mode !== null) {
+    const draft = profileDraft(target, organization, sourceKind);
+    if (mode === "summary")
+      return json(draft.summary, { headers: { "cache-control": "no-store" } });
+    if (!draft.rows.length) error(404, "No profiled identities are available to export.");
+    rows = await draftCsvRows(target, organization, sourceKind, draft);
+  } else {
+    rows = exportedMappings(target, organization, sourceKind).map((mapping) => ({
+      ...exportedSourceIdentity(sourceKind, mapping.sourceIdentity),
+      targetLogin: mapping.targetLogin,
+      decision: mapping.decision,
+    }));
+  }
+  if (rows.length > MAX_CSV_ROWS)
     error(413, `This export exceeds the CSV import limit of ${MAX_CSV_ROWS} mappings.`);
-  const rows = mappings.map((mapping) => ({
-    ...exportedSourceIdentity(sourceKind, mapping.sourceIdentity),
-    targetLogin: mapping.targetLogin,
-    decision: mapping.decision,
-  }));
-  const csv = writeIdentityCsv(sourceKind, rows);
+  const csv = writeIdentityCsv(sourceKind, rows, mode !== null);
   if (Buffer.byteLength(csv, "utf8") > MAX_CSV_BYTES)
     error(413, `This export exceeds the CSV import limit of ${MAX_CSV_BYTES / 1024} KiB.`);
   recordOperatorAuditEvent(locals, {
@@ -80,7 +90,7 @@ export function exportMappingsCsv(url: URL, locals: App.Locals): Response {
   return new Response(csv, {
     headers: {
       "content-type": "text/csv; charset=utf-8",
-      "content-disposition": `attachment; filename="${exportFileName(target, organization, sourceKind)}"`,
+      "content-disposition": `attachment; filename="${mode === null ? "" : "draft-"}${exportFileName(target, organization, sourceKind)}"`,
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
     },

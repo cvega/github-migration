@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { parse } from "csv-parse/sync";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import * as targets from "$lib/server/core/targets";
 import {
   discoverIdentityMapping,
   listIdentityMappings,
@@ -8,11 +9,17 @@ import {
 } from "$lib/server/migrate/database/identity-mappings";
 import type { IdentitySourceKind } from "$lib/server/migrate/identity-input";
 import { sourceIdentityRef } from "$lib/server/migrate/source-identity";
+import type { RepositoryIdentities } from "$lib/server/profile/collection/identity-records";
+import { settleProfileInventoryRun } from "$lib/server/profile/database/inventories";
+import { createProfileRun } from "$lib/server/profile/database/runs";
 import { DOMAIN_STORES } from "$lib/server/schemas";
+import type { SourceNamespaceInventory } from "$lib/source/types";
 import { actions } from "../+page.server";
 import { GET } from "./+server";
 
 const keys = [
+  "GITLAB_SOURCE_API_URL",
+  "GITLAB_SOURCE_NAMESPACE",
   "GH_TARGET_PAT",
   "GH_TARGET_ORG",
   "GHES_TARGET_ID",
@@ -42,9 +49,15 @@ afterEach(() => {
   }
 });
 
-async function download(target: string, org: string, sourceKind: string): Promise<Response> {
+async function download(
+  target: string,
+  org: string,
+  sourceKind: string,
+  draft?: string,
+): Promise<Response> {
   const url = new URL("http://localhost/mannequins/export");
   url.search = new URLSearchParams({ target, org, sourceKind }).toString();
+  if (draft) url.searchParams.set("draft", draft);
   return GET({ url, locals: { authEnabled: false } } as never);
 }
 
@@ -354,19 +367,19 @@ describe("Mappings CSV export of keys whose raw text is not safe", () => {
 describe("Mappings CSV size limits", () => {
   const kind = "ghe-migrator:gitlab";
 
-  test("500 mappings round-trip and a 501st pending row refuses the whole download", async () => {
+  test("5000 mappings round-trip and a 5001st pending row refuses the whole download", async () => {
     saveIdentityMappings(
       API,
       "server-org",
       kind,
-      Array.from({ length: 500 }, (_, i) => ({
+      Array.from({ length: 5000 }, (_, i) => ({
         sourceIdentity: `https://gitlab.example/users/u${i}`,
         targetLogin: "mapped",
       })),
     );
     const csv = await (await download("ghes", "server-org", kind)).text();
     expect(await upload("ghes", "server-org", kind, csv)).toEqual({
-      success: "Saved 500 mapping(s).",
+      success: "Saved 5000 mapping(s).",
     });
     discoverIdentityMapping(API, "server-org", kind, "https://gitlab.example/users/pending");
     await expect(download("ghes", "server-org", kind)).rejects.toMatchObject({ status: 413 });
@@ -379,12 +392,12 @@ describe("Mappings CSV size limits", () => {
     ).toEqual({ n: 1 });
   });
 
-  test("a 256 KiB export round-trips and one additional byte refuses the whole download", async () => {
+  test("a 2560 KiB export round-trips and one additional byte refuses the whole download", async () => {
     const header = "source_identity,target_username,decision,source\n";
     // Vary the host length so the complete serialized file lands exactly on the byte limit.
-    let remaining = 256 * 1024 - header.length;
-    const mappings = Array.from({ length: 500 }, (_, i) => {
-      const bytes = Math.floor(remaining / (500 - i));
+    let remaining = 2560 * 1024 - header.length;
+    const mappings = Array.from({ length: 5000 }, (_, i) => {
+      const bytes = Math.floor(remaining / (5000 - i));
       remaining -= bytes;
       const name = `u${i}`;
       const prefix = "https://";
@@ -395,9 +408,9 @@ describe("Mappings CSV size limits", () => {
     });
     saveIdentityMappings(API, "server-org", kind, mappings);
     const csv = await (await download("ghes", "server-org", kind)).text();
-    expect(new Blob([csv]).size).toBe(256 * 1024);
+    expect(new Blob([csv]).size).toBe(2560 * 1024);
     expect(await upload("ghes", "server-org", kind, csv)).toEqual({
-      success: "Saved 500 mapping(s).",
+      success: "Saved 5000 mapping(s).",
     });
     getDb()
       .query(
@@ -477,5 +490,153 @@ describe("Mappings CSV scope", () => {
     ] as const)
       await expect(download(target, org, kind)).rejects.toMatchObject({ status: 400 });
     expect(getDb().query("SELECT COUNT(*) AS n FROM audit_events").get()).toEqual({ n: 0 });
+  });
+});
+
+describe("profile mapping drafts", () => {
+  const api = "https://gitlab.example/api/v4";
+  const kind = "ghe-migrator:gitlab";
+  const missing = { kind: "unavailable", reason: "not-reported" } as const;
+  function seedProfile(paths: string[], records: RepositoryIdentities[]) {
+    process.env.GITLAB_SOURCE_API_URL = api;
+    process.env.GITLAB_SOURCE_NAMESPACE = "platform/allowed";
+    createProfileRun({
+      id: "sample",
+      sourceProvider: "gitlab",
+      sourceApiUrl: api,
+      org: "platform",
+    });
+    const inventory: SourceNamespaceInventory = {
+      version: 1,
+      provider: "gitlab",
+      namespace: "platform",
+      sourceApiUrl: api,
+      projectCount: { kind: "exact", value: paths.length },
+      projects: paths.map((path, index) => ({
+        provider: "gitlab",
+        sourceId: String(index),
+        path,
+        name: "repo",
+        visibility: "private",
+        archived: false,
+        defaultBranch: "main",
+        lastActivityAt: null,
+        repositorySizeBytes: missing,
+        storageSizeBytes: missing,
+        lfsObjectsSizeBytes: missing,
+        packagesSizeBytes: missing,
+        wikiSizeBytes: missing,
+        uploadsSizeBytes: missing,
+        jobArtifactsSizeBytes: missing,
+        pipelineArtifactsSizeBytes: missing,
+        snippetsSizeBytes: missing,
+        containerRegistrySizeBytes: missing,
+      })),
+    };
+    settleProfileInventoryRun(
+      "sample",
+      inventory,
+      1,
+      undefined,
+      undefined,
+      new Map(records.map((row, index) => [String(index), row])),
+    );
+  }
+  const person = (login: string, sourceIdentity = `https://gitlab.example/users/${login}`) => ({
+    sourceIdentity,
+    login,
+    displayName: login,
+    email: `${login}@example.com`,
+  });
+  test("downloads only undecided identities in authorized nested namespaces and imports partial opaque references in scope", async () => {
+    const opaque = person("hidden", "https://gitlab.example/context/users/hidden");
+    const alice = person("alice");
+    const admin = person("admin");
+    const decided = person("decided");
+    seedProfile(
+      ["platform/allowed/child/repo", "platform/elsewhere/repo"],
+      [
+        {
+          people: { kind: "at-least", records: [alice, opaque, admin, decided] },
+          teams: {
+            kind: "exact",
+            records: [
+              { sourceIdentity: "https://gitlab.example/groups/tools", displayName: "Tools" },
+            ],
+          },
+        },
+        { people: { kind: "exact", records: [person("denied")] }, teams: missing },
+      ],
+    );
+    saveIdentityMappings(API, "other-org", kind, [
+      { sourceIdentity: decided.sourceIdentity, targetLogin: "approved" },
+    ]);
+    const requests: unknown[] = [];
+    const client = spyOn(targets, "getMigrationTargetClient").mockImplementation((target) => {
+      expect(target.apiUrl).toBe(API);
+      return {
+        users: {
+          list: async (args: unknown) => {
+            requests.push(args);
+            return {
+              data: [
+                { login: "Alice", type: "User" },
+                { login: "admin", type: "User" },
+                { login: "hidden", type: "Organization" },
+              ],
+            };
+          },
+        },
+        teams: {
+          list: async (args: unknown) => {
+            requests.push(args);
+            return { data: [{ slug: "tools" }] };
+          },
+        },
+      } as never;
+    });
+    try {
+      expect(await (await download("ghes", "server-org", kind, "summary")).json()).toEqual({
+        status: "at-least",
+        count: 3,
+        reserved: 1,
+      });
+      const response = await download("ghes", "server-org", kind, "csv");
+      expect(response.headers.get("content-disposition")).toBe(
+        'attachment; filename="draft-mappings-ghes.example.com-server-org-gitlab.csv"',
+      );
+      const csv = await response.text();
+      expect(csv).not.toMatch(/elsewhere|denied|context|example\.com|decided/);
+      const rows = parse(csv);
+      expect(rows[1]).toEqual([alice.sourceIdentity, "Alice", "alice"]);
+      expect(rows[2]![0]).toMatch(/^ref:[a-f0-9]{64}$/);
+      expect(rows[3]![1]).toBe("");
+      const edited = csv.replace(`${rows[2]![0]},,`, `${rows[2]![0]},new-login,`);
+      expect(await upload("ghes", "other-org", kind, edited)).toMatchObject({ status: 400 });
+      expect(await upload("ghes", "server-org", kind, edited)).toEqual({
+        success: "Saved 2 mapping(s). 1 left undecided.",
+      });
+      expect(decisions("server-org", kind)[opaque.sourceIdentity]).toEqual([
+        "new-login",
+        "map",
+        "approved",
+      ]);
+      expect(decisions("server-org", kind)[admin.sourceIdentity]).toBeUndefined();
+      const teamCsv = await (await download("ghes", "server-org", `${kind}:team`, "csv")).text();
+      expect(parse(teamCsv)[1]).toEqual(["https://gitlab.example/groups/tools", "tools", "tools"]);
+      expect(requests).toEqual([{ per_page: 100 }, { org: "server-org", per_page: 100 }]);
+    } finally {
+      client.mockRestore();
+    }
+  });
+  test("unavailable evidence differs from measured empty evidence", async () => {
+    seedProfile(
+      ["platform/allowed/repo"],
+      [{ people: missing, teams: { kind: "exact", records: [] } }],
+    );
+    const summary = async (sourceKind: string) =>
+      (await download("ghes", "server-org", sourceKind, "summary")).json();
+    expect(await summary(kind)).toEqual({ status: "unavailable", count: null, reserved: null });
+    expect(await summary(`${kind}:team`)).toEqual({ status: "exact", count: 0, reserved: 0 });
   });
 });

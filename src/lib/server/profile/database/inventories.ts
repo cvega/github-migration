@@ -189,8 +189,8 @@ const identityRow = z
   .object({ path: z.string(), identities: z.string().nullable() })
   .describe("private repository identities");
 
-/** Read direct repositories in the caller's authorized namespace for the server-side mapping export. */
-export function getProfileRepositoryIdentities(runId: string, namespace: string) {
+/** Read private identity observations for server-side mapping. A namespace selects direct repositories only. */
+export function getProfileRepositoryIdentities(runId: string, namespace?: string) {
   const scope = repositoryNamespace("path", namespace);
   return queryAll(
     getDb().query(`SELECT path, identities FROM profile_source_inventory_projects

@@ -65,3 +65,28 @@ test("saves and imports mappings before target users exist", async ({ page }) =>
   await expect(edit).toHaveCount(0);
   await expect(page.getByText("identity-e2e-bob", { exact: true })).toBeVisible();
 });
+
+test("GHES draft coverage and download follow the selected identity type", async ({ page }) => {
+  await page.goto("/mannequins?target=enterprise");
+  await page.route("**/mannequins/export?**draft=summary", route =>
+    route.fulfill({ json: route.request().url().includes("gitlab")
+      ? { status: "unavailable", count: null, reserved: null }
+      : { status: "at-least", count: 12, reserved: 2 } }));
+  const openExport = page.getByRole("button", { name: "Export CSV" });
+  await expect(openExport).toBeEnabled();
+  await openExport.press("Enter");
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(page.getByText("At least 12 unmapped · at least 2 reserved logins")).toBeVisible();
+    const link = page.getByRole("link", { name: "Download draft CSV" });
+    await link.scrollIntoViewIfNeeded();
+    await link.focus();
+    await expect(link).toBeFocused();
+    await expect(link).toHaveAttribute("href", /target=enterprise.*org=bitbucket-migration-test.*draft=csv/);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({path:test.info().outputPath(`draft-${width}.png`)});
+  }
+  await page.getByLabel("Source identity type").selectOption("ghe-migrator:gitlab");
+  await expect(page.getByText("Profile identity counts are unavailable.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Download draft CSV" })).toHaveCount(0);
+});

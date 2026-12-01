@@ -28,6 +28,8 @@ RUN chmod +x /entrypoint.sh
 ENV NODE_ENV=production
 ENV DATA_DIR=/data
 ENV ARCHIVE_DIR=/archives
+# Allow a 2.5 MiB mapping CSV plus multipart headers.
+ENV BODY_SIZE_LIMIT=3M
 ENV PORT=3000
 ENV ORIGIN=http://localhost:3000
 EXPOSE 3000
