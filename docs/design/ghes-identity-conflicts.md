@@ -1,60 +1,21 @@
 # GHES identity and team conflicts
 
-Map users and teams up front in Mappings; the import stop is a backstop for names nobody mapped.
+Map users and teams up front in Mappings, then migrate. A run uses those
+mappings and does not stop. If GHES reports a user or team that already exists
+there and nobody mapped it, the run stops before importing anything, names it,
+and continues from mapping once it is added.
 
-During migration review, the proposed preflight checks source user names and
-group names for the selected GHES destination. A matching name alone cannot
-identify the person who owns an account or decide who should gain team access.
-User decisions apply across the GHES instance. Team decisions apply within
-the target organization. Review saves each choice as an ordinary mapping.
+The list of names comes from `ghe-migrator conflicts` after `prepare`, the same
+for every provider. It is not predicted before export: for Bitbucket Data
+Center and GitLab the full set of people in an archive only exists after the
+export. User decisions apply across the GHES instance. Team decisions apply
+within the target organization.
 
-## Review before launch
-
-Place the name check after repository mappings and before source handling.
-Use the following states for both single-repository and batch review.
-
-### Names need a decision
-
-Show `<n> names need a decision before launch`. List only the undecided names,
-one per row, under `Source name`, `On GHES`, and `Decision`. Show the source
-identity and the matching GHES login or team slug using the safe display rules
-from Mappings.
-
-- For a user, offer `Map to <existing name>` and `Keep separate`, with neither
-  selected. Mapping attributes the person's history to that account. Keeping
-  the user separate uses a new login for a suspended user.
-- For a team, offer `Merge` with the line `Merging into this team gives its members access to the imported repositories.`
-- Limit hints to observable facts. Flag a reserved name or a username that
-  matches the GitLab bot username pattern. A hint never selects a decision.
-
-When other conflicting names already have decisions, show
-`<m> other names are decided`. Link to the selected destination with
-`Open in Mappings`. If the operator attempts to launch while any name still
-needs a decision, show `Decide <n> names first` above the launch button.
-Launch zero repositories, including those whose names are already decided.
-
-### All names decided
-
-When every conflicting name has a saved decision, replace the rows with
-`<n> names already exist on <host>, all decided` and `Review in Mappings`.
-Launch can proceed.
-
-### No conflicts
-
-Omit the section when the check succeeds and finds zero conflicts.
-
-### Check unavailable
-
-Say that the name check is unavailable and offer `Check again` to retry for
-the selected destination. The operator can still launch. The import-time
-mapping check remains the backstop
-for conflicts the preflight could not check.
-
-## Existing behavior
+## Behavior
 
 ### Mappings
 
-Decisions made in review are ordinary mappings. Mappings lists users per GHES
+Decisions made on the migration detail are ordinary mappings. Mappings lists users per GHES
 instance and teams per organization, with the saved decision. Team conflicts appear here as pending, the same as
 users.
 
@@ -226,10 +187,9 @@ the page. Its response is `no-store`, and the audit record
 pending rows and rows written by ref), never a key or display.
 
 
-### Migration detail, when a decision is still missing at import
+### Migration detail, when a mapping is missing at import
 
-If GHES reports a conflict the preflight did not, the run ends **Failed**, not
-**Review required**.
+The run ends **Failed**, not **Review required**.
 
 - Status line: `Failed: {n} decisions needed` (`1 decision needed` for one),
   followed by `Nothing was imported. The prepared archive is kept on GHES.`
@@ -363,21 +323,3 @@ If GHES reports a conflict the preflight did not, the run ends **Failed**, not
 - Any other stop during mapping keeps its existing handling. A conflict that
   remains after an approved mapping, an interrupted `map` call, and a repeated
   mapping still end in **Review required**.
-
-### Source collection for review
-
-The backend collector takes the repositories admitted for one source instance,
-namespace and destination. Callers must authorize the selection before collecting
-and keep results within that destination's mapping scope. For Bitbucket Cloud,
-the archive writes users for pull request authors across all states and writes
-no teams. Review uses the same repository traversal and exact account URLs as
-the archive. An empty collection is complete only after every selected
-repository was read successfully. A failed or incomplete read makes the whole
-selection unavailable.
-
-Bitbucket Data Center adds historical pull request actors, expands directory
-groups and generates access teams. GitLab adds historical issue and merge
-request actors, the export user and permission-derived teams. Their repository
-membership APIs cannot establish the full archive identity set. Both editions
-return unavailable without partial identities. Review should show the
-unavailable state for these results. Import-time conflict handling still applies.
