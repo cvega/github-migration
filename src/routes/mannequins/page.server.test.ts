@@ -21,6 +21,13 @@ async function post(action: Action | undefined, name: string, fields: Record<str
   } as never);
 }
 
+function refresh() {
+  return post(actions.refreshStatuses, "refreshStatuses", {
+    target: "ghec",
+    organization: "cloud-org",
+  });
+}
+
 const keys = [
   "GITLAB_SOURCE_API_URL",
   "BITBUCKET_SERVER_URL",
@@ -132,7 +139,7 @@ describe("mannequin target selection", () => {
       expect(await check({ request: form("ghec", "cloud-org") } as never)).toMatchObject({
         checked: [{ user: "ready", match: "missing" }],
       });
-      expect(calls).toHaveLength(4);
+      expect(calls).toHaveLength(3);
       expect(calls.every((call) => call.url.startsWith("https://api.github.com/"))).toBe(true);
       expect(calls.every((call) => call.authorization === "token cloud-token")).toBe(true);
     } finally {
@@ -653,10 +660,19 @@ describe("mannequin target selection", () => {
         (await load({ url: new URL("http://localhost/mannequins?target=ghec") } as never))
           ?.reclaimStatuses["cloud-org"];
       const key = JSON.stringify(["mannequin-login", "alice"]);
+      expect(await statuses()).toEqual({});
+      expect(fetchMock).toHaveBeenCalledTimes(0);
       listFails = true;
-      expect((await statuses())?.[key]).toEqual({ text: "Status unavailable right now" });
+      await refresh();
+      expect((await statuses())?.[key]).toMatchObject({
+        text: "Status unavailable right now",
+        asOf: expect.any(String),
+      });
       listFails = false;
+      await refresh();
+      const callsAfterRefresh = fetchMock.mock.calls.length;
       const observed = await statuses();
+      expect(fetchMock).toHaveBeenCalledTimes(callsAfterRefresh);
       const ready = observed?.[key];
       expect(ready?.text).toBe("Ready to invite");
       if (!ready?.ready) throw new Error("Missing ready identity");
@@ -683,7 +699,7 @@ describe("mannequin target selection", () => {
       expect(await send()).toMatchObject({
         success: expect.stringContaining("may have been sent"),
       });
-      expect((await statuses())?.[key]).toEqual({
+      expect((await statuses())?.[key]).toMatchObject({
         text: "Invitation may have been sent · check GitHub before sending again",
         tone: "warning",
       });
@@ -694,6 +710,7 @@ describe("mannequin target selection", () => {
       saveIdentityMappings("https://api.github.com", "cloud-org", "mannequin-login", [
         { sourceIdentity: "fresh", targetLogin: "target-e" },
       ]);
+      await refresh();
       const fresh = (await statuses())?.[JSON.stringify(["mannequin-login", "fresh"])]?.ready;
       if (!fresh) throw new Error("Missing fresh ready identity");
       data.set("ready:cloud-org", fresh);
@@ -1156,8 +1173,9 @@ test("saved reclaim status requires matching claimant or confirmed invitation in
     }),
   );
   try {
+    await refresh();
     const page = await load({ url: new URL("http://localhost/mannequins?target=ghec") } as never);
-    expect(page?.reclaimStatuses[org]).toEqual({
+    expect(page?.reclaimStatuses[org]).toMatchObject({
       [JSON.stringify(["mannequin-login", "claimed"])]: {
         text: "Claimed their history",
         tone: "success",

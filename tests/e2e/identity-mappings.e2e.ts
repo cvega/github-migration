@@ -30,8 +30,9 @@ test("saves an organization member reclaim and imports mappings", async ({ page 
   await expect(page.getByText("identity-e2e-alice", { exact: true })).toBeVisible();
   const send = page.getByRole("button", {name:"Send invitations (0 ready)"});
   await expect(send).toBeDisabled();
-  await page.getByRole("link",{name:"Refresh",exact:true}).click();
-  await expect(send).toBeDisabled();
+  await expect(page.getByRole("button",{name:"Refresh",exact:true})).toBeDisabled();
+  await expect(page.getByText("Claimed their history", { exact:true })).toBeVisible();
+  await expect(page.getByText(/^As of .* UTC$/)).toBeVisible();
   await expect(page.getByText("Status unavailable right now", {exact:true})).toBeVisible();
   await expect(page.getByRole("button",{name:"Check mappings"})).toHaveCount(0);
   await expect(page.getByRole("button",{name:"Add user mapping"})).toBeEnabled();

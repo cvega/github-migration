@@ -16,11 +16,10 @@ import {
   listInstanceIdentityMappings,
   listOrganizationIdentityMappings,
 } from "$lib/server/migrate/database/identity-mappings";
+import { savedReclaimStatuses } from "$lib/server/migrate/database/reclaim-observations";
 import { isIdentitySourceKind } from "$lib/server/migrate/identity-input";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { mappingParts, mappingSource } from "$lib/source/mapping-key";
-
-import { reclaimStatuses } from "./reclaim-status";
 
 function selectedOrganization(url: URL, organizations: string[]): string | null {
   const requested = url.searchParams.get("org");
@@ -169,12 +168,10 @@ export async function identityMappingSummary(url: URL) {
 
   return {
     reclaimStatuses:
-      target.platform === "ghec" && targetAuthReady && !credentialError
+      target.platform === "ghec"
         ? Object.fromEntries(
-            await Promise.all(
-              targetOrganizations.map(
-                async (org) => [org, await reclaimStatuses(target, org)] as const,
-              ),
+            targetOrganizations.map(
+              (org) => [org, savedReclaimStatuses(target.apiUrl, org)] as const,
             ),
           )
         : {},
