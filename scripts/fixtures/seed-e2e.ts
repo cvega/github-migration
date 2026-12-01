@@ -3,6 +3,8 @@ import { mkdirSync, rmSync } from "node:fs";
 import type { Progress } from "../../src/lib/migrate/types";
 import { initializeSchema } from "../../src/lib/server/core/db";
 import { buildProfileDetailRollup } from "../../src/lib/server/profile/analysis/rollup";
+import { withIdentityCounts } from "../../src/lib/server/profile/collection/identity-counts";
+import type { RepositoryIdentities } from "../../src/lib/server/profile/collection/identity-records";
 import {
   parsePersistedCatalogMatches,
   parsePersistedRepoSignals,
@@ -577,8 +579,41 @@ const gitLabProjects = [
     containerRegistrySizeBytes: { kind: "unavailable", reason: "not-reported" },
   },
 ] as const;
+const records = (...names: string[]) =>
+  names.map((displayName) => ({
+    sourceIdentity: `https://gitlab.example.com/users/${displayName}`,
+    displayName,
+  }));
+const fixtureIdentities = new Map<string, RepositoryIdentities>([
+  [
+    "101",
+    {
+      people: { kind: "exact", records: records("shared", "alice") },
+      teams: { kind: "exact", records: [] },
+    },
+  ],
+  [
+    "102",
+    {
+      people: { kind: "at-least", records: records("shared", "bob") },
+      teams: { kind: "unavailable", reason: "forbidden" },
+    },
+  ],
+]);
+const countedInventory = withIdentityCounts(
+  {
+    version: 1,
+    provider: "gitlab",
+    sourceApiUrl: "https://gitlab.example.com/api/v4",
+    namespace: "platform/products/services",
+    projectCount: { kind: "at-least", value: gitLabProjects.length },
+    projects: [...gitLabProjects],
+  },
+  fixtureIdentities,
+);
 const gitLabFixtureMetrics = gitLabMetricFixtures();
 const gitLabSummary = {
+  identityCounts: countedInventory.identityCounts?.all,
   projectCount: { kind: "at-least", value: gitLabProjects.length },
   projectsCaptured: 2,
   visibility: { public: 0, private: 1, internal: 1 },
@@ -633,26 +668,28 @@ const gitLabSummary = {
   membershipScopesOmitted: 3,
 };
 db.prepare(
-  `INSERT INTO profile_source_inventories (run_id, project_count, summary, fetched_at)
-   VALUES (?, ?, ?, ?)`,
+  `INSERT INTO profile_source_inventories (run_id, project_count, identity_counts, summary, fetched_at)
+   VALUES (?, ?, ?, ?, ?)`,
 ).run(
   "seed-e2e-gitlab-profile",
   JSON.stringify(gitLabSummary.projectCount),
+  JSON.stringify(countedInventory.identityCounts),
   JSON.stringify(gitLabSummary),
   completedAt,
 );
 const insertInventoryProject = db.prepare(
   `INSERT INTO profile_source_inventory_projects
-     (run_id, position, source_id, path, payload)
-   VALUES (?, ?, ?, ?, ?)`,
+     (run_id, position, source_id, path, payload, identities)
+   VALUES (?, ?, ?, ?, ?, ?)`,
 );
-for (const [position, project] of gitLabProjects.entries()) {
+for (const [position, project] of countedInventory.projects.entries()) {
   insertInventoryProject.run(
     "seed-e2e-gitlab-profile",
     position,
     project.sourceId,
     project.path,
     JSON.stringify(project),
+    JSON.stringify(fixtureIdentities.get(project.sourceId)),
   );
 }
 
@@ -764,6 +801,7 @@ for (const [position, project] of bitbucketProjects.entries()) {
     project.sourceId,
     project.path,
     JSON.stringify(project),
+    null,
   );
 }
 

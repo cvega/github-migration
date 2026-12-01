@@ -20,12 +20,17 @@ import {
   summarizeGitLabEnrichment,
   summarizeProfileInventory,
 } from "../analysis/overview";
+import { withIdentityCounts } from "../collection/identity-counts";
+import {
+  type RepositoryIdentities,
+  repositoryIdentitiesSchema,
+} from "../collection/identity-records";
 import { repositoryNamespace } from "./namespace";
 import { failProfileRun, getProfileRun, setProfileRunApiCalls } from "./runs";
 import { saveTargetNameExceptions } from "./target-names";
 
 const inventoryCountRow = z
-  .object({ project_count: z.string() })
+  .object({ project_count: z.string(), identity_counts: z.string().nullable() })
   .describe("profile inventory project count");
 const storedPayloadRow = z.object({ payload: z.string() }).describe("profile project payload");
 const inventorySummaryRow = z.object({ summary: z.string() }).describe("profile inventory summary");
@@ -113,19 +118,21 @@ function upsertInventorySummary(
   const result = getDb()
     .prepare(
       `INSERT INTO profile_source_inventories
-				 (run_id, project_count, summary, fetched_at)
-			 SELECT $run_id, $project_count, $summary, $fetched_at
+				 (run_id, project_count, identity_counts, summary, fetched_at)
+			 SELECT $run_id, $project_count, $identity_counts, $summary, $fetched_at
 			 WHERE EXISTS (
 				 SELECT 1 FROM profile_runs
 				 WHERE profile_runs.id = $id AND profile_runs.state = 'running'
 			 )
 			 ON CONFLICT(run_id) DO UPDATE SET
 				 project_count = excluded.project_count,
+         identity_counts = excluded.identity_counts,
 				 summary = excluded.summary,
 				 fetched_at = excluded.fetched_at`,
     )
     .run({
       $run_id: runId,
+      $identity_counts: parsed.identityCounts ? JSON.stringify(parsed.identityCounts) : null,
       $project_count: JSON.stringify(parsed.projectCount),
       $summary: serializeSummary(summarizeProfileInventory(parsed)),
       $fetched_at: new Date(nowMs ?? Date.now()).toISOString(),
@@ -135,18 +142,24 @@ function upsertInventorySummary(
 }
 
 /** Stores projects in source order and with only their durable provider details. */
-function replaceInventoryProjects(runId: string, parsed: SourceNamespaceInventory): void {
+function replaceInventoryProjects(
+  runId: string,
+  parsed: SourceNamespaceInventory,
+  identities?: ReadonlyMap<string, RepositoryIdentities>,
+): void {
   const database = getDb();
   database.prepare("DELETE FROM profile_source_inventory_projects WHERE run_id = ?").run(runId);
   const insertProject = database.prepare(
     `INSERT INTO profile_source_inventory_projects
-			 (run_id, position, source_id, path, payload)
-		 VALUES ($run_id, $position, $source_id, $path, $payload)`,
+			 (run_id, position, source_id, path, payload, identities)
+		 VALUES ($run_id, $position, $source_id, $path, $payload, $identities)`,
   );
   for (const [position, project] of parsed.projects.entries()) {
     const providerDetails = storedProviderDetails(project);
     if (providerDetails !== project.providerDetails) project.providerDetails = providerDetails;
+    const records = identities?.get(project.sourceId);
     insertProject.run({
+      $identities: records ? JSON.stringify(repositoryIdentitiesSchema.parse(records)) : null,
       $run_id: runId,
       $position: position,
       $source_id: project.sourceId,
@@ -160,13 +173,39 @@ export function saveProfileInventory(
   runId: string,
   inventory: SourceNamespaceInventory,
   nowMs?: number,
+  identities?: ReadonlyMap<string, RepositoryIdentities>,
 ): void {
   assertInventoryBelongsToRun(runId, inventory);
-  const parsed = parseSourceNamespaceInventory(inventory);
+  const parsed = parseSourceNamespaceInventory(
+    identities ? withIdentityCounts(inventory, identities) : inventory,
+  );
   getDb().transaction(() => {
     upsertInventorySummary(runId, parsed, nowMs);
-    replaceInventoryProjects(runId, parsed);
+    replaceInventoryProjects(runId, parsed, identities);
   })();
+}
+
+const identityRow = z
+  .object({ path: z.string(), identities: z.string().nullable() })
+  .describe("private repository identities");
+
+/** Read direct repositories in the caller's authorized namespace for the server-side mapping export. */
+export function getProfileRepositoryIdentities(runId: string, namespace: string) {
+  const scope = repositoryNamespace("path", namespace);
+  return queryAll(
+    getDb().query(`SELECT path, identities FROM profile_source_inventory_projects
+    WHERE run_id = $id${scope.sql} ORDER BY position`),
+    identityRow,
+    { $id: runId, ...scope.params },
+  ).map((row) => ({
+    path: row.path,
+    ...(row.identities === null
+      ? ({
+          people: { kind: "unavailable", reason: "not-reported" },
+          teams: { kind: "unavailable", reason: "not-reported" },
+        } as const)
+      : repositoryIdentitiesSchema.parse(JSON.parse(row.identities))),
+  }));
 }
 
 export function getProfileInventory(
@@ -174,7 +213,9 @@ export function getProfileInventory(
   namespace?: string,
 ): SourceNamespaceInventory | null {
   const row = queryOne(
-    getDb().prepare("SELECT project_count FROM profile_source_inventories WHERE run_id = $run_id"),
+    getDb().prepare(
+      "SELECT project_count, identity_counts FROM profile_source_inventories WHERE run_id = $run_id",
+    ),
     inventoryCountRow,
     { $run_id: runId },
   );
@@ -192,7 +233,16 @@ export function getProfileInventory(
       { $run_id: runId, ...scope.params },
     );
     const projectCount = JSON.parse(row.project_count);
+    const totals = row.identity_counts && JSON.parse(row.identity_counts);
+    // Scoped profiles cover direct repositories only, excluding nested GitLab groups.
+    const identityCounts =
+      namespace === undefined
+        ? totals
+        : namespace === run.org && totals
+          ? { all: totals.direct, direct: totals.direct }
+          : undefined;
     return parseSourceNamespaceInventory({
+      ...(identityCounts && { identityCounts }),
       version: 1,
       provider: run.sourceProvider,
       sourceApiUrl: run.sourceApiUrl,
@@ -380,9 +430,10 @@ export function settleProfileInventoryRun(
   apiCalls: number,
   nowMs?: number,
   enrichment?: SourceProfileEnrichment,
+  identities?: ReadonlyMap<string, RepositoryIdentities>,
 ): void {
   getDb().transaction(() => {
-    saveProfileInventory(runId, inventory, nowMs);
+    saveProfileInventory(runId, inventory, nowMs, identities);
     if (enrichment) saveSourceProfileEnrichment(runId, enrichment);
     setProfileRunApiCalls(runId, apiCalls);
     if (inventory.projectCount.kind === "unavailable") {

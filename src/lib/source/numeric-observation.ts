@@ -23,6 +23,10 @@ export const numericObservationSchema = z.discriminatedUnion("kind", [
     .strict(),
 ]);
 
+export const identityCountsSchema = z
+  .object({ people: numericObservationSchema, teams: numericObservationSchema })
+  .strict();
+
 /**
  * Dependency-free so metric declarations can store an observation without
  * importing the profile types that depend on the metric registry.

@@ -5,6 +5,7 @@ import type {
   SourceInventoryProgress,
   SourceNamespaceInventory,
 } from "$lib/source/types";
+import type { RepositoryIdentities } from "./collection/identity-records";
 import { failProfileInventoryRun, settleProfileInventoryRun } from "./database/inventories";
 import { createProfileRun, getProfileRun } from "./database/runs";
 import type { ProfileRun } from "./types";
@@ -34,6 +35,11 @@ interface InventoryRunnerDeps<Client extends InventoryProfileClient> {
     inventory: SourceNamespaceInventory,
     options: { signal?: AbortSignal },
   ): Promise<SourceProfileEnrichment>;
+  collectIdentities?(
+    client: Client,
+    inventory: SourceNamespaceInventory,
+    options: { signal?: AbortSignal },
+  ): Promise<ReadonlyMap<string, RepositoryIdentities>>;
   isApiError?(error: unknown): boolean;
 }
 
@@ -115,12 +121,18 @@ async function runInventoryProfile<Client extends InventoryProfileClient>(
         ? await deps.enrich(client, inventory, { signal: input.signal })
         : undefined;
     input.signal?.throwIfAborted();
+    const identities =
+      inventory.projectCount.kind === "unavailable"
+        ? undefined
+        : await deps.collectIdentities?.(client, inventory, { signal: input.signal });
+    input.signal?.throwIfAborted();
     settleProfileInventoryRun(
       input.id,
       inventory,
       client.getApiCalls() - initialCalls,
       undefined,
       enrichment,
+      identities,
     );
   } catch (error) {
     const name = provider.inventoryName;

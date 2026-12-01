@@ -46,6 +46,7 @@ describe("profile database schema", () => {
     ).toEqual([
       { name: "run_id" },
       { name: "project_count" },
+      { name: "identity_counts" },
       { name: "summary" },
       { name: "fetched_at" },
     ]);

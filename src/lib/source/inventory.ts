@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { numericObservationSchema } from "$lib/source/numeric-observation";
+import { identityCountsSchema, numericObservationSchema } from "$lib/source/numeric-observation";
 import type { SourceNamespaceInventory, SourceProjectInventory } from "$lib/source/types";
 import {
   getSourceProviderAdapter,
@@ -84,6 +84,7 @@ const sourceProjectProviderDetailsSchema = z.discriminatedUnion("provider", [
 const sourceProjectInventorySchema = z
   .object({
     provider: z.enum(SOURCE_PROVIDERS),
+    identityCounts: identityCountsSchema.optional(),
     sourceId: z.string().min(1).max(255),
     path: z.string().min(1).max(2_048),
     name: z.string().min(1).max(255),
@@ -112,6 +113,10 @@ const sourceNamespaceInventoryShape = z
     sourceApiUrl: z.string().min(1).max(2_048),
     namespace: z.string().min(1).max(2_048),
     projectCount: numericObservationSchema,
+    identityCounts: z
+      .object({ all: identityCountsSchema, direct: identityCountsSchema })
+      .strict()
+      .optional(),
     projects: z.array(sourceProjectInventorySchema).max(MAX_SOURCE_INVENTORY_PROJECTS),
   })
   .strict();

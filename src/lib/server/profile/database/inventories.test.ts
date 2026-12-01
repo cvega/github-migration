@@ -7,6 +7,8 @@ import type {
   ProfileNumericMetric,
   SourceNamespaceInventory,
 } from "$lib/source/types";
+import { withIdentityCounts } from "../collection/identity-counts";
+import type { RepositoryIdentities } from "../collection/identity-records";
 import { getProfileDetail } from "../service";
 import {
   getBitbucketActivityPage,
@@ -14,6 +16,8 @@ import {
   getBitbucketLfsTracking,
   getProfileInventory,
   getProfileInventorySummary,
+  getProfileRepositoryIdentities,
+  getScopedInventorySummary,
   saveProfileInventory,
   settleProfileInventoryRun,
 } from "./inventories";
@@ -68,6 +72,115 @@ function createRun(): void {
 }
 
 describe("profile source inventories", () => {
+  test("stores private identity records and distinct counts and keeps descendant evidence outside direct scope", () => {
+    createRun();
+    const base = inventory().projects[0]!;
+    const input = inventory({
+      projects: [base, { ...base, sourceId: "2", path: "platform/group/app" }],
+      projectCount: { kind: "exact", value: 2 },
+    });
+    const person = (login: string) => ({
+      sourceIdentity: `https://gitlab.example.com/users/${login}`,
+      login,
+      displayName: login,
+      email: `${login}@example.com`,
+    });
+    const team = {
+      sourceIdentity: "https://gitlab.example.com/groups/operations",
+      displayName: "Operations",
+    };
+    const observations = new Map<string, RepositoryIdentities>([
+      [
+        "1",
+        {
+          people: { kind: "exact", records: ["one", "shared", "shared"].map(person) },
+          teams: { kind: "exact", records: [team] },
+        },
+      ],
+      [
+        "2",
+        {
+          people: { kind: "at-least", records: ["shared", "other"].map(person) },
+          teams: { kind: "unavailable", reason: "forbidden" },
+        },
+      ],
+    ]);
+    const snapshot = withIdentityCounts(input, observations);
+    settleProfileInventoryRun("run", input, 1, undefined, undefined, observations);
+    expect(getProfileRepositoryIdentities("run", "platform")).toEqual([
+      {
+        path: base.path,
+        people: { kind: "exact", records: ["one", "shared"].map(person) },
+        teams: { kind: "exact", records: [team] },
+      },
+    ]);
+    expect(getProfileRepositoryIdentities("run", "platform/group")[0]?.teams).toEqual({
+      kind: "unavailable",
+      reason: "forbidden",
+    });
+    expect(JSON.stringify(getProfileDetail("run"))).not.toContain("shared");
+    expect(getProfileInventory("run")).toEqual(snapshot);
+    expect(getProfileDetail("run")?.inventorySummary?.identityCounts).toEqual({
+      people: { kind: "at-least", value: 3 },
+      teams: { kind: "at-least", value: 1 },
+    });
+    expect(getProfileDetail("run")?.planningRepos[1]?.identityCounts?.people).toEqual({
+      kind: "at-least",
+      value: 2,
+    });
+    expect(getScopedInventorySummary("run", "platform")?.identityCounts).toEqual({
+      people: { kind: "exact", value: 2 },
+      teams: { kind: "exact", value: 1 },
+    });
+    expect(JSON.stringify(snapshot)).not.toContain("shared");
+  });
+
+  test("rejects invalid private records atomically and reports missing repository evidence", () => {
+    createRun();
+    const input = inventory();
+    saveProfileInventory("run", input);
+    const observations = new Map<string, RepositoryIdentities>([
+      [
+        "1",
+        {
+          people: {
+            kind: "exact",
+            records: [
+              {
+                sourceIdentity: "https://gitlab.example.com/users/one?private_token=fixture",
+                displayName: "One",
+              },
+            ],
+          },
+          teams: { kind: "exact", records: [] },
+        },
+      ],
+    ]);
+    expect(() =>
+      settleProfileInventoryRun("run", input, 1, undefined, undefined, observations),
+    ).toThrow();
+    expect(getProfileRun("run")?.state).toBe("running");
+    expect(getProfileInventory("run")).toEqual(input);
+    expect(getProfileRepositoryIdentities("run", "platform")).toEqual([
+      { path: "platform/api", people: unavailable, teams: unavailable },
+    ]);
+    expect(getProfileRepositoryIdentities("run", "unassigned")).toEqual([]);
+  });
+
+  test("preserves failed collection, incomplete discovery and measured empty inventories", () => {
+    const failed = withIdentityCounts(inventory(), new Map());
+    expect(failed.projects[0]?.identityCounts?.people).toEqual(unavailable);
+    expect(failed.identityCounts?.all.teams).toEqual(unavailable);
+    for (const projectCount of [
+      unavailable,
+      { kind: "exact", value: 0 },
+      { kind: "at-least", value: 0 },
+    ] as const) {
+      const empty = withIdentityCounts(inventory({ projects: [], projectCount }), new Map());
+      expect(empty.identityCounts?.all.people).toEqual(projectCount);
+    }
+  });
+
   test("resolves target collisions across the full inventory without expanding the planning catalog", () => {
     createRun();
     const base = inventory().projects[0]!;

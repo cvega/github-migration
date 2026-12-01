@@ -93,6 +93,7 @@
 			running={run.state === "running"}
 			progress={live.inventoryProgress}
 			summary={inventorySummary}
+			repositories={planningRepos}
 		/>
 		{#if run.state === "completed" && planningRepos.length > 0 && provider.capabilities.planning}
 			<Plan {planner} canExport={provider.capabilities.export} />

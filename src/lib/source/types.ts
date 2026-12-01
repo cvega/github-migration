@@ -15,6 +15,11 @@ export type NumericObservation =
   | { kind: "at-least"; value: number }
   | { kind: "unavailable"; reason: ObservationUnavailableReason };
 
+export interface IdentityCounts {
+  people: NumericObservation;
+  teams: NumericObservation;
+}
+
 interface GitLabProjectDetails {
   provider: "gitlab";
   commitCount?: NumericObservation;
@@ -46,6 +51,7 @@ interface BitbucketServerProjectDetails {
 export type SourceProjectProviderDetails = GitLabProjectDetails | BitbucketServerProjectDetails;
 
 export interface SourceProjectInventory {
+  identityCounts?: IdentityCounts;
   provider: SourceProvider;
   sourceId: string;
   path: string;
@@ -75,6 +81,7 @@ export interface SourceInventoryProgress {
 }
 
 export interface SourceNamespaceInventory {
+  identityCounts?: { all: IdentityCounts; direct: IdentityCounts };
   version: 1;
   provider: SourceProvider;
   sourceApiUrl: string;

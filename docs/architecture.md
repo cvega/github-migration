@@ -485,7 +485,7 @@ dashboard recovers interrupted work and prunes retained history.
 | `profile_target_name_exceptions` | Resolved migration target names | One entry per completed-run repository whose target differs from its source leaf |
 | `profile_repos` | Repository analysis within a profile | Idempotent per run and repository; queried in filtered pages |
 | `profile_source_inventories` | Provider-neutral inventory summary | One normalized summary per profile run |
-| `profile_source_inventory_projects` | Source inventory projects | Ordered, normalized project rows for paginated access |
+| `profile_source_inventory_projects` | Source inventory projects | Ordered project rows with private identity evidence separate from public inventory |
 | `profile_source_project_profiles` | Provider-specific project profiles | Stores normalized per-project profile payloads keyed to inventory rows |
 | `profile_repository_analysis_runs` | Repository analysis lifecycle and rollups | One nonterminal child run per completed GitHub profile |
 | `profile_repository_analysis_jobs` | Durable repository analysis queue | One leased job per selected repository and analysis run |
