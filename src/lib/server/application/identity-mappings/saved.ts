@@ -3,6 +3,7 @@ import { MAX_CSV_BYTES } from "$lib/migrate/csv-limits";
 import { type GhesDecision, isGhesDecision } from "$lib/migrate/ghes-decisions";
 import { configuredGrantSource } from "$lib/server/application/self-service/grants";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
+import { config } from "$lib/server/core/config";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import {
   editIdentityMapping,
@@ -17,7 +18,10 @@ import {
   parseIdentityCsv,
   validateIdentityInput,
 } from "$lib/server/migrate/identity-input";
+import { isAtlassianAccountId } from "$lib/source/bitbucket-cloud-account";
+import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { mappingKey, mappingParts, mappingSource } from "$lib/source/mapping-key";
+import { profileRecords } from "./profile-draft";
 
 const STALE_ROW = "The mapping changed or was removed. Reload before editing.";
 
@@ -147,6 +151,24 @@ export function configuredMappingApi(sourceKind: IdentitySourceKind) {
     : "";
 }
 
+function manualSourceKey(
+  api: string,
+  kind: IdentitySourceKind,
+  target: MappingTarget,
+  org: string,
+  name: string,
+) {
+  const key = mappingKey(api, name);
+  if (
+    api === BITBUCKET_CLOUD_API_URL &&
+    kind === "ghe-migrator:bitbucket-server" &&
+    !isAtlassianAccountId(name) &&
+    !profileRecords(target, org, kind).records.has(key)
+  )
+    throw new Error("Choose a profiled person or enter an Atlassian account ID.");
+  return key;
+}
+
 async function submittedMappings(
   data: FormData,
   target: MappingTarget,
@@ -154,6 +176,8 @@ async function submittedMappings(
   sourceKind: IdentitySourceKind,
 ): Promise<ParsedIdentityCsv | null> {
   const api = configuredMappingApi(sourceKind);
+  if (data.has("workspace") && data.get("workspace") !== config.sources.bitbucket.cloudWorkspace())
+    throw new Error("The configured workspace changed. Reload before saving.");
   if (data.has("source") && (!api || data.get("source") !== mappingSource(sourceKind, api)))
     throw new Error("The configured source changed. Reload before saving.");
   const name = String(data.get("sourceIdentity") ?? "");
@@ -166,7 +190,7 @@ async function submittedMappings(
     sourceIdentity: data.has("sourceKey")
       ? (referencedIdentity(target.apiUrl, organization, sourceKind, data) ?? "")
       : sourceKind.startsWith("ghe-migrator:")
-        ? mappingKey(api, name)
+        ? manualSourceKey(api, sourceKind, target, organization, name)
         : name,
     targetLogin: String(data.get("targetLogin") ?? ""),
     decision: formDecision(data),

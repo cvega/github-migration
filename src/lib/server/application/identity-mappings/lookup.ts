@@ -1,7 +1,9 @@
 import { error } from "@sveltejs/kit";
 import { getMigrationTargetClient, getMigrationTargetProfile } from "$lib/server/core/targets";
 import { type IdentitySourceKind, validateIdentityInput } from "$lib/server/migrate/identity-input";
-import { mappingKey } from "$lib/source/mapping-key";
+import { isAtlassianAccountId } from "$lib/source/bitbucket-cloud-account";
+import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
+import { mappingKey, mappingParts } from "$lib/source/mapping-key";
 import { profileRecords } from "./profile-draft";
 import { configuredMappingApi, isMappingScope, type MappingTarget } from "./saved";
 
@@ -52,6 +54,14 @@ export async function lookupMapping(params: URLSearchParams) {
     }
     return destination(target, org, team, name);
   }
+  if (params.get("side") === "people") {
+    if (
+      kind !== "ghe-migrator:bitbucket-server" ||
+      configuredMappingApi(kind) !== BITBUCKET_CLOUD_API_URL
+    )
+      error(400, "Choose the configured Bitbucket Cloud workspace.");
+    return cloudPeople(target, org, name);
+  }
   return profileMatch(target, org, kind, name);
 }
 
@@ -73,4 +83,25 @@ function profileMatch(target: MappingTarget, org: string, kind: IdentitySourceKi
     ? `in ${projects[0]}${projects.length > 1 ? ` and ${projects.length - 1} more projects` : ""}`
     : `active in ${status === "exact" ? "" : "at least "}${count} ${count === 1 ? "repository" : "repositories"}`;
   return { name: match.displayName, detail: `Found in profile · ${detail}` };
+}
+
+function cloudPeople(target: MappingTarget, org: string, name: string) {
+  const query = name.trim().toLowerCase();
+  if (!query) return [];
+  const { records, status } = profileRecords(target, org, "ghe-migrator:bitbucket-server");
+  const people = [];
+  for (const [key, record] of records) {
+    const matches = isAtlassianAccountId(name)
+      ? record.accountId === name
+      : [record.displayName, record.nickname].some((value) => value?.toLowerCase().includes(query));
+    if (!matches) continue;
+    const count = record.repositories.size;
+    const seen = `seen in ${status === "exact" ? "" : "at least "}${count} ${count === 1 ? "repository" : "repositories"}`;
+    people.push({
+      identity: mappingParts(key)!.name,
+      name: record.displayName,
+      detail: [record.nickname, seen].filter(Boolean).join(" · "),
+    });
+  }
+  return people;
 }

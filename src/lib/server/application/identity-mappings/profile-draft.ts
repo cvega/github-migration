@@ -11,11 +11,19 @@ import {
   getProfileRepositoryIdentities,
 } from "$lib/server/profile/database/inventories";
 import { latestSourceReports } from "$lib/server/profile/database/runs";
-import { mappingParts } from "$lib/source/mapping-key";
+import { isAtlassianAccountId } from "$lib/source/bitbucket-cloud-account";
+import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
+import { mappingKey, mappingParts } from "$lib/source/mapping-key";
 import { isNamespaceInScope } from "$lib/source-provider";
 
 type Target = MigrationTargetProfile;
-type ProfileIdentity = { sourceIdentity: string; displayName: string; login?: string };
+type ProfileIdentity = {
+  sourceIdentity: string;
+  displayName: string;
+  login?: string;
+  nickname?: string;
+  accountId?: string;
+};
 
 function draftProvider(kind: IdentitySourceKind) {
   if (kind.startsWith("ghe-migrator:gitlab")) return "gitlab";
@@ -44,7 +52,13 @@ function authorizedRepositories(
   return repos.length || allowed(`${run.namespace}/repo`) ? repos : null;
 }
 
-type ProfileRecord = { name?: string; displayName: string; repositories: Set<string> };
+type ProfileRecord = {
+  name?: string;
+  displayName: string;
+  repositories: Set<string>;
+  nickname?: string;
+  accountId?: string;
+};
 
 export function profileRecords(target: Target, org: string, kind: IdentitySourceKind) {
   const provider = draftProvider(kind);
@@ -72,7 +86,22 @@ export function profileRecords(target: Target, org: string, kind: IdentitySource
     }
   }
   const missing = !observed || (unavailable && !records.size);
-  return { records, status: missing ? "unavailable" : complete ? "exact" : "at-least" };
+  return {
+    records: mappingRecords(api, records),
+    status: missing ? "unavailable" : complete ? "exact" : "at-least",
+  };
+}
+
+// Stored profiles group sightings by Bitbucket UUID. Once all repositories
+// are counted, use the witnessed account ID for the same user's archive key.
+function mappingRecords(api: string, records: Map<string, ProfileRecord>) {
+  if (api !== BITBUCKET_CLOUD_API_URL) return records;
+  return new Map(
+    Array.from(records, ([key, record]) => [
+      isAtlassianAccountId(record.accountId) ? mappingKey(api, record.accountId) : key,
+      record,
+    ]),
+  );
 }
 
 function addRecords(
@@ -85,11 +114,13 @@ function addRecords(
     const name = kind.endsWith(":team")
       ? (mappingParts(row.sourceIdentity)?.name ?? row.displayName)
       : row.login;
-    const record = records.get(row.sourceIdentity) ?? {
+    const record: ProfileRecord = records.get(row.sourceIdentity) ?? {
       displayName: row.displayName,
       repositories: new Set<string>(),
     };
     record.name = name ?? record.name;
+    record.nickname ??= row.nickname;
+    record.accountId ??= row.accountId;
     record.repositories.add(path);
     records.set(row.sourceIdentity, record);
   }

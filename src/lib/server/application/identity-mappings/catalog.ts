@@ -9,6 +9,7 @@ import {
   mannequinTargetCredentialError,
 } from "$lib/server/application/mannequins";
 import { configuredGrantSource } from "$lib/server/application/self-service/grants";
+import { config } from "$lib/server/core/config";
 import { getMigrationTargetProfile, getMigrationTargetProfiles } from "$lib/server/core/targets";
 import {
   type IdentityMapping,
@@ -16,6 +17,7 @@ import {
   listOrganizationIdentityMappings,
 } from "$lib/server/migrate/database/identity-mappings";
 import { isIdentitySourceKind } from "$lib/server/migrate/identity-input";
+import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { mappingParts, mappingSource } from "$lib/source/mapping-key";
 
 function selectedOrganization(url: URL, organizations: string[]): string | null {
@@ -173,7 +175,9 @@ export function identityMappingSummary(url: URL) {
     organization,
     mappingSources: (["bitbucket-server", "gitlab"] as const).flatMap((provider) => {
       const api = configuredGrantSource(provider);
-      return api ? [{ provider, label: mappingSource(provider, api) }] : [];
+      const workspace =
+        api === BITBUCKET_CLOUD_API_URL ? config.sources.bitbucket.cloudWorkspace() : undefined;
+      return api ? [{ provider, label: mappingSource(provider, api), workspace }] : [];
     }),
     targetAuthReady,
     error: credentialError,

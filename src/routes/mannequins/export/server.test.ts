@@ -18,6 +18,9 @@ import { GET as lookup } from "../lookup/+server";
 import { GET } from "./+server";
 
 const keys = [
+  "BITBUCKET_SOURCE_EDITION",
+  "BITBUCKET_CLOUD_WORKSPACE",
+  "BITBUCKET_SERVER_PROJECT_KEYS",
   "GITLAB_SOURCE_API_URL",
   "GITLAB_SOURCE_NAMESPACE",
   "GH_TARGET_PAT",
@@ -241,23 +244,28 @@ describe("profile mapping drafts", () => {
   const api = "https://gitlab.example/api/v4";
   const kind = "ghe-migrator:gitlab";
   const missing = { kind: "unavailable", reason: "not-reported" } as const;
-  function seedProfile(paths: string[], records: RepositoryIdentities[]) {
+  function seedProfile(
+    paths: string[],
+    records: RepositoryIdentities[],
+    provider: "gitlab" | "bitbucket-server" = "gitlab",
+    sourceApiUrl = api,
+  ) {
     process.env.GITLAB_SOURCE_API_URL = api;
     process.env.GITLAB_SOURCE_NAMESPACE = "platform/allowed";
     createProfileRun({
       id: "sample",
-      sourceProvider: "gitlab",
-      sourceApiUrl: api,
+      sourceProvider: provider,
+      sourceApiUrl,
       org: "platform",
     });
     const inventory: SourceNamespaceInventory = {
       version: 1,
-      provider: "gitlab",
+      provider,
       namespace: "platform",
-      sourceApiUrl: api,
+      sourceApiUrl,
       projectCount: { kind: "exact", value: paths.length },
       projects: paths.map((path, index) => ({
-        provider: "gitlab",
+        provider,
         sourceId: String(index),
         path,
         name: "repo",
@@ -311,6 +319,34 @@ describe("profile mapping drafts", () => {
     const response = await lookup({ url, locals: { authEnabled: false } } as never);
     return response.json();
   }
+
+  test("Cloud searches scoped names, nicknames and account IDs and counts distinct repositories in the profile", async () => {
+    const cloud = "https://api.bitbucket.org/2.0";
+    const cloudKind = "ghe-migrator:bitbucket-server";
+    process.env.BITBUCKET_SOURCE_EDITION = "cloud";
+    process.env.BITBUCKET_CLOUD_WORKSPACE = "platform";
+    const row = {
+      sourceIdentity: mappingKey(cloud, "uuid"),
+      displayName: "Maria Lopez",
+      nickname: "mlo",
+      accountId: "557058:c0b72ad0-1cb5-4018-9cdc-0cde8492c443",
+    };
+    seedProfile(
+      ["platform/one", "platform/two"],
+      [1, 2].map(() => ({
+        people: { kind: "exact", records: [row] },
+        teams: missing,
+      })),
+      "bitbucket-server",
+      cloud,
+    );
+    for (const query of ["MARIA", "mLo", row.accountId])
+      expect(await checkName(query, "people", cloudKind)).toEqual([
+        { identity: row.accountId, name: "Maria Lopez", detail: "mlo · seen in 2 repositories" },
+      ]);
+    process.env.BITBUCKET_CLOUD_WORKSPACE = "other";
+    expect(await checkName("mlo", "people", cloudKind)).toEqual([]);
+  });
 
   test("confirms observed names and counts only authorized repositories", async () => {
     const alice = { ...person("alice"), displayName: "Alice Example" };

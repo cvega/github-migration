@@ -21,7 +21,7 @@ const pull = z.object({ author: account, participants: z.array(member) });
 const page = z.object({ values: z.array(z.unknown()), next: z.url().optional() });
 
 function person(u: z.infer<typeof account>): Identity {
-  // The migration archive's user URL contains the brace-free Bitbucket UUID.
+  // Group observations by Bitbucket UUID and retain the account ID for mapping.
   return {
     sourceIdentity: mappingKey(BITBUCKET_CLOUD_API_URL, u.uuid.slice(1, -1)),
     displayName: u.display_name,
