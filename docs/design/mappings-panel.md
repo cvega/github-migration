@@ -105,6 +105,33 @@ Lookup lines:
 
 ![Revision 2, phone](mockups/mappings/panel-phone.png)
 
+## Home page: profile, map, migrate
+
+![Home page, needs mapping (top) and all mapped (bottom)](mockups/mappings/home.png)
+
+Three cards in the current home card style, in order:
+
+1. **Profile** (`/profile`): "Inventory a source: repositories, size, activity,
+   and the people who worked in them." Footer: "{n} sources · {n} people".
+2. **Map people** (`/mannequins`): "Match source users and teams to GitHub
+   before you migrate, so imports never stop to ask." A progress bar with
+   "{mapped} of {people} people mapped" and, when some are missing, an amber
+   "{n} to map", an amber card border and an "Export people to map" link that
+   downloads the draft CSV. When none are missing: green "Done" and
+   "{n} teams mapped". Counts are totals across GHES destinations, using the same
+   rule as Export people to map (profiled people with no saved mapping). With
+   no GHES destination configured, the line reads "{n} ready to invite" from the
+   GHEC reclaim statuses instead of the bar.
+3. **Migrate** (`/migrate`): "Run one repository or a batch, with live progress
+   and crash-safe recovery." When people are unmapped: amber "{n} people aren't
+   mapped. Runs into GHES stop before import until they are." When all are
+   mapped: green "Everyone profiled is mapped." and the link reads "Start a
+   migration". Footer shows "{n} active" or "Ready".
+
+Title "Profile, map, and migrate"; subtitle "Inventory your sources, match the
+people in them to GitHub, then move repositories with nothing left to decide."
+Operators without Mappings access see the Map card's counts but no export link.
+
 ## Mockups
 
 ![GHES user mapping, GitLab source](mockups/mappings/main.png)
