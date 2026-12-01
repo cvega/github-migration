@@ -1,6 +1,6 @@
 /**
  * GitLab.com -> GHEC: offline route contract from hosted project export through
- * GHEC archive upload, import and recovery (beads nj1.14).
+ * GHEC archive upload, import and recovery.
  *
  * EVERY PROVIDER RESPONSE IN THIS FILE IS SYNTHETIC. Nothing here is a recording
  * of a GitLab.com, GitHub-owned storage or GHEC exchange. Shapes follow the

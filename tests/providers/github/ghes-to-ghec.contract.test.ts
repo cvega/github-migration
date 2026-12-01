@@ -1,5 +1,5 @@
 /**
- * GHES -> GHEC archive route: offline wire contract (beads nj1.10).
+ * GHES -> GHEC archive route: offline wire contract.
  *
  * EVERY PAYLOAD IN THIS FILE IS SYNTHETIC. Nothing here is a recording of a
  * GitHub Enterprise Server or GitHub Enterprise Cloud transcript. The shapes
