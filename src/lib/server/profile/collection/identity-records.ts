@@ -20,7 +20,11 @@ const sourceIdentity = z
     );
   });
 const account = z.object({ sourceIdentity, displayName: z.string().min(1) }).strict();
-const person = account.extend({ login: z.string().optional(), email: z.string().optional() });
+const person = account.extend({
+  login: z.string().optional(),
+  email: z.string().optional(),
+  bot: z.boolean().optional(),
+});
 const unavailable = z
   .object({ kind: z.literal("unavailable"), reason: z.enum(OBSERVATION_UNAVAILABLE_REASONS) })
   .strict();

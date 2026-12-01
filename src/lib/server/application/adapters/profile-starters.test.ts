@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { closeStore, initStore } from "$lib/server/core/db";
-import { getProfileInventorySummary } from "$lib/server/profile/database/inventories";
+import {
+  getProfileInventorySummary,
+  getProfileRepositoryIdentities,
+} from "$lib/server/profile/database/inventories";
 import { countProfileRuns, getProfileRun } from "$lib/server/profile/database/runs";
 import { profileStore } from "$lib/server/profile/database/schema";
 import {
@@ -241,6 +244,10 @@ describe("gitlab profile request budget", () => {
     expect(requests).toEqual(["/api/v4/groups/platform/projects"]);
     const summary = getProfileInventorySummary(run.id);
     expect(summary?.projectsCaptured).toBe(50);
+    expect(getProfileRepositoryIdentities(run.id, "platform")[0]).toMatchObject({
+      people: { kind: "unavailable", reason: "request-budget" },
+      teams: { kind: "unavailable", reason: "request-budget" },
+    });
     expect(summary?.storage.repositorySizeBytes).toEqual({
       kind: "unavailable",
       reason: "request-budget",

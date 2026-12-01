@@ -18,6 +18,7 @@ import {
   getGitLabProfileRequestBudget,
   getGitLabSourceClient,
 } from "$lib/server/source/gitlab/config";
+import { collectGitLabIdentities } from "$lib/server/source/gitlab/identities";
 import {
   type DiscoverGitLabInventoryOptions,
   discoverGitLabInventory,
@@ -55,6 +56,11 @@ export function gitLabProfileRunnerDeps(
       inventory: SourceNamespaceInventory,
       enrichment: { signal?: AbortSignal },
     ) => collectGitLabProfileEnrichment(sourceClient, inventory, { ...enrichment, apiCallCeiling }),
+    collectIdentities: (
+      sourceClient: GitLabClient,
+      inventory: SourceNamespaceInventory,
+      options: { signal?: AbortSignal },
+    ) => collectGitLabIdentities(sourceClient, inventory, { ...options, apiCallCeiling }),
     isApiError: (error: unknown) => error instanceof GitLabApiError,
   };
 }
