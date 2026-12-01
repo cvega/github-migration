@@ -175,7 +175,7 @@ refused with `Enter map or keep_separate as the decision.` The result reads
 `Saved {n} mapping(s).`, followed by `{m} left undecided.` when there are some.
 A file with no decision to save is refused with `The CSV has no decisions to
 save. Fill in {target column} for a row.` Every other rule is unchanged: the
-file is strictly decoded, at most 500 rows and 256 KiB, a padded or malformed
+file is strictly decoded, at most 5000 rows and 2560 KiB, a padded or malformed
 row refuses the whole file by row number, a duplicate (including a ref and its
 key) is refused, and saving never replaces a different saved decision. So a
 file imported unchanged saves the same decisions on the same exact keys, and

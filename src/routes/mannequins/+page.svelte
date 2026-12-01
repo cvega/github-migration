@@ -3,7 +3,9 @@
 	import { enhance } from "$app/forms";
 	import { page } from "$app/state";
 	import Octicon from "$lib/components/Octicon.svelte";
+	import { MAX_CSV_ROWS } from "$lib/migrate/csv-limits";
 	import DecisionFields from "./DecisionFields.svelte";
+	import DraftExport from "./DraftExport.svelte";
 
 	let { data, form } = $props();
 	type RowEditor = { row: (typeof data.identityMappings)[number]; trigger: HTMLButtonElement };
@@ -127,6 +129,9 @@
 				{isGhes(sourceKind) ? "Names that still need a decision have an empty target. Fill them in and import the file." : ""}</p>
 			<div class="flex justify-end gap-2"><button type="button" class="secondary" onclick={() => editor = null}>Cancel</button>
 				<button type="submit" class="primary">Download CSV</button></div>
+			{#if sourceKind && isGhes(sourceKind)}
+				<DraftExport target={scope.target} org={scope.organization} {sourceKind} />
+			{/if}
 		</form>
 	{:else if editor && scope}
 		<form method="POST" enctype="multipart/form-data" action={action("saveMappings")} use:enhance={submit} class="space-y-3 rounded-md border border-gray-700 bg-gray-900 p-4">
@@ -159,7 +164,7 @@
 				{/if}
 			{:else}
 				<label>CSV file<input type="file" name="csv" accept=".csv,text/csv" required /></label>
-				<p class="text-sm text-gray-400">Header: <code class="break-all">{csvHeader}</code>{isGhesUser(sourceKind) ? ", with map or keep_separate as each decision" : ""}. Up to 500 mappings. An exported file imports as it is; rows left empty stay undecided.</p>
+				<p class="text-sm text-gray-400">Header: <code class="break-all">{csvHeader}</code>{isGhesUser(sourceKind) ? ", with map or keep_separate as each decision" : ""}. Up to {MAX_CSV_ROWS} mappings. An exported file imports as it is; rows left empty stay undecided.</p>
 			{/if}
 			<div class="flex justify-end gap-2"><button type="button" class="secondary" onclick={() => editor = null}>Cancel</button>
 				<button type="submit" class="primary" disabled={busy}>{editor === "csv" ? "Import mappings" : "Save mapping"}</button></div>

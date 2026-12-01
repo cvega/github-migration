@@ -1,10 +1,12 @@
 import { fail } from "@sveltejs/kit";
+import { MAX_CSV_BYTES } from "$lib/migrate/csv-limits";
 import { type GhesDecision, isGhesDecision } from "$lib/migrate/ghes-decisions";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import {
   editIdentityMapping,
   findIdentityMappingByRef,
+  listIdentityMappings,
   removeIdentityMapping,
   saveIdentityMappings,
 } from "$lib/server/migrate/database/identity-mappings";
@@ -13,13 +15,14 @@ import {
   bitbucketUserIdentity,
   type IdentitySourceKind,
   isIdentitySourceKind,
-  MAX_CSV_BYTES,
   type ParsedIdentityCsv,
   parseIdentityCsv,
   validateIdentityInput,
 } from "$lib/server/migrate/identity-input";
-import { sourceIdentityAuditId } from "$lib/server/migrate/source-identity";
+import { sourceIdentityAuditId, sourceIdentityRef } from "$lib/server/migrate/source-identity";
 import { getBitbucketServerSourceConfig } from "$lib/server/source/bitbucket/config";
+
+import { profileDraftRefs } from "./profile-draft";
 
 const STALE_ROW = "The mapping changed or was removed. Reload before editing.";
 
@@ -191,13 +194,22 @@ async function submittedMappings(
   const file = data.get("csv");
   if (file instanceof File && file.size > 0) {
     if (file.size > MAX_CSV_BYTES) return null;
-    return parseIdentityCsv(
-      sourceKind,
-      await uploadedCsvText(file),
-      (ref) =>
-        findIdentityMappingByRef(target.apiUrl, organization, sourceKind, ref)?.sourceIdentity ??
-        null,
-    );
+    let savedRefs: Map<string, string> | undefined;
+    let draftRefs: Map<string, string> | undefined;
+    return parseIdentityCsv(sourceKind, await uploadedCsvText(file), (ref) => {
+      savedRefs ??= new Map(
+        listIdentityMappings(target.apiUrl, organization)
+          .filter((mapping) => mapping.sourceKind === sourceKind)
+          .map((mapping) => [
+            sourceIdentityRef(sourceKind, mapping.sourceIdentity),
+            mapping.sourceIdentity,
+          ]),
+      );
+      const key = savedRefs.get(ref);
+      if (key !== undefined) return key;
+      draftRefs ??= profileDraftRefs(target, organization, sourceKind);
+      return draftRefs.get(ref) ?? null;
+    });
   }
   const mapping = validateIdentityInput(sourceKind, {
     sourceIdentity: formSourceIdentity(data, target, organization, sourceKind),
@@ -217,7 +229,8 @@ export async function saveMappingInput(data: FormData, locals: App.Locals) {
   }
   try {
     const submitted = await submittedMappings(data, target, organization, sourceKind);
-    if (!submitted) return fail(400, { error: "CSV files must be 256 KiB or smaller." });
+    if (!submitted)
+      return fail(400, { error: `CSV files must be ${MAX_CSV_BYTES / 1024} KiB or smaller.` });
     const { mappings, undecided } = submitted;
     saveIdentityMappings(target.apiUrl, organization, sourceKind, mappings);
     recordOperatorAuditEvent(locals, {

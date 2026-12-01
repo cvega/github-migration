@@ -1,5 +1,6 @@
 import { parse } from "csv-parse/sync";
 import { stringify } from "csv-stringify/sync";
+import { MAX_CSV_ROWS } from "$lib/migrate/csv-limits";
 import {
   canKeepSeparate,
   type GhesDecision,
@@ -145,8 +146,6 @@ function validateTarget(kind: IdentitySourceKind, targetLogin: string, decision:
 /** The decision words a Mappings CSV uses, as the interface says them; `rename` is ghe-migrator's term. */
 const CSV_DECISIONS: Record<string, GhesDecision> = { map: "map", keep_separate: "separate" };
 const CSV_DECISION_WORDS: Record<GhesDecision, string> = { map: "map", separate: "keep_separate" };
-export const MAX_CSV_BYTES = 256 * 1024;
-export const MAX_CSV_ROWS = 500;
 /** An exported stand-in for a key that is not shown: the opaque ref its row already has on the page. */
 const CSV_REF = /^ref:[0-9a-f]{64}$/;
 
@@ -304,9 +303,13 @@ function inertDisplay(text: string): string {
  * pending row has an empty target and decision. Keys and targets are written
  * exactly, so importing the file unchanged saves the same decisions again.
  */
-export function writeIdentityCsv(kind: IdentitySourceKind, rows: IdentityCsvRow[]): string {
+export function writeIdentityCsv(
+  kind: IdentitySourceKind,
+  rows: IdentityCsvRow[],
+  draft = false,
+): string {
   const ghes = kind.startsWith("ghe-migrator:");
-  const decided = canKeepSeparate(kind);
+  const decided = !draft && canKeepSeparate(kind);
   const header = [
     "source_identity",
     csvTargetHeader(kind),

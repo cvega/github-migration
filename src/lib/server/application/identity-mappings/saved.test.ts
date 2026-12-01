@@ -273,18 +273,18 @@ describe("saving identity mappings", () => {
     expect(result).toEqual({ success: "Saved 1 mapping(s)." });
   });
 
-  test("rejects a CSV file over 256 KiB", async () => {
+  test("rejects a CSV file over 2560 KiB", async () => {
     const result = await saveMappingInput(
       form({
         ...ghes,
         sourceKind: "mannequin-id",
-        csv: new File(["x".repeat(256 * 1024 + 1)], "big.csv"),
+        csv: new File(["x".repeat(2560 * 1024 + 1)], "big.csv"),
       }),
       locals,
     );
     expect(result).toMatchObject({
       status: 400,
-      data: { error: "CSV files must be 256 KiB or smaller." },
+      data: { error: "CSV files must be 2560 KiB or smaller." },
     });
   });
 
