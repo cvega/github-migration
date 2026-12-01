@@ -13,6 +13,8 @@ import {
   type IdentityMapping,
 } from "$lib/server/migrate/database/identity-mappings";
 
+import { isReclaimLogin } from "$lib/server/migrate/identity-input";
+
 const LOGIN_PATTERN = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
 const NODE_ID_PATTERN = /^[a-zA-Z0-9_=-]{1,200}$/;
 const STALE_APPROVAL = "The mapping changed or was removed. Reload before approving.";
@@ -34,7 +36,7 @@ function invitationInputFailure(
   if (!NODE_ID_PATTERN.test(mannequinId)) {
     return fail(400, { mannequinId, error: "The mannequin identifier is invalid." });
   }
-  if (!LOGIN_PATTERN.test(targetLogin)) {
+  if (!isReclaimLogin(targetLogin)) {
     return fail(400, { mannequinId, error: "Enter a valid GitHub username." });
   }
   if (!isMannequinTargetAuthAvailable(target)) {

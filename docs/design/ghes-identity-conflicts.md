@@ -172,7 +172,7 @@ scope or a removed row is refused with `CSV row {n}: No listed identity matches
 this ref; export the CSV again.` A GHES row with an empty target and decision
 stays undecided and is counted, not saved; a target without a decision is
 refused with `Enter map or keep_separate as the decision.` The result reads
-`Saved {n} mapping(s).`, followed by `{m} left undecided.` when there are some.
+`Saved mapping for {source name}.` for one mapping or `Saved {n} mappings.` otherwise, followed by `{m} left undecided.` when there are some.
 A file with no decision to save is refused with `The CSV has no decisions to
 save. Fill in {target column} for a row.` Every other rule is unchanged: the
 file is strictly decoded, at most 5000 rows and 2560 KiB, a padded or malformed

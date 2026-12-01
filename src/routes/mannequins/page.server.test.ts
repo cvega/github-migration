@@ -132,7 +132,7 @@ describe("mannequin target selection", () => {
       expect(await check({ request: form("ghec", "cloud-org") } as never)).toMatchObject({
         checked: [{ user: "ready", match: "missing" }],
       });
-      expect(calls).toHaveLength(3);
+      expect(calls).toHaveLength(4);
       expect(calls.every((call) => call.url.startsWith("https://api.github.com/"))).toBe(true);
       expect(calls.every((call) => call.authorization === "token cloud-token")).toBe(true);
     } finally {
@@ -1026,4 +1026,94 @@ describe("organization-scoped Mappings", () => {
     ]);
     expect(listIdentityMappings(api, "other-org")).toEqual([]);
   });
+});
+
+test("GHEC lookup confirms an active organization member and omits unobserved SSO", async () => {
+  const { GET } = await import("./lookup/+server");
+  const url = new URL(
+    "http://localhost/mannequins/lookup?target=ghec&org=cloud-org&provider=gitlab&sourceKind=mannequin-login&side=to&name=jordan_acme",
+  );
+  let active = false;
+  const fake = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (input: Parameters<typeof fetch>[0]) => {
+        const path = new URL(input instanceof Request ? input.url : input).pathname;
+        if (path === "/users/jordan_acme")
+          return Response.json({ login: "jordan_acme", name: "Jordan" });
+        if (path === "/orgs/cloud-org/memberships/jordan_acme")
+          return Response.json({ state: active ? "active" : "pending" });
+        throw new Error("Unexpected GitHub request");
+      },
+      { preconnect: fetch.preconnect },
+    ),
+  );
+  const lookup = async () => (await GET({ url, locals: { authEnabled: false } } as never)).json();
+  try {
+    expect(await lookup()).toBeNull();
+    active = true;
+    expect(await lookup()).toEqual({ name: "Jordan", detail: "Member of cloud-org" });
+    url.searchParams.set("org", "unconfigured");
+    await expect(lookup()).rejects.toMatchObject({ status: 400 });
+  } finally {
+    fake.mockRestore();
+  }
+});
+
+test("saved reclaim status requires matching claimant or confirmed invitation in the same organization", async () => {
+  const api = "https://api.github.com";
+  const org = "cloud-org";
+  for (const login of [
+    "claimed",
+    "sent",
+    "before-import",
+    "uncertain",
+    "other-claimant",
+    "edited",
+  ]) {
+    saveIdentityMappings(api, org, "mannequin-login", [
+      { sourceIdentity: login, targetLogin: "jordan_acme" },
+    ]);
+  }
+  const { beginIdentityInvitation, markIdentityInvitationSent } = await import(
+    "$lib/server/migrate/database/identity-mappings"
+  );
+  for (const id of ["sent", "uncertain", "edited"]) {
+    const invitation = {
+      targetApiUrl: api,
+      targetOrg: org,
+      sourceIdentity: id,
+      targetLogin: id === "edited" ? "previous-user" : "jordan_acme",
+    };
+    beginIdentityInvitation(invitation);
+    if (id !== "uncertain") markIdentityInvitationSent(invitation);
+  }
+  const nodes = ["claimed", "sent", "uncertain", "other-claimant", "edited"].map((login) => ({
+    id: login,
+    login,
+    claimant:
+      login === "claimed"
+        ? { login: "Jordan_ACME" }
+        : login === "other-claimant"
+          ? { login: "someone-else" }
+          : null,
+  }));
+  const fake = spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json({
+      data: {
+        organization: {
+          mannequins: { nodes, pageInfo: { hasNextPage: false } },
+        },
+      },
+    }),
+  );
+  try {
+    const page = await load({ url: new URL("http://localhost/mannequins?target=ghec") } as never);
+    expect(page?.reclaimStatuses[org]).toEqual({
+      [JSON.stringify(["mannequin-login", "claimed"])]: "claimed",
+      [JSON.stringify(["mannequin-login", "sent"])]: "sent",
+      [JSON.stringify(["mannequin-login", "before-import"])]: "mapped",
+    });
+  } finally {
+    fake.mockRestore();
+  }
 });

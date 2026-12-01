@@ -1,9 +1,16 @@
 import { error } from "@sveltejs/kit";
+import { lookupTargetMember } from "$lib/server/application/mannequins";
+import { configuredGrantSource } from "$lib/server/application/self-service/grants";
 import { getMigrationTargetClient, getMigrationTargetProfile } from "$lib/server/core/targets";
-import { type IdentitySourceKind, validateIdentityInput } from "$lib/server/migrate/identity-input";
+import {
+  type IdentitySourceKind,
+  isReclaimLogin,
+  validateIdentityInput,
+} from "$lib/server/migrate/identity-input";
 import { isAtlassianAccountId } from "$lib/source/bitbucket-cloud-account";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { mappingKey, mappingParts } from "$lib/source/mapping-key";
+import { isSourceProvider, type SourceProvider } from "$lib/source-provider";
 import { profileRecords } from "./profile-draft";
 import { configuredMappingApi, isMappingScope, type MappingTarget } from "./saved";
 
@@ -30,16 +37,34 @@ async function destination(target: MappingTarget, org: string, team: boolean, na
   }
 }
 
+async function reclaimLookup(params: URLSearchParams, target: MappingTarget, org: string) {
+  const provider = params.get("provider");
+  if (!isSourceProvider(provider) || !configuredGrantSource(provider))
+    error(400, "Choose a configured source.");
+  const name = params.get("name") ?? "";
+  if (params.get("side") !== "to") {
+    return profileMatch(target, org, "mannequin-login", name, provider);
+  }
+  if (!isReclaimLogin(name)) error(400, "Enter a valid destination name.");
+  try {
+    const member = await lookupTargetMember(getMigrationTargetClient(target), org, name);
+    return member.state === "ready"
+      ? { name: member.name ?? name, detail: `Member of ${org}` }
+      : null;
+  } catch {
+    error(502, "Could not check organization membership.");
+  }
+}
+
 export async function lookupMapping(params: URLSearchParams) {
   const target = getMigrationTargetProfile(params.get("target") ?? "");
   const org = params.get("org") ?? "";
   const kind = params.get("sourceKind") ?? "";
-  if (
-    target?.platform !== "ghes" ||
-    !isMappingScope(target, org, kind) ||
-    !kind.startsWith("ghe-migrator:")
-  )
-    error(400, "Choose a configured GHES mapping scope.");
+  if (!target || !isMappingScope(target, org, kind))
+    error(400, "Choose a configured mapping scope.");
+  if (target.platform === "ghec" && kind === "mannequin-login")
+    return reclaimLookup(params, target, org);
+  if (!kind.startsWith("ghe-migrator:")) error(400, "Choose a configured GHES mapping scope.");
   const name = params.get("name") ?? "";
   const team = kind.endsWith(":team");
   if (params.get("side") === "to") {
@@ -65,14 +90,20 @@ export async function lookupMapping(params: URLSearchParams) {
   return profileMatch(target, org, kind, name);
 }
 
-function profileMatch(target: MappingTarget, org: string, kind: IdentitySourceKind, name: string) {
+function profileMatch(
+  target: MappingTarget,
+  org: string,
+  kind: IdentitySourceKind,
+  name: string,
+  provider?: SourceProvider,
+) {
   let key: string;
   try {
-    key = mappingKey(configuredMappingApi(kind), name);
+    key = mappingKey(provider ? configuredGrantSource(provider) : configuredMappingApi(kind), name);
   } catch {
     return null;
   }
-  const { records, status } = profileRecords(target, org, kind);
+  const { records, status } = profileRecords(target, org, kind, provider);
   const match = records.get(key);
   if (!match) return null;
   const projects = [

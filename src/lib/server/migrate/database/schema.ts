@@ -41,7 +41,7 @@ export const MIGRATE_DURABLE_TABLES = [
     name: "migration_identity_mappings",
     purpose: "Approved source-to-target identity decisions",
     notes:
-      "Scoped by target API, source kind, and source identity, and by organization for team merges and mannequins; a GHES user decision applies to the whole instance. Each decision maps a user or merges a team into an existing one, or keeps a GHES user separate under a new login",
+      "Scoped by target API, source kind, and source identity, and by organization for team merges and mannequins; a GHES user decision applies to the whole instance. Each decision maps a user or merges a team into an existing one, or keeps a GHES user separate under a new login. Mannequin mappings added through the panel retain the configured source label",
   },
 ] as const satisfies readonly DurableTableContract[];
 
@@ -105,6 +105,7 @@ const MIGRATE_DDL = `
     target_org TEXT NOT NULL COLLATE NOCASE,
     source_kind TEXT NOT NULL,
     source_identity TEXT NOT NULL,
+    source_label TEXT,
     target_login TEXT,
     -- 'map' attributes to or merges into target_login; 'separate' creates a new
     -- suspended GHES user (ghe-migrator rename). ghe-migrator has no supported
@@ -194,7 +195,7 @@ export function pruneTerminalMigrationHistory(
 /** Migrate domain store descriptor — see `$lib/server/schemas`. */
 export const migrateStore: DomainStore = {
   domain: "migrate",
-  version: 14,
+  version: 15,
   tables: MIGRATE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(MIGRATE_DDL)).immediate();

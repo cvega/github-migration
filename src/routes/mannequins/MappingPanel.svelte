@@ -6,7 +6,7 @@
   import type { PageData } from "./$types";
 
   let { destination, scopes, sources, team, action, submit, close, busy }: {
-    destination: PageData["scopes"][number]; scopes: PageData["scopes"]; sources: PageData["mappingSources"];
+    destination: PageData["scopes"][number]; scopes: PageData["scopes"]; sources: (PageData["reclaimSources"][number] & { workspace?: string })[];
     team: boolean; action: string; submit: NonNullable<Parameters<typeof enhance>[1]>; close: () => void; busy: boolean;
   } = $props();
   let provider = $state("");
@@ -16,9 +16,10 @@
   let decision = $state("map");
   const source = $derived(sources.find(s => s.provider === provider) ?? sources[0]!);
   const organization = $derived(selectedOrg || destination.organization);
-  const sourceKind = $derived(`ghe-migrator:${source.provider}${team ? ":team" : ""}`);
+  const reclaim = $derived(destination.platform === "ghec");
+  const sourceKind = $derived(reclaim ? "mannequin-login" : `ghe-migrator:${source.provider}${team ? ":team" : ""}`);
   type Card = { name: string; detail: string };
-  const cloud = $derived(!team && !!source.workspace);
+  const cloud = $derived(!reclaim && !team && !!source.workspace);
   const chip = $derived(cloud ? `Bitbucket Cloud · ${source.workspace}` : source.label);
   const sourceLabel = $derived(chip.split(" · "));
   let query = $state("");
@@ -33,6 +34,7 @@
     $effect(() => {
       const name = getName();
       const params = new URLSearchParams({ side, name, sourceKind, target: destination.target, org: organization });
+      if (reclaim) params.set("provider", source.provider);
       if (side === "to") params.set("decision", decision);
       result = null;
       if (!name) return;
@@ -63,7 +65,7 @@
   const sourceDisplayName = $derived(cloud ? chosen?.name ?? unseenAccount : sourceName);
   const to = lookup("to", () => login);
   const separate = $derived(decision === "separate");
-  const checked = $derived(to.result && (to.result.failure === "unavailable" || (!to.result.failure && (separate ? !to.result.card : !!to.result.card))));
+  const checked = $derived(to.result && ((!reclaim && to.result.failure === "unavailable") || (!to.result.failure && (separate ? !to.result.card : !!to.result.card))));
 </script>
 
 {#snippet feedback(message: string, tone: "neutral" | "danger" | "success" = "neutral")}
@@ -71,16 +73,17 @@
 {/snippet}
 <form method="POST" {action} use:enhance={submit} class="overflow-hidden rounded-xl border border-gray-700 bg-gray-900 text-sm">
   <input type="hidden" name="target" value={destination.target} /><input type="hidden" name="organization" value={organization} />
-  <input type="hidden" name="sourceKind" value={sourceKind} /><input type="hidden" name="source" value={source.label} />
+  <input type="hidden" name="sourceKind" value={sourceKind} /><input type="hidden" name={reclaim ? "reclaimSource" : "source"} value={source.label} />
+  {#if reclaim}<input type="hidden" name="reclaimProvider" value={source.provider} />{/if}
   <header class="flex items-center justify-between gap-3 p-4 sm:p-5">
     <div><h3 class="text-base font-semibold">New {team ? "team" : "user"} mapping</h3>
-      <p class={{"desktop-scope":!team}}>{team ? "Applies to this group in every project migrated into the organization." : `Applies to every repository migrated to ${destination.host}.`}</p>{#if !team}<p class="phone-scope">Applies to this GHES instance.</p>{/if}</div>
+      <p class={{"desktop-scope":!team && !reclaim}}>{reclaim ? `Applies to every repository migrated into ${organization} on GitHub Enterprise Cloud.` : team ? "Applies to this group in every project migrated into the organization." : `Applies to every repository migrated to ${destination.host}.`}</p>{#if !team && !reclaim}<p class="phone-scope">Applies to this GHES instance.</p>{/if}</div>
     <button type="button" aria-label="Close mapping panel" onclick={close} disabled={busy}><Octicon name="x" size={16} /></button>
   </header>
   <div class="body">
-    {#if team}
+    {#if team || reclaim}
       <input type="hidden" name="decision" value="map" />
-      <p class="info"><Octicon name="info" /> A source group can only be merged into an existing GHES team.</p>
+      <p class="info"><Octicon name="info" /> {reclaim ? "Reclaim a mannequin as an organization member after import." : "A source group can only be merged into an existing GHES team."}</p>
     {:else}
       <fieldset><legend class="sr-only">Decision</legend>
         {#each ["map", "separate"] as value (value)}
@@ -130,25 +133,26 @@
       </section>
       <div class="arrow"><Octicon name="arrow-right" /></div>
       <section>
-        <span>{team ? "Organization" : "Destination"}</span>
-        <div class={["endpoint", {readonly:!team}]} title={team ? `${organization} · ${destination.host}` : destination.host}>
+        <span>{team || reclaim ? "Organization" : "Destination"}</span>
+        <div class={["endpoint", {readonly:!team && !reclaim}]} title={team || reclaim ? `${organization} · ${destination.host}` : destination.host}>
           <Octicon name="mark-github" size={16} />
-          {#if team}<span>{organization}</span>{:else}<span class="desktop-scope">GitHub Enterprise Server</span><span class="phone-scope">GHES</span>{/if}
+          {#if team || reclaim}<span>{organization}</span>{:else}<span class="desktop-scope">GitHub Enterprise Server</span><span class="phone-scope">GHES</span>{/if}
           <small>{destination.host}</small>
-          {#if team}<Octicon name="chevron-down" /><select aria-label="GHES organization" value={organization} onchange={e => selectedOrg = e.currentTarget.value}>
+          {#if team || reclaim}<Octicon name="chevron-down" /><select aria-label={reclaim ? "GitHub organization" : "GHES organization"} value={organization} onchange={e => selectedOrg = e.currentTarget.value}>
             {#each scopes.filter(s => s.target === destination.target) as s (s.organization)}<option>{s.organization}</option>{/each}
           </select>{/if}
         </div>
-        <label for="mapping-login">{team ? "Existing team" : separate ? "New GHES username" : "Existing GHES username"}</label>
+        <label for="mapping-login">{reclaim ? "Organization member" : team ? "Existing team" : separate ? "New GHES username" : "Existing GHES username"}</label>
         <div class={["input-field", {user:!team}]}><input id="mapping-login" required name="targetLogin" maxlength={team ? 100 : 39} bind:value={login} aria-invalid={!!(separate && to.result?.card)} /></div>
         <div class="feedback" role="status">
           {#if login}
             {#if !to.result}{@render feedback("Checking…")}
             {:else if to.result.failure === "invalid"}{@render feedback("Enter a valid destination name.", "danger")}
-            {:else if to.result.failure}{@render feedback("Couldn’t check GHES right now.")}
+            {:else if to.result.failure}{@render feedback(reclaim ? "Couldn’t check organization membership." : "Couldn’t check GHES right now.")}
             {:else if separate && to.result.card}{@render feedback(`${login} already exists on GHES`, "danger")}
             {:else if separate}{@render feedback("Will be imported as a new suspended user", "success")}
-            {:else if to.result.card}{@render feedback(`${to.result.card.name} exists on GHES`, "success")}
+            {:else if to.result.card}{@render feedback(reclaim ? `${to.result.card.name} · ${to.result.card.detail}` : `${to.result.card.name} exists on GHES`, "success")}
+            {:else if reclaim}{@render feedback(`No active member named ${login} in ${organization}`, "danger")}
             {:else}{@render feedback(`No GHES ${team ? "team" : "user"} named ${login}`, "danger")}{/if}
           {/if}
         </div>
@@ -157,6 +161,7 @@
   </div>
   <footer class="flex flex-wrap items-center gap-2 border-t border-gray-800 bg-gray-950 px-4 py-3 sm:px-5">
     <p class={["mr-auto flex-1", {warning:team}]}>{#if team}<Octicon name="alert" size={16} /> Members of this team get access to the imported repositories.
+      {:else if reclaim}After import, {#if login}<code>@{login}</code>{:else}the organization member{/if} gets an invitation to claim {sourceName ? `${sourceName}'s` : "this user's"} history. It moves when they accept.
       {:else if separate}Imported as a new suspended user.
       {:else if sourceDisplayName && login}{sourceDisplayName}'s pull requests, reviews and comments will be credited to <code>@{login}</code>.
       {:else}Their history will be attributed to the existing GHES user.{/if}</p>

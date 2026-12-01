@@ -21,6 +21,7 @@ import {
 import { isAtlassianAccountId } from "$lib/source/bitbucket-cloud-account";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { mappingKey, mappingParts, mappingSource } from "$lib/source/mapping-key";
+import { isSourceProvider } from "$lib/source-provider";
 import { profileRecords } from "./profile-draft";
 
 const STALE_ROW = "The mapping changed or was removed. Reload before editing.";
@@ -198,6 +199,17 @@ async function submittedMappings(
   return { mappings: [mapping], undecided: 0 };
 }
 
+function reclaimSourceLabel(data: FormData, target: MappingTarget, kind: IdentitySourceKind) {
+  if (!data.has("reclaimProvider")) return null;
+  const provider = data.get("reclaimProvider");
+  if (kind !== "mannequin-login" || target.platform !== "ghec" || !isSourceProvider(provider))
+    throw new Error("Choose a configured reclaim source.");
+  const api = configuredGrantSource(provider);
+  if (!api || mappingSource(provider, api) !== data.get("reclaimSource"))
+    throw new Error("The configured source changed. Reload before saving.");
+  return mappingSource(provider, api);
+}
+
 export async function saveMappingInput(data: FormData, locals: App.Locals) {
   const targetId = String(data.get("target") ?? "").trim();
   const target = targetId ? getMigrationTargetProfile(targetId) : null;
@@ -211,7 +223,8 @@ export async function saveMappingInput(data: FormData, locals: App.Locals) {
     if (!submitted)
       return fail(400, { error: `CSV files must be ${MAX_CSV_BYTES / 1024} KiB or smaller.` });
     const { mappings, undecided } = submitted;
-    saveIdentityMappings(target.apiUrl, organization, sourceKind, mappings);
+    const sourceLabel = reclaimSourceLabel(data, target, sourceKind);
+    saveIdentityMappings(target.apiUrl, organization, sourceKind, mappings, sourceLabel);
     recordOperatorAuditEvent(locals, {
       action: "migration.identity_mappings_saved",
       resourceType: "migration_identity",

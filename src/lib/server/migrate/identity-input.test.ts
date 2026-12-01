@@ -105,3 +105,14 @@ test("rejects an unrecognized decision for a filled GHES user", () => {
     parseIdentityCsv("ghe-migrator:gitlab", csv, "https://gitlab.example/api/v4"),
   ).toThrow("CSV row 2: Enter map or keep_separate as the decision.");
 });
+
+test("accepts managed organization member logins for mannequin reclaims", () => {
+  const input = { sourceIdentity: "jsmith", targetLogin: "jordan-smith_acme" };
+  expect(validateIdentityInput("mannequin-login", input)).toEqual(input);
+  expect(() =>
+    validateIdentityInput("ghe-migrator:gitlab", {
+      ...input,
+      sourceIdentity: mappingKey("https://gitlab.example/api/v4", "jsmith"),
+    }),
+  ).toThrow("Enter a valid target GitHub username.");
+});
