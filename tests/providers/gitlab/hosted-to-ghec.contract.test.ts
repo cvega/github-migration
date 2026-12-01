@@ -5,7 +5,7 @@
  * EVERY PROVIDER RESPONSE IN THIS FILE IS SYNTHETIC. Nothing here is a recording
  * of a GitLab.com, GitHub-owned storage or GHEC exchange. Shapes follow the
  * official API documentation listed, with the assumptions this contract makes,
- * in `hosted-to-ghec.assumptions.md` beside this file. The archive is the shared
+ * in `README.md` beside this file. The archive is the shared
  * locally generated fixture from `self-managed-migration.fixture.ts`.
  *
  * All provider I/O goes through one in-process router: the GitLab client's
