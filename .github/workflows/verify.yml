@@ -5,6 +5,10 @@ name: Verify
 
 on:
   workflow_call:
+    outputs:
+      line_coverage:
+        description: Line coverage measured by the coverage gate
+        value: ${{ jobs.gates.outputs.line_coverage }}
 
 permissions:
   contents: read
@@ -14,6 +18,8 @@ jobs:
     name: Static checks, tests & build
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      line_coverage: ${{ steps.coverage.outputs.line_coverage }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,7 +56,14 @@ jobs:
 
       - name: Run repository gates
         if: steps.paths.outputs.docs_only != 'true'
-        run: bun scripts/gates.ts --except e2e
+        shell: bash
+        run: bun scripts/gates.ts --except e2e | tee "$RUNNER_TEMP/gates.json"
+
+      - name: Read line coverage for the main badge
+        id: coverage
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'cvega/github-migration'
+        continue-on-error: true
+        run: jq -er '.gates.coverage.metrics.linePct | numbers | "line_coverage=\(.)"' "$RUNNER_TEMP/gates.json" >> "$GITHUB_OUTPUT"
 
       - name: Run documentation and formatting gates
         if: steps.paths.outputs.docs_only == 'true'
