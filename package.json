@@ -30,7 +30,6 @@
     "@octokit/plugin-retry": "^8.1.1",
     "@octokit/plugin-throttling": "^11.0.5",
     "@octokit/rest": "^22.0.1",
-    "@primer/primitives": "^11.10.0",
     "csv-parse": "^7.0.3",
     "csv-stringify": "^6.9.0",
     "jdenticon": "^3.3.0",
@@ -43,6 +42,7 @@
     "@biomejs/biome": "^2.6.9",
     "@playwright/test": "^1.65.1",
     "@primer/octicons": "^19.43.0",
+    "@primer/primitives": "^11.10.0",
     "@stryker-mutator/core": "^10.1.1",
     "@sveltejs/adapter-node": "^6.0.6",
     "@sveltejs/kit": "^3.4.1",
@@ -64,8 +64,7 @@
     "vite": "^8.3.8"
   },
   "overrides": {
-    "cross-spawn": "7.1.0",
-    "minimatch@>=7.0.0 <11.0.1": "^11.0.9",
-    "qs": "^6.15.2"
+    "minimatch@>=7.0.0 <11.0.8": "^11.0.10",
+    "qs": "^6.17.1"
   }
 }
