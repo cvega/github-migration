@@ -18,6 +18,22 @@ jobs:
     name: Verify
     uses: ./.github/workflows/verify.yml
 
+  coverage-badge:
+    name: Publish coverage badge
+    needs: [verify]
+    if: github.repository == 'cvega/github-migration' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Publish coverage.json
+        env:
+          LINE_COVERAGE: ${{ needs.verify.outputs.line_coverage }}
+        run: bash scripts/checks/publish-coverage-badge.sh
+
   docker:
     name: Docker (dev image)
     needs: [verify]
