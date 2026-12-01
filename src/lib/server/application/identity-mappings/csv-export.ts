@@ -57,7 +57,7 @@ export async function exportMappingsCsv(url: URL, locals: App.Locals): Promise<R
     if (mode === "summary")
       return json(draft.summary, { headers: { "cache-control": "no-store" } });
     if (!draft.rows.length) error(404, "No profiled identities are available to export.");
-    rows = await draftCsvRows(target, organization, sourceKind, draft);
+    rows = await draftCsvRows(target, organization, sourceKind, draft, mode !== "stored-csv");
   } else {
     rows = exportedMappings(target, organization, sourceKind);
   }

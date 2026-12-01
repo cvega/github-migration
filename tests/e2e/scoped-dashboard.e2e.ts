@@ -41,7 +41,11 @@ test("admin and operator use the same report and migration pages, with disjoint 
       await page.getByLabel("Username").fill(own);
       await page.getByLabel("Password").fill(password);
       await page.getByRole("button", { name: "Sign in" }).click();
-      await expect(page.getByRole("heading", { name: "Profile, plan, and migrate" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Profile, map, and migrate" })).toBeVisible();
+      const map = page.getByRole("region", { name: "Map people" });
+      await expect(map.getByText("0 of 0 people mapped")).toBeVisible();
+      await expect(map.getByRole("link")).toHaveCount(0);
+      expect((await context.request.get("/mannequins/export?draft=stored-csv")).status()).toBe(404);
       const nav = page.getByRole("navigation", { name: "Primary" });
       await nav.getByRole("link", { name: /^Profile/ }).click();
       await expect(page.getByRole("heading", { name: "Source profiles" })).toBeVisible();
@@ -135,7 +139,7 @@ test("admin assigns destination sets per source; an operator switches sources wi
     await page.getByLabel("Username").fill(operator);
     await page.getByLabel("Password").fill(password);
     await page.getByRole("button",{name:"Sign in"}).click();
-    await expect(page.getByRole("heading",{name:"Profile, plan, and migrate"})).toBeVisible();
+    await expect(page.getByRole("heading",{name:"Profile, map, and migrate"})).toBeVisible();
     await page.goto(`/profile/${operator}`);
     const plan = page.getByRole("region",{name:"Build migration plan"});
     const target = plan.getByRole("combobox",{name:"Assigned destination"});

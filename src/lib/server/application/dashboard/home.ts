@@ -1,0 +1,116 @@
+import { isActiveMigrationState } from "$lib/migration-state";
+import type { MigrationTargetProfile } from "$lib/migration-target";
+import { profileDraft } from "$lib/server/application/identity-mappings/profile-draft";
+import { type Grant, listGrants } from "$lib/server/application/self-service/grants";
+import { listVisibleJobs } from "$lib/server/application/self-service/visible-jobs";
+import { getMigrationTargetProfiles } from "$lib/server/core/targets";
+import { listOrganizationIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
+import { savedReclaimStatuses } from "$lib/server/migrate/database/reclaim-observations";
+import { getActiveMigrationCount } from "$lib/server/migrate/database/stats";
+import { getProfileRepositoryIdentities } from "$lib/server/profile/database/inventories";
+import { latestSourceReports } from "$lib/server/profile/database/runs";
+
+type Reports = ReturnType<typeof latestSourceReports>;
+
+const peopleKinds = ["ghe-migrator:gitlab", "ghe-migrator:bitbucket-server"] as const;
+const sourceLabels = {
+  "ghe-migrator:gitlab": "GitLab",
+  "ghe-migrator:bitbucket-server": "Bitbucket",
+};
+
+function profileCounts(reports: Reports, scoped: boolean) {
+  const people = new Set<string>();
+  for (const report of reports) {
+    for (const repo of getProfileRepositoryIdentities(
+      report.id,
+      scoped ? report.namespace : undefined,
+    )) {
+      if (repo.people.kind === "unavailable") continue;
+      for (const person of repo.people.records)
+        people.add(JSON.stringify([report.sourceProvider, person.sourceIdentity]));
+    }
+  }
+  return { sources: reports.length, people: people.size };
+}
+
+function ghesCounts(targets: MigrationTargetProfile[], grants: Grant[] | null, canExport: boolean) {
+  const mapped = new Set<string>();
+  const missing = new Set<string>();
+  const teams = new Set<string>();
+  const exports: { href: string; label: string }[] = [];
+  for (const target of targets) {
+    for (const org of target.organizations) {
+      const scoped = grants?.filter(
+        (grant) => grant.targetProfileId === target.id && grant.targetOrg === org,
+      );
+      if (scoped?.length === 0) continue;
+      const reports = scoped && latestSourceReports(scoped);
+      for (const sourceKind of peopleKinds) {
+        const draft = profileDraft(target, org, sourceKind, reports);
+        const key = (identity: string) => JSON.stringify([target.apiUrl, sourceKind, identity]);
+        for (const identity of draft.mapped) mapped.add(key(identity));
+        for (const row of draft.rows) missing.add(key(row.sourceIdentity));
+        if (canExport && draft.rows.length) {
+          const query = new URLSearchParams({
+            target: target.id,
+            org,
+            sourceKind,
+            draft: "stored-csv",
+          });
+          exports.push({
+            href: `/mannequins/export?${query}`,
+            label: `${target.id} / ${org} · ${sourceLabels[sourceKind]}`,
+          });
+        }
+        const teamKind = `${sourceKind}:team` as const;
+        if (scoped) {
+          for (const identity of profileDraft(target, org, teamKind, reports).mapped)
+            teams.add(JSON.stringify([target.apiUrl, org, teamKind, identity]));
+        } else {
+          for (const team of listOrganizationIdentityMappings(target.apiUrl, org)) {
+            if (team.status === "approved" && team.sourceKind === teamKind)
+              teams.add(JSON.stringify([target.apiUrl, org, teamKind, team.sourceIdentity]));
+          }
+        }
+      }
+    }
+  }
+  return { mapped: mapped.size, missing: missing.size, teams: teams.size, exports };
+}
+
+function readyToInvite(targets: MigrationTargetProfile[], grants: Grant[] | null) {
+  return targets.reduce(
+    (count, target) =>
+      count +
+      target.organizations.reduce((total, org) => {
+        if (
+          grants &&
+          !grants.some((grant) => grant.targetProfileId === target.id && grant.targetOrg === org)
+        )
+          return total;
+        return (
+          total +
+          Object.values(savedReclaimStatuses(target.apiUrl, org)).filter((status) => status.ready)
+            .length
+        );
+      }, 0),
+    0,
+  );
+}
+
+export function homeSummary(locals: App.Locals) {
+  const operator = locals.user?.role === "operator" ? locals.user : null;
+  const grants = operator ? listGrants(operator.id) : null;
+  const canExport = !operator && (!locals.authEnabled || locals.user?.role === "admin");
+  const targets = getMigrationTargetProfiles();
+  const enterprise = targets.filter((target) => target.platform === "ghes");
+  return {
+    canExport,
+    profile: profileCounts(latestSourceReports(grants), !!operator),
+    mapping: enterprise.length ? ghesCounts(enterprise, grants, canExport) : null,
+    readyToInvite: enterprise.length ? 0 : readyToInvite(targets, grants),
+    activeMigrations: operator
+      ? listVisibleJobs(operator.id).filter((job) => isActiveMigrationState(job.state)).length
+      : getActiveMigrationCount(),
+  };
+}
