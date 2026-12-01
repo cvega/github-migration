@@ -1,6 +1,6 @@
 import { error } from "@sveltejs/kit";
 import { getMigrationTargetClient, getMigrationTargetProfile } from "$lib/server/core/targets";
-import { validateIdentityInput } from "$lib/server/migrate/identity-input";
+import { type IdentitySourceKind, validateIdentityInput } from "$lib/server/migrate/identity-input";
 import { mappingKey } from "$lib/source/mapping-key";
 import { profileRecords } from "./profile-draft";
 import { configuredMappingApi, isMappingScope, type MappingTarget } from "./saved";
@@ -52,6 +52,10 @@ export async function lookupMapping(params: URLSearchParams) {
     }
     return destination(target, org, team, name);
   }
+  return profileMatch(target, org, kind, name);
+}
+
+function profileMatch(target: MappingTarget, org: string, kind: IdentitySourceKind, name: string) {
   let key: string;
   try {
     key = mappingKey(configuredMappingApi(kind), name);
@@ -65,7 +69,7 @@ export async function lookupMapping(params: URLSearchParams) {
     ...new Set(Array.from(match.repositories, (path) => path.slice(0, path.lastIndexOf("/")))),
   ];
   const count = match.repositories.size;
-  const detail = team
+  const detail = kind.endsWith(":team")
     ? `in ${projects[0]}${projects.length > 1 ? ` and ${projects.length - 1} more projects` : ""}`
     : `active in ${status === "exact" ? "" : "at least "}${count} ${count === 1 ? "repository" : "repositories"}`;
   return { name: match.displayName, detail: `Found in profile · ${detail}` };
