@@ -1,64 +1,11 @@
-# Authorization, credentials, and operator views
+# Authorization, credentials and operator views
 
-## Source map
+Trace the request handler, core auth, credential scope and the affected application self-service module. Resolve identity through request locals. Use the shared Bun Argon2id policy and persist session-token digests. Preserve revocation, expiration, disabled accounts, forced password changes, role and final-administrator invariants. Audit successful operator mutations without credentials.
 
-Read `src/hooks.server.ts`, `src/lib/server/core/request-handler.ts`,
-`src/lib/server/core/auth/`, and the affected module in
-`src/lib/server/application/self-service/`. Credential scope is separate from
-dashboard identity: see `core/credential-scope.ts`, `core/auth.ts`, and
-`application/migration-policy.ts`.
+An operator grant pairs (provider, source API instance, namespace) with (target profile, target API instance, organization). Reconstruct the route from the selected grant and repository server-side. Verify migration permission, job ownership, current grant, configured instances and repository eligibility at admission, dispatch, restart and recovery. Treat an unset dispatch policy as lacking authorization.
 
-## Preserve the two authorization layers
+Restrict operator routes by resolved route ID, including page-data requests. Preserve cross-origin mutation protection, private/no-store responses and unauthenticated layout redaction. Use `self-service/visible-jobs.ts` and `visible-events.ts` for operator data.
 
-Dashboard authentication resolves sessions into request locals. Passwords use
-the shared Bun Argon2id policy; persisted sessions contain token digests, not
-cookie tokens. Preserve disabled/revoked/expired-session handling, forced
-password change, final-administrator invariants, and mutation audit events.
+Resolve source and target credentials independently within configured scope. Request overrides depend on configuration. Persist only admitted identity and approved nonsecret options. Sanitize exceptions before logging or returning them, including GraphQL variables, headers and signed URLs.
 
-An operator grant is an exact source-to-target route:
-
-`(provider, source API instance, namespace) → (target profile, target API instance, organization)`
-
-Source A → target X and source B → target Y do not authorize A → Y. A target
-catalog entry is not a grant. Inventory visibility does not imply `canMigrate`.
-Job visibility does not imply permission to cancel or restart another user's job.
-
-Admission uses a selected grant ID and repository selection, then reconstructs
-the route server-side. Recheck current grant, configured instance, repository
-eligibility, and ownership at dispatch, restart, and recovery. An unset dispatch
-policy must not silently mean administrator access. Inspect `self-service/jobs.ts`
-and the manager's owned dispatch path, not only the HTTP handler.
-
-## HTTP and presentation boundaries
-
-- The request handler uses resolved route IDs, including page-data requests, to
-  restrict operator routes. Updating a page alone is insufficient for access.
-- Preserve API cross-origin mutation protection and private/no-store responses.
-  Do not broaden public paths or introduce a cache that ignores user scope.
-- Reuse `self-service/visible-jobs.ts` and `visible-events.ts` for operator data.
-  Provider failure text, admin logs and signed artifact links are not safe DTOs.
-- Preserve unauthenticated layout redaction. Hiding a control does not prevent
-  secrets or operational names from being serialized in page data.
-
-## Credential handling
-
-Source and target credentials resolve independently. Request overrides are
-conditional on configuration; server credentials remain constrained to their
-configured sources and destinations. GitLab, Bitbucket, GHES target operations,
-profiling and analysis have server-owned credential paths.
-
-Persist approved nonsecret options and identities, never request credentials.
-Check error propagation as well as successful responses: provider exceptions
-can retain GraphQL variables, headers and signed URLs. Prefer an existing safe
-error classification over logging or serializing the exception object.
-
-## Tests to select
-
-Use request-handler/auth tests, the matching self-service tests, route tests,
-and `tests/e2e/scoped-dashboard.e2e.ts` for browser scope changes.
-
-For affected paths, cover: unauthenticated access; admin access; allowed operator;
-view-only grant; a crossed pair; another user's job; revoked or changed grant
-before dispatch; changed configured instance; page-data and event/download
-access; absence of sensitive values in returned/persisted data. Use synthetic
-credential markers to assert redaction rather than real tokens.
+Exercise unauthenticated, administrator, allowed and view-only operators, crossed grants, another owner's job, revoked grants and changed instance before dispatch. Check page data, events, downloads and persisted data with synthetic redaction markers. Use request-handler, self-service and route tests plus the scoped-dashboard browser suite for browser changes.
