@@ -1,78 +1,19 @@
-# Providers, observations, and repository analysis
+# Providers and repository analysis
 
-## Source map
+Follow the [provider contracts](../../../../docs/provider-contracts.md). Provider clients own authentication, pagination and parsing. Compose them through application adapters and domain ports. Route support requires consistent provider/target contracts, capabilities, admission, executor registration, recovery, tests and generated documentation.
 
-- Client-safe contracts: `src/lib/source/{types,inventory,observations,profile}.ts`
-  and `src/lib/source-provider.ts`.
-- Provider implementations: `src/lib/server/source/gitlab/` and `source/bitbucket/`.
-- Cross-domain wiring: `src/lib/server/application/adapters/` and
-  `src/lib/server/migrate/ports/source-runtime.ts`.
-- Readiness reference data: `src/lib/profile/migration-catalog.ts`; detection
-  and analysis: `src/lib/server/profile/analysis/`.
-- Worker: `src/bin/profile-analyzer.ts`, `profile/repository-analysis/`, and
-  `profile/database/repository-analysis-{runs,jobs,results}.ts`.
+## Inventory
 
-Read `docs/provider-contracts.md` for the collection contract. Keep provider
-authentication, pagination and response parsing in provider clients; lifecycle
-orchestration belongs to the consuming domain. Inject concrete provider behavior
-at the application/route boundary rather than importing `source` from `migrate`
-or `profile`.
+Retain provider, endpoint, scope and collection time. Preserve exact observations, lower bounds with limiting reasons, and unavailable observations with failure reasons. Keep the 10,000-project envelope, namespace restrictions, bounded concurrency and request budgets. Count actual pages and requests. Validate responses before persistence and reject cross-provider payloads. Use the shared readiness catalog for limitations and remediation.
 
-## Observation semantics
+## Archive transports
 
-`src/lib/source/observations.ts` validates a strict discriminated union:
+- GitLab native GHEC exports use encoded project paths, bounded archive downloads and an acknowledged export checkpoint. Keep tokens scoped to the configured destination.
+- Bitbucket Server/Data Center discovery checks the server version and configured project scope. Handle pagination without totals and require opt-in for insecure HTTP. For GHEC, retrieve the native export from shared home via pinned SFTP. For GHES, the external read-only bbs-exporter rejects source locking.
+- Bitbucket Cloud builds the archive in-process for both targets, without locking the source. GHEC uploads the archive for import. GHES uses the local archive with the shared target SSH import phases. Preserve per-attempt archive ownership, path and hash checks, exporter confinement, host-key pins and independent source/target credentials.
 
-- `exact`: a reported or enumerated value with scope.
-- `at-least`: a lower bound with the limiting reason.
-- `unavailable`: an explicit reason such as forbidden, not-reported, malformed,
-  unsupported, or transient-failure.
+## Analysis
 
-Keep provider, endpoint family, collection time and scope with the observation.
-Do not convert absent statistics into `0`, a forbidden result into an empty
-repository, or a capped enumeration into an exact count. Use the canonical
-readiness catalog for limitations and remediation; do not duplicate its rules
-inside UI components or invent a second catalog.
+The separate Bun analyzer shares SQLite with the dashboard and uses its own temporary workspace. Preserve atomic claims, lease renewal and ownership, attempt identity, immutable results and terminal rollups. Test expired-lease reclaim, late completion, cancellation, retry and result retention.
 
-Collection must preserve namespace/project restrictions, the current 10,000
-project envelope, bounded concurrency/request budgets, and accounting for every
-actual page/request. Parse provider responses before persistence and reject
-invalid or cross-provider payloads.
-
-## Provider-specific constraints
-
-- GitLab: preserve encoded project paths, token destination, explicit pagination,
-  archive size/time bounds, and the acknowledged export checkpoint.
-- Bitbucket: preserve version validation, configured project scope, pagination
-  without optional totals, and explicit insecure-HTTP opt-in. Native GHEC exports
-  use pinned SFTP to shared home. GHES uses the external read-only exporter.
-- Adding exporter configuration does not enable a route. A new supported route
-  requires coherent provider/target contracts, capabilities, admission, executor
-  registration, recovery behavior, tests, and generated support documentation.
-- Preserve archive hash/path checks, SSH host-key pinning, exporter confinement,
-  and separation of source and target credentials when touching archive transport.
-
-## Analysis worker
-
-The analyzer is a separate Bun process sharing the dashboard's SQLite store;
-its temporary workspace is separate. Do not move its durable queue into a page
-request or assume dashboard in-memory state coordinates workers.
-
-Preserve atomic job claiming, lease ownership/renewal, attempt identity,
-immutable result evidence, and terminal-run rollups. Test expired-lease reclaim,
-late completion, cancellation, retry, and result retention when changing these
-paths. Check the existing owner predicates before adding a new concurrency rule.
-
-GitHub batch admission requires successful repository analysis for selected
-repositories with profile warnings/blockers; clear repositories can be eligible
-without it. GitLab and Bitbucket do not share that gate. Trace the actual
-admission policy before broadening or bypassing this requirement.
-
-## Verification
-
-Use colocated provider tests and `tests/providers/{gitlab,bitbucket}/contract.test.ts`.
-Exercise the real parser/client against deterministic HTTP fixtures, asserting
-canonical paths, authentication headers, pagination, limits, observations and
-failure classification. `bun run verify provider-fixtures` validates the scheduled
-live suites' inputs offline; the live contracts themselves require disposable
-dedicated runners. Run `bun run verify boundaries` after changing imports and
-synchronize generated docs when supported routes or durable contracts change.
+For profile-backed batches, validate the completed profile, source identity and selected repository membership. Completed GitHub profiles support analysis. Any selected repository with warnings or blockers needs a successful analysis job. An incomplete readiness scan also requires success unless the repository is known to be empty. GitLab and Bitbucket use membership checks without the analysis gate. Trace `src/lib/server/profile/selection.ts` and `src/lib/profile/repository-analysis.ts` when changing admission.

@@ -64,24 +64,7 @@ input a provider could theoretically send.
 
 ## Ownership
 
-| Location | Owns |
-|---|---|
-| `src/lib/server/application/` | Cross-domain policy, use cases, concrete adapters |
-| `src/lib/server/core/` | SQLite primitives, auth, sessions, GitHub clients, SSE |
-| `src/lib/server/source/` | Provider clients, configuration, discovery and collection |
-| `src/lib/server/profile/` | Profile lifecycle, analysis, durable analysis jobs |
-| `src/lib/server/migrate/` | Migration queue, executors, recovery, persistence and events |
-| `src/lib/server/schemas.ts` | Durable-domain composition root |
-| `src/routes/` | HTTP/page transport and UI composition |
-| `src/lib/migrate/`, `src/lib/profile/`, `src/lib/source/` | Client-safe domain contracts and behavior |
-
-`application` may compose core and domains. Core cannot import a domain or
-application; domains cannot import application or sibling domains. Core and
-domains cannot import the schema composition root. Use domain-owned ports and
-`application/adapters` for cross-domain behavior. Provider implementations must
-not import other providers; shared target protocols must remain provider-neutral.
-Browser-capable code cannot import server modules. Do not add unclassified
-production modules directly under `src/lib/server/`.
+Use the [code map](docs/code-map.md) for owners and the [development guide](docs/development.md#architecture-rules) for import, provider, configuration and SQLite rules.
 
 ## Pre-1.0 policy
 
@@ -128,23 +111,10 @@ Read only the skill relevant to the work:
 | Work | Skill file |
 |---|---|
 | Backend policy, migrations, providers, persistence, auth, analysis worker | `.agents/skills/github-migration-development/SKILL.md` |
-| Svelte implementation and responsive behavior | `.github/skills/svelte-frontend-engineering/SKILL.md` |
-| Product workflow or visual composition | `.github/skills/product-interface-design/SKILL.md` |
-| `/styleguide` and system documentation | `.github/skills/design-system-reference/SKILL.md` |
-| Live component specimens | `.github/skills/component-showcase/SKILL.md` |
-| Fonts and text hierarchy | `.github/skills/interface-typography/SKILL.md` |
+| Product workflow, visual composition, Svelte implementation and responsive behavior | [.github/skills/svelte-frontend-engineering/SKILL.md](.github/skills/svelte-frontend-engineering/SKILL.md) |
+| Styleguide, live specimens, fonts and text hierarchy | [.github/skills/design-system-reference/SKILL.md](.github/skills/design-system-reference/SKILL.md) |
 
-These explicit paths also allow agents to read existing `.github/skills` files
-when their host does not discover that directory automatically. Do not load all
-five frontend skills for an ordinary component fix. If a frontend skill names
-Svelte MCP tools that are unavailable, use the installed project checks and
-browser tooling and report that limitation; do not claim to have run the autofixer.
-
-For UI changes, use Svelte 5 runes, existing components, Primer tokens, and generated
-Octicons. Follow `docs/design-system/migration-workbench.md`. Keep server-only data
-out of page serialization; expose approved client-safe DTOs. Check the affected
-interaction and layout at desktop and 390px,
-including long repository names, keyboard use, and relevant error/empty states.
+If Svelte MCP is unavailable, use project checks and browser tooling and report the limitation. Follow [Migration Workbench](docs/design-system/migration-workbench.md), use approved client-safe DTOs, and test the affected interaction at desktop and 390px with long names, keyboard use and relevant empty/error states.
 
 ## Verification and generated files
 
