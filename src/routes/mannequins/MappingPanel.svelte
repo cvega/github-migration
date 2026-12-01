@@ -18,20 +18,27 @@
   const sourceKind = $derived(`ghe-migrator:${source.provider}${team ? ":team" : ""}`);
   type Card = { name: string; detail: string };
   function lookup(side: string, getName: () => string) {
-    let result = $state.raw<{card: Card | null; error?: string} | null>(null);
+    type Result = { card: Card | null; failure?: "invalid" | "unavailable" | "denied" };
+    let result = $state.raw<Result | null>(null);
     $effect(() => {
       const name = getName();
       const params = new URLSearchParams({ side, name, sourceKind, target: destination.target, org: organization });
+      if (side === "to") params.set("decision", decision);
       result = null;
       if (!name) return;
       const abort = new AbortController();
       const timer = setTimeout(async () => {
         try {
           const response = await fetch(`/mannequins/lookup?${params}`, { signal: abort.signal });
-          if (!response.ok) throw new Error();
-          result = { card: await response.json() };
+          let next: Result;
+          if (response.ok) next = { card: await response.json() };
+          else {
+            const failure = response.status === 400 ? "invalid" : response.status < 500 ? "denied" : "unavailable";
+            next = { card: null, failure };
+          }
+          if (!abort.signal.aborted) result = next;
         } catch {
-          if (!abort.signal.aborted) result = { card: null, error: "Could not check this name." };
+          if (!abort.signal.aborted) result = { card: null, failure: "unavailable" };
         }
       }, 250);
       return () => { clearTimeout(timer); abort.abort(); };
@@ -41,11 +48,14 @@
   const from = lookup("from", () => sourceName);
   const to = lookup("to", () => login);
   const separate = $derived(decision === "separate");
-  const checked = $derived(to.result && !to.result.error && (separate ? !to.result.card : !!to.result.card));
+  const checked = $derived(to.result && (to.result.failure === "unavailable" || (!to.result.failure && (separate ? !to.result.card : !!to.result.card))));
 </script>
 
 {#snippet confirmation(card: Card, badge: string)}
   <div class="confirmation" role="status"><b class="avatar">{#if team}<Octicon name="people" size={16} />{:else}{badge}{/if}</b><div class="min-w-0 flex-1"><strong>{card.name}</strong><p>{card.detail}</p></div><Octicon name="check" size={16} /></div>
+{/snippet}
+{#snippet feedback(message: string, tone: "neutral" | "danger" | "success" = "neutral")}
+  <div role="status" class="feedback {tone}">{message}</div>
 {/snippet}
 <form method="POST" {action} use:enhance={submit} class="overflow-hidden rounded-xl border border-gray-700 bg-gray-900 text-sm">
   <input type="hidden" name="target" value={destination.target} /><input type="hidden" name="organization" value={organization} />
@@ -62,7 +72,12 @@
         {#each sources as s (s.provider)}<option value={s.provider}>{s.label}</option>{/each}
       </select></div></div>
       <label class:user={!team}>{team ? "Source group" : "Source username"}<input required name="sourceIdentity" maxlength="2048" bind:value={sourceName} {@attach el => el.focus()} /></label>
-      {#if from.result?.card}{@render confirmation(from.result.card, from.result.card.name.charAt(0))}{/if}
+      {#if sourceName}
+        {#if !from.result}{@render feedback("Checking…")}
+        {:else if from.result.failure}{@render feedback("Could not check this name.")}
+        {:else if from.result.card}{@render confirmation(from.result.card, from.result.card.name.charAt(0))}
+        {:else}{@render feedback("Not in the profile yet. You can still save it.")}{/if}
+      {/if}
     </section>
     <fieldset class="connector"><legend class="sr-only">Decision</legend>
       {#each (team ? ["map"] : ["map", "separate"]) as value (value)}
@@ -73,10 +88,16 @@
       {#if team}<select aria-label="GHES organization" value={organization} onchange={e => selectedOrg = e.currentTarget.value}>
         {#each scopes.filter(s => s.target === destination.target) as s (s.organization)}<option>{s.organization}</option>{/each}
       </select>{:else}{destination.host}{/if}</div></div>
-      <label class:user={!team}>{team ? "Existing team" : separate ? "New login" : "Existing GHES username"}<input required name="targetLogin" maxlength={team ? 100 : 39} bind:value={login} /></label>
-      {#if to.result?.error}<p role="status">{to.result.error}</p>
-      {:else if to.result?.card}{@render confirmation(to.result.card, to.result.card.name.charAt(0))}
-      {:else if to.result && !separate}<p role="status">No match on GHES.</p>{/if}
+      <label class:user={!team}>{team ? "Existing team" : separate ? "New GHES username" : "Existing GHES username"}<input required name="targetLogin" maxlength={team ? 100 : 39} bind:value={login} /></label>
+      {#if login}
+        {#if !to.result}{@render feedback("Checking…")}
+        {:else if to.result.failure === "invalid"}{@render feedback("Enter a valid destination name.", "danger")}
+        {:else if to.result.failure}{@render feedback("Couldn’t check GHES right now.")}
+        {:else if separate && to.result.card}{@render feedback(`${login} already exists on GHES`, "danger")}
+        {:else if separate}{@render feedback("Will be imported as a new suspended user", "success")}
+        {:else if to.result.card}{@render confirmation(to.result.card, to.result.card.name.charAt(0))}
+        {:else}{@render feedback(`No GHES ${team ? "team" : "user"} named ${login}`, "danger")}{/if}
+      {/if}
     </section>
   </div>
   <footer class="flex flex-wrap items-center gap-2 border-t border-gray-800 bg-gray-950 px-4 py-3 sm:px-5">
@@ -117,6 +138,9 @@
   .connector label:has(:checked) { border-color:var(--fgColor-accent); color:var(--fgColor-accent); background:var(--bgColor-accent-muted); }
   .connector label:has(:focus-visible) { outline:2px solid var(--fgColor-accent); }
   p { color:var(--fgColor-muted); overflow-wrap:anywhere; }
+  .feedback { padding:12px; border:1px solid var(--borderColor-muted); border-radius:8px; background:var(--bgColor-muted); color:var(--fgColor-muted); }
+  .danger { border-color:var(--borderColor-danger-muted); background:var(--bgColor-danger-muted); color:var(--fgColor-danger); }
+  .success { border-color:var(--borderColor-success-muted); background:var(--bgColor-success-muted); color:var(--fgColor-success); }
   .confirmation { display:flex; align-items:center; gap:12px; padding:12px; border:1px solid var(--borderColor-success-muted); border-radius:8px; background:var(--bgColor-success-muted); color:var(--fgColor-success); }
   .confirmation strong { color:var(--fgColor-default); }
   .avatar { display:grid; place-items:center; flex:none; width:36px; height:36px; border-radius:50%; background:var(--bgColor-accent-muted); color:var(--fgColor-accent); }

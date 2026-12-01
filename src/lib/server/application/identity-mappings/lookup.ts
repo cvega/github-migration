@@ -45,6 +45,7 @@ export async function lookupMapping(params: URLSearchParams) {
       validateIdentityInput(kind, {
         sourceIdentity: mappingKey(configuredMappingApi(kind), "lookup"),
         targetLogin: name,
+        decision: params.get("decision") === "separate" ? "separate" : "map",
       });
     } catch {
       error(400, "Enter a valid destination name.");

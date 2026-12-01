@@ -297,9 +297,17 @@ describe("profile mapping drafts", () => {
     side = "from",
     sourceKind: string = kind,
     org = "server-org",
+    decision = "map",
   ) {
     const url = new URL("http://localhost/mannequins/lookup");
-    url.search = new URLSearchParams({ name, side, sourceKind, org, target: "ghes" }).toString();
+    url.search = new URLSearchParams({
+      name,
+      side,
+      sourceKind,
+      org,
+      target: "ghes",
+      decision,
+    }).toString();
     const response = await lookup({ url, locals: { authEnabled: false } } as never);
     return response.json();
   }
@@ -352,6 +360,9 @@ describe("profile mapping drafts", () => {
       expect(await checkName("alice", "to")).toEqual({
         name: "Alice",
         detail: "Exists on GHES · site administrator",
+      });
+      await expect(checkName("root", "to", kind, "server-org", "separate")).rejects.toMatchObject({
+        status: 400,
       });
       expect(await checkName("unknown", "to")).toBeNull();
       await expect(checkName("denied", "to")).rejects.toMatchObject({ status: 502 });
