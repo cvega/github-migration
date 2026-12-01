@@ -96,6 +96,17 @@ test("saves an organization member reclaim and imports mappings", async ({ page 
   await expect(page.getByText("identity-e2e-bob", { exact: true })).toBeVisible();
 });
 
+test("GHES saved mannequin mappings have no legacy invitation controls", async ({ page }) => {
+  await page.goto("/mannequins?target=enterprise");
+  await expect(page.getByText("mapped-contributor", { exact: true })).toBeVisible();
+  await expect(page.locator("button").filter({ hasText: /Check mappings|Send matched invitations/ })).toHaveCount(0);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.screenshot({ path: test.info().outputPath(`ghes-mappings-${width}.png`), fullPage: true });
+  }
+});
+
 test("GHES draft coverage and download follow the selected identity type", async ({ page }) => {
   await page.goto("/mannequins?target=enterprise");
   await page.route("**/mannequins/export?**draft=summary", route =>

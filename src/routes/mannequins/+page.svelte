@@ -49,8 +49,6 @@
 	}
 	const rows = $derived(data.identityMappings.filter(m => m.sourceKind.endsWith(":team") === teams));
 	const ready = $derived(Object.entries(data.reclaimStatuses).flatMap(([org, statuses]) => Object.values(statuses).flatMap(s => s.ready ? [{org, key:s.ready}] : [])));
-	const attributionScopes = $derived(data.scopes.filter(s => s.platform === "ghes" && data.identityMappings.some(m =>
-		m.targetId === s.target && m.targetOrg === s.organization && m.sourceKind.startsWith("mannequin-"))));
 	async function openDraft() {
 		source = sources[0]?.[0] ?? "";
 		editor = "export";
@@ -229,19 +227,6 @@
 			</div>
 		{:else}<p class="px-4 py-3 text-sm text-gray-400">No saved {kind} mappings.</p>{/each}
 	</div>
-	{#if data.target.platform === "ghes" && !teams && attributionScopes.length}
-		<details><summary class="cursor-pointer text-sm text-gray-300">Post-import mannequin attribution</summary>
-			{#each attributionScopes as s (key(s))}
-				<form method="POST" use:enhance={submit} class="mt-3 flex flex-wrap items-center gap-2">
-					<span class="mr-auto text-sm">{s.host}/{s.organization}</span><input type="hidden" name="target" value={s.target} /><input type="hidden" name="organization" value={s.organization} />
-					<button type="submit" formaction={action("checkMappings")} disabled={busy} class="secondary">Check mappings</button>
-					<button type="submit" formaction={action("applyMappings")} disabled={busy} class="secondary">Send matched invitations</button>
-				</form>
-			{/each}
-			{#each form?.checked ?? [] as item (item.sourceKind + item.sourceKey)}<p class="mt-2 text-sm">{item.sourceLabel}: {item.user}{item.match ? ` · ${item.match}` : ""}{item.invitationStatus ? ` · ${item.invitationStatus}` : ""}{item.claimant ? ` · @${item.claimant}` : ""}</p>{/each}
-			{#each form?.outcomes ?? [] as item (item.sourceKind + item.sourceIdentity)}<p class="mt-2 text-sm">{item.sourceIdentity}: {item.outcome}</p>{/each}
-		</details>
-	{/if}
 </div>
 <style>
 	@media(max-width:600px) { .panel-open > header p, .panel-open > fieldset, .panel-open > div.flex { display:none; } }

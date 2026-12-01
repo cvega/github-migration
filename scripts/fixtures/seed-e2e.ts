@@ -206,6 +206,14 @@ db.prepare(
     'approved', ?, ?, ?)`,
 ).run(completedAt, JSON.stringify({ text: "Claimed their history", tone: "success" }), completedAt);
 
+// A saved GHES mannequin mapping used to expose a second invitation form.
+db.prepare(
+  `INSERT INTO migration_identity_mappings
+   (target_api_url, target_org, source_kind, source_identity, target_login, status, updated_at)
+   VALUES ('https://ghes.example/api/v3', 'bitbucket-migration-test', 'mannequin-login',
+     'mapped-contributor', 'destination-member', 'approved', ?)`,
+).run(completedAt);
+
 // GHES names that already exist without a decision, and one kept separate, for
 // Mappings. Identities belong to the configured Bitbucket source.
 // A user decision covers the whole GHES instance (empty organization); a team
