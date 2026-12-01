@@ -49,7 +49,8 @@ with an empty target; fill them in and import the file.
 | Mannequin login or node ID | `source_identity,target_username` |
 
 `source` is the configured source label. `decision` is `map` (or empty) or
-`keep_separate`. A blank target leaves the row undecided. Import accepts up to
+`keep_separate`. In a GHES file a blank target leaves the row undecided; in a
+mannequin file a blank target rejects the import. Import accepts up to
 5000 rows and 2560 KiB; a malformed file or a duplicate source among the
 filled rows rejects the whole file.
 
