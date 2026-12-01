@@ -15,7 +15,14 @@ import { mappingParts } from "$lib/source/mapping-key";
 import { isNamespaceInScope } from "$lib/source-provider";
 
 type Target = MigrationTargetProfile;
-type ProfileIdentity = { sourceIdentity: string; displayName: string; login?: string };
+type ProfileIdentity = {
+  sourceIdentity: string;
+  displayName: string;
+  login?: string;
+  nickname?: string;
+  accountId?: string;
+  active?: boolean;
+};
 
 function draftProvider(kind: IdentitySourceKind) {
   if (kind.startsWith("ghe-migrator:gitlab")) return "gitlab";
@@ -44,7 +51,14 @@ function authorizedRepositories(
   return repos.length || allowed(`${run.namespace}/repo`) ? repos : null;
 }
 
-type ProfileRecord = { name?: string; displayName: string; repositories: Set<string> };
+type ProfileRecord = {
+  name?: string;
+  displayName: string;
+  repositories: Set<string>;
+  nickname?: string;
+  accountId?: string;
+  activeRepositories?: Set<string>;
+};
 
 export function profileRecords(target: Target, org: string, kind: IdentitySourceKind) {
   const provider = draftProvider(kind);
@@ -85,11 +99,17 @@ function addRecords(
     const name = kind.endsWith(":team")
       ? (mappingParts(row.sourceIdentity)?.name ?? row.displayName)
       : row.login;
-    const record = records.get(row.sourceIdentity) ?? {
+    const record: ProfileRecord = records.get(row.sourceIdentity) ?? {
       displayName: row.displayName,
       repositories: new Set<string>(),
     };
     record.name = name ?? record.name;
+    record.nickname ??= row.nickname;
+    record.accountId ??= row.accountId;
+    if (row.active !== undefined) {
+      record.activeRepositories ??= new Set();
+      if (row.active) record.activeRepositories.add(path);
+    }
     record.repositories.add(path);
     records.set(row.sourceIdentity, record);
   }

@@ -16,17 +16,18 @@ const account = z.object({
   display_name: z.string().min(1),
   nickname: z.string().optional(),
 });
-const member = z.object({ user: account });
-const pull = z.object({ author: account, participants: z.array(member) });
+export const cloudMember = z.object({ user: account });
+const pull = z.object({ author: account, participants: z.array(cloudMember) });
 const page = z.object({ values: z.array(z.unknown()), next: z.url().optional() });
 
-function person(u: z.infer<typeof account>): Identity {
+function person(u: z.infer<typeof account>, active: boolean): Identity {
   // The migration archive's user URL contains the brace-free Bitbucket UUID.
   return {
     sourceIdentity: mappingKey(BITBUCKET_CLOUD_API_URL, u.uuid.slice(1, -1)),
     displayName: u.display_name,
     accountId: u.account_id,
     nickname: u.nickname,
+    active,
   };
 }
 
@@ -46,7 +47,7 @@ export async function collectCloudIdentities(
     return identityPages(() => get(first), parse, signal);
   }
   const members = await read(`/workspaces/${workspace}/members`, "", (row) => [
-    person(member.parse(row).user),
+    person(cloudMember.parse(row).user, false),
   ]);
   const result = new Map<string, { people: Identities; teams: Identities }>();
   for (const repo of inventory.projects) {
@@ -63,7 +64,7 @@ export async function collectCloudIdentities(
       "&state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED&sort=-created_on&fields=%2Bvalues.participants",
       (row) => {
         const pr = pull.parse(row);
-        return [person(pr.author), ...pr.participants.map((p) => person(p.user))];
+        return [person(pr.author, true), ...pr.participants.map((p) => person(p.user, true))];
       },
     );
     result.set(repo.sourceId, {

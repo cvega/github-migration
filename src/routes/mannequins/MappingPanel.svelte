@@ -14,16 +14,26 @@
   let login = $state("");
   let decision = $state("map");
   const source = $derived(sources.find(s => s.provider === provider) ?? sources[0]!);
-  const sourceLabel = $derived(source.label.split(" · "));
   const organization = $derived(selectedOrg || destination.organization);
   const sourceKind = $derived(`ghe-migrator:${source.provider}${team ? ":team" : ""}`);
   type Card = { name: string; detail: string };
-  function lookup(side: string, getName: () => string) {
-    type Result = { card: Card | null; failure?: "invalid" | "unavailable" | "denied" };
+  const cloud = $derived(!team && !!source.workspace);
+  const chip = $derived(cloud ? `Bitbucket Cloud · ${source.workspace}` : source.label);
+  const sourceLabel = $derived(chip.split(" · "));
+  let query = $state("");
+  let pasted = $state(false);
+  let personId = $state("");
+  function initials(name: string) {
+    return name.trim().split(/\s+/).slice(0, 2).map(word => word.charAt(0)).join("");
+  }
+  type Person = Card & { identity: string };
+  function lookup<T = Card>(side: string, getName: () => string) {
+    type Result = { card: T | null; failure?: "invalid" | "unavailable" | "denied" };
     let result = $state.raw<Result | null>(null);
     $effect(() => {
       const name = getName();
       const params = new URLSearchParams({ side, name, sourceKind, target: destination.target, org: organization });
+      if (side === "people" && pasted) params.set("account", "1");
       if (side === "to") params.set("decision", decision);
       result = null;
       if (!name) return;
@@ -46,7 +56,10 @@
     });
     return { get result() { return result; } };
   }
-  const from = lookup("from", () => sourceName);
+  const from = lookup("from", () => cloud ? "" : sourceName);
+  const people = lookup<Person[]>("people", () => cloud ? query : "");
+  const chosen = $derived(people.result?.card?.find(row => row.identity === personId));
+  const sourceDisplayName = $derived(cloud ? chosen?.name : sourceName);
   const to = lookup("to", () => login);
   const separate = $derived(decision === "separate");
   const checked = $derived(to.result && (to.result.failure === "unavailable" || (!to.result.failure && (separate ? !to.result.card : !!to.result.card))));
@@ -80,23 +93,39 @@
     <div class="path">
       <section>
         <span>Source</span>
-        <div class="endpoint" title={source.label}>
+        <div class="endpoint" title={chip}>
           <Octicon name={getSourceProviderAdapter(source.provider).presentation.icon} size={16} />
           <span>{sourceLabel[0]}</span><small>{sourceLabel[1]}</small><Octicon name="chevron-down" />
-          <select aria-label="Configured source" value={source.provider} onchange={e => provider = e.currentTarget.value}>
-            {#each sources as s (s.provider)}<option value={s.provider}>{s.label}</option>{/each}
+          <select aria-label="Configured source" value={source.provider} onchange={e => { provider = e.currentTarget.value; sourceName = ""; query = ""; personId = ""; }}>
+            {#each sources as s (s.provider)}<option value={s.provider}>{!team && s.workspace ? `Bitbucket Cloud · ${s.workspace}` : s.label}</option>{/each}
           </select>
         </div>
-        <label for="mapping-source">{team ? "Group" : "Username"}</label>
-        <div class={["input-field", {user:!team}]}><input id="mapping-source" required name="sourceIdentity" maxlength="2048" bind:value={sourceName} {@attach el => el.focus()} /></div>
-        <div class="feedback" role="status">
-          {#if sourceName}
-            {#if !from.result}{@render feedback("Checking…")}
-            {:else if from.result.failure}{@render feedback("Could not check this name.")}
-            {:else if from.result.card}<b class="avatar">{from.result.card.name.charAt(0)}</b><span>{from.result.card.name} · {from.result.card.detail.replace(/^Found in profile · /, "")}</span>
-            {:else}{@render feedback("Not in the profile yet. You can still save it.")}{/if}
-          {/if}
-        </div>
+        {#if cloud}
+          <label for="cloud-person">Person</label>
+          <div class="input-field person"><Octicon name="search" size={16} /><input id="cloud-person" maxlength="128" value={query} {@attach el => el.focus()}
+            oninput={e => { query = e.currentTarget.value; personId = ""; pasted = e instanceof InputEvent && e.inputType === "insertFromPaste"; }} /></div>
+          <input type="hidden" name="sourceIdentity" value={chosen?.identity ?? ""} /><input type="hidden" name="workspace" value={source.workspace} />
+          <div class="people">
+            {#each people.result?.card ?? [] as row (row.identity)}
+              <button type="button" aria-pressed={personId === row.identity} onclick={() => personId = row.identity}>
+                <b>{initials(row.name)}</b>
+                <span><strong>{row.name}</strong><small>{row.detail}</small></span>
+              </button>
+            {/each}
+            <p role="status">{people.result?.failure ? "Could not check this name." : "Not listed? Profile the workspace, or paste an Atlassian account ID."}</p>
+          </div>
+        {:else}
+          <label for="mapping-source">{team ? "Group" : "Username"}</label>
+          <div class={["input-field", {user:!team}]}><input id="mapping-source" required name="sourceIdentity" maxlength="2048" bind:value={sourceName} {@attach el => el.focus()} /></div>
+          <div class="feedback" role="status">
+            {#if sourceName}
+              {#if !from.result}{@render feedback("Checking…")}
+              {:else if from.result.failure}{@render feedback("Could not check this name.")}
+              {:else if from.result.card}<b class="avatar">{from.result.card.name.charAt(0)}</b><span>{from.result.card.name} · {from.result.card.detail.replace(/^Found in profile · /, "")}</span>
+              {:else}{@render feedback("Not in the profile yet. You can still save it.")}{/if}
+            {/if}
+          </div>
+        {/if}
       </section>
       <div class="arrow"><Octicon name="arrow-right" /></div>
       <section>
@@ -128,9 +157,9 @@
   <footer class="flex flex-wrap items-center gap-2 border-t border-gray-800 bg-gray-950 px-4 py-3 sm:px-5">
     <p class={["mr-auto flex-1", {warning:team}]}>{#if team}<Octicon name="alert" size={16} /> Members of this team get access to the imported repositories.
       {:else if separate}Imported as a new suspended user.
-      {:else if sourceName && login}{sourceName}'s pull requests, reviews and comments will be credited to <code>@{login}</code>.
+      {:else if sourceDisplayName && login}{sourceDisplayName}'s pull requests, reviews and comments will be credited to <code>@{login}</code>.
       {:else}Their history will be attributed to the existing GHES user.{/if}</p>
-    <button type="button" onclick={close} disabled={busy}>Cancel</button><button type="submit" disabled={busy || !checked || !sourceName}>Save mapping</button>
+    <button type="button" onclick={close} disabled={busy}>Cancel</button><button type="submit" disabled={busy || !checked || !(cloud ? chosen : sourceName)}>Save mapping</button>
   </footer>
 </form>
 <style>
@@ -159,6 +188,17 @@
   .user input { padding-left:27px; }
   input[aria-invalid=true] { border-color:var(--fgColor-danger); }
   p,.feedback { color:var(--fgColor-muted); overflow-wrap:anywhere; }
+  .person { display:grid; align-items:center; }
+  .person :global(svg) { position:absolute; left:12px; color:var(--fgColor-muted); }
+  .person input { padding-left:38px; font-family:inherit; }
+  .people { align-self:start; overflow:hidden; overflow-wrap:anywhere; }
+  .people button { display:flex; width:100%; align-items:center; gap:12px; padding:10px 12px; text-align:left; border-radius:4px; }
+  .people button:hover,.people button:focus-visible,.people button[aria-pressed=true] { background:var(--bgColor-accent-muted); }
+  .people b { display:grid; place-items:center; flex:none; width:32px; height:32px; border-radius:50%; background:var(--bgColor-done-muted); color:var(--fgColor-done); }
+  .people button:nth-child(even) b { background:var(--bgColor-success-muted); color:var(--fgColor-success); }
+  .people small { display:block; font-size:inherit; color:var(--fgColor-muted); }
+  .people p { padding:6px 0; font-size:13px; }
+  .path:has(.people) .feedback { align-self:start; }
   .feedback { display:flex; align-items:center; gap:6px; font-size:13px; }
   .danger { color:var(--fgColor-danger); }
   .success { color:var(--fgColor-success); }

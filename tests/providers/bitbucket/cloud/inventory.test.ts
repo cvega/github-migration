@@ -148,6 +148,7 @@ describe("Bitbucket Cloud inventory", () => {
         kind: "at-least",
         records: [1, 2].map((id) => ({
           sourceIdentity: mappingKey("https://api.bitbucket.org/2.0",`aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa${id}`),
+          active: true,
           accountId: `account:${id}`,
           displayName: `Person ${id}`,
           nickname: `nick${id}`,
@@ -155,6 +156,18 @@ describe("Bitbucket Cloud inventory", () => {
       },
       teams: { kind: "unavailable", reason: "unsupported" },
     });
+  });
+
+  test("resolves a pasted account ID inside the configured workspace to its archive identity", async () => {
+    const client = new CloudInventoryClient();
+    const accountId = "712020:example";
+    const uuid = "aaaaaaaa-bbbb-cccc-dddd-111111111111";
+    expect(await client.workspaceAccount(accountId, async request => {
+      expect(new URL(request.url).pathname).toBe("/2.0/workspaces/example/members/712020%3Aexample");
+      expect(request.redirect).toBe("error");
+      return Response.json({user: {account_id: accountId, uuid: `{${uuid}}`, display_name: "Maria Lopez"}});
+    })).toEqual({identity: uuid, name: "Maria Lopez", detail: ""});
+    expect(await client.workspaceAccount(accountId, async () => new Response("", {status:404}))).toBeNull();
   });
 
   test("passes the caller's abort signal with the request timeout", async () => {

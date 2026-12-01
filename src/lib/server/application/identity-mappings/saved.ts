@@ -3,6 +3,7 @@ import { MAX_CSV_BYTES } from "$lib/migrate/csv-limits";
 import { type GhesDecision, isGhesDecision } from "$lib/migrate/ghes-decisions";
 import { configuredGrantSource } from "$lib/server/application/self-service/grants";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
+import { config } from "$lib/server/core/config";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import {
   editIdentityMapping,
@@ -154,6 +155,8 @@ async function submittedMappings(
   sourceKind: IdentitySourceKind,
 ): Promise<ParsedIdentityCsv | null> {
   const api = configuredMappingApi(sourceKind);
+  if (data.has("workspace") && data.get("workspace") !== config.sources.bitbucket.cloudWorkspace())
+    throw new Error("The configured workspace changed. Reload before saving.");
   if (data.has("source") && (!api || data.get("source") !== mappingSource(sourceKind, api)))
     throw new Error("The configured source changed. Reload before saving.");
   const name = String(data.get("sourceIdentity") ?? "");
