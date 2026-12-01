@@ -91,6 +91,15 @@ for (const width of [1280, 768, 390]) {
 		await page.setViewportSize({ width, height: 844 });
 		const response = await page.goto("/profile/seed-e2e-gitlab-profile");
 		expect(response?.status()).toBe(200);
+		const identities = page.getByRole("region", { name: "People and teams" });
+		await expect(identities.getByText("People: At least 3")).toBeVisible();
+		await expect(identities.getByText("Distinct across repositories").locator("..").getByText("Teams: Unavailable")).toBeVisible();
+		await identities.locator("summary").focus();
+		await identities.locator("summary").press("Enter");
+		await expect(identities.getByRole("listitem").first()).toContainText("People: 2");
+		await expect(identities.getByRole("listitem").last()).toContainText("People: At least 2");
+		expect(await identities.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+		await identities.screenshot({path: testInfo.outputPath("identity-counts.png")});
 		const contents = page.getByRole("heading", { name: "Repository contents" }).locator("..");
 		await expect(contents.getByText("Tags", { exact: true }).locator("..").getByText("Unavailable", { exact: true })).toBeVisible();
 		await expect(contents.getByText("Commits", { exact: true }).locator("..").getByText("42", { exact: true })).toBeVisible();

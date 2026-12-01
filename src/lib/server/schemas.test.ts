@@ -73,7 +73,7 @@ function expectInitializedStore(path: string) {
   ).toEqual([
     ["auth", 5],
     ["migrate", 13],
-    ["profile", 2],
+    ["profile", 3],
   ]);
   expect(database.query("PRAGMA journal_mode").values()).toEqual([["wal"]]);
 }

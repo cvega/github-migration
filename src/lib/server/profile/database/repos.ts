@@ -249,6 +249,7 @@ export function getRunRepoPlanProfiles(
       nameWithOwner: row.nameWithOwner,
       blockers: 0,
       warnings: 0,
+      ...(project.identityCounts && { identityCounts: project.identityCounts }),
       ...(details ? { providerDetails: details } : {}),
     };
   });

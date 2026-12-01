@@ -1,9 +1,9 @@
 <script lang="ts">
 	import Octicon from "$lib/components/Octicon.svelte";
 	import type { UsedIconName } from "$lib/icons.generated";
-	import type { ProfileInventoryMetricKey, ProfileInventorySummary } from "$lib/profile/types";
+	import type { ProfileInventoryMetricKey, ProfileInventorySummary, ProfilePlanRepo } from "$lib/profile/types";
 	import { GITLAB_PROFILE_METRIC_CARDS, GITLAB_PROTECTION_RULE_METRIC_KEYS } from "$lib/source/gitlab-metrics";
-	import type { NumericObservation } from "$lib/source/types";
+	import type { IdentityCounts, NumericObservation } from "$lib/source/types";
 
 	const VISIBILITIES = ["private", "internal", "public"] as const;
 	interface MetricTile {
@@ -27,6 +27,7 @@
 		profileId,
 		running,
 		progress,
+		repositories = [],
 		summary,
 	}: {
 		providerName: string;
@@ -34,6 +35,7 @@
 		profileId?: string;
 		running: boolean;
 		progress: { discovered: number; page: number } | null;
+		repositories?: ProfilePlanRepo[];
 		summary: ProfileInventorySummary | null;
 	} = $props();
 
@@ -95,6 +97,11 @@
 	});
 </script>
 
+{#snippet identityTotals(counts: IdentityCounts | undefined)}
+	<span>People: {counts ? formatObservation(counts.people) : "Unavailable"}</span>
+	<span>Teams: {counts ? formatObservation(counts.teams) : "Unavailable"}</span>
+{/snippet}
+
 <section class="space-y-6" aria-label={`${providerName} source profile`}>
 	{#if running}
 		<div class="flex items-center gap-3 rounded-md border border-blue-500/25 bg-blue-500/10 p-4 text-sm text-blue-200" role="status" aria-live="polite">
@@ -129,6 +136,30 @@
 				<div class="mt-1 text-xs text-gray-400">Archived</div>
 			</div>
 		</div>
+
+		<section aria-label="People and teams" class="space-y-2">
+			<h2 class="text-lg font-semibold text-gray-300">People and teams</h2>
+			<div class="flex flex-wrap gap-x-4 text-sm text-gray-300">
+				<span>Distinct across repositories</span>
+				{@render identityTotals(summary.identityCounts)}
+			</div>
+			{#if summary.identityCounts && repositories.length}
+				<details class="text-sm text-gray-400">
+					<summary class="cursor-pointer">Counts by repository</summary>
+					<ul class="mt-2 divide-y divide-gray-700">
+						{#each repositories as repo (repo.nameWithOwner)}
+							<li class="flex flex-wrap gap-x-4 py-2">
+								<span class="min-w-0 break-all font-mono text-gray-300">{repo.nameWithOwner}</span>
+								{@render identityTotals(repo.identityCounts)}
+							</li>
+						{/each}
+					</ul>
+					{#if repositories.length < summary.projectsCaptured}
+						<p>Showing {repositories.length} of {summary.projectsCaptured} repositories.</p>
+					{/if}
+				</details>
+			{/if}
+		</section>
 
 		{#if profileMetricTiles.length > 0}
 			<section>

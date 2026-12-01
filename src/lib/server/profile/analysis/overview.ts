@@ -13,7 +13,7 @@ import {
   GITLAB_WEBHOOK_EVENT_CATEGORIES,
   gitLabWebhookEventCategoriesSchema,
 } from "$lib/source/gitlab-webhooks";
-import { numericObservationSchema } from "$lib/source/numeric-observation";
+import { identityCountsSchema, numericObservationSchema } from "$lib/source/numeric-observation";
 import type {
   BitbucketProfileEnrichment,
   GitLabProfileEnrichment,
@@ -53,6 +53,7 @@ const STORAGE_KEYS = [
 
 const profileInventorySummarySchema = z
   .object({
+    identityCounts: identityCountsSchema.optional(),
     projectCount: numericObservationSchema,
     approvalPolicy: gitLabApprovalPolicySchema.optional(),
     membershipScopes: z
@@ -136,6 +137,7 @@ export function summarizeProfileInventory(
 ): ProfileInventorySummary {
   const unavailable = inventory.projectCount.kind === "unavailable" ? inventory.projectCount : null;
   const summary: ProfileInventorySummary = {
+    ...(inventory.identityCounts && { identityCounts: inventory.identityCounts.all }),
     projectCount: inventory.projectCount,
     projectsCaptured: inventory.projects.length,
     visibility: { public: 0, private: 0, internal: 0 },

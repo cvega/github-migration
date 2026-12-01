@@ -21,6 +21,7 @@ import type { GitLabApprovalPolicy } from "$lib/source/gitlab-metrics/approval-r
 import type { GitLabMembershipScope } from "$lib/source/gitlab-metrics/members.metric";
 import type { GitLabWebhookEventCategory } from "$lib/source/gitlab-webhooks";
 import type {
+  IdentityCounts,
   NumericObservation,
   SourceProjectInventory,
   SourceProjectProviderDetails,
@@ -231,6 +232,7 @@ export interface ProfileRun {
 export type ProfileInventoryMetricKey = GitLabMetricKey | "pullRequests" | "forks";
 
 export interface ProfileInventorySummary {
+  identityCounts?: IdentityCounts;
   approvalPolicy?: GitLabApprovalPolicy;
   membershipScopes?: GitLabMembershipScope[];
   /** Scopes collected but not listed in `membershipScopes`; their counts are not shown. */
@@ -261,6 +263,7 @@ export interface ProfileInventorySummary {
 }
 
 export interface ProfilePlanRepo {
+  identityCounts?: IdentityCounts;
   defaultTargetName?: string;
   incompleteReadinessScan?: boolean;
   isEmpty?: boolean;

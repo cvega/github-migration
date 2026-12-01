@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { closeStore, initStore } from "$lib/server/core/db";
 import type { SourceNamespaceInventory, SourceProvider } from "$lib/source/types";
+import { getProfileInventorySummary } from "./database/inventories";
 import { profileStore } from "./database/schema";
 import { runBitbucketInventoryProfile, runGitLabInventoryProfile } from "./inventory-runner";
 
@@ -67,6 +68,7 @@ describe("inventory profile runners", () => {
           });
           return inventory("gitlab", sourceClient.apiUrl, namespace);
         },
+        collectIdentities: async () => new Map(),
         enrich: async (_client, discovered) => ({
           version: 2,
           provider: "gitlab",
@@ -85,6 +87,10 @@ describe("inventory profile runners", () => {
       apiCalls: 2,
     });
     expect(progress).toEqual([0]);
+    expect(getProfileInventorySummary(run.id)?.identityCounts?.people).toEqual({
+      kind: "exact",
+      value: 0,
+    });
   });
 
   test("preserves provider API errors and rejects cross-provider GitLab results", async () => {

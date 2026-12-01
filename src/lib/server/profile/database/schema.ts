@@ -42,7 +42,7 @@ export const PROFILE_DURABLE_TABLES = [
   {
     name: "profile_source_inventory_projects",
     purpose: "Source inventory projects",
-    notes: "Ordered, normalized project rows for paginated access",
+    notes: "Ordered project rows with private identity evidence separate from public inventory",
   },
   {
     name: "profile_source_project_profiles",
@@ -131,6 +131,7 @@ const PROFILE_DDL = `
   CREATE TABLE IF NOT EXISTS profile_source_inventories (
     run_id TEXT PRIMARY KEY REFERENCES profile_runs(id) ON DELETE CASCADE,
     project_count TEXT NOT NULL,
+    identity_counts TEXT,
     summary TEXT NOT NULL,
     fetched_at TEXT NOT NULL
   );
@@ -138,6 +139,7 @@ const PROFILE_DDL = `
   CREATE TABLE IF NOT EXISTS profile_source_inventory_projects (
     run_id TEXT NOT NULL REFERENCES profile_source_inventories(run_id) ON DELETE CASCADE,
     position INTEGER NOT NULL,
+    identities TEXT,
     source_id TEXT NOT NULL,
     path TEXT NOT NULL,
     payload TEXT NOT NULL,
@@ -314,7 +316,7 @@ export function pruneProfileHistory(
 /** Profile domain store descriptor — see `$lib/server/schemas`. */
 export const profileStore: DomainStore = {
   domain: "profile",
-  version: 2,
+  version: 3,
   tables: PROFILE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(PROFILE_DDL)).immediate();
