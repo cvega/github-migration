@@ -55,10 +55,10 @@ interface CapabilityLogger {
 }
 
 const TARGET_AUTH_ENV = [
-  "GH_TARGET_PAT",
-  "GH_TARGET_APP_ID",
-  "GH_TARGET_APP_PRIVATE_KEY",
-  "GH_TARGET_APP_INSTALLATION_ID",
+  "GHEC_TARGET_TOKEN",
+  "GHEC_TARGET_APP_ID",
+  "GHEC_TARGET_APP_PRIVATE_KEY",
+  "GHEC_TARGET_APP_INSTALLATION_ID",
 ];
 
 function configIssueReason(
@@ -89,7 +89,7 @@ function unconfiguredTarget(
       {
         code: "target-profile-not-configured",
         message: `Migration target profile '${targetProfileId}' is not configured`,
-        environment: ["GHES_TARGET_API_URL"],
+        environment: ["GHES_TARGET_URL"],
       },
     ],
   };

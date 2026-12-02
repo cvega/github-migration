@@ -64,8 +64,8 @@ describe("migration manager", () => {
   });
 
   test("records system recovery of an approved checkpoint once and resumes its saved ID", async () => {
-    const prior = process.env.GH_ALLOW_INSECURE_SOURCE_TLS;
-    const priorSource = process.env.GH_SOURCE_API_URL;
+    const prior = process.env.GITHUB_SOURCE_INSECURE_TLS_URLS;
+    const priorSource = process.env.GITHUB_SOURCE_URL;
     const host = "https://source.example/api/v3";
     const record = {
       ...migration("checkpoint", "running"),
@@ -83,8 +83,8 @@ describe("migration manager", () => {
       throw new Error("unexpected submission");
     });
     try {
-      process.env.GH_SOURCE_API_URL = host;
-      process.env.GH_ALLOW_INSECURE_SOURCE_TLS = host;
+      process.env.GITHUB_SOURCE_URL = host;
+      process.env.GITHUB_SOURCE_INSECURE_TLS_URLS = host;
       insertMigration(record);
       recoverOrphans();
       await Bun.sleep(0);
@@ -107,14 +107,14 @@ describe("migration manager", () => {
         },
       ]);
     } finally {
-      if (priorSource === undefined) delete process.env.GH_SOURCE_API_URL;
-      else process.env.GH_SOURCE_API_URL = priorSource;
-      if (prior === undefined) delete process.env.GH_ALLOW_INSECURE_SOURCE_TLS;
-      else process.env.GH_ALLOW_INSECURE_SOURCE_TLS = prior;
+      if (priorSource === undefined) delete process.env.GITHUB_SOURCE_URL;
+      else process.env.GITHUB_SOURCE_URL = priorSource;
+      if (prior === undefined) delete process.env.GITHUB_SOURCE_INSECURE_TLS_URLS;
+      else process.env.GITHUB_SOURCE_INSECURE_TLS_URLS = prior;
     }
   });
   test("audits approved TLS overrides and rechecks policy at dispatch and restart", async () => {
-    const prior = process.env.GH_ALLOW_INSECURE_SOURCE_TLS;
+    const prior = process.env.GITHUB_SOURCE_INSECURE_TLS_URLS;
     const sourceApiUrl = "https://source.example/api/v3";
     const executor = getRegisteredMigrationExecutor({
       sourceProvider: "github",
@@ -125,18 +125,18 @@ describe("migration manager", () => {
       state: "failed",
     }));
     try {
-      process.env.GH_ALLOW_INSECURE_SOURCE_TLS = sourceApiUrl;
+      process.env.GITHUB_SOURCE_INSECURE_TLS_URLS = sourceApiUrl;
       const job = start({
         sourceApiUrl,
         sourceRepo: "org/test",
         targetOrg: "dest",
         noSslVerify: true,
       });
-      delete process.env.GH_ALLOW_INSECURE_SOURCE_TLS;
+      delete process.env.GITHUB_SOURCE_INSECURE_TLS_URLS;
       await Bun.sleep(0);
       expect(run).not.toHaveBeenCalled();
-      expect(() => restart(job.id, {})).toThrow("GH_ALLOW_INSECURE_SOURCE_TLS");
-      process.env.GH_ALLOW_INSECURE_SOURCE_TLS = sourceApiUrl;
+      expect(() => restart(job.id, {})).toThrow("GITHUB_SOURCE_INSECURE_TLS_URLS");
+      process.env.GITHUB_SOURCE_INSECURE_TLS_URLS = sourceApiUrl;
       expect(restart(job.id, {})).not.toHaveProperty("noSslVerify");
       await Bun.sleep(0);
       expect(run.mock.calls[0]?.[0].noSslVerify).toBe(true);
@@ -163,19 +163,19 @@ describe("migration manager", () => {
         })),
       );
     } finally {
-      if (prior === undefined) delete process.env.GH_ALLOW_INSECURE_SOURCE_TLS;
-      else process.env.GH_ALLOW_INSECURE_SOURCE_TLS = prior;
+      if (prior === undefined) delete process.env.GITHUB_SOURCE_INSECURE_TLS_URLS;
+      else process.env.GITHUB_SOURCE_INSECURE_TLS_URLS = prior;
     }
   });
   test.each(["omitted GHES", "explicit GHES", "cloud"])(
     "executes and restarts the admitted %s host and options",
     async (scenario) => {
-      const prior = process.env.GH_SOURCE_API_URL;
-      const priorToken = process.env.GH_SOURCE_PAT;
+      const prior = process.env.GITHUB_SOURCE_URL;
+      const priorToken = process.env.GITHUB_SOURCE_TOKEN;
       const host =
         scenario === "cloud" ? "https://api.github.com" : "https://source.example/api/v3";
-      process.env.GH_SOURCE_API_URL = host;
-      process.env.GH_SOURCE_PAT = "server-fixture";
+      process.env.GITHUB_SOURCE_URL = host;
+      process.env.GITHUB_SOURCE_TOKEN = "server-fixture";
       const executor = getRegisteredMigrationExecutor({
         sourceProvider: "github",
         targetPlatform: "ghec",
@@ -211,10 +211,10 @@ describe("migration manager", () => {
           });
         expect(getMigration(job.id)?.requestOptions).not.toContain("fixture");
       } finally {
-        if (prior === undefined) delete process.env.GH_SOURCE_API_URL;
-        else process.env.GH_SOURCE_API_URL = prior;
-        if (priorToken === undefined) delete process.env.GH_SOURCE_PAT;
-        else process.env.GH_SOURCE_PAT = priorToken;
+        if (prior === undefined) delete process.env.GITHUB_SOURCE_URL;
+        else process.env.GITHUB_SOURCE_URL = prior;
+        if (priorToken === undefined) delete process.env.GITHUB_SOURCE_TOKEN;
+        else process.env.GITHUB_SOURCE_TOKEN = priorToken;
       }
     },
   );
@@ -258,7 +258,7 @@ describe("migration manager", () => {
     }));
     try {
       process.env.GHES_TARGET_ID = "enterprise";
-      process.env.GHES_TARGET_API_URL = "https://enterprise.example";
+      process.env.GHES_TARGET_URL = "https://enterprise.example";
       const request = {
         sourceProvider: "gitlab",
         sourceApiUrl: "https://gitlab.example.invalid",
@@ -283,7 +283,7 @@ describe("migration manager", () => {
       await Bun.sleep(0);
       expect(run.mock.calls[0]?.[0]).toMatchObject({ id: direct.id, sourceProvider: "gitlab" });
     } finally {
-      for (const key of ["GHES_TARGET_ID", "GHES_TARGET_API_URL"]) {
+      for (const key of ["GHES_TARGET_ID", "GHES_TARGET_URL"]) {
         if (env[key] === undefined) delete process.env[key];
         else process.env[key] = env[key];
       }
@@ -358,7 +358,7 @@ describe("migration manager", () => {
 
 describe("migration retirement", () => {
   const host = "https://source.example/api/v3";
-  const saved = { source: process.env.GH_SOURCE_API_URL };
+  const saved = { source: process.env.GITHUB_SOURCE_URL };
 
   function checkpointed(id: string): Migration {
     return {
@@ -393,12 +393,12 @@ describe("migration retirement", () => {
   }
 
   beforeEach(() => {
-    process.env.GH_SOURCE_API_URL = host;
+    process.env.GITHUB_SOURCE_URL = host;
   });
   afterEach(() => {
     reopenMigrationAdmission();
-    if (saved.source === undefined) delete process.env.GH_SOURCE_API_URL;
-    else process.env.GH_SOURCE_API_URL = saved.source;
+    if (saved.source === undefined) delete process.env.GITHUB_SOURCE_URL;
+    else process.env.GITHUB_SOURCE_URL = saved.source;
   });
 
   test("settles a pending executor before handoff and leaves its checkpoint for recovery", async () => {

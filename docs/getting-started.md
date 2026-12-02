@@ -29,8 +29,8 @@ Configure only your route ([variables](configuration.md)):
 | GitLab → GHEC | GitLab token | GHEC PAT or App | `ARCHIVE_DIR` |
 | Bitbucket Data Center → GHEC | Bitbucket username and password or token | GHEC PAT or App | Pinned source SFTP and `ARCHIVE_DIR` |
 | Bitbucket Cloud → GHEC | Workspace, email, API token and expiry | GHEC PAT or App | `ARCHIVE_DIR` |
-| GitLab → GHES | GitLab token and username | GHES site-admin PAT and SSH | `ARCHIVE_DIR`, `GL_EXPORTER_IMAGE` |
-| Bitbucket Data Center → GHES | Bitbucket username and password or token | GHES site-admin PAT and SSH | `ARCHIVE_DIR`, `BBS_EXPORTER_IMAGE` |
+| GitLab → GHES | GitLab token and username | GHES site-admin PAT and SSH | `ARCHIVE_DIR`, `GITLAB_EXPORTER_IMAGE` |
+| Bitbucket Data Center → GHES | Bitbucket username and password or token | GHES site-admin PAT and SSH | `ARCHIVE_DIR`, `BITBUCKET_EXPORTER_IMAGE` |
 | Bitbucket Cloud → GHES | Workspace, email, API token and expiry | GHES site-admin PAT and SSH | `ARCHIVE_DIR` |
 
 GitHub → GHES is not supported; see the [route matrix](route-matrix.md). Apply

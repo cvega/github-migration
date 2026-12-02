@@ -151,7 +151,7 @@ test("production shutdown leaves a running migration untouched and ignores repea
     env: {
       DATA_DIR: dataDirectory,
       GH_MIGRATE_ALLOW_UNAUTHENTICATED: "true",
-      GH_SOURCE_API_URL: "https://source.example/api/v3",
+      GITHUB_SOURCE_URL: "https://source.example/api/v3",
     },
     stdout: "pipe",
     stderr: "pipe",

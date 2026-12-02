@@ -79,7 +79,7 @@ def main():
             "-f", str(ROOT / "deploy" / args.provider / f"compose.{service}.yml"),
             "build", service,
         ]
-        env = {**os.environ, "PWD": str(ROOT), f"{prefix.upper()}_EXPORTER_BUILD_CONTEXT": str(context)}
+        env = {**os.environ, "PWD": str(ROOT), f"{args.provider.upper()}_EXPORTER_BUILD_CONTEXT": str(context)}
         subprocess.run(command, cwd=ROOT, env=env, check=True)
 
 

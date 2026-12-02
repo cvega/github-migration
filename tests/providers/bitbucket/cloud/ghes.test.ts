@@ -23,18 +23,18 @@ test.each(["success", "lost import reply"])(
     const dir = await mkdtemp(join(tmpdir(), "cloud-ghes-"));
     const settings = {
       BITBUCKET_SOURCE_EDITION: "cloud",
-      BITBUCKET_CLOUD_WORKSPACE: "example",
-      BITBUCKET_CLOUD_EMAIL: "fixture@example.invalid",
-      BITBUCKET_CLOUD_API_TOKEN: "fixture",
-      BITBUCKET_CLOUD_TOKEN_EXPIRES_AT: "2099-01-01",
+      BITBUCKET_SOURCE_WORKSPACE: "example",
+      BITBUCKET_SOURCE_USERNAME: "fixture@example.invalid",
+      BITBUCKET_SOURCE_TOKEN: "fixture",
+      BITBUCKET_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
       ARCHIVE_DIR: dir,
-      GHES_TARGET_API_URL: "https://ghes.invalid/api/v3",
+      GHES_TARGET_URL: "https://ghes.invalid/api/v3",
       GHES_TARGET_ID: "fixture-ghes",
-      GHES_TARGET_ADMIN_USERNAME: "fixture",
-      GHES_TARGET_ADMIN_PAT: "fixture",
+      GHES_TARGET_USERNAME: "fixture",
+      GHES_TARGET_TOKEN: "fixture",
       GHES_TARGET_SSH_PRIVATE_KEY: "-----BEGIN FIXTURE-----",
       GHES_TARGET_SSH_HOST_KEY_SHA256: "fixture",
-      GHES_TARGET_ORG: "landing",
+      GHES_TARGET_ORGS: "landing",
     };
     const prior = Object.fromEntries(
       Object.keys(settings).map((key) => [key, process.env[key]]),

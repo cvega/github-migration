@@ -3,12 +3,12 @@ import { generateKeyPairSync } from "node:crypto";
 import { getRepositoryAnalysisSourceToken } from "./source-auth";
 
 const AUTH_ENV_KEYS = [
-  "GH_SOURCE_PAT",
-  "GH_SOURCE_APP_ID",
-  "GH_SOURCE_APP_PRIVATE_KEY",
-  "GH_SOURCE_APP_INSTALLATION_ID",
-  "GH_SOURCE_API_URL",
-  "GH_SOURCE_ORG",
+  "GITHUB_SOURCE_TOKEN",
+  "GITHUB_SOURCE_APP_ID",
+  "GITHUB_SOURCE_APP_PRIVATE_KEY",
+  "GITHUB_SOURCE_APP_INSTALLATION_ID",
+  "GITHUB_SOURCE_URL",
+  "GITHUB_SOURCE_ORGS",
   "PROFILE_CONNECTION_SCOPE",
 ] as const;
 const originalFetch = globalThis.fetch;
@@ -36,10 +36,10 @@ afterEach(() => {
 
 describe("repository analysis source authentication", () => {
   test("requests a GitHub App installation token from the GHES API", async () => {
-    process.env.GH_SOURCE_API_URL = "https://ghes.example.com/";
-    process.env.GH_SOURCE_APP_ID = "111";
-    process.env.GH_SOURCE_APP_PRIVATE_KEY = Buffer.from(privateKey).toString("base64");
-    process.env.GH_SOURCE_APP_INSTALLATION_ID = "222";
+    process.env.GITHUB_SOURCE_URL = "https://ghes.example.com/";
+    process.env.GITHUB_SOURCE_APP_ID = "111";
+    process.env.GITHUB_SOURCE_APP_PRIVATE_KEY = Buffer.from(privateKey).toString("base64");
+    process.env.GITHUB_SOURCE_APP_INSTALLATION_ID = "222";
     let requestedUrl = "";
     globalThis.fetch = (async (input) => {
       requestedUrl = input instanceof Request ? input.url : input.toString();
@@ -63,7 +63,7 @@ describe("repository analysis source authentication", () => {
   });
 
   test("falls back to the configured source PAT", async () => {
-    process.env.GH_SOURCE_PAT = "source-pat";
+    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
     await expect(
       getRepositoryAnalysisSourceToken("https://api.github.com", "acme/repo"),
     ).resolves.toBe("source-pat");
@@ -76,8 +76,8 @@ describe("repository analysis source authentication", () => {
   });
 
   test("a queued profile cannot use credentials after the source instance or organization changes", async () => {
-    process.env.GH_SOURCE_PAT = "fixture";
-    process.env.GH_SOURCE_ORG = "acme";
+    process.env.GITHUB_SOURCE_TOKEN = "fixture";
+    process.env.GITHUB_SOURCE_ORGS = "acme";
     await expect(
       getRepositoryAnalysisSourceToken("https://old.example/api/v3", "acme/repo"),
     ).rejects.toThrow("configured GitHub source");

@@ -352,8 +352,8 @@ interface Harness {
 let harness: Harness;
 const savedFetch = globalThis.fetch;
 const savedEnv = {
-  GH_SOURCE_PAT: process.env.GH_SOURCE_PAT,
-  GH_TARGET_PAT: process.env.GH_TARGET_PAT,
+  GITHUB_SOURCE_TOKEN: process.env.GITHUB_SOURCE_TOKEN,
+  GHEC_TARGET_TOKEN: process.env.GHEC_TARGET_TOKEN,
   ARCHIVE_DIR: process.env.ARCHIVE_DIR,
 };
 
@@ -368,8 +368,8 @@ beforeEach(() => {
   const directory = mkdtempSync(join(tmpdir(), "ghes-ghec-contract-"));
   const archiveDirectory = join(directory, "archives");
   // Server-configured credentials are the only durable recovery credentials.
-  process.env.GH_SOURCE_PAT = SOURCE_TOKEN;
-  process.env.GH_TARGET_PAT = TARGET_TOKEN;
+  process.env.GITHUB_SOURCE_TOKEN = SOURCE_TOKEN;
+  process.env.GHEC_TARGET_TOKEN = TARGET_TOKEN;
   process.env.ARCHIVE_DIR = archiveDirectory;
   initStore(":memory:", [migrateStore, authStore]);
   harness = {
@@ -939,8 +939,8 @@ describe("recovery from crash images taken during a real run (synthetic wire)", 
   });
 
   test("request-scoped credentials are never a durable recovery path", async () => {
-    delete process.env.GH_SOURCE_PAT;
-    delete process.env.GH_TARGET_PAT;
+    delete process.env.GITHUB_SOURCE_TOKEN;
+    delete process.env.GHEC_TARGET_TOKEN;
     const wire = new SyntheticWire(defaultScenario());
     install(wire);
     const result = await startMigration("request-credentials", {

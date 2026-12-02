@@ -70,8 +70,8 @@ function runChild(body: string, settleMs: number, directory: string) {
       env: {
         DATA_DIR: directory,
         GH_MIGRATE_ALLOW_UNAUTHENTICATED: "true",
-        GH_SOURCE_API_URL: "https://source.example/api/v3",
-        BITBUCKET_SERVER_URL: "https://bitbucket.example",
+        GITHUB_SOURCE_URL: "https://source.example/api/v3",
+        BITBUCKET_SOURCE_URL: "https://bitbucket.example",
       },
       timeout: 15_000,
     },
@@ -126,7 +126,7 @@ test("a reload hands an active Bitbucket-to-GHES exporter to recovery without st
     const outcome = resultOf(
       runChild(
         `
-        process.env.GHES_TARGET_API_URL = "https://ghes.example";
+        process.env.GHES_TARGET_URL = "https://ghes.example";
         const { __setBitbucketToGhesDependenciesForTests } = await import("./src/lib/server/migrate/executors/bitbucket-to-ghes.ts");
         __setBitbucketToGhesDependenciesForTests({
           getConfig: () => ({ profile: { apiUrl: "https://ghes.example/api/v3", webUrl: "https://ghes.example" } }),

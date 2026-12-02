@@ -20,12 +20,12 @@ import { drainMigrationQueue } from "./queue";
 // Offline: every provider boundary below is instrumented and must stay unused.
 
 const ENV = {
-  BITBUCKET_SERVER_URL: "https://bitbucket.example.invalid",
-  BITBUCKET_SERVER_USERNAME: "synthetic-user",
-  BITBUCKET_SERVER_PASSWORD: "synthetic-source-auth",
-  GH_TARGET_PAT: "synthetic-target-auth",
+  BITBUCKET_SOURCE_URL: "https://bitbucket.example.invalid",
+  BITBUCKET_SOURCE_USERNAME: "synthetic-user",
+  BITBUCKET_SOURCE_TOKEN: "synthetic-source-auth",
+  GHEC_TARGET_TOKEN: "synthetic-target-auth",
   ARCHIVE_DIR: "/archives",
-  GHES_TARGET_API_URL: "https://ghes.example.invalid",
+  GHES_TARGET_URL: "https://ghes.example.invalid",
 };
 const saved = new Map<string, string | undefined>();
 

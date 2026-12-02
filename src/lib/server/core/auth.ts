@@ -3,14 +3,14 @@
  * source AND target independently.
  *
  * Source GitHub App env vars (GHES or GHEC source):
- *   GH_SOURCE_APP_ID              — GitHub App ID on the source instance
- *   GH_SOURCE_APP_PRIVATE_KEY     — PEM private key (literal or base64-encoded)
- *   GH_SOURCE_APP_INSTALLATION_ID — Installation ID for the source org
+ *   GITHUB_SOURCE_APP_ID              — GitHub App ID on the source instance
+ *   GITHUB_SOURCE_APP_PRIVATE_KEY     — PEM private key (literal or base64-encoded)
+ *   GITHUB_SOURCE_APP_INSTALLATION_ID — Installation ID for the source org
  *
  * Target GitHub App env vars (GHEC target):
- *   GH_TARGET_APP_ID              — GitHub App ID on GHEC
- *   GH_TARGET_APP_PRIVATE_KEY     — PEM private key (literal or base64-encoded)
- *   GH_TARGET_APP_INSTALLATION_ID — Installation ID for the target org
+ *   GHEC_TARGET_APP_ID              — GitHub App ID on GHEC
+ *   GHEC_TARGET_APP_PRIVATE_KEY     — PEM private key (literal or base64-encoded)
+ *   GHEC_TARGET_APP_INSTALLATION_ID — Installation ID for the target org
  *
  * When a GitHub App is configured for a side, the PEM is used to
  * auto-generate and auto-refresh installation tokens. Users don't
@@ -113,7 +113,7 @@ export function isTargetAuthAvailable(): boolean {
 /**
  * Whether the UI may let a user override the server's env-configured
  * credentials with their own PAT or GitHub App. Defaults to allowed; set
- * `GH_ALLOW_CREDENTIAL_OVERRIDE=false` (or `0`/`no`/`off`) to lock migrations
+ * `GITHUB_ALLOW_CREDENTIAL_OVERRIDE=false` (or `0`/`no`/`off`) to lock migrations
  * to the server's configured credentials. Only affects sides that actually
  * have env credentials — a side with none always requires user-supplied auth.
  */
@@ -123,11 +123,11 @@ export function isCredentialOverrideAllowed(): boolean {
 
 /** Pre-configured defaults that pre-fill (and optionally lock) the new-migration form. */
 export interface FormDefaults {
-  /** Default source API URL (GH_SOURCE_API_URL), or "" when unset. */
+  /** Default source API URL (GITHUB_SOURCE_URL), or "" when unset. */
   sourceApiUrl: string;
-  /** Pre-configured source orgs (GH_SOURCE_ORG, comma/space separated). */
+  /** Pre-configured source orgs (GITHUB_SOURCE_ORGS, comma/space separated). */
   sourceOrgs: string[];
-  /** Pre-configured target orgs (GH_TARGET_ORG, comma/space separated). */
+  /** Pre-configured target orgs (GHEC_TARGET_ORGS, comma/space separated). */
   targetOrgs: string[];
 }
 
@@ -354,7 +354,7 @@ async function requestLiveRateLimits(
     }
     if (targetAuth) {
       fetches.push(
-        requestRateLimit(targetAuth, "https://api.github.com", (rate) => {
+        requestRateLimit(targetAuth, config.targets.ghec.apiUrl(), (rate) => {
           results.target = rate;
         }),
       );

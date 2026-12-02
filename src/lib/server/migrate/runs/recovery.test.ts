@@ -47,7 +47,7 @@ function migration(id: string, state: Migration["state"]): Migration {
   };
 }
 
-const GHES_KEYS = ["GHES_TARGET_ID", "GHES_TARGET_API_URL"] as const;
+const GHES_KEYS = ["GHES_TARGET_ID", "GHES_TARGET_URL"] as const;
 const priorGhes = new Map<string, string | undefined>();
 beforeEach(() => {
   for (const key of GHES_KEYS) priorGhes.set(key, process.env[key]);
@@ -81,11 +81,11 @@ describe("migration recovery", () => {
 
   test("revalidates stored TLS overrides before resuming queued or checkpointed jobs", () => {
     const sourceApiUrl = "https://source.example/api/v3";
-    const priorPolicy = process.env.GH_ALLOW_INSECURE_SOURCE_TLS;
-    const priorSource = process.env.GH_SOURCE_API_URL;
+    const priorPolicy = process.env.GITHUB_SOURCE_INSECURE_TLS_URLS;
+    const priorSource = process.env.GITHUB_SOURCE_URL;
     try {
-      process.env.GH_SOURCE_API_URL = sourceApiUrl;
-      delete process.env.GH_ALLOW_INSECURE_SOURCE_TLS;
+      process.env.GITHUB_SOURCE_URL = sourceApiUrl;
+      delete process.env.GITHUB_SOURCE_INSECURE_TLS_URLS;
       for (const state of ["running", "queued"] as const) {
         insertMigration({
           ...migration(state, state),
@@ -121,17 +121,17 @@ describe("migration recovery", () => {
       expect(getMigration("running")).toMatchObject({
         state: "reconciliation_required",
         githubMigrationId: "remote-id",
-        failureReason: expect.stringContaining("GH_ALLOW_INSECURE_SOURCE_TLS"),
+        failureReason: expect.stringContaining("GITHUB_SOURCE_INSECURE_TLS_URLS"),
       });
       expect(getMigration("queued")).toMatchObject({
         state: "failed",
-        failureReason: expect.stringContaining("GH_ALLOW_INSECURE_SOURCE_TLS"),
+        failureReason: expect.stringContaining("GITHUB_SOURCE_INSECURE_TLS_URLS"),
       });
     } finally {
-      if (priorPolicy === undefined) delete process.env.GH_ALLOW_INSECURE_SOURCE_TLS;
-      else process.env.GH_ALLOW_INSECURE_SOURCE_TLS = priorPolicy;
-      if (priorSource === undefined) delete process.env.GH_SOURCE_API_URL;
-      else process.env.GH_SOURCE_API_URL = priorSource;
+      if (priorPolicy === undefined) delete process.env.GITHUB_SOURCE_INSECURE_TLS_URLS;
+      else process.env.GITHUB_SOURCE_INSECURE_TLS_URLS = priorPolicy;
+      if (priorSource === undefined) delete process.env.GITHUB_SOURCE_URL;
+      else process.env.GITHUB_SOURCE_URL = priorSource;
     }
   });
   test.each(["gitlab", "bitbucket-server"] as const)(
@@ -332,8 +332,8 @@ describe("migration recovery", () => {
   test.each(["https://gitlab.com/api/v4", "https://gitlab.example.invalid/api/v4"])(
     "recovers GitLab-to-GHES work from %s only through its saved checkpoint",
     (sourceApiUrl) => {
-      const priorTarget = process.env.GHES_TARGET_API_URL;
-      process.env.GHES_TARGET_API_URL = "https://ghes.example";
+      const priorTarget = process.env.GHES_TARGET_URL;
+      process.env.GHES_TARGET_URL = "https://ghes.example";
       const ghes = (id: string, state: Migration["state"]): Migration => ({
         ...migration(id, state),
         githubMigrationId: null,
@@ -371,8 +371,8 @@ describe("migration recovery", () => {
       expect(getMigration("queued")?.state).toBe("queued");
       expect(getMigration("running")?.state).toBe("failed");
       expect(getMigration("cancelling")?.state).toBe("reconciliation_required");
-      if (priorTarget === undefined) delete process.env.GHES_TARGET_API_URL;
-      else process.env.GHES_TARGET_API_URL = priorTarget;
+      if (priorTarget === undefined) delete process.env.GHES_TARGET_URL;
+      else process.env.GHES_TARGET_URL = priorTarget;
     },
   );
 
@@ -403,7 +403,7 @@ describe("migration recovery", () => {
     (phase) => {
       const id = "legacy";
       process.env.GHES_TARGET_ID = "enterprise";
-      process.env.GHES_TARGET_API_URL = "https://ghes.example";
+      process.env.GHES_TARGET_URL = "https://ghes.example";
       insertMigration({
         ...migration(id, "running"),
         targetProfileId: "enterprise",

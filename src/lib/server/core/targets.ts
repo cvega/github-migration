@@ -12,12 +12,13 @@ import {
 const TARGET_PROFILE_ID = /^[a-z0-9](?:[a-z0-9-]{0,62})$/;
 
 function ghecProfile(): MigrationTargetProfile {
+  const apiUrl = config.targets.ghec.apiUrl();
   return {
     id: DEFAULT_TARGET_PROFILE_ID,
     platform: "ghec",
     displayName: "GitHub Enterprise Cloud",
-    apiUrl: "https://api.github.com",
-    webUrl: "https://github.com",
+    apiUrl,
+    webUrl: sourceBaseUrl(apiUrl),
     organizations: config.targets.ghec.organizations(),
   };
 }
@@ -68,7 +69,7 @@ export function migrationTargetCredentialError(target: MigrationTargetProfile): 
     cloudToken &&
     cloudToken === config.targets.ghes.configuredAdminToken()
   ) {
-    return "GH_TARGET_PAT matches the GHES administrator token. Configure a separate GitHub.com credential for the cloud target.";
+    return "GHEC_TARGET_TOKEN matches the GHES administrator token. Configure a separate GHEC credential for the cloud target.";
   }
   return null;
 }
@@ -78,6 +79,6 @@ export function getMigrationTargetClient(target: MigrationTargetProfile): GitHub
   if (credentialError) throw new Error(credentialError);
   if (target.platform === "ghec") return createSingleClient(resolveTargetAuth(), target.apiUrl);
   const token = config.targets.ghes.configuredAdminToken();
-  if (!token) throw new Error("GHES_TARGET_ADMIN_PAT is required for GHES target operations");
+  if (!token) throw new Error("GHES_TARGET_TOKEN is required for GHES target operations");
   return createSingleClient({ token }, target.apiUrl);
 }

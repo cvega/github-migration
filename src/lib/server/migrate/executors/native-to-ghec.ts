@@ -12,7 +12,7 @@ import type { SourceProvider } from "$lib/source/types";
 import { updateCheckpoint } from "../database/migrations";
 import { type abortRepositoryMigration, getOrgDatabaseId } from "../github/migration-source";
 import type { MigrationEventEmitter } from "../github/monitor";
-import { uploadArchive } from "../github/upload";
+import { ghecUploadsUrl, uploadArchive } from "../github/upload";
 import { newMigrationRecord } from "../migration-record";
 import { emitNativeStep } from "../runs/events";
 import { isMigrationRetirement } from "../runs/retirement";
@@ -347,7 +347,7 @@ export async function uploadAndExecuteNativeArchive(input: {
       input.archiveName,
       organizationId,
       targetToken,
-      undefined,
+      ghecUploadsUrl(input.migration.targetApiUrl),
       input.signal,
     );
     return await input.dependencies.executeArchiveToGhec({

@@ -26,7 +26,7 @@ beforeEach(() => {
     join(root, "runtime"),
     `#!/bin/sh
 set -eu
-ctx="\${BBS_EXPORTER_BUILD_CONTEXT:-\${GL_EXPORTER_BUILD_CONTEXT:?}}"
+ctx="\${BITBUCKET_EXPORTER_BUILD_CONTEXT:-\${GITLAB_EXPORTER_BUILD_CONTEXT:?}}"
 test -f "$ctx/lib/pilot.rb" && test -x "$ctx/exe/pilot" || exit 2
 test ! -e "$ctx/.env" && test ! -e "$ctx/unrelated" || exit 3
 printf '%s\\n' "$ctx" "$@"

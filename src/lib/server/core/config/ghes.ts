@@ -6,13 +6,13 @@ import { catalogDefault, type SettingReader } from "./read";
 export function ghesTargetSettings(read: SettingReader) {
   return {
     id: (): string => read.trimmed("GHES_TARGET_ID") || catalogDefault("GHES_TARGET_ID"),
-    apiUrl: (): string | undefined => read.raw("GHES_TARGET_API_URL"),
+    apiUrl: (): string | undefined => read.raw("GHES_TARGET_URL"),
     name: (): string | undefined => read.trimmed("GHES_TARGET_NAME"),
-    organizations: (): string[] => read.uniqueTokens("GHES_TARGET_ORG"),
-    adminUsername: (): string => read.required("GHES_TARGET_ADMIN_USERNAME"),
-    adminToken: (): string => read.required("GHES_TARGET_ADMIN_PAT"),
+    organizations: (): string[] => read.uniqueTokens("GHES_TARGET_ORGS"),
+    adminUsername: (): string => read.required("GHES_TARGET_USERNAME"),
+    adminToken: (): string => read.required("GHES_TARGET_TOKEN"),
     /** The administrator token when configured, for availability checks. */
-    configuredAdminToken: (): string | undefined => read.trimmed("GHES_TARGET_ADMIN_PAT"),
+    configuredAdminToken: (): string | undefined => read.trimmed("GHES_TARGET_TOKEN"),
     sshHost: (): string | undefined => read.trimmed("GHES_TARGET_SSH_HOST"),
     sshPort: (): number => read.port("GHES_TARGET_SSH_PORT"),
     sshUsername: (): string =>
@@ -53,8 +53,8 @@ export function exporterSettings(read: SettingReader) {
       return runtime;
     },
     archiveVolume: (): string => read.required("EXPORTER_ARCHIVE_VOLUME"),
-    gitlabImage: (): string => read.required("GL_EXPORTER_IMAGE"),
-    bitbucketImage: (): string => read.required("BBS_EXPORTER_IMAGE"),
+    gitlabImage: (): string => read.required("GITLAB_EXPORTER_IMAGE"),
+    bitbucketImage: (): string => read.required("BITBUCKET_EXPORTER_IMAGE"),
     memory: (): string => dockerSize(read, "EXPORTER_MEMORY"),
     tmpfsSize: (): string => dockerSize(read, "EXPORTER_TMPFS_SIZE"),
     cpus(): number {

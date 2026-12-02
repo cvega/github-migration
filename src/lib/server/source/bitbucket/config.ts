@@ -11,7 +11,7 @@ export interface BitbucketServerSourceConfig {
 export class BitbucketServerSourceConfigurationError extends Error {
   constructor() {
     super(
-      "BITBUCKET_SERVER_URL, BITBUCKET_SERVER_USERNAME, and BITBUCKET_SERVER_PASSWORD must be configured",
+      "BITBUCKET_SOURCE_URL, BITBUCKET_SOURCE_USERNAME, and BITBUCKET_SOURCE_TOKEN must be configured",
     );
     this.name = "BitbucketServerSourceConfigurationError";
   }

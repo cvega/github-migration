@@ -128,13 +128,13 @@ describe("downloadBitbucketArchive", () => {
 
 describe("Bitbucket SFTP configuration issues", () => {
   const keys = [
-    "BITBUCKET_SERVER_URL",
-    "BITBUCKET_SERVER_SSH_USERNAME",
-    "BITBUCKET_SERVER_SSH_PRIVATE_KEY",
-    "BITBUCKET_SERVER_SSH_HOST_KEY_SHA256",
-    "BITBUCKET_SERVER_SSH_PORT",
-    "BITBUCKET_SERVER_SHARED_HOME",
-    "BITBUCKET_SERVER_MAX_ARCHIVE_BYTES",
+    "BITBUCKET_SOURCE_URL",
+    "BITBUCKET_SOURCE_SSH_USERNAME",
+    "BITBUCKET_SOURCE_SSH_PRIVATE_KEY",
+    "BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256",
+    "BITBUCKET_SOURCE_SSH_PORT",
+    "BITBUCKET_SOURCE_SHARED_HOME",
+    "BITBUCKET_SOURCE_MAX_ARCHIVE_BYTES",
     "ARCHIVE_DIR",
   ] as const;
   const saved = new Map<string, string | undefined>();
@@ -153,36 +153,36 @@ describe("Bitbucket SFTP configuration issues", () => {
   });
 
   function configure(): void {
-    process.env.BITBUCKET_SERVER_URL = "https://bitbucket.example.com";
-    process.env.BITBUCKET_SERVER_SSH_USERNAME = "migration";
-    process.env.BITBUCKET_SERVER_SSH_PRIVATE_KEY = "synthetic-key";
-    process.env.BITBUCKET_SERVER_SSH_HOST_KEY_SHA256 = "synthetic-fingerprint";
+    process.env.BITBUCKET_SOURCE_URL = "https://bitbucket.example.com";
+    process.env.BITBUCKET_SOURCE_SSH_USERNAME = "migration";
+    process.env.BITBUCKET_SOURCE_SSH_PRIVATE_KEY = "synthetic-key";
+    process.env.BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256 = "synthetic-fingerprint";
     process.env.ARCHIVE_DIR = "/archives";
   }
 
   test("names each missing setting and nothing else", () => {
     configure();
     expect(getBitbucketSftpIssues()).toEqual([]);
-    delete process.env.BITBUCKET_SERVER_SSH_PRIVATE_KEY;
+    delete process.env.BITBUCKET_SOURCE_SSH_PRIVATE_KEY;
     delete process.env.ARCHIVE_DIR;
     expect(getBitbucketSftpIssues().map((issue) => issue.variable)).toEqual([
-      "BITBUCKET_SERVER_SSH_PRIVATE_KEY",
+      "BITBUCKET_SOURCE_SSH_PRIVATE_KEY",
       "ARCHIVE_DIR",
     ]);
   });
 
   test("states the violated rule without echoing invalid values", () => {
     configure();
-    process.env.BITBUCKET_SERVER_URL = "https://user:synthetic-secret@";
+    process.env.BITBUCKET_SOURCE_URL = "https://user:synthetic-secret@";
     process.env.ARCHIVE_DIR = "relative/synthetic-path";
-    process.env.BITBUCKET_SERVER_SHARED_HOME = "synthetic-home";
-    process.env.BITBUCKET_SERVER_SSH_PORT = "synthetic-port";
+    process.env.BITBUCKET_SOURCE_SHARED_HOME = "synthetic-home";
+    process.env.BITBUCKET_SOURCE_SSH_PORT = "synthetic-port";
     const issues = getBitbucketSftpIssues();
     expect(issues.map((issue) => issue.text)).toEqual([
-      "BITBUCKET_SERVER_URL must be a valid URL",
+      "BITBUCKET_SOURCE_URL must be a valid URL",
       "ARCHIVE_DIR must be an absolute path",
-      "BITBUCKET_SERVER_SHARED_HOME must be an absolute path",
-      "BITBUCKET_SERVER_SSH_PORT must be a positive integer",
+      "BITBUCKET_SOURCE_SHARED_HOME must be an absolute path",
+      "BITBUCKET_SOURCE_SSH_PORT must be a positive integer",
     ]);
     expect(JSON.stringify(issues)).not.toContain("synthetic");
   });

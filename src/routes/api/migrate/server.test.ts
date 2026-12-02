@@ -8,20 +8,20 @@ import { POST as postBatch } from "./batches/+server";
 let savedCredentialOverride: string | undefined;
 
 beforeEach(() => {
-  savedCredentialOverride = process.env.GH_ALLOW_CREDENTIAL_OVERRIDE;
-  process.env.GH_ALLOW_CREDENTIAL_OVERRIDE = "true";
+  savedCredentialOverride = process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE;
+  process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = "true";
   initStore(":memory:", [migrateStore, authStore]);
 });
 afterEach(() => {
-  if (savedCredentialOverride === undefined) delete process.env.GH_ALLOW_CREDENTIAL_OVERRIDE;
-  else process.env.GH_ALLOW_CREDENTIAL_OVERRIDE = savedCredentialOverride;
+  if (savedCredentialOverride === undefined) delete process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE;
+  else process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = savedCredentialOverride;
   closeStore();
 });
 
 describe("migration collection endpoint", () => {
   test("rejects unready GitLab-to-GHES submissions without persisting jobs, audits or credentials", async () => {
-    const previous = process.env.GHES_TARGET_API_URL;
-    process.env.GHES_TARGET_API_URL = "https://enterprise.example";
+    const previous = process.env.GHES_TARGET_URL;
+    process.env.GHES_TARGET_URL = "https://enterprise.example";
     try {
       for (const [handler, fields] of [
         [POST, { sourceRepo: "org/repo" }],
@@ -51,8 +51,8 @@ describe("migration collection endpoint", () => {
       });
       expect(getDb().query("SELECT COUNT(*) AS count FROM migrations").get()).toEqual({ count: 0 });
     } finally {
-      if (previous === undefined) delete process.env.GHES_TARGET_API_URL;
-      else process.env.GHES_TARGET_API_URL = previous;
+      if (previous === undefined) delete process.env.GHES_TARGET_URL;
+      else process.env.GHES_TARGET_URL = previous;
     }
   });
   test("lists an empty paginated collection", async () => {

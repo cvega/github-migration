@@ -13,9 +13,9 @@ export function retentionSettings(read: SettingReader) {
 export function timeoutSettings(read: SettingReader) {
   return {
     /** GHES exporter wait, measured from job creation; an unusable value keeps six hours. */
-    ghesExportMs: (): number => read.lenientTimeoutMs("GHES_EXPORT_TIMEOUT_MS"),
+    ghesExportMs: (): number => read.lenientTimeoutMs("GHES_TARGET_EXPORT_TIMEOUT_MS"),
     /** Per-command GHES SSH deadline; an unusable value keeps six hours. */
-    ghesSshCommandMs: (): number => read.lenientTimeoutMs("GHES_SSH_COMMAND_TIMEOUT_MS"),
+    ghesSshCommandMs: (): number => read.lenientTimeoutMs("GHES_TARGET_SSH_TIMEOUT_MS"),
     gitlabArchiveDownloadMs: (): number =>
       read.positiveInteger("GITLAB_SOURCE_ARCHIVE_DOWNLOAD_TIMEOUT_MS"),
   };

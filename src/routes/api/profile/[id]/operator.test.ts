@@ -21,7 +21,7 @@ const grant = {
   targetOrg: "landing",
   canMigrate: true,
 };
-const config = { GH_TARGET_ORG: "landing", GITLAB_SOURCE_API_URL: "https://gitlab.example" };
+const config = { GHEC_TARGET_ORGS: "landing", GITLAB_SOURCE_URL: "https://gitlab.example" };
 let saved: NodeJS.ProcessEnv;
 beforeEach(() => {
   saved = { ...process.env };
@@ -213,7 +213,7 @@ test("profile submission rejects destination overrides, missing paths, read-only
 });
 
 test("report submissions reject ambiguous, cross-source and read-only choices before creating jobs", async () => {
-  process.env.GH_TARGET_ORG = "landing,other";
+  process.env.GHEC_TARGET_ORGS = "landing,other";
   const other = { ...grant, targetOrg: "other" };
   assignGrant("admin", "alice", { ...other, canMigrate: false });
   assignGrant("admin", "alice", { ...other, namespace: "other-group" });

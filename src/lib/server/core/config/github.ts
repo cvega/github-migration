@@ -1,6 +1,7 @@
+import { ConfigIssueError } from "../config-issue";
 import { catalogDefault, type SettingReader } from "./read";
 
-type Side = "GH_SOURCE" | "GH_TARGET";
+type Side = "GITHUB_SOURCE" | "GHEC_TARGET";
 
 const OVERRIDE_DISABLED = new Set(["false", "0", "no", "off"]);
 
@@ -11,7 +12,7 @@ const OVERRIDE_DISABLED = new Set(["false", "0", "no", "off"]);
  */
 export function authSettings(read: SettingReader) {
   const side = (prefix: Side) => ({
-    pat: (): string | undefined => read.raw(`${prefix}_PAT`),
+    pat: (): string | undefined => read.raw(`${prefix}_TOKEN`),
     app: () => ({
       appId: read.raw(`${prefix}_APP_ID`),
       privateKey: read.raw(`${prefix}_APP_PRIVATE_KEY`),
@@ -19,11 +20,11 @@ export function authSettings(read: SettingReader) {
     }),
   });
   return {
-    source: side("GH_SOURCE"),
-    target: side("GH_TARGET"),
+    source: side("GITHUB_SOURCE"),
+    target: side("GHEC_TARGET"),
     /** Allowed unless explicitly disabled with false, 0, no or off (any case). */
     credentialOverrideAllowed(): boolean {
-      const value = read.raw("GH_ALLOW_CREDENTIAL_OVERRIDE")?.trim().toLowerCase();
+      const value = read.raw("GITHUB_ALLOW_CREDENTIAL_OVERRIDE")?.trim().toLowerCase();
       return value === undefined || !OVERRIDE_DISABLED.has(value);
     },
   };
@@ -31,20 +32,31 @@ export function authSettings(read: SettingReader) {
 
 export function githubSourceSettings(read: SettingReader) {
   return {
-    defaultApiUrl: catalogDefault("GH_SOURCE_API_URL"),
-    apiUrl: (): string | undefined => read.raw("GH_SOURCE_API_URL"),
+    defaultApiUrl: catalogDefault("GITHUB_SOURCE_URL"),
+    apiUrl: (): string | undefined => read.raw("GITHUB_SOURCE_URL"),
     apiUrlOrDefault: (): string =>
-      read.trimmed("GH_SOURCE_API_URL") || catalogDefault("GH_SOURCE_API_URL"),
-    organizations: (): string[] => read.uniqueTokens("GH_SOURCE_ORG"),
+      read.trimmed("GITHUB_SOURCE_URL") || catalogDefault("GITHUB_SOURCE_URL"),
+    organizations: (): string[] => read.uniqueTokens("GITHUB_SOURCE_ORGS"),
     /** Entries are validated by the caller; an invalid entry grants nothing. */
-    allowedApiUrls: (): string[] => read.commaEntries("GH_ALLOWED_SOURCE_API_URLS"),
+    allowedApiUrls: (): string[] => read.commaEntries("GITHUB_SOURCE_ALLOWED_URLS"),
     insecureTlsApiUrls: (): string[] =>
-      read.commaEntries("GH_ALLOW_INSECURE_SOURCE_TLS").map((entry) => entry.trim()),
+      read.commaEntries("GITHUB_SOURCE_INSECURE_TLS_URLS").map((entry) => entry.trim()),
   };
 }
 
 export function ghecTargetSettings(read: SettingReader) {
   return {
-    organizations: (): string[] => read.uniqueTokens("GH_TARGET_ORG"),
+    apiUrl(): string {
+      const value = read.trimmed("GHEC_TARGET_URL") || catalogDefault("GHEC_TARGET_URL");
+      if (
+        !/^https:\/\/api\.(?:github\.com|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ghe\.com)\/?$/i.test(
+          value,
+        )
+      ) {
+        throw new ConfigIssueError("GHEC_TARGET_URL", "ghec-api-url");
+      }
+      return new URL(value).origin;
+    },
+    organizations: (): string[] => read.uniqueTokens("GHEC_TARGET_ORGS"),
   };
 }

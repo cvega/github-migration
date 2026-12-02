@@ -38,13 +38,13 @@ const server: Grant = {
 };
 const settings = {
   BITBUCKET_SOURCE_EDITION: "data-center",
-  BITBUCKET_CLOUD_WORKSPACE: "team",
-  GH_TARGET_ORG: "landing,other",
-  GHES_TARGET_API_URL: "https://ghes.example/api/v3",
+  BITBUCKET_SOURCE_WORKSPACE: "team",
+  GHEC_TARGET_ORGS: "landing,other",
+  GHES_TARGET_URL: "https://ghes.example/api/v3",
   GHES_TARGET_ID: "enterprise",
-  GHES_TARGET_ORG: "on-prem",
-  GITLAB_SOURCE_API_URL: "https://gitlab.example",
-  BITBUCKET_SERVER_URL: "https://bb.example",
+  GHES_TARGET_ORGS: "on-prem",
+  GITLAB_SOURCE_URL: "https://gitlab.example",
+  BITBUCKET_SOURCE_URL: "https://bb.example",
 };
 const original = new Map(Object.keys(settings).map((key) => [key, process.env[key]]));
 
@@ -84,7 +84,7 @@ describe("exact operator grants", () => {
     assignGrant("admin", "alice", appliance);
     expect(grants()).toHaveLength(2);
     expect(grants()).toEqual(expect.arrayContaining([expect.objectContaining(appliance)]));
-    process.env.BITBUCKET_CLOUD_WORKSPACE = "moved";
+    process.env.BITBUCKET_SOURCE_WORKSPACE = "moved";
     expect(listGrants("alice")).toEqual([]);
   });
   test("listed targets are independent of environment defaults, connection-specific, and never imply grants or credential scope", () => {
@@ -107,15 +107,15 @@ describe("exact operator grants", () => {
     expect(listGrants("alice")).toMatchObject([
       { targetProfileId: "enterprise", targetOrg: "new-target", canMigrate: false },
     ]);
-    process.env.GHES_TARGET_API_URL = "https://elsewhere.example";
+    process.env.GHES_TARGET_URL = "https://elsewhere.example";
     expect(() => requireTargetConnection(connection.key)).toThrow("changed");
     expect(targetConnections().flatMap((c) => c.entries.map((e) => e.org))).not.toContain(
       "new-target",
     );
     expect(listGrants("alice")).toEqual([]);
-    process.env.GHES_TARGET_API_URL = settings.GHES_TARGET_API_URL;
+    process.env.GHES_TARGET_URL = settings.GHES_TARGET_URL;
     revokeGrant("admin", listAdminGrants("alice")[0]!.id);
-    process.env.GHES_TARGET_ORG = "";
+    process.env.GHES_TARGET_ORGS = "";
     assignGrant("admin", "bob", exact);
     expect(listGrants("bob")).toMatchObject([exact]);
     revokeGrant("admin", listAdminGrants("bob")[0]!.id);
@@ -167,7 +167,7 @@ describe("exact operator grants", () => {
   ])(
     "a %s-to-GHES grant is exact to its source, namespace and destination",
     (_edition, configured, sourceApiUrl) => {
-      process.env.GITLAB_SOURCE_API_URL = configured;
+      process.env.GITLAB_SOURCE_URL = configured;
       const ghes: Grant = {
         ...gitlab,
         sourceApiUrl,
@@ -234,9 +234,9 @@ describe("exact operator grants", () => {
   test("fails closed when source, destination, or user eligibility changes", () => {
     assignGrant("admin", "alice", server);
     for (const [key, value] of [
-      ["GHES_TARGET_API_URL", "https://elsewhere.example/api/v3"],
-      ["GHES_TARGET_ORG", ""],
-      ["BITBUCKET_SERVER_URL", "https://replacement.example"],
+      ["GHES_TARGET_URL", "https://elsewhere.example/api/v3"],
+      ["GHES_TARGET_ORGS", ""],
+      ["BITBUCKET_SOURCE_URL", "https://replacement.example"],
     ] as const) {
       process.env[key] = value;
       expect(listGrants("alice")).toEqual([]);
@@ -258,11 +258,11 @@ describe("exact operator grants", () => {
 
 describe("configured grant source per provider", () => {
   test("each provider reads its own server-configured source URL", () => {
-    const keys = ["GH_SOURCE_API_URL", "GITLAB_SOURCE_API_URL", "BITBUCKET_SERVER_URL"];
+    const keys = ["GITHUB_SOURCE_URL", "GITLAB_SOURCE_URL", "BITBUCKET_SOURCE_URL"];
     const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
-    process.env.GH_SOURCE_API_URL = "https://ghes.example.com/api/v3";
-    process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example.com";
-    process.env.BITBUCKET_SERVER_URL = "https://bitbucket.example.com";
+    process.env.GITHUB_SOURCE_URL = "https://ghes.example.com/api/v3";
+    process.env.GITLAB_SOURCE_URL = "https://gitlab.example.com";
+    process.env.BITBUCKET_SOURCE_URL = "https://bitbucket.example.com";
     try {
       expect(configuredGrantSource("github")).toBe("https://ghes.example.com/api/v3");
       expect(configuredGrantSource("gitlab")).toBe("https://gitlab.example.com/api/v4");

@@ -6,21 +6,21 @@ import {
 } from "./credential-scope";
 
 const SCOPE_KEYS = [
-  "GH_SOURCE_ORG",
-  "GH_TARGET_ORG",
-  "GITLAB_SOURCE_NAMESPACE",
-  "BITBUCKET_SERVER_PROJECT_KEYS",
+  "GITHUB_SOURCE_ORGS",
+  "GHEC_TARGET_ORGS",
+  "GITLAB_SOURCE_GROUPS",
+  "BITBUCKET_SOURCE_PROJECTS",
   "PROFILE_CONNECTION_SCOPE",
-  "GHES_TARGET_API_URL",
+  "GHES_TARGET_URL",
 ];
 let saved: Record<string, string | undefined>;
 
 beforeEach(() => {
   saved = Object.fromEntries(SCOPE_KEYS.map((key) => [key, process.env[key]]));
   for (const key of SCOPE_KEYS) delete process.env[key];
-  process.env.GH_SOURCE_ORG = "acme";
-  process.env.GITLAB_SOURCE_NAMESPACE = "platform";
-  process.env.BITBUCKET_SERVER_PROJECT_KEYS = "TEST";
+  process.env.GITHUB_SOURCE_ORGS = "acme";
+  process.env.GITLAB_SOURCE_GROUPS = "platform";
+  process.env.BITBUCKET_SOURCE_PROJECTS = "TEST";
 });
 
 afterEach(() => {
@@ -100,14 +100,14 @@ describe("profile credential scope per provider", () => {
 
   test("GitLab descendants are in scope and other providers need an exact match", () => {
     expect(validateProfileCredentialScope("gitlab", "platform/team")).toBeNull();
-    process.env.GH_SOURCE_ORG = "acme";
+    process.env.GITHUB_SOURCE_ORGS = "acme";
     expect(validateProfileCredentialScope("github", "acme")).toBeNull();
     expect(validateProfileCredentialScope("bitbucket-server", "test")).toBeNull();
     expect(validateProfileCredentialScope("bitbucket-server", "TEST2")).toContain("not configured");
   });
 
   test("an unconfigured scope or connection-wide profiling allows any namespace", () => {
-    delete process.env.GITLAB_SOURCE_NAMESPACE;
+    delete process.env.GITLAB_SOURCE_GROUPS;
     expect(validateProfileCredentialScope("gitlab", "anything")).toBeNull();
     process.env.PROFILE_CONNECTION_SCOPE = "github";
     expect(validateProfileCredentialScope("github", "other")).toBeNull();
@@ -115,7 +115,7 @@ describe("profile credential scope per provider", () => {
 });
 
 describe("characterization: migration credential scope rules", () => {
-  const CLOUD_KEYS = ["BITBUCKET_SOURCE_EDITION", "BITBUCKET_CLOUD_WORKSPACE"];
+  const CLOUD_KEYS = ["BITBUCKET_SOURCE_EDITION", "BITBUCKET_SOURCE_WORKSPACE"];
   let cloudSaved: Record<string, string | undefined>;
   beforeEach(() => {
     cloudSaved = Object.fromEntries(CLOUD_KEYS.map((key) => [key, process.env[key]]));
@@ -129,7 +129,7 @@ describe("characterization: migration credential scope rules", () => {
 
   function useBitbucketCloud() {
     process.env.BITBUCKET_SOURCE_EDITION = "cloud";
-    process.env.BITBUCKET_CLOUD_WORKSPACE = "acme-ws";
+    process.env.BITBUCKET_SOURCE_WORKSPACE = "acme-ws";
   }
 
   test("checks every repository from sourceRepo, repos and items and reports the first outside scope", () => {
@@ -153,12 +153,12 @@ describe("characterization: migration credential scope rules", () => {
   });
 
   test("an unconfigured source scope allows any repository", () => {
-    delete process.env.GH_SOURCE_ORG;
+    delete process.env.GITHUB_SOURCE_ORGS;
     expect(validateCredentialScope({ sourceRepo: "anyone/widget" })).toBeNull();
   });
 
   test("server target credentials reach only configured target organizations", () => {
-    process.env.GH_TARGET_ORG = "dest";
+    process.env.GHEC_TARGET_ORGS = "dest";
     expect(validateCredentialScope({ sourceRepo: "acme/a", targetOrg: "other" })).toBe(
       "Target organization 'other' is not configured for server credentials",
     );
@@ -178,12 +178,12 @@ describe("characterization: migration credential scope rules", () => {
       }),
     ).toBeNull();
     expect(validateCredentialScope({ sourceRepo: "acme/a", targetOrg: 7 })).toBeNull();
-    delete process.env.GH_TARGET_ORG;
+    delete process.env.GHEC_TARGET_ORGS;
     expect(validateCredentialScope({ sourceRepo: "acme/a", targetOrg: "other" })).toBeNull();
   });
 
   test("a source scope error takes precedence over a target scope error", () => {
-    process.env.GH_TARGET_ORG = "dest";
+    process.env.GHEC_TARGET_ORGS = "dest";
     expect(validateCredentialScope({ sourceRepo: "other/a", targetOrg: "other" })).toBe(
       "Source organization 'other' is not configured for server credentials",
     );

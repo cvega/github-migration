@@ -44,7 +44,7 @@ A `401` means GitHub rejected the PAT or App token; replace it or check the App
 installation. A `403` means it cannot see the organization, mannequins or members,
 or cannot create attribution invitations; grant that permission.
 
-**Mappings** uses the GHEC target credential, or `GHES_TARGET_ADMIN_PAT` for
+**Mappings** uses the GHEC target credential, or `GHES_TARGET_TOKEN` for
 GHES. While the GHEC credential is unavailable, **Refresh** and **Send
 invitations** are disabled and unchecked rows read **Status unavailable right
 now**.

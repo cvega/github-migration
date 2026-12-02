@@ -19,6 +19,7 @@ import {
   RESTARTABLE_MIGRATION_STATES,
 } from "$lib/migration-state";
 import { isTargetPlatform } from "$lib/migration-target";
+import { config } from "$lib/server/core/config";
 import {
   countRow,
   getDb,
@@ -350,7 +351,7 @@ export function insertMigration(migration: Migration): void {
   assertMigrationSourceApiUrl(migration.sourceApiUrl, migration.sourceProvider);
   const targetProfileId = migration.targetProfileId || "ghec";
   const targetPlatform = migration.targetPlatform || "ghec";
-  const targetApiUrl = migration.targetApiUrl || "https://api.github.com";
+  const targetApiUrl = migration.targetApiUrl || config.targets.ghec.apiUrl();
   assertPersistableSourceApiUrl(targetApiUrl);
   getDb().transaction(() => {
     getDb()

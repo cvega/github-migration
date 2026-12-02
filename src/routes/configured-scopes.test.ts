@@ -9,7 +9,7 @@ import { DOMAIN_STORES } from "$lib/server/schemas";
 import { load as loadLayout } from "./+layout.server";
 import { load as loadProfiles } from "./profile/+page.server";
 
-const KEYS = ["GITLAB_SOURCE_NAMESPACE", "BITBUCKET_SERVER_PROJECT_KEYS"] as const;
+const KEYS = ["GITLAB_SOURCE_GROUPS", "BITBUCKET_SOURCE_PROJECTS"] as const;
 let saved: Record<string, string | undefined> = {};
 
 beforeEach(() => {
@@ -52,8 +52,8 @@ test("unset scopes are empty lists", async () => {
 });
 
 test("scopes split on commas and whitespace and keep order and duplicates", async () => {
-  process.env.GITLAB_SOURCE_NAMESPACE = " group/a,\n group/b ,,group/a ";
-  process.env.BITBUCKET_SERVER_PROJECT_KEYS = "PROJ\tOPS,PROJ";
+  process.env.GITLAB_SOURCE_GROUPS = " group/a,\n group/b ,,group/a ";
+  process.env.BITBUCKET_SOURCE_PROJECTS = "PROJ\tOPS,PROJ";
   const layout = await layoutData();
   expect(layout.gitlabNamespaces).toEqual(["group/a", "group/b", "group/a"]);
   expect(layout.bitbucketProjectKeys).toEqual(["PROJ", "OPS", "PROJ"]);

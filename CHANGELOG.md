@@ -406,8 +406,8 @@ Commit conventions follow [Conventional Commits](https://www.conventionalcommits
 
 ### 🧹 Chores
 
-- Comment out GH_ALLOW_CREDENTIAL_OVERRIDE in .env.example
-- Comment out GH_ALLOW_CREDENTIAL_OVERRIDE in .env.example
+- Comment out GITHUB_ALLOW_CREDENTIAL_OVERRIDE in .env.example
+- Comment out GITHUB_ALLOW_CREDENTIAL_OVERRIDE in .env.example
 - Remove outdated README screenshots section
 - **ts:** Enable noUncheckedIndexedAccess, narrow all index access
 - **ts:** Enable noImplicitOverride (free ratchet)

@@ -13,21 +13,21 @@ describe("restart migration endpoint", () => {
   test("queues a saved Bitbucket to GHES route with only server credentials", async () => {
     const config = {
       GHES_TARGET_ID: "ghes",
-      GHES_TARGET_ORG: "target",
-      BITBUCKET_SERVER_PROJECT_KEYS: "PROJECT",
-      GHES_TARGET_API_URL: "https://ghes.example.com",
-      GHES_TARGET_ADMIN_USERNAME: "admin",
-      GHES_TARGET_ADMIN_PAT: "test",
+      GHES_TARGET_ORGS: "target",
+      BITBUCKET_SOURCE_PROJECTS: "PROJECT",
+      GHES_TARGET_URL: "https://ghes.example.com",
+      GHES_TARGET_USERNAME: "admin",
+      GHES_TARGET_TOKEN: "test",
       GHES_TARGET_SSH_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----",
       GHES_TARGET_SSH_HOST_KEY_SHA256: "fixture",
-      BITBUCKET_SERVER_URL: "https://bitbucket.example.com",
-      BITBUCKET_SERVER_USERNAME: "test",
-      BITBUCKET_SERVER_PASSWORD: "test",
+      BITBUCKET_SOURCE_URL: "https://bitbucket.example.com",
+      BITBUCKET_SOURCE_USERNAME: "test",
+      BITBUCKET_SOURCE_TOKEN: "test",
       ARCHIVE_DIR: "/archives",
       EXPORTER_ARCHIVE_VOLUME: "fixture",
-      BBS_EXPORTER_IMAGE: "fixture:latest",
-      GH_SOURCE_PAT: "",
-      GH_TARGET_PAT: "",
+      BITBUCKET_EXPORTER_IMAGE: "fixture:latest",
+      GITHUB_SOURCE_TOKEN: "",
+      GHEC_TARGET_TOKEN: "",
     };
     const saved = Object.fromEntries(Object.keys(config).map((key) => [key, process.env[key]]));
     try {

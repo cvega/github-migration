@@ -8,7 +8,7 @@ import { sleep } from "$lib/server/core/polling";
 import { sourceFetch } from "$lib/server/core/source-ca";
 import { getGitHubSourcePlatform } from "$lib/source-provider";
 import { getOrgDatabaseId } from "./migration-source";
-import { uploadArchive } from "./upload";
+import { ghecUploadsUrl, uploadArchive } from "./upload";
 
 const MIN_GHES_VERSION = "3.15.0";
 
@@ -353,7 +353,7 @@ async function uploadArchivePair(
     "git-archive.tar.gz",
     organizationId,
     targetToken,
-    undefined,
+    ghecUploadsUrl(migration.targetApiUrl),
     signal,
   );
   const metadataArchiveUrl = await transportDependencies.uploadArchive(
@@ -361,7 +361,7 @@ async function uploadArchivePair(
     "metadata-archive.tar.gz",
     organizationId,
     targetToken,
-    undefined,
+    ghecUploadsUrl(migration.targetApiUrl),
     signal,
   );
   return { gitArchiveUrl, metadataArchiveUrl };

@@ -161,7 +161,7 @@ interface NamespaceDiscovery {
 
 const NAMESPACE_DISCOVERY: Record<SourceProvider, NamespaceDiscovery> = {
   github: {
-    scopeVariable: "GH_SOURCE_ORG",
+    scopeVariable: "GITHUB_SOURCE_ORGS",
     readPage: githubOrganizationPage,
     walkEnterprise: walkGitHubEnterprise,
     profilesIncludeDescendants: false,
@@ -171,7 +171,7 @@ const NAMESPACE_DISCOVERY: Record<SourceProvider, NamespaceDiscovery> = {
         : "Enter the GitHub enterprise slug.",
   },
   gitlab: {
-    scopeVariable: "GITLAB_SOURCE_NAMESPACE",
+    scopeVariable: "GITLAB_SOURCE_GROUPS",
     readPage: gitlabGroupPage,
     walkEnterprise: walkGitLabEnterprise,
     profilesIncludeDescendants: true,
@@ -185,7 +185,7 @@ const NAMESPACE_DISCOVERY: Record<SourceProvider, NamespaceDiscovery> = {
     },
   },
   "bitbucket-server": {
-    scopeVariable: "BITBUCKET_SERVER_PROJECT_KEYS",
+    scopeVariable: "BITBUCKET_SOURCE_PROJECTS",
     readPage: bitbucketProjectPage,
     walkEnterprise: walkVisibleNamespaces,
     profilesIncludeDescendants: false,

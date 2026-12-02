@@ -39,11 +39,11 @@ describe("migration request schemas", () => {
   });
 
   test("accepts only the explicitly configured insecure Bitbucket URL", () => {
-    const previousUrl = process.env.BITBUCKET_SERVER_URL;
-    const previousAllow = process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP;
+    const previousUrl = process.env.BITBUCKET_SOURCE_URL;
+    const previousAllow = process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP;
     try {
-      process.env.BITBUCKET_SERVER_URL = "http://bitbucket:7990";
-      process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP = "true";
+      process.env.BITBUCKET_SOURCE_URL = "http://bitbucket:7990";
+      process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP = "true";
       const request = {
         sourceProvider: "bitbucket-server",
         sourceRepo: "TEST/repo-01",
@@ -73,13 +73,13 @@ describe("migration request schemas", () => {
           sourceApiUrl: "http://user:pass@bitbucket:7990/rest/api/1.0",
         }),
       ).toMatchObject({ ok: false });
-      process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP = "false";
+      process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP = "false";
       expect(validateBody(createMigrationSchema, request)).toMatchObject({ ok: false });
     } finally {
-      if (previousUrl === undefined) delete process.env.BITBUCKET_SERVER_URL;
-      else process.env.BITBUCKET_SERVER_URL = previousUrl;
-      if (previousAllow === undefined) delete process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP;
-      else process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP = previousAllow;
+      if (previousUrl === undefined) delete process.env.BITBUCKET_SOURCE_URL;
+      else process.env.BITBUCKET_SOURCE_URL = previousUrl;
+      if (previousAllow === undefined) delete process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP;
+      else process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP = previousAllow;
     }
   });
 

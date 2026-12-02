@@ -6,10 +6,10 @@ import {
 } from "./ghes-target";
 
 const KEYS = [
-  "GHES_TARGET_API_URL",
+  "GHES_TARGET_URL",
   "GHES_TARGET_ID",
-  "GHES_TARGET_ADMIN_USERNAME",
-  "GHES_TARGET_ADMIN_PAT",
+  "GHES_TARGET_USERNAME",
+  "GHES_TARGET_TOKEN",
   "GHES_TARGET_SSH_HOST",
   "GHES_TARGET_SSH_PORT",
   "GHES_TARGET_SSH_USERNAME",
@@ -19,18 +19,18 @@ const KEYS = [
   "GL_EXPORTER_RUNTIME",
   "EXPORTER_RUNTIME",
   "EXPORTER_ARCHIVE_VOLUME",
-  "GL_EXPORTER_IMAGE",
+  "GITLAB_EXPORTER_IMAGE",
   "GL_EXPORTER_ARCHIVE_VOLUME",
-  "BBS_EXPORTER_IMAGE",
+  "BITBUCKET_EXPORTER_IMAGE",
   "EXPORTER_MEMORY",
   "EXPORTER_CPUS",
   "EXPORTER_PIDS_LIMIT",
   "EXPORTER_TMPFS_SIZE",
   "ARCHIVE_DIR",
   "GITLAB_SOURCE_USERNAME",
-  "GITLAB_SOURCE_PAT",
-  "BITBUCKET_SERVER_USERNAME",
-  "BITBUCKET_SERVER_PASSWORD",
+  "GITLAB_SOURCE_TOKEN",
+  "BITBUCKET_SOURCE_USERNAME",
+  "BITBUCKET_SOURCE_TOKEN",
 ] as const;
 const saved = new Map<string, string | undefined>();
 const PEM = "-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----";
@@ -40,19 +40,19 @@ beforeEach(() => {
     saved.set(key, process.env[key]);
     delete process.env[key];
   }
-  process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
-  process.env.GHES_TARGET_ADMIN_USERNAME = "site-admin";
-  process.env.GHES_TARGET_ADMIN_PAT = "secret-token";
+  process.env.GHES_TARGET_URL = "https://ghes.example.com";
+  process.env.GHES_TARGET_USERNAME = "site-admin";
+  process.env.GHES_TARGET_TOKEN = "secret-token";
   process.env.GHES_TARGET_SSH_PRIVATE_KEY = Buffer.from(PEM).toString("base64");
   process.env.GHES_TARGET_SSH_HOST_KEY_SHA256 = "SHA256:pinned-fingerprint";
-  process.env.GL_EXPORTER_IMAGE = "github/gl-exporter:latest";
+  process.env.GITLAB_EXPORTER_IMAGE = "github/gl-exporter:latest";
   process.env.EXPORTER_ARCHIVE_VOLUME = "gh-migrate-archives";
-  process.env.BBS_EXPORTER_IMAGE = "github/bbs-exporter:latest";
+  process.env.BITBUCKET_EXPORTER_IMAGE = "github/bbs-exporter:latest";
   process.env.ARCHIVE_DIR = "/archives";
   process.env.GITLAB_SOURCE_USERNAME = "gitlab-admin";
-  process.env.GITLAB_SOURCE_PAT = "gitlab-token";
-  process.env.BITBUCKET_SERVER_USERNAME = "bbs-admin";
-  process.env.BITBUCKET_SERVER_PASSWORD = "bbs-password";
+  process.env.GITLAB_SOURCE_TOKEN = "gitlab-token";
+  process.env.BITBUCKET_SOURCE_USERNAME = "bbs-admin";
+  process.env.BITBUCKET_SOURCE_TOKEN = "bbs-password";
 });
 
 afterEach(() => {
@@ -94,10 +94,10 @@ describe("GHES target execution configuration", () => {
   test("fails closed when required execution settings are missing", () => {
     process.env.GL_EXPORTER_ARCHIVE_VOLUME = "old-archives";
     for (const key of [
-      "GHES_TARGET_ADMIN_PAT",
+      "GHES_TARGET_TOKEN",
       "GHES_TARGET_SSH_PRIVATE_KEY",
       "GHES_TARGET_SSH_HOST_KEY_SHA256",
-      "GL_EXPORTER_IMAGE",
+      "GITLAB_EXPORTER_IMAGE",
       "EXPORTER_ARCHIVE_VOLUME",
       "GITLAB_SOURCE_USERNAME",
     ] as const) {
@@ -112,9 +112,9 @@ describe("GHES target execution configuration", () => {
 
   test("loads Bitbucket exporter settings independently from GitLab", () => {
     process.env.EXPORTER_RUNTIME = " podman ";
-    delete process.env.GL_EXPORTER_IMAGE;
+    delete process.env.GITLAB_EXPORTER_IMAGE;
     delete process.env.GITLAB_SOURCE_USERNAME;
-    delete process.env.GITLAB_SOURCE_PAT;
+    delete process.env.GITLAB_SOURCE_TOKEN;
 
     expect(getBitbucketGhesTargetExecutionConfig()).toMatchObject({
       exporterRuntime: "podman",
@@ -125,9 +125,9 @@ describe("GHES target execution configuration", () => {
     });
     expect(getGhesTargetConfigIssues(undefined, "bitbucket-server")).toEqual([]);
     expect(getGhesTargetConfigIssues(undefined, "gitlab")).toEqual([
-      { variable: "GL_EXPORTER_IMAGE", text: "GL_EXPORTER_IMAGE is required" },
+      { variable: "GITLAB_EXPORTER_IMAGE", text: "GITLAB_EXPORTER_IMAGE is required" },
       { variable: "GITLAB_SOURCE_USERNAME", text: "GITLAB_SOURCE_USERNAME is required" },
-      { variable: "GITLAB_SOURCE_PAT", text: "GITLAB_SOURCE_PAT is required" },
+      { variable: "GITLAB_SOURCE_TOKEN", text: "GITLAB_SOURCE_TOKEN is required" },
     ]);
   });
 
@@ -142,11 +142,11 @@ describe("GHES target execution configuration", () => {
 
   test("reports each failing settings group independently", () => {
     delete process.env.EXPORTER_ARCHIVE_VOLUME;
-    delete process.env.GHES_TARGET_ADMIN_PAT;
-    delete process.env.BBS_EXPORTER_IMAGE;
+    delete process.env.GHES_TARGET_TOKEN;
+    delete process.env.BITBUCKET_EXPORTER_IMAGE;
     expect(
       getGhesTargetConfigIssues(undefined, "bitbucket-server").map((issue) => issue.variable),
-    ).toEqual(["GHES_TARGET_ADMIN_PAT", "EXPORTER_ARCHIVE_VOLUME", "BBS_EXPORTER_IMAGE"]);
+    ).toEqual(["GHES_TARGET_TOKEN", "EXPORTER_ARCHIVE_VOLUME", "BITBUCKET_EXPORTER_IMAGE"]);
   });
 
   test("states the violated rule without echoing invalid values", () => {
@@ -188,7 +188,7 @@ describe("GHES target execution configuration", () => {
   });
 
   test("does not leak secrets when the target URL is malformed", () => {
-    process.env.GHES_TARGET_API_URL = "https://user:synthetic-secret@";
+    process.env.GHES_TARGET_URL = "https://user:synthetic-secret@";
     const issues = getGhesTargetConfigIssues(undefined, "bitbucket-server");
     expect(issues.length).toBeGreaterThan(0);
     expect(JSON.stringify(issues)).not.toContain("synthetic-secret");

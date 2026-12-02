@@ -115,14 +115,14 @@ describe("configured source URL normalization", () => {
 
 describe("migration source URL admission", () => {
   const configuredUrl = "http://code.example.com/scm/rest/api/1.0";
-  const originalUrl = process.env.BITBUCKET_SERVER_URL;
-  const originalOptIn = process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP;
+  const originalUrl = process.env.BITBUCKET_SOURCE_URL;
+  const originalOptIn = process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP;
 
   afterEach(() => {
-    if (originalUrl === undefined) delete process.env.BITBUCKET_SERVER_URL;
-    else process.env.BITBUCKET_SERVER_URL = originalUrl;
-    if (originalOptIn === undefined) delete process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP;
-    else process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP = originalOptIn;
+    if (originalUrl === undefined) delete process.env.BITBUCKET_SOURCE_URL;
+    else process.env.BITBUCKET_SOURCE_URL = originalUrl;
+    if (originalOptIn === undefined) delete process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP;
+    else process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP = originalOptIn;
   });
 
   test.each([
@@ -131,8 +131,8 @@ describe("migration source URL admission", () => {
     ["GitHub", "github"],
     ["unspecified provider", undefined],
   ] satisfies [string, SourceProvider?][])("admits HTTPS for %s", (_, provider) => {
-    process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP = "true";
-    delete process.env.BITBUCKET_SERVER_URL;
+    process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP = "true";
+    delete process.env.BITBUCKET_SOURCE_URL;
     expect(() =>
       assertMigrationSourceApiUrl("https://code.example.com/api", provider),
     ).not.toThrow();
@@ -147,16 +147,16 @@ describe("migration source URL admission", () => {
   ] satisfies [string, string | undefined, SourceProvider | undefined][])(
     "rejects HTTP for %s",
     (_, optIn, provider) => {
-      process.env.BITBUCKET_SERVER_URL = configuredUrl;
-      if (optIn === undefined) delete process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP;
-      else process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP = optIn;
+      process.env.BITBUCKET_SOURCE_URL = configuredUrl;
+      if (optIn === undefined) delete process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP;
+      else process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP = optIn;
       expect(() => assertMigrationSourceApiUrl(configuredUrl, provider)).toThrow("must use HTTPS");
     },
   );
 
   test("limits opted-in HTTP to the exact normalized Data Center API URL", () => {
-    process.env.BITBUCKET_SERVER_URL = " http://code.example.com/scm/ ";
-    process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP = "true";
+    process.env.BITBUCKET_SOURCE_URL = " http://code.example.com/scm/ ";
+    process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP = "true";
     expect(() => assertMigrationSourceApiUrl(configuredUrl, "bitbucket-server")).not.toThrow();
     for (const input of [`${configuredUrl}/`, "http://other.example.com/scm/rest/api/1.0"]) {
       expect(() => assertMigrationSourceApiUrl(input, "bitbucket-server")).toThrow(
@@ -166,13 +166,13 @@ describe("migration source URL admission", () => {
     expect(() =>
       assertMigrationSourceApiUrl(`${configuredUrl}?token=secret`, "bitbucket-server"),
     ).toThrow("must not include credentials");
-    delete process.env.BITBUCKET_SERVER_URL;
+    delete process.env.BITBUCKET_SOURCE_URL;
     expect(() => assertMigrationSourceApiUrl(configuredUrl, "bitbucket-server")).toThrow(TypeError);
   });
 
   test("applies the migration URL rules when parsing configured inventory", () => {
-    process.env.BITBUCKET_SERVER_URL = configuredUrl;
-    process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP = "true";
+    process.env.BITBUCKET_SOURCE_URL = configuredUrl;
+    process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP = "true";
     const inventory: SourceNamespaceInventory = {
       version: 1,
       provider: "bitbucket-server",

@@ -54,22 +54,22 @@ const ghesWeb = "https://ghes.example.invalid";
 const targetOrg = "fixture-target";
 const targetRepo = "imported-widget";
 const ENV_KEYS = [
-  "GITLAB_SOURCE_API_URL",
-  "GITLAB_SOURCE_PAT",
+  "GITLAB_SOURCE_URL",
+  "GITLAB_SOURCE_TOKEN",
   "GITLAB_SOURCE_USERNAME",
-  "GITLAB_SOURCE_NAMESPACE",
-  "GL_EXPORTER_IMAGE",
+  "GITLAB_SOURCE_GROUPS",
+  "GITLAB_EXPORTER_IMAGE",
   "EXPORTER_RUNTIME",
   "EXPORTER_ARCHIVE_VOLUME",
   "ARCHIVE_DIR",
   "GHES_TARGET_ID",
-  "GHES_TARGET_API_URL",
-  "GHES_TARGET_ADMIN_USERNAME",
-  "GHES_TARGET_ADMIN_PAT",
+  "GHES_TARGET_URL",
+  "GHES_TARGET_USERNAME",
+  "GHES_TARGET_TOKEN",
   "GHES_TARGET_SSH_HOST",
   "GHES_TARGET_SSH_PRIVATE_KEY",
   "GHES_TARGET_SSH_HOST_KEY_SHA256",
-  "GH_ALLOW_CREDENTIAL_OVERRIDE",
+  "GITHUB_ALLOW_CREDENTIAL_OVERRIDE",
 ] as const;
 const saved = new Map<string, string | undefined>();
 let bundle: Buffer;
@@ -92,23 +92,23 @@ afterEach(() => {
 
 function configure(tier: GhesTier, archiveDirectory: string): void {
   Object.assign(process.env, {
-    GITLAB_SOURCE_API_URL: tier.origin,
-    GITLAB_SOURCE_PAT: sourceToken,
+    GITLAB_SOURCE_URL: tier.origin,
+    GITLAB_SOURCE_TOKEN: sourceToken,
     GITLAB_SOURCE_USERNAME: "migration-user",
-    GITLAB_SOURCE_NAMESPACE: tier.namespace.split("/")[0],
-    GL_EXPORTER_IMAGE: "gh-migrate/gl-exporter:synthetic",
+    GITLAB_SOURCE_GROUPS: tier.namespace.split("/")[0],
+    GITLAB_EXPORTER_IMAGE: "gh-migrate/gl-exporter:synthetic",
     EXPORTER_RUNTIME: "docker",
     EXPORTER_ARCHIVE_VOLUME: "gh-migrate-archives",
     ARCHIVE_DIR: archiveDirectory,
     GHES_TARGET_ID: "ghes",
-    GHES_TARGET_API_URL: ghesWeb,
-    GHES_TARGET_ADMIN_USERNAME: "site-admin",
-    GHES_TARGET_ADMIN_PAT: adminToken,
+    GHES_TARGET_URL: ghesWeb,
+    GHES_TARGET_USERNAME: "site-admin",
+    GHES_TARGET_TOKEN: adminToken,
     GHES_TARGET_SSH_PRIVATE_KEY: sshKey,
     GHES_TARGET_SSH_HOST_KEY_SHA256: `SHA256:${hostFingerprint}`,
   });
   delete process.env.GHES_TARGET_SSH_HOST;
-  delete process.env.GH_ALLOW_CREDENTIAL_OVERRIDE;
+  delete process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE;
 }
 
 type Boundary = [
@@ -546,7 +546,7 @@ for (const tier of ghesTiers) {
       expect(validateAuthAvailable({ ...request, sourceApiUrl: other })).toBe(
         "Source API URL must match the server-configured GitLab source",
       );
-      process.env.GH_ALLOW_CREDENTIAL_OVERRIDE = "true";
+      process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = "true";
       expect(validateAuthAvailable({ ...request, targetToken: "request" })).toBe(
         "GHES target credentials must be configured on the server",
       );

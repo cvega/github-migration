@@ -43,7 +43,7 @@ let saved: Record<string, string | undefined> = {};
 beforeEach(() => {
   saved = { ...process.env };
   for (const key of Object.keys(process.env)) {
-    if (/^(GH_|GHES_|GITLAB_|BITBUCKET_|PROFILE_)/.test(key)) delete process.env[key];
+    if (/^(GH_|GITHUB_|GHEC_|GHES_|GITLAB_|BITBUCKET_|PROFILE_)/.test(key)) delete process.env[key];
   }
 });
 
@@ -60,7 +60,7 @@ function set(values: Record<string, string>): void {
 
 describe("GitHub source and target credentials", () => {
   test("a non-empty PAT counts as configured without trimming", () => {
-    set({ GH_SOURCE_PAT: "  ", GH_TARGET_PAT: " target-token " });
+    set({ GITHUB_SOURCE_TOKEN: "  ", GHEC_TARGET_TOKEN: " target-token " });
     expect(isSourceAuthAvailable()).toBe(true);
     expect(isTargetAuthAvailable()).toBe(true);
     expect(resolveSourceAuth()).toEqual({ token: "  " });
@@ -68,9 +68,12 @@ describe("GitHub source and target credentials", () => {
   });
 
   test("an App needs all three values and is reported without trimming", () => {
-    set({ GH_SOURCE_APP_ID: " 7 ", GH_SOURCE_APP_INSTALLATION_ID: " 9 " });
+    set({ GITHUB_SOURCE_APP_ID: " 7 ", GITHUB_SOURCE_APP_INSTALLATION_ID: " 9 " });
     expect(getAuthConfig().source).toEqual({ mode: "pat", hasEnvPat: false, rateLimit: 5_000 });
-    set({ GH_SOURCE_APP_PRIVATE_KEY: Buffer.from(PEM).toString("base64"), GH_SOURCE_PAT: "p" });
+    set({
+      GITHUB_SOURCE_APP_PRIVATE_KEY: Buffer.from(PEM).toString("base64"),
+      GITHUB_SOURCE_TOKEN: "p",
+    });
     expect(getAuthConfig().source).toEqual({
       mode: "github-app",
       appId: " 7 ",
@@ -83,10 +86,10 @@ describe("GitHub source and target credentials", () => {
 
   test("a target App takes precedence over the target PAT", () => {
     set({
-      GH_TARGET_APP_ID: "11",
-      GH_TARGET_APP_PRIVATE_KEY: PEM,
-      GH_TARGET_APP_INSTALLATION_ID: "12",
-      GH_TARGET_PAT: "target-token",
+      GHEC_TARGET_APP_ID: "11",
+      GHEC_TARGET_APP_PRIVATE_KEY: PEM,
+      GHEC_TARGET_APP_INSTALLATION_ID: "12",
+      GHEC_TARGET_TOKEN: "target-token",
     });
     expect(resolveTargetAuth()).toEqual({ appId: "11", privateKey: PEM, installationId: 12 });
     expect(resolveTargetAuth("request-token")).toEqual({ token: "request-token" });
@@ -101,15 +104,15 @@ describe("GitHub source and target credentials", () => {
     ["0", false],
     ["No", false],
   ])("credential override %p is allowed: %p", (value, allowed) => {
-    if (value !== undefined) set({ GH_ALLOW_CREDENTIAL_OVERRIDE: value });
+    if (value !== undefined) set({ GITHUB_ALLOW_CREDENTIAL_OVERRIDE: value });
     expect(isCredentialOverrideAllowed()).toBe(allowed);
   });
 
   test("form defaults drop an invalid source URL and de-duplicate organizations", () => {
     set({
-      GH_SOURCE_API_URL: "not a url",
-      GH_SOURCE_ORG: "acme, tools\nacme",
-      GH_TARGET_ORG: "cloud,,cloud labs",
+      GITHUB_SOURCE_URL: "not a url",
+      GITHUB_SOURCE_ORGS: "acme, tools\nacme",
+      GHEC_TARGET_ORGS: "cloud,,cloud labs",
     });
     expect(getFormDefaults()).toEqual({
       sourceApiUrl: "",
@@ -119,7 +122,7 @@ describe("GitHub source and target credentials", () => {
   });
 
   test("a blank source URL falls back to GitHub.com", () => {
-    set({ GH_SOURCE_API_URL: "   " });
+    set({ GITHUB_SOURCE_URL: "   " });
     expect(getGitHubSourceConfig()).toEqual({
       apiUrl: "https://api.github.com",
       authAvailable: false,
@@ -127,7 +130,7 @@ describe("GitHub source and target credentials", () => {
   });
 
   test("repository analysis trims recoverable source credentials", async () => {
-    set({ GH_SOURCE_PAT: "  source-token  ", GH_SOURCE_APP_ID: "  " });
+    set({ GITHUB_SOURCE_TOKEN: "  source-token  ", GITHUB_SOURCE_APP_ID: "  " });
     expect(await getRepositoryAnalysisSourceToken("https://api.github.com", "acme/widget")).toBe(
       "source-token",
     );
@@ -136,7 +139,7 @@ describe("GitHub source and target credentials", () => {
 
 describe("migration targets", () => {
   test("the cloud target lists unique configured organizations", () => {
-    set({ GH_TARGET_ORG: "cloud,,labs cloud" });
+    set({ GHEC_TARGET_ORGS: "cloud,,labs cloud" });
     expect(getMigrationTargetProfiles()).toEqual([
       expect.objectContaining({ id: "ghec", platform: "ghec", organizations: ["cloud", "labs"] }),
     ]);
@@ -144,10 +147,10 @@ describe("migration targets", () => {
 
   test("a GHES target uses defaults for a blank id and name", () => {
     set({
-      GHES_TARGET_API_URL: "https://ghes.example.com",
+      GHES_TARGET_URL: "https://ghes.example.com",
       GHES_TARGET_ID: "  ",
       GHES_TARGET_NAME: " ",
-      GHES_TARGET_ORG: "eng eng,ops",
+      GHES_TARGET_ORGS: "eng eng,ops",
     });
     expect(getMigrationTargetProfiles()[1]).toEqual({
       id: "ghes",
@@ -162,26 +165,26 @@ describe("migration targets", () => {
   test.each([
     ["an invalid id", { GHES_TARGET_ID: "Bad_ID" }],
     ["the cloud id", { GHES_TARGET_ID: "ghec" }],
-    ["a GitHub.com URL", { GHES_TARGET_API_URL: "https://api.github.com" }],
-    ["an invalid URL", { GHES_TARGET_API_URL: "ghes" }],
+    ["a GitHub.com URL", { GHES_TARGET_URL: "https://api.github.com" }],
+    ["an invalid URL", { GHES_TARGET_URL: "ghes" }],
   ])("a GHES target is not offered for %s", (_name, values) => {
-    set({ GHES_TARGET_API_URL: "https://ghes.example.com", ...values });
+    set({ GHES_TARGET_URL: "https://ghes.example.com", ...values });
     expect(getMigrationTargetProfiles().map((profile) => profile.id)).toEqual(["ghec"]);
   });
 
   test("the cloud PAT may not equal the GHES administrator token after trimming", () => {
-    set({ GH_TARGET_PAT: " shared ", GHES_TARGET_ADMIN_PAT: "shared  " });
+    set({ GHEC_TARGET_TOKEN: " shared ", GHES_TARGET_TOKEN: "shared  " });
     const [cloud] = getMigrationTargetProfiles();
     if (!cloud) throw new Error("Expected the cloud target");
-    expect(migrationTargetCredentialError(cloud)).toContain("GH_TARGET_PAT matches");
+    expect(migrationTargetCredentialError(cloud)).toContain("GHEC_TARGET_TOKEN matches");
   });
 
   test("GHES target access requires a non-blank administrator token", () => {
-    set({ GHES_TARGET_API_URL: "https://ghes.example.com", GHES_TARGET_ADMIN_PAT: "  " });
+    set({ GHES_TARGET_URL: "https://ghes.example.com", GHES_TARGET_TOKEN: "  " });
     const ghes = getMigrationTargetProfiles()[1];
     if (!ghes) throw new Error("Expected the GHES target");
     expect(() => getMigrationTargetClient(ghes)).toThrow(
-      "GHES_TARGET_ADMIN_PAT is required for GHES target operations",
+      "GHES_TARGET_TOKEN is required for GHES target operations",
     );
     expect(isMannequinTargetAuthAvailable(ghes)).toBe(false);
   });
@@ -189,7 +192,7 @@ describe("migration targets", () => {
 
 describe("source scopes and transport policy", () => {
   test("profile connection scope exempts listed providers", () => {
-    set({ GITLAB_SOURCE_NAMESPACE: "group", PROFILE_CONNECTION_SCOPE: "bitbucket-server" });
+    set({ GITLAB_SOURCE_GROUPS: "group", PROFILE_CONNECTION_SCOPE: "bitbucket-server" });
     expect(validateProfileCredentialScope("gitlab", "group/sub")).toBeNull();
     expect(validateProfileCredentialScope("gitlab", "other")).toContain("not configured");
     set({ PROFILE_CONNECTION_SCOPE: "gitlab, bitbucket-server" });
@@ -197,19 +200,19 @@ describe("source scopes and transport policy", () => {
   });
 
   test("insecure TLS exceptions are trimmed, exact entries", () => {
-    set({ GH_ALLOW_INSECURE_SOURCE_TLS: "bad, https://ghes.example.com/api/v3 " });
+    set({ GITHUB_SOURCE_INSECURE_TLS_URLS: "bad, https://ghes.example.com/api/v3 " });
     expect(sourceTlsPolicyError("https://ghes.example.com/api/v3")).toBeNull();
     expect(sourceTlsPolicyError("https://other.example.com/api/v3")).toContain(
-      "GH_ALLOW_INSECURE_SOURCE_TLS",
+      "GITHUB_SOURCE_INSECURE_TLS_URLS",
     );
   });
 
   test("insecure Bitbucket HTTP requires exactly 'true' and the configured URL", () => {
-    set({ BITBUCKET_SERVER_URL: "http://bitbucket.example.com" });
+    set({ BITBUCKET_SOURCE_URL: "http://bitbucket.example.com" });
     const configured = "http://bitbucket.example.com/rest/api/1.0";
-    set({ BITBUCKET_SERVER_ALLOW_INSECURE_HTTP: "TRUE" });
+    set({ BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP: "TRUE" });
     expect(() => assertMigrationSourceApiUrl(configured, "bitbucket-server")).toThrow();
-    set({ BITBUCKET_SERVER_ALLOW_INSECURE_HTTP: "true" });
+    set({ BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP: "true" });
     expect(() => assertMigrationSourceApiUrl(configured, "bitbucket-server")).not.toThrow();
     expect(getBitbucketServerSourceConfig().apiUrl).toBe(configured);
   });
@@ -218,19 +221,19 @@ describe("source scopes and transport policy", () => {
 describe("GitLab and Bitbucket source credentials", () => {
   test("a Bitbucket password is not trimmed but the username is", () => {
     set({
-      BITBUCKET_SERVER_URL: "https://bitbucket.example.com",
-      BITBUCKET_SERVER_USERNAME: "  ",
-      BITBUCKET_SERVER_PASSWORD: "  ",
+      BITBUCKET_SOURCE_URL: "https://bitbucket.example.com",
+      BITBUCKET_SOURCE_USERNAME: "  ",
+      BITBUCKET_SOURCE_TOKEN: "  ",
     });
     expect(getBitbucketServerSourceConfig().authAvailable).toBe(false);
     expect(() => getBitbucketServerSourceClient()).toThrow(BitbucketServerSourceConfigurationError);
-    set({ BITBUCKET_SERVER_USERNAME: "reader" });
+    set({ BITBUCKET_SOURCE_USERNAME: "reader" });
     expect(getBitbucketServerSourceConfig().authAvailable).toBe(true);
     expect(() => getBitbucketServerSourceClient()).not.toThrow();
   });
 
   test("a blank GitLab token is not configured", () => {
-    set({ GITLAB_SOURCE_API_URL: "https://gitlab.example.com", GITLAB_SOURCE_PAT: "  " });
+    set({ GITLAB_SOURCE_URL: "https://gitlab.example.com", GITLAB_SOURCE_TOKEN: "  " });
     expect(getGitLabSourceConfig()).toEqual({
       apiUrl: "https://gitlab.example.com/api/v4",
       authAvailable: false,

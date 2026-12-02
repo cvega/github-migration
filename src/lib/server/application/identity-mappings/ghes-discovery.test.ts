@@ -19,10 +19,10 @@ import { mappingKey } from "$lib/source/mapping-key";
 import { discoverConflicts } from "./ghes-discovery";
 
 const keys = [
-  "GHES_TARGET_API_URL",
-  "GHES_TARGET_ORG",
-  "GHES_TARGET_ADMIN_USERNAME",
-  "GHES_TARGET_ADMIN_PAT",
+  "GHES_TARGET_URL",
+  "GHES_TARGET_ORGS",
+  "GHES_TARGET_USERNAME",
+  "GHES_TARGET_TOKEN",
   "GHES_TARGET_SSH_PRIVATE_KEY",
   "GHES_TARGET_SSH_HOST_KEY_SHA256",
 ] as const;
@@ -31,11 +31,11 @@ const api = "https://ghes.example.com/api/v3";
 
 beforeEach(() => {
   initStore(":memory:", [migrateStore]);
-  process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
-  process.env.GHES_TARGET_ORG = "server-org";
+  process.env.GHES_TARGET_URL = "https://ghes.example.com";
+  process.env.GHES_TARGET_ORGS = "server-org";
   // Inert placeholders: the SSH client is stubbed, so nothing connects.
-  process.env.GHES_TARGET_ADMIN_USERNAME = "inert-admin";
-  process.env.GHES_TARGET_ADMIN_PAT = "inert-placeholder";
+  process.env.GHES_TARGET_USERNAME = "inert-admin";
+  process.env.GHES_TARGET_TOKEN = "inert-placeholder";
   process.env.GHES_TARGET_SSH_PRIVATE_KEY = "-----BEGIN INERT PLACEHOLDER-----";
   process.env.GHES_TARGET_SSH_HOST_KEY_SHA256 = "SHA256:inert";
 });

@@ -7,15 +7,13 @@ import {
 } from "./config";
 
 const ENV_KEYS = [
-  "BITBUCKET_SERVER_URL",
-  "BITBUCKET_SERVER_USERNAME",
-  "BITBUCKET_SERVER_PASSWORD",
-  "BITBUCKET_SERVER_ALLOW_INSECURE_HTTP",
+  "BITBUCKET_SOURCE_URL",
+  "BITBUCKET_SOURCE_USERNAME",
+  "BITBUCKET_SOURCE_TOKEN",
+  "BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP",
   "BITBUCKET_SOURCE_EDITION",
-  "BITBUCKET_CLOUD_WORKSPACE",
-  "BITBUCKET_CLOUD_EMAIL",
-  "BITBUCKET_CLOUD_API_TOKEN",
-  "BITBUCKET_CLOUD_TOKEN_EXPIRES_AT",
+  "BITBUCKET_SOURCE_WORKSPACE",
+  "BITBUCKET_SOURCE_TOKEN_EXPIRES_AT",
 ] as const;
 const originalEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
 
@@ -30,7 +28,7 @@ afterEach(() => {
 describe("Bitbucket Server source credentials", () => {
   beforeEach(() => {
     process.env.BITBUCKET_SOURCE_EDITION = "data-center";
-    delete process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP;
+    delete process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP;
   });
 
   test("requires an explicit URL, username, and password", () => {
@@ -41,12 +39,12 @@ describe("Bitbucket Server source credentials", () => {
       ["   ", "migration-user", "password"],
       ["https://bitbucket.example.com", "   ", "password"],
     ] as const) {
-      if (url === undefined) delete process.env.BITBUCKET_SERVER_URL;
-      else process.env.BITBUCKET_SERVER_URL = url;
-      if (username === undefined) delete process.env.BITBUCKET_SERVER_USERNAME;
-      else process.env.BITBUCKET_SERVER_USERNAME = username;
-      if (password === undefined) delete process.env.BITBUCKET_SERVER_PASSWORD;
-      else process.env.BITBUCKET_SERVER_PASSWORD = password;
+      if (url === undefined) delete process.env.BITBUCKET_SOURCE_URL;
+      else process.env.BITBUCKET_SOURCE_URL = url;
+      if (username === undefined) delete process.env.BITBUCKET_SOURCE_USERNAME;
+      else process.env.BITBUCKET_SOURCE_USERNAME = username;
+      if (password === undefined) delete process.env.BITBUCKET_SOURCE_TOKEN;
+      else process.env.BITBUCKET_SOURCE_TOKEN = password;
 
       expect(getBitbucketServerSourceConfig().authAvailable).toBe(false);
       try {
@@ -56,16 +54,16 @@ describe("Bitbucket Server source credentials", () => {
         expect(error).toBeInstanceOf(BitbucketServerSourceConfigurationError);
         expect((error as Error).name).toBe("BitbucketServerSourceConfigurationError");
         expect((error as Error).message).toBe(
-          "BITBUCKET_SERVER_URL, BITBUCKET_SERVER_USERNAME, and BITBUCKET_SERVER_PASSWORD must be configured",
+          "BITBUCKET_SOURCE_URL, BITBUCKET_SOURCE_USERNAME, and BITBUCKET_SOURCE_TOKEN must be configured",
         );
       }
     }
   });
 
   test("normalizes safe configuration without exposing credentials", () => {
-    process.env.BITBUCKET_SERVER_URL = " https://bitbucket.example.com/ ";
-    process.env.BITBUCKET_SERVER_USERNAME = " migration-user ";
-    process.env.BITBUCKET_SERVER_PASSWORD = "never-print-this";
+    process.env.BITBUCKET_SOURCE_URL = " https://bitbucket.example.com/ ";
+    process.env.BITBUCKET_SOURCE_USERNAME = " migration-user ";
+    process.env.BITBUCKET_SOURCE_TOKEN = "never-print-this";
 
     expect(getBitbucketServerSourceConfig()).toEqual({
       apiUrl: "https://bitbucket.example.com/rest/api/1.0",
@@ -77,16 +75,16 @@ describe("Bitbucket Server source credentials", () => {
   });
 
   test("requires HTTPS unless the administrator explicitly opts out", () => {
-    process.env.BITBUCKET_SERVER_URL = "http://bitbucket.local";
-    process.env.BITBUCKET_SERVER_USERNAME = "migration-user";
-    process.env.BITBUCKET_SERVER_PASSWORD = "password";
+    process.env.BITBUCKET_SOURCE_URL = "http://bitbucket.local";
+    process.env.BITBUCKET_SOURCE_USERNAME = "migration-user";
+    process.env.BITBUCKET_SOURCE_TOKEN = "password";
     expect(getBitbucketServerSourceConfig()).toEqual({ apiUrl: "", authAvailable: false });
     expect(() => getBitbucketServerSourceClient()).toThrow("HTTPS");
 
-    process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP = "TRUE";
+    process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP = "TRUE";
     expect(getBitbucketServerSourceConfig()).toEqual({ apiUrl: "", authAvailable: false });
 
-    process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP = "true";
+    process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP = "true";
     expect(getBitbucketServerSourceConfig()).toEqual({
       apiUrl: "http://bitbucket.local/rest/api/1.0",
       authAvailable: true,
@@ -100,16 +98,16 @@ describe("active Bitbucket source edition", () => {
   const unavailable = { apiUrl: "", authAvailable: false };
 
   function configureDataCenter() {
-    process.env.BITBUCKET_SERVER_URL = "https://bitbucket.example.com/scm/";
-    process.env.BITBUCKET_SERVER_USERNAME = "migration-user";
-    process.env.BITBUCKET_SERVER_PASSWORD = "fixture-password";
+    process.env.BITBUCKET_SOURCE_URL = "https://bitbucket.example.com/scm/";
+    process.env.BITBUCKET_SOURCE_USERNAME = "migration-user";
+    process.env.BITBUCKET_SOURCE_TOKEN = "fixture-password";
   }
 
   function configureCloud() {
-    process.env.BITBUCKET_CLOUD_WORKSPACE = "migration-workspace";
-    process.env.BITBUCKET_CLOUD_EMAIL = "migration@example.com";
-    process.env.BITBUCKET_CLOUD_API_TOKEN = "fixture-token";
-    process.env.BITBUCKET_CLOUD_TOKEN_EXPIRES_AT = new Date(
+    process.env.BITBUCKET_SOURCE_WORKSPACE = "migration-workspace";
+    process.env.BITBUCKET_SOURCE_USERNAME = "migration@example.com";
+    process.env.BITBUCKET_SOURCE_TOKEN = "fixture-token";
+    process.env.BITBUCKET_SOURCE_TOKEN_EXPIRES_AT = new Date(
       Date.now() + 60 * 60 * 1_000,
     ).toISOString();
   }
@@ -140,11 +138,11 @@ describe("active Bitbucket source edition", () => {
   });
 
   test.each([
-    ["BITBUCKET_CLOUD_WORKSPACE", "invalid/workspace"],
-    ["BITBUCKET_CLOUD_EMAIL", "invalid-email"],
-    ["BITBUCKET_CLOUD_API_TOKEN", ""],
-    ["BITBUCKET_CLOUD_TOKEN_EXPIRES_AT", "2000-01-01T00:00:00Z"],
-    ["BITBUCKET_CLOUD_TOKEN_EXPIRES_AT", "invalid-expiry"],
+    ["BITBUCKET_SOURCE_WORKSPACE", "invalid/workspace"],
+    ["BITBUCKET_SOURCE_USERNAME", "invalid-email"],
+    ["BITBUCKET_SOURCE_TOKEN", ""],
+    ["BITBUCKET_SOURCE_TOKEN_EXPIRES_AT", "2000-01-01T00:00:00Z"],
+    ["BITBUCKET_SOURCE_TOKEN_EXPIRES_AT", "invalid-expiry"],
   ])("marks Cloud authentication unavailable with %s set to %s", (key, value) => {
     configureDataCenter();
     configureCloud();

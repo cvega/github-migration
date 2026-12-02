@@ -10,6 +10,10 @@ function requestSignal(signal?: AbortSignal): AbortSignal {
   return signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
 }
 
+export function ghecUploadsUrl(targetApiUrl: string): string {
+  return targetApiUrl.replace("://api.", "://uploads.");
+}
+
 export async function uploadArchive(
   archive: Blob | Uint8Array,
   name: string,

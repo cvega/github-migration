@@ -6,9 +6,9 @@ import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { profileStore } from "$lib/server/profile/database/schema";
 import { actions, load } from "./+page.server";
 
-const originalOrg = process.env.GH_TARGET_ORG;
+const originalOrg = process.env.GHEC_TARGET_ORGS;
 beforeEach(() => {
-  process.env.GH_TARGET_ORG = "landing,other";
+  process.env.GHEC_TARGET_ORGS = "landing,other";
   initStore(":memory:", [authStore, profileStore]);
   getDb()
     .query(`INSERT INTO profile_runs(id,source_provider,source_api_url,org,state,started_at,completed_at)
@@ -22,8 +22,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   closeStore();
-  if (originalOrg === undefined) delete process.env.GH_TARGET_ORG;
-  else process.env.GH_TARGET_ORG = originalOrg;
+  if (originalOrg === undefined) delete process.env.GHEC_TARGET_ORGS;
+  else process.env.GHEC_TARGET_ORGS = originalOrg;
 });
 
 function event(actor: string, id: string, input: Record<string, string | string[]> = {}) {
@@ -105,9 +105,9 @@ test("rejects forged options and options that are no longer configured or comple
     { ...fields, permission: "owner" },
   ])
     expect(await action("assign", "admin", "alice", input)).toMatchObject({ status: 400 });
-  process.env.GH_TARGET_ORG = "changed";
+  process.env.GHEC_TARGET_ORGS = "changed";
   expect(await action("assign", "admin", "alice", fields)).toMatchObject({ status: 400 });
-  process.env.GH_TARGET_ORG = "landing,other";
+  process.env.GHEC_TARGET_ORGS = "landing,other";
   getDb().run("UPDATE profile_runs SET state = 'running', completed_at = NULL");
   expect((await page("admin", "alice")).profiles).toEqual([]);
   expect(await action("assign", "admin", "alice", fields)).toMatchObject({ status: 400 });
@@ -127,14 +127,14 @@ test("only an authenticated administrator can load or change assignments", async
 
 test("51 profiled projects stay selectable with a two-project migration scope; only the chosen pair is delegated", async () => {
   const keys = [
-    "BITBUCKET_SERVER_URL",
-    "BITBUCKET_SERVER_PROJECT_KEYS",
+    "BITBUCKET_SOURCE_URL",
+    "BITBUCKET_SOURCE_PROJECTS",
     "PROFILE_CONNECTION_SCOPE",
   ] as const;
   const saved = keys.map((k) => process.env[k]);
   try {
-    process.env.BITBUCKET_SERVER_URL = "https://bb.example";
-    process.env.BITBUCKET_SERVER_PROJECT_KEYS = "P00,P01";
+    process.env.BITBUCKET_SOURCE_URL = "https://bb.example";
+    process.env.BITBUCKET_SOURCE_PROJECTS = "P00,P01";
     process.env.PROFILE_CONNECTION_SCOPE = "bitbucket-server";
     const api = configuredGrantSource("bitbucket-server");
     getDb().run("DELETE FROM profile_runs");
@@ -169,7 +169,7 @@ test("51 profiled projects stay selectable with a two-project migration scope; o
     expect(
       (await load(eventFor(profiles[0]!.key)))!.destinations[0]?.migrationRestriction,
     ).toBeNull();
-    process.env.GH_TARGET_ORG = "";
+    process.env.GHEC_TARGET_ORGS = "";
     const empty = await load(eventFor(restricted.key));
     expect(empty!.profiles).toHaveLength(51);
     expect(empty!.destinations).toEqual([]);

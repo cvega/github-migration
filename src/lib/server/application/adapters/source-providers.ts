@@ -61,10 +61,10 @@ const PUBLIC_GITHUB_API_URL = "https://api.github.com";
 
 const github: ServerSourceProviderAdapter = {
   sourceAuthSettings: [
-    "GH_SOURCE_PAT",
-    "GH_SOURCE_APP_ID",
-    "GH_SOURCE_APP_PRIVATE_KEY",
-    "GH_SOURCE_APP_INSTALLATION_ID",
+    "GITHUB_SOURCE_TOKEN",
+    "GITHUB_SOURCE_APP_ID",
+    "GITHUB_SOURCE_APP_PRIVATE_KEY",
+    "GITHUB_SOURCE_APP_INSTALLATION_ID",
   ],
   serverAuthAvailable: isSourceAuthAvailable,
   grantSourceApiUrl: () => getGitHubSourceConfig().apiUrl,
@@ -81,7 +81,7 @@ const github: ServerSourceProviderAdapter = {
 };
 
 const gitlab: ServerSourceProviderAdapter = {
-  sourceAuthSettings: ["GITLAB_SOURCE_API_URL", "GITLAB_SOURCE_PAT"],
+  sourceAuthSettings: ["GITLAB_SOURCE_URL", "GITLAB_SOURCE_TOKEN"],
   serverAuthAvailable: () => getGitLabSourceConfig().authAvailable,
   grantSourceApiUrl: () => getGitLabSourceConfig().apiUrl,
   resolveSourceApiUrl: (requested) =>
@@ -102,12 +102,12 @@ const bitbucketServer: ServerSourceProviderAdapter = {
   get sourceAuthSettings() {
     return config.sources.bitbucket.edition() === "cloud"
       ? [
-          "BITBUCKET_CLOUD_WORKSPACE",
-          "BITBUCKET_CLOUD_EMAIL",
-          "BITBUCKET_CLOUD_API_TOKEN",
-          "BITBUCKET_CLOUD_TOKEN_EXPIRES_AT",
+          "BITBUCKET_SOURCE_WORKSPACE",
+          "BITBUCKET_SOURCE_USERNAME",
+          "BITBUCKET_SOURCE_TOKEN",
+          "BITBUCKET_SOURCE_TOKEN_EXPIRES_AT",
         ]
-      : ["BITBUCKET_SERVER_URL", "BITBUCKET_SERVER_USERNAME", "BITBUCKET_SERVER_PASSWORD"];
+      : ["BITBUCKET_SOURCE_URL", "BITBUCKET_SOURCE_USERNAME", "BITBUCKET_SOURCE_TOKEN"];
   },
   serverAuthAvailable: () => getActiveBitbucketSourceConfig().authAvailable,
   grantSourceApiUrl: () => getActiveBitbucketSourceConfig().apiUrl,

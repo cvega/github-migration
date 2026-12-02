@@ -8,7 +8,7 @@ export interface GitLabSourceConfig {
 
 export class GitLabSourceConfigurationError extends Error {
   constructor() {
-    super("GITLAB_SOURCE_API_URL and GITLAB_SOURCE_PAT must be configured for GitLab operations");
+    super("GITLAB_SOURCE_URL and GITLAB_SOURCE_TOKEN must be configured for GitLab operations");
     this.name = "GitLabSourceConfigurationError";
   }
 }

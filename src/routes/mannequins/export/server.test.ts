@@ -22,16 +22,16 @@ import { GET } from "./+server";
 
 const keys = [
   "BITBUCKET_SOURCE_EDITION",
-  "BITBUCKET_CLOUD_WORKSPACE",
-  "BITBUCKET_SERVER_PROJECT_KEYS",
-  "GITLAB_SOURCE_API_URL",
-  "GITLAB_SOURCE_NAMESPACE",
-  "GH_TARGET_PAT",
-  "GH_TARGET_ORG",
+  "BITBUCKET_SOURCE_WORKSPACE",
+  "BITBUCKET_SOURCE_PROJECTS",
+  "GITLAB_SOURCE_URL",
+  "GITLAB_SOURCE_GROUPS",
+  "GHEC_TARGET_TOKEN",
+  "GHEC_TARGET_ORGS",
   "GHES_TARGET_ID",
-  "GHES_TARGET_API_URL",
-  "GHES_TARGET_ORG",
-  "GHES_TARGET_ADMIN_PAT",
+  "GHES_TARGET_URL",
+  "GHES_TARGET_ORGS",
+  "GHES_TARGET_TOKEN",
 ] as const;
 const original = new Map(keys.map((key) => [key, process.env[key]]));
 const API = "https://ghes.example.com/api/v3";
@@ -39,12 +39,12 @@ const API = "https://ghes.example.com/api/v3";
 beforeEach(() => {
   initStore(":memory:", [...DOMAIN_STORES]);
   for (const key of keys) delete process.env[key];
-  process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example/api/v4";
-  process.env.GH_TARGET_ORG = "cloud-org";
-  process.env.GH_TARGET_PAT = "cloud-token";
-  process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
-  process.env.GHES_TARGET_ORG = "server-org,other-org";
-  process.env.GHES_TARGET_ADMIN_PAT = "server-token";
+  process.env.GITLAB_SOURCE_URL = "https://gitlab.example/api/v4";
+  process.env.GHEC_TARGET_ORGS = "cloud-org";
+  process.env.GHEC_TARGET_TOKEN = "cloud-token";
+  process.env.GHES_TARGET_URL = "https://ghes.example.com";
+  process.env.GHES_TARGET_ORGS = "server-org,other-org";
+  process.env.GHES_TARGET_TOKEN = "server-token";
 });
 
 afterEach(() => {
@@ -207,8 +207,8 @@ describe("Mappings CSV scope", () => {
   });
 
   test("a GHEC mannequin export round-trips its own organization's approved mappings", async () => {
-    process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example/api/v4";
-    process.env.GH_TARGET_ORG = "cloud-org,cloud-two";
+    process.env.GITLAB_SOURCE_URL = "https://gitlab.example/api/v4";
+    process.env.GHEC_TARGET_ORGS = "cloud-org,cloud-two";
     saveIdentityMappings("https://api.github.com", "cloud-org", "mannequin-login", [
       { sourceIdentity: "ghost", targetLogin: "octocat" },
     ]);
@@ -254,8 +254,8 @@ describe("profile mapping drafts", () => {
     sourceApiUrl = api,
     namespace = "platform",
   ) {
-    process.env.GITLAB_SOURCE_API_URL = api;
-    process.env.GITLAB_SOURCE_NAMESPACE = "platform/allowed";
+    process.env.GITLAB_SOURCE_URL = api;
+    process.env.GITLAB_SOURCE_GROUPS = "platform/allowed";
     createProfileRun({
       id: "sample",
       sourceProvider: provider,
@@ -328,7 +328,7 @@ describe("profile mapping drafts", () => {
     const cloud = "https://api.bitbucket.org/2.0";
     const cloudKind = "ghe-migrator:bitbucket-server";
     process.env.BITBUCKET_SOURCE_EDITION = "cloud";
-    process.env.BITBUCKET_CLOUD_WORKSPACE = "platform";
+    process.env.BITBUCKET_SOURCE_WORKSPACE = "platform";
     const row = {
       sourceIdentity: mappingKey(cloud, "uuid"),
       displayName: "Maria Lopez",
@@ -348,7 +348,7 @@ describe("profile mapping drafts", () => {
       expect(await checkName(query, "people", cloudKind)).toEqual([
         { identity: row.accountId, name: "Maria Lopez", detail: "mlo · seen in 2 repositories" },
       ]);
-    process.env.BITBUCKET_CLOUD_WORKSPACE = "other";
+    process.env.BITBUCKET_SOURCE_WORKSPACE = "other";
     expect(await checkName("mlo", "people", cloudKind)).toEqual([]);
   });
 
@@ -625,7 +625,7 @@ describe("profile mapping drafts", () => {
   });
 
   test("home uses saved ready-to-invite statuses without a GHES destination", () => {
-    delete process.env.GHES_TARGET_API_URL;
+    delete process.env.GHES_TARGET_URL;
     const cloud = "https://api.github.com";
     saveIdentityMappings(cloud, "cloud-org", "mannequin-login", [
       { sourceIdentity: "alice", targetLogin: "alice" },

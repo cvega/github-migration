@@ -18,9 +18,9 @@ import { guardDispatch } from "./dispatch-guard";
 
 const ENV = {
   GHES_TARGET_ID: "ghes",
-  GHES_TARGET_API_URL: "https://target.example.invalid/api/v3",
-  GH_SOURCE_PAT: "synthetic-source-auth",
-  GH_TARGET_PAT: "synthetic-target-auth",
+  GHES_TARGET_URL: "https://target.example.invalid/api/v3",
+  GITHUB_SOURCE_TOKEN: "synthetic-source-auth",
+  GHEC_TARGET_TOKEN: "synthetic-target-auth",
 };
 const saved = new Map<string, string | undefined>();
 beforeEach(() => {
