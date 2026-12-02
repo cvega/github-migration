@@ -129,7 +129,7 @@ describe("migration capability report", () => {
         reasons: [
           {
             code: "source-auth-missing",
-            message: "Missing Bitbucket Server source authentication",
+            message: "Missing Bitbucket Data Center source authentication",
             environment: [
               "BITBUCKET_SOURCE_URL",
               "BITBUCKET_SOURCE_USERNAME",
@@ -256,7 +256,7 @@ describe("migration capability report", () => {
         {
           code: "ghes-execution-invalid",
           message:
-            "GHES migration execution is not fully configured for Bitbucket Server: EXPORTER_ARCHIVE_VOLUME is required",
+            "GHES migration execution is not fully configured for Bitbucket Data Center: EXPORTER_ARCHIVE_VOLUME is required",
           environment: ["EXPORTER_ARCHIVE_VOLUME"],
           issues: ["EXPORTER_ARCHIVE_VOLUME is required"],
         },

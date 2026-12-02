@@ -1,5 +1,26 @@
 import { expect, test } from "@playwright/test";
 
+for (const width of [1280, 390]) {
+	test(`shows the Bitbucket Data Center profile scope at ${width}px`, async ({ page }, testInfo) => {
+		await page.setViewportSize({ width, height: 844 });
+		await page.route("**/api/profile/queue?provider=bitbucket-server", route => route.fulfill({ json: { pending: 0, failed: 0 } }));
+		const hydrated = page.waitForRequest(request => request.url().endsWith("/api/rate-limits"));
+		await page.goto("/profile");
+		await hydrated;
+		await page.getByRole("button", { name: "New profile" }).click();
+		const dialog = page.getByRole("dialog");
+		await expect(dialog.getByLabel("Source connection")).toHaveValue("bitbucket-server");
+		await expect(dialog.getByRole("option", { name: "Bitbucket Data Center", exact: true })).toBeAttached();
+		const oneProject = dialog.getByLabel("One project");
+		await oneProject.focus();
+		await oneProject.press("Space");
+		await expect(dialog.getByLabel("Project key", { exact: true })).toBeVisible();
+		await dialog.getByLabel("Project key", { exact: true }).fill("LONG_PROJECT_KEY_1234567890");
+		expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+		await dialog.screenshot({ path: testInfo.outputPath(`new-profile-${width}.png`) });
+	});
+}
+
 test("starts enterprise profiling without selecting or loading individual namespaces", async ({ page }) => {
 	const hydrated = page.waitForRequest(request => request.url().endsWith("/api/rate-limits"));
 	await page.route("**/api/profile/queue?provider=bitbucket-server", route => route.fulfill({json:{pending:0,failed:0}}));

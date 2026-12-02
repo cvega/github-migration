@@ -84,8 +84,8 @@ behind each route, see the [route matrix](route-matrix.md).
 | GitHub | GitHub Enterprise Server | Not supported |
 | GitLab | GitHub Enterprise Cloud | `gitlab-native` |
 | GitLab | GitHub Enterprise Server | `gitlab-ghes` |
-| Bitbucket Server | GitHub Enterprise Cloud | `bitbucket-server-native` |
-| Bitbucket Server | GitHub Enterprise Server | `bitbucket-server-ghes` |
+| Bitbucket Data Center | GitHub Enterprise Cloud | `bitbucket-server-native` |
+| Bitbucket Data Center | GitHub Enterprise Server | `bitbucket-server-ghes` |
 | Bitbucket Cloud | GitHub Enterprise Cloud | `bitbucket-cloud-archive` |
 | Bitbucket Cloud | GitHub Enterprise Server | `bitbucket-cloud-ghes` |
 <!-- END GENERATED: support-matrix -->

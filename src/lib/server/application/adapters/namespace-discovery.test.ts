@@ -224,6 +224,9 @@ test("discovery failures are classified from wrapped GitHub, GitLab and Bitbucke
     ).toBe("timeout");
   }
   const ghHttp = Object.assign(new Error("Not Found https://api.example/secret"), { status: 404 });
+  expect(describeDiscoveryFailure("bitbucket-server", networkError("ENOTFOUND")).message).toBe(
+    "The Bitbucket Data Center host name could not be resolved from the dashboard. Check the source API URL and DNS. No profiles queued.",
+  );
   expect(describeDiscoveryFailure("github", ghHttp)).toMatchObject({
     reason: "http",
     log: "http 404",

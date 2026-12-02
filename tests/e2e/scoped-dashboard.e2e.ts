@@ -20,7 +20,7 @@ function seedOperators() {
 async function chooseSource(access: Locator, namespace: string) {
   const choices = access.getByRole("navigation", { name: "Choose a source" });
   if (!(await choices.isVisible())) await access.getByLabel(/^Choose a source:/).press("Enter");
-  await choices.getByRole("link", { name: `${namespace} (Bitbucket Server)` }).click();
+  await choices.getByRole("link", { name: `${namespace} (Bitbucket Data Center)` }).click();
   await expect(access.getByRole("group", { name: `GitHub destinations for ${namespace}` })).toBeVisible();
 }
 
@@ -164,7 +164,7 @@ test("admin assigns destination sets per source; an operator switches sources wi
     const switcher = page.getByText("Switch source",{exact:true});
     await switcher.focus();
     await page.keyboard.press("Enter");
-    await page.getByRole("navigation",{name:"Assigned sources"}).getByRole("link",{name:`${b} · Bitbucket Server`}).click();
+    await page.getByRole("navigation",{name:"Assigned sources"}).getByRole("link",{name:`${b} · Bitbucket Data Center`}).click();
     await expect(page).toHaveURL(new RegExp(`/profile/portal-b-${suffix}$`));
     await expect(plan.getByRole("combobox")).toHaveCount(0);
     await expect(plan.getByRole("definition")).toContainText("alternate-org");
@@ -234,7 +234,7 @@ test("admin maintains a target list independently, then maps a filtered provider
   await access.getByRole("searchbox",{name:"Filter profiled sources"}).fill(source);
   const nav = access.getByRole("navigation",{name:"Choose a source"});
   await expect(nav.getByRole("link")).toHaveCount(1);
-  await nav.getByRole("link",{name:`${source} (Bitbucket Server)`}).click();
+  await nav.getByRole("link",{name:`${source} (Bitbucket Data Center)`}).click();
   const option = access.getByRole("checkbox",{name:`Cloud ${org}`});
   await expect(option).not.toBeChecked();
   await access.getByLabel("Permission for new destinations").selectOption("migrate");

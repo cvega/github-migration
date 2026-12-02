@@ -76,7 +76,7 @@
 					<label><input type="radio" bind:group={scope} value="one" onchange={()=>{target=error="";}} /> One {presentation.namespaceUnit}</label>
 				</div></fieldset>
 				{#if scope === "one"}
-					<label class="block font-semibold">{getSourceProviderAdapter(provider).namespaceLabel}
+					<label class="block font-semibold">{getSourceProviderAdapter(provider).namespaceLabel.replace(/^./, c => c.toUpperCase())}
 						<input bind:value={target} list="profile-suggestions" required class="control" />
 					</label>
 					<datalist id="profile-suggestions">{#each choices as key (key)}<option value={key}></option>{/each}</datalist>
