@@ -24,17 +24,17 @@
 		</button>
 	</div>
 	<div class="mt-3 overflow-x-auto">
-		<table class="w-full min-w-[32rem] text-left">
+		<table class="w-full table-fixed text-left sm:table-auto">
 			<thead class="text-xs text-gray-400">
-				<tr><th class="pb-2 pr-3 font-medium">Scope</th><th class="pb-2 pr-3 font-medium">Kind</th><th class="pb-2 pr-3 font-medium">Direct members</th><th class="pb-2 font-medium">With inherited access</th></tr>
+				<tr><th class="w-[32%] pb-2 pr-2 font-medium sm:w-auto">Scope</th><th class="w-[16%] pb-2 pr-2 font-medium sm:w-auto">Kind</th><th class="w-[25%] pb-2 pr-2 font-medium sm:w-auto">Direct members</th><th class="pb-2 font-medium">With inherited access</th></tr>
 			</thead>
 			<tbody>
 				{#each scopes as scope (`${scope.kind}:${scope.path}`)}
 					<tr class="border-t border-[var(--workbench-rule-muted)] align-top">
 						<td class="break-all py-2 pr-3 font-mono text-[var(--workbench-text)]">{scope.path}</td>
 						<td class="py-2 pr-3 capitalize">{scope.kind}</td>
-						<td class="py-2 pr-3 text-[var(--workbench-text)]">{formatObservation(scope.direct.observation)}</td>
-						<td class="py-2 text-[var(--workbench-text)]">{formatObservation(scope.effective.observation)}</td>
+						<td class="break-words py-2 pr-2 text-[var(--workbench-text)]">{formatObservation(scope.direct.observation)}</td>
+						<td class="break-words py-2 text-[var(--workbench-text)]">{formatObservation(scope.effective.observation)}</td>
 					</tr>
 				{/each}
 			</tbody>

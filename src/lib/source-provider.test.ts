@@ -481,7 +481,12 @@ describe("provider rules carried by the adapters", () => {
       [
         "GitLab",
         "Namespace",
-        { repositoryAnalysis: false, lfsTrackingReport: false, activityReport: false },
+        {
+          cutoverChecks: true,
+          repositoryAnalysis: false,
+          lfsTrackingReport: false,
+          activityReport: false,
+        },
       ],
       [
         "Bitbucket",

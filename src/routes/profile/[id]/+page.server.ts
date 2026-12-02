@@ -1,3 +1,4 @@
+import { profileMapping } from "$lib/server/application/dashboard/home";
 import {
   cancelAnalysis,
   profileDetail,
@@ -7,7 +8,8 @@ import {
 import type { Actions, PageServerLoad } from "./$types";
 
 export const load: PageServerLoad = ({ params, url, locals }) => {
-  return profileDetail(params.id, url, locals);
+  const detail = profileDetail(params.id, url, locals);
+  return { ...detail, profileMapping: profileMapping(detail) };
 };
 
 export const actions: Actions = {

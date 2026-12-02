@@ -44,6 +44,7 @@ interface SourceProviderCapabilities {
 
 /** Profile views offered beyond inventory and planning. */
 interface SourceProfileFeatures {
+  cutoverChecks?: boolean;
   /** Git analysis of profiled repositories, which also gates their batch admission. */
   repositoryAnalysis: boolean;
   /** Downloadable report of root `.gitattributes` LFS tracking rules. */
@@ -298,6 +299,7 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
       sourceTlsBypass: false,
     },
     profileFeatures: {
+      cutoverChecks: true,
       repositoryAnalysis: false,
       lfsTrackingReport: false,
       activityReport: false,

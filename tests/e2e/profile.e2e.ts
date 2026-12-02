@@ -89,17 +89,12 @@ test("reviews and filters a completed source profile", async ({ page }) => {
 for (const width of [1280, 768, 390]) {
 	test(`renders a GitLab profile whose metrics were malformed at ${width}px`, async ({ page }, testInfo) => {
 		await page.setViewportSize({ width, height: 844 });
+		const hydrated = page.waitForRequest(request => request.url().endsWith("/api/rate-limits"));
 		const response = await page.goto("/profile/seed-e2e-gitlab-profile");
+		await hydrated;
 		expect(response?.status()).toBe(200);
-		const identities = page.getByRole("region", { name: "People and teams" });
-		await expect(identities.getByText("People: At least 3")).toBeVisible();
-		await expect(identities.getByText("Distinct across repositories").locator("..").getByText("Teams: Unavailable")).toBeVisible();
-		await identities.locator("summary").focus();
-		await identities.locator("summary").press("Enter");
-		await expect(identities.getByRole("listitem").first()).toContainText("People: 2");
-		await expect(identities.getByRole("listitem").last()).toContainText("People: At least 2");
-		expect(await identities.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-		await identities.screenshot({path: testInfo.outputPath("identity-counts.png")});
+		await expect(page.getByRole("region", { name: "People and teams", exact: true })).toContainText("3+ people · teams count unavailable");
+		await expect(page.getByText("Counts by repository")).toHaveCount(0);
 		const contents = page.getByRole("heading", { name: "Repository contents" }).locator("..");
 		await expect(contents.getByText("Tags", { exact: true }).locator("..").getByText("Unavailable", { exact: true })).toBeVisible();
 		await expect(contents.getByText("Commits", { exact: true }).locator("..").getByText("42", { exact: true })).toBeVisible();
@@ -109,36 +104,23 @@ for (const width of [1280, 768, 390]) {
 		await expect(contents.getByText("Project CI/CD variables", { exact: true }).locator("..").getByText("6", { exact: true })).toBeVisible();
 		await expect(contents.getByText("Approval rules", { exact: true }).locator("..").getByText("At least 3", { exact: true })).toBeVisible();
 		await expect(contents.getByText("Enabled push mirrors", { exact: true }).locator("..").getByText("2", { exact: true })).toBeVisible();
-		await expect(contents.getByText(/Projects with an enabled pull mirror: At least 1/)).toBeVisible();
+		await expect(contents.getByText("Pull mirrors", { exact: true }).locator("..").getByText("At least 1")).toBeVisible();
 		await expect(contents.getByText("Package versions to republish", { exact: true }).locator("..").getByText("At least 7", { exact: true })).toBeVisible();
-		const registry = contents.getByText("Container repositories", { exact: true }).locator("..");
-		await expect(registry.getByText("At least 2", { exact: true })).toBeVisible();
-		await expect(registry.getByText("Container tags: Unavailable (not-reported)", { exact: true })).toBeVisible();
-		await expect(contents.getByText(/Container images are not imported/)).toContainText("separate image transfer before cutover");
-		await expect(contents.getByText("Deploy keys", { exact: true }).locator("..").getByText("At least 3", { exact: true })).toBeVisible();
-		await expect(contents.getByText("Read-only deploy keys:")).toHaveText(
-			"Read-only deploy keys: At least 2. Push-capable deploy keys: At least 1. Set up replacement access for affected automation before cutover.",
-		);
-		await expect(contents.getByText(/Some rules specifically target protected branches/)).toContainText(
-			"Recreate approval rules on GitHub; imported review history does not enforce them.",
-		);
-		await expect(contents.getByText("Group hook events observed: deployment, pipeline.")).toBeVisible();
-		await expect(contents.getByText(/Ancestors outside the selected namespace are not inspected/)).toBeVisible();
-		await expect(contents.getByText("Scoped membership", { exact: true }).locator("..").getByText("Per scope", { exact: true })).toBeVisible();
-		const membership = contents.locator("details").filter({ has: page.getByText("Membership counts by scope", { exact: true }) });
-		await membership.locator("summary").focus();
-		await membership.locator("summary").press("Enter");
-		await expect(membership).toHaveAttribute("open", "");
-		await expect(membership.getByText(/Mannequins are not target access grants/)).toBeVisible();
-		await expect(membership.getByRole("term").filter({ hasText: /^direct visible$/ })).toHaveCount(2);
-		await expect(membership.getByRole("term").filter({ hasText: /^effective visible$/ })).toHaveCount(2);
-		await expect(membership.getByText("2", { exact: true })).toBeVisible();
-		await expect(membership.getByText("3", { exact: true })).toBeVisible();
-		await expect(membership.getByText("At least 1", { exact: true })).toBeVisible();
-		await expect(membership.locator("dd").filter({ hasText: "Unavailable" })).toBeVisible();
-		await expect(membership.getByText("(forbidden)", { exact: true })).toBeVisible();
-		await expect(membership.getByText("3 further membership scopes were collected but not listed here; their counts are not shown.")).toBeVisible();
-		await membership.screenshot({ path: testInfo.outputPath("gitlab-membership.png") });
+		await expect(contents.getByText("Container repositories", { exact: true }).locator("..").getByText("At least 2")).toBeVisible();
+		const toggle = contents.getByRole("button", { name: "View membership scopes" });
+		await expect(toggle.locator("../..")).toContainText("5 scopes");
+		await toggle.focus();
+		await toggle.press("Enter");
+		const membership = contents.getByRole("region", { name: "Membership by scope" });
+		await expect(membership.getByRole("row")).toHaveCount(3);
+		await expect(membership.getByRole("cell", { name: "Unavailable (forbidden)" })).toBeVisible();
+		await expect(membership).toContainText("3 further scopes were collected but not listed");
+		await membership.screenshot({ path: testInfo.outputPath("gitlab-membership-panel.png") });
+		const close = membership.getByRole("button", { name: "Close membership by scope" });
+		await close.focus();
+		await close.press("Enter");
+		await expect(membership).toHaveCount(0);
+		await expect(toggle).toBeFocused();
 		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 		const storage = page.getByRole("heading", { name: "Source storage" }).locator("..");
 		await expect(storage.getByText("Job artifacts", { exact: true }).locator("..").getByText("At least 4.0 KiB", { exact: true })).toBeVisible();
@@ -153,11 +135,43 @@ for (const width of [1280, 768, 390]) {
 		await expect(contents.getByText("Branch protection rules", { exact: true }).locator("..").getByText("3", { exact: true })).toBeVisible();
 		await expect(contents.getByText("Inherited branch rules", { exact: true }).locator("..").getByText("Unavailable", { exact: true })).toBeVisible();
 		await expect(contents.getByText("Tag protection rules", { exact: true }).locator("..").getByText("At least 2", { exact: true })).toBeVisible();
-		const risks = page.getByRole("heading", { name: "Migration risks and coverage" }).locator("..");
-		await expect(risks.getByText("Protection rules to recreate", { exact: true }).locator("..").getByText("At least 5", { exact: true })).toBeVisible();
-		await risks.screenshot({ path: testInfo.outputPath("gitlab-risks.png") });
-		await storage.screenshot({ path: testInfo.outputPath("gitlab-storage.png") });
-		await contents.screenshot({ path: testInfo.outputPath("gitlab-contents.png") });
+		const cutover = page.getByRole("region", { name: "Before cutover" });
+		await expect(cutover.getByRole("heading", { name: "At least 5 branch protection rules to recreate" })).toBeVisible();
+		await expect(cutover).toContainText("At least 1 projects use pull mirrors");
+
+	});
+}
+
+for (const width of [1280, 390]) {
+	test(`shows cutover and mapping states at ${width}px`, async ({ page }, testInfo) => {
+		await page.setViewportSize({ width, height: 844 });
+		const cutover = page.getByRole("region", { name: "Before cutover" });
+		const hydrated = page.waitForRequest(request => request.url().endsWith("/api/rate-limits"));
+		await page.goto("/profile/seed-e2e-cutover-review");
+		await hydrated;
+		await expect(cutover).toContainText("2 to check · 1 to review");
+		await expect(cutover).toContainText("Pull mirrors weren't checked");
+		await expect(cutover).toContainText("Approval rules weren't checked");
+		await expect(cutover).toContainText("Nothing to do for");
+		const contents = page.getByRole("heading", { name: "Repository contents" }).locator("..");
+		await expect(contents.getByText("Not checked", { exact: true })).toHaveCount(2);
+		await expect(page.getByRole("heading", { name: "2 people and 1 team to map" })).toBeVisible();
+		await expect(page.getByRole("link", { name: "Map people" })).toHaveAttribute("href", "/mannequins?target=enterprise&org=bitbucket-migration-test");
+		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+		await page.screenshot({ path: testInfo.outputPath("gitlab-cutover-review.png"), fullPage: true });
+		await contents.getByRole("button", { name: "View membership scopes" }).click();
+		await expect(contents.getByRole("region", { name: "Membership by scope" })).toBeVisible();
+		await page.screenshot({ path: testInfo.outputPath("gitlab-cutover-membership-open.png"), fullPage: true });
+
+		await page.goto("/profile/seed-e2e-cutover-clear");
+		await expect(cutover).toContainText("Nothing to check.");
+		await expect(contents.getByText("0 scopes", { exact: true })).toBeVisible();
+		await expect(contents.getByRole("button", { name: "View membership scopes" })).toHaveCount(0);
+		const people = page.getByRole("region", { name: "Everyone is mapped" });
+		await expect(people.getByRole("link", { name: "View mappings" })).toHaveAttribute("href", "/mannequins?target=enterprise&org=bitbucket-migration-test");
+		await expect(people.getByRole("link", { name: "Start a migration" })).toHaveAttribute("href", "/migrate");
+		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+		await page.screenshot({ path: testInfo.outputPath("gitlab-cutover-all-clear.png"), fullPage: true });
 	});
 }
 
