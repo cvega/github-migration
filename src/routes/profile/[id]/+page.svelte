@@ -5,7 +5,7 @@
 	import ProfileProgress from "$lib/components/profile/ProfileProgress.svelte";
 	import SourceInventory from "$lib/components/profile/SourceInventory.svelte";
 	import { repositoryAnalysisAllowsPlanning } from "$lib/profile/repository-analysis";
-	import { getSourceProviderAdapter } from "$lib/source-provider";
+	import { getSourceProviderAdapter, supportsProfileCutover } from "$lib/source-provider";
 	import Header from "./Header.svelte";
 	import { LiveProfileController } from "./live.svelte";
 	import Plan from "./Plan.svelte";
@@ -59,6 +59,8 @@
 	const summary = $derived(live.summary);
 	const repositoryAnalysis = $derived(data.repositoryAnalysis);
 	const provider = $derived(getSourceProviderAdapter(run.sourceProvider));
+	const bitbucket = $derived(provider.presentation.inventoryLayout === "repositories");
+	const cutoverChecks = $derived(supportsProfileCutover(provider, run.sourceApiUrl));
 	const eligiblePlanningRepos = $derived(
 		planningRepos.filter(
 			(repo) =>
@@ -83,30 +85,35 @@
 
 <svelte:head><title>{run.org} - Source profile</title></svelte:head>
 
+{#snippet inventoryPlan()}
+	{#if run.state === "completed" && planningRepos.length > 0 && provider.capabilities.planning}
+		<Plan {planner} canExport={provider.capabilities.export} />
+	{/if}
+{/snippet}
+
 <div class="space-y-6">
 	<Header {run} {provider} sources={data.sourceChoices} />
 
 	{#if provider.profileKind === "source-inventory"}
 		<SourceInventory
 			profileId={run.id}
-			cutoverChecks={provider.profileFeatures.cutoverChecks}
-			bitbucket={provider.presentation.inventoryLayout === "repositories"}
+			{cutoverChecks}
+			{bitbucket}
 			providerName={provider.displayName}
 			running={run.state === "running"}
 			progress={live.inventoryProgress}
 			summary={inventorySummary}
 			repositories={planningRepos}
 		/>
-		{#if run.state === "completed" && planningRepos.length > 0 && provider.capabilities.planning}
-			<Plan {planner} canExport={provider.capabilities.export} />
-		{/if}
-		{#if provider.profileFeatures.cutoverChecks && run.state === "completed" && inventorySummary}
+		{#if !bitbucket}{@render inventoryPlan()}{/if}
+		{#if cutoverChecks && run.state === "completed" && inventorySummary}
 			<PeopleToMap
 				people={inventorySummary.identityCounts?.people ?? { kind: "unavailable", reason: "not-reported" }}
 				teams={inventorySummary.identityCounts?.teams ?? { kind: "unavailable", reason: "not-reported" }}
 				mapping={data.profileMapping} canViewMappings={data.assignments === null}
 			/>
 		{/if}
+		{#if bitbucket}{@render inventoryPlan()}{/if}
 	{:else if run.state !== "completed" || !scale || !summary || !composition}
 		<p class="text-sm text-gray-400">
 			{run.state === "failed" ? "Profile incomplete. Readiness and migration scale are unavailable." : "Collecting profile results…"}

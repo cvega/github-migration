@@ -373,6 +373,7 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
     },
     profileFeatures: {
       repositoryAnalysis: false,
+      cutoverChecks: true,
       lfsTrackingReport: true,
       activityReport: true,
     },
@@ -435,6 +436,13 @@ export function isSourceProvider(value: unknown): value is SourceProvider {
 
 export function getSourceProviderAdapter(provider: SourceProvider): SourceProviderAdapter {
   return SOURCE_PROVIDER_ADAPTERS[provider];
+}
+
+export function supportsProfileCutover(provider: SourceProviderAdapter, apiUrl: string): boolean {
+  return (
+    !!provider.profileFeatures.cutoverChecks &&
+    (provider.presentation.inventoryLayout !== "repositories" || !provider.isCloudSourceUrl(apiUrl))
+  );
 }
 
 /** The adapter for a stored or untrusted provider value, or null when it names none. */

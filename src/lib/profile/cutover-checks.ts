@@ -7,7 +7,6 @@ interface CutoverCheckRow {
   tone: "check" | "review";
   title: string;
   detail: string;
-  href?: string;
 }
 
 interface CutoverChecks {
@@ -109,39 +108,104 @@ function addDependencyChecks(result: CutoverChecks, summary: ProfileInventorySum
   review(result, metrics?.mirrors, "push-mirrors", "enabled push mirrors", mirrors, "push mirrors");
 }
 
-export function deriveCutoverChecks(summary: ProfileInventorySummary): CutoverChecks {
-  const result: CutoverChecks = { attention: [], clear: [] };
-  addPolicyChecks(result, summary);
-  const complete =
-    summary.projectCount.kind === "exact" &&
-    summary.projectCount.value === summary.projectsCaptured;
-  const kind = complete ? "exact" : "at-least";
-  const archived = { kind, value: summary.archivedProjects } as const;
-  const archivedDetail = "Decide whether to migrate them. They arrive archived on GitHub.";
+function addBitbucketChecks(
+  result: CutoverChecks,
+  summary: ProfileInventorySummary,
+  complete: boolean,
+): void {
+  const tracking = summary.lfsTracking;
+  const checked = complete && tracking?.checked === summary.projectsCaptured;
+  if (tracking?.found) {
+    const count = countLabel({ kind: checked ? "exact" : "at-least", value: tracking.found });
+    const label = tracking.found === 1 ? "repository uses" : "repositories use";
+    result.attention.push({
+      id: "git-lfs",
+      tone: "check",
+      title: `${count} ${label} Git LFS`,
+      detail: "LFS objects aren't part of the export. Push them to GitHub separately after import.",
+    });
+  } else if (checked) {
+    result.clear.push("Git LFS tracking rules");
+  }
+
+  const forks = summary.metrics?.forks;
+  const forkCount =
+    !complete && forks?.kind === "exact" ? { ...forks, kind: "at-least" as const } : forks;
   review(
     result,
-    archived,
-    "archived-projects",
-    "archived projects",
-    archivedDetail,
-    "archived projects",
+    forkCount,
+    "forks",
+    forkCount?.kind !== "unavailable" && forkCount?.value === 1 ? "fork" : "forks",
+    "They arrive as standalone repositories. The link to their parent doesn't carry over.",
+    "forks",
   );
-  const branchless = { kind, value: summary.projectsWithoutDefaultBranch } as const;
-  const branch = "projects without a default branch";
-  const branchDetail = "Confirm whether these projects need a default branch before migration.";
-  review(result, branchless, "missing-default-branch", branch, branchDetail, branch);
-  addDependencyChecks(result, summary);
+}
 
-  const unavailableStorage = Object.values(summary.storage).filter(
-    (observation) => observation.kind === "unavailable" && observation.reason !== "unsupported",
-  ).length;
-  if (unavailableStorage > 0) {
+function addStorageChecks(
+  result: CutoverChecks,
+  summary: ProfileInventorySummary,
+  bitbucket: boolean,
+  complete: boolean,
+): void {
+  const sizes = bitbucket
+    ? [summary.storage.repositorySizeBytes, summary.storage.uploadsSizeBytes]
+    : Object.values(summary.storage);
+  const reported = sizes.filter(
+    (size) => size.kind !== "unavailable" || size.reason !== "unsupported",
+  );
+  const unknown = reported.filter(
+    (size) => size.kind === "unavailable" || (bitbucket && size.kind === "at-least"),
+  );
+  if (unknown.length && (!bitbucket || summary.projectsCaptured > 0)) {
     result.attention.push({
       id: "storage",
       tone: "check",
-      title: `${unavailableStorage} unavailable storage metrics`,
-      detail: "Verify missing storage sizes in GitLab before planning the transfer.",
+      title: bitbucket ? "Unknown sizes" : `${unknown.length} unavailable storage metrics`,
+      detail: bitbucket
+        ? "Verify missing repository or attachment sizes in Bitbucket before planning the transfer."
+        : "Verify missing storage sizes in GitLab before planning the transfer.",
     });
+  } else if (bitbucket && complete && reported.length && !unknown.length) {
+    result.clear.push("unknown sizes");
   }
+}
+
+export function deriveCutoverChecks(
+  summary: ProfileInventorySummary,
+  bitbucket = false,
+): CutoverChecks {
+  const result: CutoverChecks = { attention: [], clear: [] };
+  const complete =
+    summary.projectCount.kind === "exact" &&
+    summary.projectCount.value === summary.projectsCaptured;
+  if (bitbucket) addBitbucketChecks(result, summary, complete);
+  else addPolicyChecks(result, summary);
+  const kind = complete ? "exact" : "at-least";
+  const { archivedProjects, projectsWithoutDefaultBranch } = summary;
+  const single = (count: number) => bitbucket && complete && count === 1;
+  const item = bitbucket ? "repositories" : "projects";
+  review(
+    result,
+    { kind, value: archivedProjects },
+    "archived-projects",
+    single(archivedProjects) ? "archived repository" : `archived ${item}`,
+    single(archivedProjects)
+      ? "Decide whether to migrate it. It arrives archived on GitHub."
+      : "Decide whether to migrate them. They arrive archived on GitHub.",
+    `archived ${item}`,
+  );
+  const branch = `${item} without a default branch`;
+  review(
+    result,
+    { kind, value: projectsWithoutDefaultBranch },
+    "missing-default-branch",
+    single(projectsWithoutDefaultBranch) ? "repository without a default branch" : branch,
+    bitbucket
+      ? "Confirm whether a default branch is needed before migration."
+      : "Confirm whether these projects need a default branch before migration.",
+    branch,
+  );
+  if (!bitbucket) addDependencyChecks(result, summary);
+  addStorageChecks(result, summary, bitbucket, complete);
   return result;
 }

@@ -8,7 +8,7 @@
 	import type { IdentityCounts, NumericObservation } from "$lib/source/types";
 
 	const VISIBILITIES = ["private", "internal", "public"] as const;
-	const ZERO_CUTOVER_CHECKS = 9;
+	const GITLAB_CLEAR_CHECKS = 9;
 	const UNAVAILABLE = { kind: "unavailable", reason: "not-reported" } as const;
 	interface MetricTile {
 		key: ProfileInventoryMetricKey | "pullMirrors";
@@ -76,11 +76,14 @@
 				] satisfies Array<{ label: string; value: NumericObservation; icon: UsedIconName }>
 			: [],
 	);
+	const gitLabCutover = $derived(cutoverChecks && !bitbucket);
 	const profileMetricTiles = $derived(summary ? PROFILE_METRIC_TILES.flatMap((tile) => {
-		const value = tile.key === "pullMirrors" ? (cutoverChecks ? summary.pullMirrorProjects ?? UNAVAILABLE : null) : summary.metrics?.[tile.key];
+		const value = tile.key === "pullMirrors" ? (gitLabCutover ? summary.pullMirrorProjects ?? UNAVAILABLE : null) : summary.metrics?.[tile.key];
 		return value ? [{ ...tile, value }] : [];
 	}) : []);
-	const cutover = $derived(cutoverChecks && summary ? deriveCutoverChecks(summary) : null);
+	const cutover = $derived(cutoverChecks && summary ? deriveCutoverChecks(summary, bitbucket) : null);
+	const lfsRow = $derived(cutover?.attention.find(({ id }) => id === "git-lfs"));
+	const lfsHref = $derived(profileId ? `/api/profile/${encodeURIComponent(profileId)}?view=lfs` : undefined);
 	const toCheck = $derived(cutover?.attention.filter(({ tone }) => tone === "check").length ?? 0);
 	const clear = $derived(new Intl.ListFormat("en", { style: "long" }).format(cutover?.clear ?? []));
 	let membershipOpen = $state(false);
@@ -150,14 +153,14 @@
 				{/if}
 			</section>
 		{/if}
-		{#if cutoverChecks || profileMetricTiles.length > 0}
+		{#if gitLabCutover || profileMetricTiles.length > 0}
 			<section>
 				<h2 class="mb-3 flex items-center gap-2 text-lg font-semibold text-gray-300"><Octicon name="repo" size={16} />Repository contents</h2>
 				<div class="grid grid-cols-2 gap-3 sm:grid-cols-3 {bitbucket ? 'lg:grid-cols-5' : 'lg:grid-cols-6'}">
 					{#each profileMetricTiles as tile (tile.label)}
-						{@const notChecked = cutoverChecks && (tile.key === "approvalRules" || tile.key === "pullMirrors") && tile.value.kind === "unavailable"}
+						{@const notChecked = gitLabCutover && (tile.key === "approvalRules" || tile.key === "pullMirrors") && tile.value.kind === "unavailable"}
 						<div class="rounded-lg border bg-gray-900 p-4 {notChecked ? "border-amber-500" : "border-gray-700"}">
-							{#if cutoverChecks && tile.key === "members"}
+							{#if gitLabCutover && tile.key === "members"}
 								<div class="text-lg font-semibold text-gray-50">{summary.membershipScopes ? `${summary.membershipScopes.length + (summary.membershipScopesOmitted ?? 0)} scopes` : "Unavailable"}</div>
 								<div class="mt-1 text-xs text-gray-400">
 									Membership{#if summary.membershipScopes?.length} · <button type="button" class="text-blue-400 hover:underline" aria-label={membershipOpen ? "Hide membership scopes" : "View membership scopes"} aria-expanded={membershipOpen} aria-controls={membershipOpen ? membershipId : undefined} bind:this={membershipButton} onclick={() => (membershipOpen = !membershipOpen)}>{membershipOpen ? "Hide" : "View"}</button>{/if}
@@ -206,7 +209,7 @@
 				<div class="col-span-2 rounded-lg border border-gray-700 bg-gray-900 p-4 sm:col-span-1">
 					<div class="flex items-center justify-between gap-2">
 						<div class="text-lg font-semibold text-gray-50">{tracking.checked ? `${tracking.found} of ${tracking.checked}` : "Not verified"}</div>
-						{#if profileId}<a href={`/api/profile/${encodeURIComponent(profileId)}?view=lfs`} download aria-label="Export LFS tracking report (JSON)" title="Export LFS tracking report (JSON)" class="inline-flex items-center gap-1 text-xs text-blue-400 hover:underline"><Octicon name="download" size={12} />Export</a>{/if}
+						{#if lfsHref && !lfsRow}<a href={lfsHref} download aria-label="Export LFS tracking report (JSON)" title="Export LFS tracking report (JSON)" class="inline-flex items-center gap-1 text-xs text-blue-400 hover:underline"><Octicon name="download" size={12} />Export</a>{/if}
 					</div>
 					<div class="mt-1 flex items-center gap-1.5 text-xs text-gray-400"><Octicon name="file-binary" size={12} class="text-gray-500" />Repos with LFS tracking rules</div>
 					{#if tracking.checked && tracking.checked < summary.projectsCaptured}<div class="mt-1 text-xs text-gray-400">{summary.projectsCaptured - tracking.checked} not verified</div>{/if}
@@ -229,14 +232,16 @@
 							<div class="min-w-0 flex-1">
 								<h3 class="font-semibold text-gray-50">{row.title}</h3>
 								<p class="mt-1 text-gray-400">{row.detail}</p>
-								{#if row.href}<a href={row.href} class="mt-1 inline-block text-blue-400 hover:underline">View details</a>{/if}
 							</div>
+							{#if lfsHref && row === lfsRow}
+								<a href={lfsHref} download class="shrink-0 text-blue-400 hover:underline">Export list</a>
+							{/if}
 						</div>
 					{/each}
 					{#if clear}
 						<p class="flex items-start gap-3 p-4 text-sm text-gray-300">
 							<Octicon name="check" class="mt-0.5 shrink-0 text-green-400" />
-							<span>{cutover.attention.length || cutover.clear.length < ZERO_CUTOVER_CHECKS ? `Nothing to do for ${clear}.` : `Nothing to check. ${clear[0]?.toUpperCase()}${clear.slice(1)} were all checked.`}</span>
+							<span>{bitbucket ? `No ${clear} found.` : cutover.attention.length || cutover.clear.length < GITLAB_CLEAR_CHECKS ? `Nothing to do for ${clear}.` : `Nothing to check. ${clear[0]?.toUpperCase()}${clear.slice(1)} were all checked.`}</span>
 						</p>
 					{:else if !cutover.attention.length}
 						<p class="p-4 text-sm text-gray-400">Cutover checks are unavailable for this profile.</p>

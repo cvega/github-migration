@@ -790,7 +790,7 @@ db.prepare(
    VALUES (?, 'bitbucket-server', ?, ?, 'completed', 2, 2, ?, ?)`,
 ).run(
   "seed-e2e-bitbucket-profile",
-  "https://bitbucket.example.com/rest/api/1.0",
+  "https://bitbucket.invalid/rest/api/1.0",
   "PLATFORM",
   startedAt,
   completedAt,
@@ -822,14 +822,14 @@ const bitbucketProjects = [
       description: "Payments API",
       scmId: "git",
       forkable: true,
-      rootLfsRules: "unknown",
+      rootLfsRules: "found",
       state: "AVAILABLE",
     },
   },
   {
     provider: "bitbucket-server",
     sourceId: "202",
-    path: "PLATFORM/legacy-web",
+    path: "PLATFORM/legacy-web-with-a-long-repository-name-for-mobile-layout-checks",
     name: "Legacy Web",
     visibility: "public",
     archived: true,
@@ -850,15 +850,24 @@ const bitbucketProjects = [
       webUrl: "https://bitbucket.example.com/projects/PLATFORM/repos/legacy-web/browse",
       scmId: "git",
       forkable: false,
-      rootLfsRules: "unknown",
+      rootLfsRules: "none",
       state: "ARCHIVED",
     },
   },
 ] as const;
+const bitbucketCounts = { people: exactCount(1), teams: exactCount(1) };
 const bitbucketSummary = {
   projectCount: { kind: "exact", value: bitbucketProjects.length },
   projectsCaptured: 2,
+  identityCounts: bitbucketCounts,
   visibility: { public: 1, private: 1, internal: 0 },
+  metrics: {
+    forks: exactCount(2),
+    commits: exactCount(95),
+    pullRequests: exactCount(67),
+    branches: exactCount(97),
+    tags: exactCount(6),
+  },
   archivedProjects: 1,
   projectsWithoutDefaultBranch: 1,
   storage: {
@@ -875,11 +884,12 @@ const bitbucketSummary = {
   },
 };
 db.prepare(
-  `INSERT INTO profile_source_inventories (run_id, project_count, summary, fetched_at)
-   VALUES (?, ?, ?, ?)`,
+  `INSERT INTO profile_source_inventories (run_id, project_count, identity_counts, summary, fetched_at)
+   VALUES (?, ?, ?, ?, ?)`,
 ).run(
   "seed-e2e-bitbucket-profile",
   JSON.stringify(bitbucketSummary.projectCount),
+  JSON.stringify({ all: bitbucketCounts, direct: bitbucketCounts }),
   JSON.stringify(bitbucketSummary),
   completedAt,
 );
@@ -890,9 +900,59 @@ for (const [position, project] of bitbucketProjects.entries()) {
     project.sourceId,
     project.path,
     JSON.stringify(project),
-    null,
+    JSON.stringify({
+      people: {
+        kind: "exact",
+        records: position
+          ? []
+          : [
+              {
+                sourceIdentity: mappingKey(
+                  "https://bitbucket.invalid/rest/api/1.0",
+                  "fixture-bb-person",
+                ),
+                displayName: "Fixture Person",
+                login: "fixture-bb-person",
+              },
+            ],
+      },
+      teams: {
+        kind: "exact",
+        records: position
+          ? []
+          : [
+              {
+                sourceIdentity: mappingKey(
+                  "https://bitbucket.invalid/rest/api/1.0",
+                  "fixture-bb-team",
+                ),
+                displayName: "Fixture Team",
+              },
+            ],
+      },
+    }),
   );
 }
+
+db.run(`
+  INSERT INTO profile_runs
+    (id, source_provider, source_api_url, org, state, total_repos, profiled_repos, started_at, completed_at)
+  SELECT 'seed-e2e-bitbucket-no-lfs', source_provider, source_api_url, 'LFS-FALLBACK', state,
+    total_repos, profiled_repos, started_at, completed_at
+  FROM profile_runs WHERE id = 'seed-e2e-bitbucket-profile'
+`);
+db.run(`
+  INSERT INTO profile_source_inventories (run_id, project_count, summary, fetched_at)
+  SELECT 'seed-e2e-bitbucket-no-lfs', project_count, json_remove(summary, '$.identityCounts'), fetched_at
+  FROM profile_source_inventories WHERE run_id = 'seed-e2e-bitbucket-profile'
+`);
+db.run(`
+  INSERT INTO profile_source_inventory_projects (run_id, position, source_id, path, payload)
+  SELECT 'seed-e2e-bitbucket-no-lfs', position, source_id, replace(path, 'PLATFORM/', 'LFS-FALLBACK/'),
+    json_set(payload, '$.path', replace(path, 'PLATFORM/', 'LFS-FALLBACK/'),
+      '$.providerDetails.rootLfsRules', 'none')
+  FROM profile_source_inventory_projects WHERE run_id = 'seed-e2e-bitbucket-profile'
+`);
 
 const insertFailedNativeMigration = db.prepare(
   `INSERT INTO migrations (
