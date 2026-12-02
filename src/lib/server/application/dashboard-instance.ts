@@ -1,4 +1,4 @@
-import { profileStarters } from "$lib/server/application/adapters/profile-starters";
+import { startQueuedProfile } from "$lib/server/application/adapters/profile-starters";
 import { getCapabilityReport, logCapabilityReport } from "$lib/server/application/capabilities";
 import { settleDashboardShutdown } from "$lib/server/application/dashboard-shutdown";
 import { initializeAuthentication } from "$lib/server/core/auth/startup";
@@ -140,7 +140,7 @@ async function enableAuthentication(dev: boolean): Promise<boolean> {
 function startProfileDispatch(): ReturnType<typeof setInterval> {
   return setInterval(() => {
     try {
-      dispatchProfiles((provider, namespace) => profileStarters[provider](namespace));
+      dispatchProfiles(startQueuedProfile);
     } catch (error) {
       console.error("[profile queue] Dispatch failed", safeErrorReason(error));
     }

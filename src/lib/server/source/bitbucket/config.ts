@@ -1,4 +1,5 @@
 import { config } from "$lib/server/core/config";
+import type { Hosting } from "$lib/server/core/config/hosting";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { BitbucketServerClient, normalizeBitbucketServerApiUrl } from "./client";
 import { BitbucketCloudDiscovery } from "./cloud-discovery";
@@ -19,8 +20,8 @@ export class BitbucketServerSourceConfigurationError extends Error {
 
 const settings = config.sources.bitbucket;
 
-export function getBitbucketServerSourceConfig(): BitbucketServerSourceConfig {
-  if (settings.edition() !== "data-center") return { apiUrl: "", authAvailable: false };
+export function getBitbucketServerSourceConfig(hosting?: Hosting): BitbucketServerSourceConfig {
+  if ((hosting ?? settings.edition()) === "cloud") return { apiUrl: "", authAvailable: false };
   let apiUrl: string;
   try {
     apiUrl = normalizeBitbucketServerApiUrl(settings.url() ?? "", {
@@ -35,8 +36,9 @@ export function getBitbucketServerSourceConfig(): BitbucketServerSourceConfig {
   };
 }
 
-export function getBitbucketServerSourceClient(): BitbucketServerClient {
-  if (settings.edition() !== "data-center") throw new BitbucketServerSourceConfigurationError();
+export function getBitbucketServerSourceClient(hosting?: Hosting): BitbucketServerClient {
+  if ((hosting ?? settings.edition()) === "cloud")
+    throw new BitbucketServerSourceConfigurationError();
   const baseUrl = settings.url()?.trim();
   const username = settings.username();
   const password = settings.password();
@@ -49,8 +51,8 @@ export function getBitbucketServerSourceClient(): BitbucketServerClient {
   });
 }
 
-export function getActiveBitbucketSourceConfig(): BitbucketServerSourceConfig {
-  if (settings.edition() !== "cloud") return getBitbucketServerSourceConfig();
+export function getActiveBitbucketSourceConfig(hosting?: Hosting): BitbucketServerSourceConfig {
+  if ((hosting ?? settings.edition()) !== "cloud") return getBitbucketServerSourceConfig(hosting);
   const connection = settings.cloudCredentials();
   const apiUrl = BITBUCKET_CLOUD_API_URL;
   try {

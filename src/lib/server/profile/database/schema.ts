@@ -17,7 +17,7 @@ export const PROFILE_DURABLE_TABLES = [
     name: "profile_queue",
     purpose: "Namespaces awaiting a profile run",
     notes:
-      "One pending entry per provider and namespace; dispatch failures are retained until retried",
+      "One pending entry per provider, source API URL and namespace; dispatch failures are retained until retried",
   },
   {
     name: "profile_runs",
@@ -75,9 +75,10 @@ const PROFILE_DDL = `
   CREATE TABLE IF NOT EXISTS profile_queue (
     id INTEGER PRIMARY KEY,
     provider TEXT NOT NULL,
+    source_api_url TEXT NOT NULL,
     namespace TEXT NOT NULL COLLATE NOCASE,
     failure TEXT,
-    UNIQUE(provider, namespace)
+    UNIQUE(provider, source_api_url, namespace)
   );
   -- An organization-scoped readiness crawl. Aggregate counters (profiled_repos,
   -- blockers, warnings) are recomputed from profile_repos at completion, so they
@@ -316,7 +317,7 @@ export function pruneProfileHistory(
 /** Profile domain store descriptor — see `$lib/server/schemas`. */
 export const profileStore: DomainStore = {
   domain: "profile",
-  version: 4,
+  version: 5,
   tables: PROFILE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(PROFILE_DDL)).immediate();

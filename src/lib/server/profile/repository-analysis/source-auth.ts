@@ -4,6 +4,7 @@ import { getGitHubSourceConfig } from "$lib/server/core/auth";
 import { config, decodeBase64Pem } from "$lib/server/core/config";
 import { validateProfileCredentialScope } from "$lib/server/core/credential-scope";
 import { sourceFetch } from "$lib/server/core/source-ca";
+import { matchSourceEdition } from "$lib/source/editions";
 import { getSourceProjectIdentity } from "$lib/source-provider";
 import { RepositoryAnalysisError } from "./analyze-repository";
 
@@ -11,15 +12,16 @@ export async function getRepositoryAnalysisSourceToken(
   sourceApiUrl: string,
   nameWithOwner: string,
 ): Promise<string> {
-  const configured = getGitHubSourceConfig();
+  const hosting = matchSourceEdition("github", sourceApiUrl)?.hosting;
+  const configured = getGitHubSourceConfig(hosting);
   if (!configured.apiUrl || sourceApiUrl !== configured.apiUrl) {
     throw new RepositoryAnalysisError("Profile no longer matches the configured GitHub source");
   }
   const { namespace } = getSourceProjectIdentity("github", nameWithOwner);
-  if (validateProfileCredentialScope("github", namespace)) {
+  if (validateProfileCredentialScope("github", namespace, hosting)) {
     throw new RepositoryAnalysisError("Repository is outside the current GitHub profile scope");
   }
-  const app = config.auth.source.app();
+  const app = config.auth.source.app(hosting);
   const appId = app.appId?.trim();
   const privateKey = app.privateKey?.trim();
   const installationId = app.installationId?.trim();
@@ -46,7 +48,7 @@ export async function getRepositoryAnalysisSourceToken(
     throw new RepositoryAnalysisError("GitHub did not return an installation token");
   }
 
-  const pat = config.auth.source.pat()?.trim();
+  const pat = config.auth.source.pat(hosting)?.trim();
   if (pat) return pat;
   throw new RepositoryAnalysisError("Repository analysis requires recoverable source credentials");
 }

@@ -1,3 +1,4 @@
+import { selectedProfileConnection } from "$lib/server/application/adapters/profile-connection";
 import { profileStarters } from "$lib/server/application/adapters/profile-starters";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { configIssueOf } from "$lib/server/core/config-issue";
@@ -39,20 +40,22 @@ export function __setProfileRouteDependenciesForTests(
 export function startProfile(locals: App.Locals, input: Record<string, unknown>) {
   const parsed = validateStartProfileRequest(input);
   if (!parsed.ok) return operationResult({ error: parsed.error }, { status: 400 });
-  const scopeError = validateProfileCredentialScope(parsed.value.sourceProvider, parsed.value.org);
-  if (scopeError) return operationResult({ error: scopeError }, { status: 403 });
+  const { sourceProvider, org } = parsed.value;
   try {
+    const connection = selectedProfileConnection(sourceProvider, input.sourceApiUrl);
+    const scopeError = validateProfileCredentialScope(sourceProvider, org, connection?.hosting);
+    if (scopeError) return operationResult({ error: scopeError }, { status: 403 });
     const starters = {
       github: dependencies.startOrgProfile,
       gitlab: dependencies.startGitLabProfile,
       "bitbucket-server": dependencies.startBitbucketServerProfile,
     };
-    const run = starters[parsed.value.sourceProvider](parsed.value.org);
+    const run = starters[sourceProvider](org, connection?.hosting);
     recordOperatorAuditEvent(locals, {
       action: "profile.started",
       resourceType: "profile",
       resourceId: run.id,
-      metadata: { sourceProvider: parsed.value.sourceProvider },
+      metadata: { sourceProvider },
     });
     return operationResult(run, { status: 201 });
   } catch (error) {

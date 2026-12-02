@@ -12,7 +12,7 @@ test("deduplicates namespace work, waits for the active lane, and continues afte
   delete process.env.BITBUCKET_SOURCE_PROJECTS;
   try {
     const provider = "bitbucket-server";
-    expect(enqueueProfiles(provider, ["A", "B", "a"])).toBe(2);
+    expect(enqueueProfiles(provider, ["A", "B", "a"], "https://bb.example/rest/api/1.0")).toBe(2);
     const started: string[] = [];
     const start = (_: string, org: string) => {
       createProfileRun({
@@ -25,7 +25,7 @@ test("deduplicates namespace work, waits for the active lane, and continues afte
       started.push(org);
     };
     dispatchProfiles(start);
-    expect(enqueueProfiles(provider, ["A", "B"])).toBe(0);
+    expect(enqueueProfiles(provider, ["A", "B"], "https://bb.example/rest/api/1.0")).toBe(0);
     dispatchProfiles(start);
     expect(started).toEqual(["A"]);
     failProfileRun("A", "fixture failure");
