@@ -689,6 +689,101 @@ for (const [position, project] of countedInventory.projects.entries()) {
 
 saveTargetNameExceptions(db, "seed-e2e-gitlab-profile", "gitlab", "platform/products/services");
 
+const zero = { kind: "exact", value: 0 } as const;
+const exactCount = (value: number) => ({ kind: "exact", value }) as const;
+for (const mapped of [false, true]) {
+  const namespace = mapped ? "cutover-clear" : "cutover-review";
+  const id = `seed-e2e-${namespace}`;
+  const project = { ...gitLabProjects[0], path: `${namespace}/${gitLabRepoName}` };
+  const people = records(
+    ...(mapped ? ["mapped-alice", "mapped-bob"] : ["unmapped-alice", "unmapped-bob"]),
+  );
+  const teams = records(mapped ? "mapped-team" : "unmapped-team");
+  db.prepare(
+    `INSERT INTO profile_runs
+       (id, source_provider, source_api_url, org, state, total_repos, profiled_repos, started_at, completed_at)
+     VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?)`,
+  ).run(
+    id,
+    "gitlab",
+    "https://gitlab.example.com/api/v4",
+    namespace,
+    "completed",
+    startedAt,
+    completedAt,
+  );
+  const identityCounts = { people: exactCount(people.length), teams: exactCount(teams.length) };
+  const inventory = {
+    ...gitLabSummary,
+    projectCount: exactCount(1),
+    projectsCaptured: 1,
+    identityCounts,
+    visibility: { private: 1, internal: 0, public: 0 },
+    archivedProjects: 0,
+    projectsWithoutDefaultBranch: 0,
+    storage: Object.fromEntries(Object.keys(gitLabSummary.storage).map((key) => [key, zero])),
+    metrics: {
+      ...Object.fromEntries(Object.keys(gitLabSummary.metrics).map((key) => [key, zero])),
+      approvalRules: mapped ? zero : { kind: "unavailable", reason: "forbidden" },
+      protectedBranches: mapped ? zero : exactCount(3),
+    },
+    containerRegistryTags: zero,
+    membershipScopes: mapped
+      ? []
+      : gitLabSummary.membershipScopes.map((scope) => ({
+          ...scope,
+          path: scope.kind === "project" ? project.path : namespace,
+        })),
+    membershipScopesOmitted: 0,
+    pullMirrorProjects: mapped ? zero : { kind: "unavailable", reason: "forbidden" },
+    approvalPolicy: {
+      requiresApprovals: mapped ? false : null,
+      hasRequiredProtectedBranchRules: null,
+    },
+  };
+  db.prepare(
+    `INSERT INTO profile_source_inventories (run_id, project_count, identity_counts, summary, fetched_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    JSON.stringify(inventory.projectCount),
+    JSON.stringify({ all: identityCounts, direct: identityCounts }),
+    JSON.stringify(inventory),
+    completedAt,
+  );
+  insertInventoryProject.run(
+    id,
+    0,
+    project.sourceId,
+    project.path,
+    JSON.stringify(project),
+    JSON.stringify({
+      people: { kind: "exact", records: people },
+      teams: { kind: "exact", records: teams },
+    }),
+  );
+  if (mapped) {
+    for (const person of people)
+      identity.run(
+        "ghe-migrator:gitlab",
+        person.sourceIdentity,
+        person.displayName,
+        "map",
+        "approved",
+        completedAt,
+      );
+    for (const team of teams)
+      identity.run(
+        "ghe-migrator:gitlab:team",
+        team.sourceIdentity,
+        team.displayName,
+        "map",
+        "approved",
+        completedAt,
+      );
+  }
+}
+
 db.prepare(
   `INSERT INTO profile_runs
      (id, source_provider, source_api_url, org, state, total_repos, profiled_repos, started_at, completed_at)

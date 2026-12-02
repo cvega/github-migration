@@ -1,29 +1,32 @@
 <script lang="ts">
 	import Octicon from "$lib/components/Octicon.svelte";
+	import MembershipScopes from "$lib/components/profile/MembershipScopes.svelte";
 	import type { UsedIconName } from "$lib/icons.generated";
+	import { deriveCutoverChecks } from "$lib/profile/cutover-checks";
 	import type { ProfileInventoryMetricKey, ProfileInventorySummary, ProfilePlanRepo } from "$lib/profile/types";
-	import { GITLAB_PROFILE_METRIC_CARDS, GITLAB_PROTECTION_RULE_METRIC_KEYS } from "$lib/source/gitlab-metrics";
+	import { GITLAB_PROFILE_METRIC_CARDS } from "$lib/source/gitlab-metrics";
 	import type { IdentityCounts, NumericObservation } from "$lib/source/types";
 
 	const VISIBILITIES = ["private", "internal", "public"] as const;
+	const ZERO_CUTOVER_CHECKS = 9;
+	const UNAVAILABLE = { kind: "unavailable", reason: "not-reported" } as const;
 	interface MetricTile {
-		key: ProfileInventoryMetricKey;
+		key: ProfileInventoryMetricKey | "pullMirrors";
 		label: string;
 		icon: UsedIconName;
 		position: number;
 	}
-	// GitLab cards come from the metric registry; Bitbucket adds the two it alone reports.
-	const PROFILE_METRIC_TILES = (
-		[
-			...GITLAB_PROFILE_METRIC_CARDS,
-			{ key: "pullRequests", label: "Pull requests", icon: "git-pull-request", position: 1.5 },
-			{ key: "forks", label: "Forks", icon: "repo-forked", position: 6 },
-		] satisfies MetricTile[]
-	).sort((left, right) => left.position - right.position);
-
+	const PROFILE_METRIC_TILES = [
+		...GITLAB_PROFILE_METRIC_CARDS,
+		{ key: "pullRequests", label: "Pull requests", icon: "git-pull-request", position: 1.5 },
+		{ key: "pullMirrors", label: "Pull mirrors", icon: "sync", position: 17.5 },
+		{ key: "forks", label: "Forks", icon: "repo-forked", position: 6 },
+	] satisfies MetricTile[];
+	PROFILE_METRIC_TILES.sort((left, right) => left.position - right.position);
 	let {
 		providerName,
 		bitbucket = false,
+		cutoverChecks = false,
 		profileId,
 		running,
 		progress,
@@ -32,13 +35,13 @@
 	}: {
 		providerName: string;
 		bitbucket?: boolean;
+		cutoverChecks?: boolean;
 		profileId?: string;
 		running: boolean;
 		progress: { discovered: number; page: number } | null;
 		repositories?: ProfilePlanRepo[];
 		summary: ProfileInventorySummary | null;
 	} = $props();
-
 	function formatBytes(bytes: number): string {
 		if (bytes === 0) return "0 B";
 		const units = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -55,7 +58,6 @@
 		const value = format(observation.value);
 		return observation.kind === "at-least" ? `At least ${value}` : value;
 	}
-
 	const storageTiles = $derived(
 		summary
 			? [
@@ -74,27 +76,16 @@
 				] satisfies Array<{ label: string; value: NumericObservation; icon: UsedIconName }>
 			: [],
 	);
-	const unavailableStorageMetrics = $derived(
-		storageTiles.filter((tile) => tile.value.kind === "unavailable").length,
-	);
-	const profileMetricTiles = $derived(
-		summary?.metrics
-			? PROFILE_METRIC_TILES.flatMap((tile) => {
-					const value = summary.metrics?.[tile.key];
-					return value ? [{ ...tile, value }] : [];
-				})
-			: [],
-	);
-	// GitHub does not import GitLab protection rules, so every counted rule must be recreated.
-	const protectionRulesToRecreate = $derived.by((): NumericObservation | null => {
-		const observations = GITLAB_PROTECTION_RULE_METRIC_KEYS.map((key) => summary?.metrics?.[key]);
-		if (!observations.every((observation) => observation !== undefined)) return null;
-		const known = observations.filter((observation) => observation.kind !== "unavailable");
-		if (known.length === 0) return observations[0] ?? null;
-		const value = known.reduce((total, observation) => total + observation.value, 0);
-		const exact = known.length === observations.length && known.every((observation) => observation.kind === "exact");
-		return { kind: exact ? "exact" : "at-least", value };
-	});
+	const profileMetricTiles = $derived(summary ? PROFILE_METRIC_TILES.flatMap((tile) => {
+		const value = tile.key === "pullMirrors" ? (cutoverChecks ? summary.pullMirrorProjects ?? UNAVAILABLE : null) : summary.metrics?.[tile.key];
+		return value ? [{ ...tile, value }] : [];
+	}) : []);
+	const cutover = $derived(cutoverChecks && summary ? deriveCutoverChecks(summary) : null);
+	const toCheck = $derived(cutover?.attention.filter(({ tone }) => tone === "check").length ?? 0);
+	const clear = $derived(new Intl.ListFormat("en", { style: "long" }).format(cutover?.clear ?? []));
+	let membershipOpen = $state(false);
+	let membershipButton = $state<HTMLButtonElement>();
+	const membershipId = $props.id();
 </script>
 
 {#snippet identityTotals(counts: IdentityCounts | undefined)}
@@ -121,139 +112,73 @@
 
 	{#if summary}
 		<div class="grid grid-cols-2 gap-3 {bitbucket ? 'sm:grid-cols-4' : 'sm:grid-cols-3 lg:grid-cols-5'}">
-			<div class="rounded-lg border border-gray-700 bg-gray-900 p-4">
-				<div class="text-2xl font-semibold text-gray-50">{formatObservation(summary.projectCount)}</div>
-				<div class="mt-1 text-xs text-gray-400">{bitbucket ? "Repositories discovered" : "Projects discovered"}</div>
-			</div>
-			{#each VISIBILITIES.filter((visibility) => !bitbucket || visibility !== "internal") as visibility (visibility)}
+			{#each [
+				{ label: bitbucket ? "Repositories discovered" : "Projects discovered", value: formatObservation(summary.projectCount) },
+				...VISIBILITIES.filter((visibility) => !bitbucket || visibility !== "internal")
+					.map((label) => ({ label, value: summary?.visibility[label].toLocaleString() })),
+				{ label: "Archived", value: summary.archivedProjects.toLocaleString(), warning: summary.archivedProjects > 0 },
+			] as tile (tile.label)}
 				<div class="rounded-lg border border-gray-700 bg-gray-900 p-4">
-					<div class="text-2xl font-semibold text-gray-50">{summary.visibility[visibility].toLocaleString()}</div>
-					<div class="mt-1 text-xs capitalize text-gray-400">{visibility}</div>
+					<div class="text-2xl font-semibold {tile.warning ? "text-amber-400" : "text-gray-50"}">{tile.value}</div>
+					<div class="mt-1 text-xs text-gray-400 first-letter:uppercase">{tile.label}</div>
 				</div>
 			{/each}
-			<div class="rounded-lg border border-gray-700 bg-gray-900 p-4">
-				<div class="text-2xl font-semibold {summary.archivedProjects > 0 ? 'text-amber-400' : 'text-gray-50'}">{summary.archivedProjects.toLocaleString()}</div>
-				<div class="mt-1 text-xs text-gray-400">Archived</div>
-			</div>
 		</div>
 
-		<section aria-label="People and teams" class="space-y-2">
-			<h2 class="text-lg font-semibold text-gray-300">People and teams</h2>
-			<div class="flex flex-wrap gap-x-4 text-sm text-gray-300">
-				<span>Distinct across repositories</span>
-				{@render identityTotals(summary.identityCounts)}
-			</div>
-			{#if summary.identityCounts && repositories.length}
-				<details class="text-sm text-gray-400">
-					<summary class="cursor-pointer">Counts by repository</summary>
-					<ul class="mt-2 divide-y divide-gray-700">
-						{#each repositories as repo (repo.nameWithOwner)}
-							<li class="flex flex-wrap gap-x-4 py-2">
-								<span class="min-w-0 break-all font-mono text-gray-300">{repo.nameWithOwner}</span>
-								{@render identityTotals(repo.identityCounts)}
-							</li>
-						{/each}
-					</ul>
-					{#if repositories.length < summary.projectsCaptured}
-						<p>Showing {repositories.length} of {summary.projectsCaptured} repositories.</p>
-					{/if}
-				</details>
-			{/if}
-		</section>
-
-		{#if profileMetricTiles.length > 0}
+		{#if !cutoverChecks}
+			<section aria-label="People and teams" class="space-y-2">
+				<h2 class="text-lg font-semibold text-gray-300">People and teams</h2>
+				<div class="flex flex-wrap gap-x-4 text-sm text-gray-300">
+					<span>Distinct across repositories</span>
+					{@render identityTotals(summary.identityCounts)}
+				</div>
+				{#if summary.identityCounts && repositories.length}
+					<details class="text-sm text-gray-400">
+						<summary class="cursor-pointer">Counts by repository</summary>
+						<ul class="mt-2 divide-y divide-gray-700">
+							{#each repositories as repo (repo.nameWithOwner)}
+								<li class="flex flex-wrap gap-x-4 py-2">
+									<span class="min-w-0 break-all font-mono text-gray-300">{repo.nameWithOwner}</span>
+									{@render identityTotals(repo.identityCounts)}
+								</li>
+							{/each}
+						</ul>
+						{#if repositories.length < summary.projectsCaptured}
+							<p>Showing {repositories.length} of {summary.projectsCaptured} repositories.</p>
+						{/if}
+					</details>
+				{/if}
+			</section>
+		{/if}
+		{#if cutoverChecks || profileMetricTiles.length > 0}
 			<section>
 				<h2 class="mb-3 flex items-center gap-2 text-lg font-semibold text-gray-300"><Octicon name="repo" size={16} />Repository contents</h2>
 				<div class="grid grid-cols-2 gap-3 sm:grid-cols-3 {bitbucket ? 'lg:grid-cols-5' : 'lg:grid-cols-6'}">
 					{#each profileMetricTiles as tile (tile.label)}
-						<div class="rounded-lg border border-gray-700 bg-gray-900 p-4">
-							<div class="text-lg font-semibold text-gray-50">{tile.key === "members" ? "Per scope" : formatObservation(tile.value)}</div>
-							<div class="mt-1 flex items-center gap-1.5 text-xs text-gray-400"><Octicon name={tile.icon} size={12} class="text-gray-500" />{tile.label}</div>
-							{#if tile.key === "containerRegistry"}
-								{#if tile.value.kind === "unavailable"}<div class="mt-1 text-xs text-gray-500">{tile.value.reason}</div>{/if}
-								{#if summary.containerRegistryTags}
-									<div class="mt-2 text-xs text-[var(--workbench-text-muted)]">Container tags: {formatObservation(summary.containerRegistryTags)}{#if summary.containerRegistryTags.kind === "unavailable"}{` (${summary.containerRegistryTags.reason})`}{/if}</div>
-								{/if}
+						{@const notChecked = cutoverChecks && (tile.key === "approvalRules" || tile.key === "pullMirrors") && tile.value.kind === "unavailable"}
+						<div class="rounded-lg border bg-gray-900 p-4 {notChecked ? "border-amber-500" : "border-gray-700"}">
+							{#if cutoverChecks && tile.key === "members"}
+								<div class="text-lg font-semibold text-gray-50">{summary.membershipScopes ? `${summary.membershipScopes.length + (summary.membershipScopesOmitted ?? 0)} scopes` : "Unavailable"}</div>
+								<div class="mt-1 text-xs text-gray-400">
+									Membership{#if summary.membershipScopes?.length} · <button type="button" class="text-blue-400 hover:underline" aria-label={membershipOpen ? "Hide membership scopes" : "View membership scopes"} aria-expanded={membershipOpen} aria-controls={membershipOpen ? membershipId : undefined} bind:this={membershipButton} onclick={() => (membershipOpen = !membershipOpen)}>{membershipOpen ? "Hide" : "View"}</button>{/if}
+								</div>
+							{:else}
+								<div class="text-lg font-semibold {notChecked ? "text-amber-400" : "text-gray-50"}">{notChecked ? "Not checked" : tile.key === "members" ? "Per scope" : formatObservation(tile.value)}</div>
+								<div class="mt-1 flex items-center gap-1.5 text-xs text-gray-400"><Octicon name={tile.icon} size={12} class="shrink-0 text-gray-500" />{tile.label}</div>
+							{/if}
+							{#if tile.key === "containerRegistry" && summary.containerRegistryTags}
+								{@const tags = summary.containerRegistryTags}
+								<div class="mt-1 text-xs text-gray-400">Container tags: {formatObservation(tags)}{#if tags.kind === "unavailable"} ({tags.reason}){/if}</div>
 							{/if}
 						</div>
 					{/each}
 				</div>
-				{#if summary.pullMirrorProjects && summary.projectsCaptured > 0}
-					<p class="mt-3 text-[13px] text-[var(--workbench-text-muted)]">
-						Projects with an enabled pull mirror: {formatObservation(summary.pullMirrorProjects)}.
-						Reconfigure required mirrors before cutover; mirror settings do not migrate.
-					</p>
-				{/if}
-				{#if summary.containerRegistryTags}
-					<p class="mt-3 text-[13px] text-[var(--workbench-text-muted)]">Container images are not imported. Arrange a separate image transfer before cutover; counts cover only visible project registries.</p>
-				{/if}
-				{#if summary.approvalPolicy && summary.projectsCaptured > 0}
-					{@const policy = summary.approvalPolicy}
-					<p class="mt-3 text-[13px] text-[var(--workbench-text-muted)]">
-						{#if policy.requiresApprovals === true}
-							Required approvals were found in visible project rules.
-							{#if policy.hasRequiredProtectedBranchRules === true}
-								Some rules specifically target protected branches.
-							{:else if policy.hasRequiredProtectedBranchRules === false}
-								None specifically target protected branches.
-							{:else}
-								Protected-branch scope could not be verified.
-							{/if}
-							Recreate approval rules on GitHub; imported review history does not enforce them.
-						{:else if policy.requiresApprovals === false}
-							No required approvals were found in visible project rules.
-						{:else}
-							Project approval requirements could not be verified. Check GitLab before cutover.
-						{/if}
-					</p>
-				{/if}
-				{#if summary.membershipScopes}
-					<details class="mt-4 text-[13px] text-[var(--workbench-text-muted)]">
-						<summary class="cursor-pointer font-medium text-[var(--workbench-text)]">Membership counts by scope</summary>
-						<p class="mt-3">Direct and effective visible counts are separate, not additive across scopes. Effective counts include inherited and shared access; hidden invited members may be omitted. Mannequins are not target access grants; recreate group-inherited access after migration.</p>
-						{#each summary.membershipScopes as scope (`${scope.kind}:${scope.path}`)}
-							<div class="mt-3 border-t border-[var(--workbench-rule-muted)] pt-3">
-								<p class="break-all font-mono text-[var(--workbench-text)]">{scope.path}</p>
-								<p class="mt-1 capitalize">{scope.kind}</p>
-								<dl class="mt-2 grid grid-cols-2 gap-3">
-									{#each ["direct", "effective"] as const as access (access)}
-										<div><dt class="capitalize">{access} visible</dt><dd class="mt-1 font-medium text-[var(--workbench-text)]">{formatObservation(scope[access].observation)}{#if scope[access].observation.kind === "unavailable"}<span class="ml-1 font-normal text-[var(--workbench-text-muted)]">({scope[access].observation.reason})</span>{/if}</dd></div>
-									{/each}
-								</dl>
-							</div>
-						{:else}
-							<p class="mt-3">No membership scopes were reported for this profile.</p>
-						{/each}
-						{#if summary.membershipScopesOmitted}
-							<p class="mt-3 border-t border-[var(--workbench-rule-muted)] pt-3">{summary.membershipScopesOmitted} further membership {summary.membershipScopesOmitted === 1 ? "scope was" : "scopes were"} collected but not listed here; their counts are not shown.</p>
-						{/if}
-					</details>
-				{/if}
-				{#if summary.deployKeyAccess && summary.projectsCaptured > 0}
-					{@const { readOnly, pushCapable } = summary.deployKeyAccess}
-					{@const total = summary.metrics?.deployKeys}
-					<p class="mt-3 text-[13px] text-[var(--workbench-text-muted)]">
-						{#if readOnly.kind === "unavailable" && pushCapable.kind === "unavailable"}
-							Deploy key access could not be verified. Check GitLab before cutover.
-						{:else}
-							Read-only deploy keys: {formatObservation(readOnly)}.
-							Push-capable deploy keys: {formatObservation(pushCapable)}.
-							{#if total && total.kind !== "unavailable" && total.value > 0}
-								Set up replacement access for affected automation before cutover.
-							{:else if total?.kind !== "exact"}
-								Verify deploy key access in GitLab before cutover.
-							{/if}
-						{/if}
-					</p>
-				{/if}
-				{#if summary.webhookEvents}
-					<div class="mt-3 space-y-1 text-[13px] text-[var(--workbench-text-muted)]">
-						{#each ["projectWebhooks", "groupWebhooks"] as const as key (key)}
-							{#if summary.webhookEvents[key].length > 0}
-								<p>{key === "projectWebhooks" ? "Project" : "Group"} hook events observed: {summary.webhookEvents[key].join(", ")}.</p>
-							{/if}
-						{/each}
-						<p>Group hooks count inherited project-hook dependencies, not unique hooks. Ancestors outside the selected namespace are not inspected. Webhooks must be recreated after migration.</p>
+				{#if membershipOpen && summary.membershipScopes}
+					<div id={membershipId} class="mt-3">
+						<MembershipScopes scopes={summary.membershipScopes} omitted={summary.membershipScopesOmitted} onclose={() => {
+							membershipOpen = false;
+							membershipButton?.focus();
+						}} />
 					</div>
 				{/if}
 			</section>
@@ -264,7 +189,7 @@
 			<div class="grid grid-cols-2 gap-3 {bitbucket ? 'sm:grid-cols-3' : 'lg:grid-cols-5'}">
 			{#if bitbucket && summary.projectsCaptured === 0}
 					<p class="col-span-full text-sm text-gray-400">No captured repositories to size.</p>
-			{:else if bitbucket && unavailableStorageMetrics === storageTiles.length}
+			{:else if bitbucket && storageTiles.every((tile) => tile.value.kind === "unavailable")}
 					{@const repo = summary.storage.repositorySizeBytes}
 					<p class="col-span-full text-sm text-gray-400">{repo.kind === "unavailable" && repo.reason === "forbidden" ? "The Bitbucket connection cannot read repository size details." : "This profile has no Bitbucket size details. Run a new profile to request them."}</p>
 			{:else}
@@ -289,17 +214,32 @@
 			{/if}
 			</div>
 		</section>
-
-		{#if !bitbucket}
-			<section>
-				<h2 class="mb-3 flex items-center gap-2 text-lg font-semibold text-gray-300"><Octicon name="alert" size={16} />Migration risks and coverage</h2>
-				<div class="grid gap-px overflow-hidden rounded-lg border border-gray-700 bg-gray-700 {protectionRulesToRecreate ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'}">
-					<div class="bg-gray-900 p-4"><div class="text-xl font-semibold text-amber-400">{summary.archivedProjects.toLocaleString()}</div><div class="mt-1 text-xs text-gray-400">Archived projects to review</div></div>
-					<div class="bg-gray-900 p-4"><div class="text-xl font-semibold text-amber-400">{summary.projectsWithoutDefaultBranch.toLocaleString()}</div><div class="mt-1 text-xs text-gray-400">Without a default branch</div></div>
-					<div class="bg-gray-900 p-4"><div class="text-xl font-semibold {unavailableStorageMetrics > 0 ? 'text-amber-400' : 'text-green-400'}">{unavailableStorageMetrics}</div><div class="mt-1 text-xs text-gray-400">Unavailable storage metrics</div></div>
-					{#if protectionRulesToRecreate}
-						{@const rules = protectionRulesToRecreate}
-						<div class="bg-gray-900 p-4"><div class="text-xl font-semibold {rules.kind === 'exact' && rules.value === 0 ? 'text-green-400' : 'text-amber-400'}">{formatObservation(rules)}</div><div class="mt-1 text-xs text-gray-400">Protection rules to recreate</div>{#if rules.kind === "unavailable"}<div class="mt-1 text-xs text-gray-500">{rules.reason}</div>{/if}</div>
+		{#if cutover}
+			<section aria-label="Before cutover">
+				<div class="mb-3 flex flex-wrap items-baseline justify-between gap-x-4">
+					<h2 class="text-lg font-semibold text-gray-300">Before cutover</h2>
+					{#if cutover.attention.length}
+						<p class="text-xs text-gray-400">{toCheck} to check · {cutover.attention.length - toCheck} to review</p>
+					{/if}
+				</div>
+				<div class="divide-y divide-gray-700 rounded-lg border border-gray-700 bg-gray-900">
+					{#each cutover.attention as row (row.id)}
+						<div class="flex items-start gap-3 p-4 text-sm">
+							<Octicon name={row.tone === "check" ? "alert" : "info"} class="mt-0.5 shrink-0 {row.tone === "check" ? "text-amber-400" : "text-gray-400"}" />
+							<div class="min-w-0 flex-1">
+								<h3 class="font-semibold text-gray-50">{row.title}</h3>
+								<p class="mt-1 text-gray-400">{row.detail}</p>
+								{#if row.href}<a href={row.href} class="mt-1 inline-block text-blue-400 hover:underline">View details</a>{/if}
+							</div>
+						</div>
+					{/each}
+					{#if clear}
+						<p class="flex items-start gap-3 p-4 text-sm text-gray-300">
+							<Octicon name="check" class="mt-0.5 shrink-0 text-green-400" />
+							<span>{cutover.attention.length || cutover.clear.length < ZERO_CUTOVER_CHECKS ? `Nothing to do for ${clear}.` : `Nothing to check. ${clear[0]?.toUpperCase()}${clear.slice(1)} were all checked.`}</span>
+						</p>
+					{:else if !cutover.attention.length}
+						<p class="p-4 text-sm text-gray-400">Cutover checks are unavailable for this profile.</p>
 					{/if}
 				</div>
 			</section>

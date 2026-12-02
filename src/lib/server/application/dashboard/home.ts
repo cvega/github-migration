@@ -12,6 +12,7 @@ import {
   getProfileRepositoryIdentities,
 } from "$lib/server/profile/database/inventories";
 import { latestSourceReports } from "$lib/server/profile/database/runs";
+import { getSourceProviderAdapter } from "$lib/source-provider";
 
 type Reports = ReturnType<typeof latestSourceReports>;
 
@@ -137,5 +138,49 @@ export function homeSummary(locals: App.Locals) {
     activeMigrations: operator
       ? listVisibleJobs(operator.id).filter((job) => isCapacityMigrationState(job.state)).length
       : getActiveMigrationCount(),
+  };
+}
+
+// Use the same saved-evidence draft as Home, limited to this report and one destination.
+export function profileMapping(
+  detail: ReturnType<typeof import("$lib/server/application/profiles/detail").profileDetail>,
+) {
+  const { run, assignments, inventorySummary } = detail;
+  const counts = inventorySummary?.identityCounts;
+  if (
+    !getSourceProviderAdapter(run.sourceProvider).profileFeatures.cutoverChecks ||
+    run.state !== "completed" ||
+    counts?.people.kind !== "exact" ||
+    counts.teams.kind !== "exact"
+  )
+    return null;
+  const targets = getMigrationTargetProfiles().filter((target) => target.platform === "ghes");
+  const [target] = targets;
+  const org = target?.organizations[0];
+  if (!org || targets.length !== 1 || target.organizations.length !== 1) return null;
+  if (
+    assignments &&
+    !assignments.some(
+      (grant) => grant.canMigrate && grant.targetProfileId === target.id && grant.targetOrg === org,
+    )
+  )
+    return null;
+  const { id, sourceProvider, sourceApiUrl, org: namespace } = run;
+  const reports = [{ id, sourceProvider, sourceApiUrl, namespace }];
+  const people = profileDraft(target, org, "ghe-migrator:gitlab", reports, !!assignments);
+  const teams = profileDraft(target, org, "ghe-migrator:gitlab:team", reports, !!assignments);
+  if (
+    evidenceStatus([people.summary.status, teams.summary.status]) !== "exact" ||
+    people.mapped.length + people.rows.length !== counts.people.value ||
+    teams.mapped.length + teams.rows.length !== counts.teams.value
+  )
+    return null;
+  return {
+    status: "exact" as const,
+    mapped: people.mapped.length,
+    total: counts.people.value,
+    teamsRemaining: teams.rows.length,
+    destination: org,
+    href: `/mannequins?${new URLSearchParams({ target: target.id, org })}`,
   };
 }

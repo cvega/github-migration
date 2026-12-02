@@ -50,7 +50,7 @@ export default defineConfig({
       GHEC_TARGET_TOKEN: "",
       GITHUB_SOURCE_ORGS: "test-source-org",
       GHEC_TARGET_ORGS: "test-target-org,alternate-org,archive-org",
-      GITLAB_SOURCE_URL: "",
+      GITLAB_SOURCE_URL: "https://gitlab.example.com/api/v4",
       GITLAB_SOURCE_TOKEN: "",
       GITLAB_SOURCE_GROUPS: "",
       BITBUCKET_SOURCE_URL: "https://bitbucket.invalid",

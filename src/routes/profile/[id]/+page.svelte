@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Octicon from "$lib/components/Octicon.svelte";
 	import Pagination from "$lib/components/Pagination.svelte";
+	import PeopleToMap from "$lib/components/profile/PeopleToMap.svelte";
 	import ProfileProgress from "$lib/components/profile/ProfileProgress.svelte";
 	import SourceInventory from "$lib/components/profile/SourceInventory.svelte";
 	import { repositoryAnalysisAllowsPlanning } from "$lib/profile/repository-analysis";
@@ -88,6 +89,7 @@
 	{#if provider.profileKind === "source-inventory"}
 		<SourceInventory
 			profileId={run.id}
+			cutoverChecks={provider.profileFeatures.cutoverChecks}
 			bitbucket={provider.presentation.inventoryLayout === "repositories"}
 			providerName={provider.displayName}
 			running={run.state === "running"}
@@ -97,6 +99,13 @@
 		/>
 		{#if run.state === "completed" && planningRepos.length > 0 && provider.capabilities.planning}
 			<Plan {planner} canExport={provider.capabilities.export} />
+		{/if}
+		{#if provider.profileFeatures.cutoverChecks && run.state === "completed" && inventorySummary}
+			<PeopleToMap
+				people={inventorySummary.identityCounts?.people ?? { kind: "unavailable", reason: "not-reported" }}
+				teams={inventorySummary.identityCounts?.teams ?? { kind: "unavailable", reason: "not-reported" }}
+				mapping={data.profileMapping} canViewMappings={data.assignments === null}
+			/>
 		{/if}
 	{:else if run.state !== "completed" || !scale || !summary || !composition}
 		<p class="text-sm text-gray-400">

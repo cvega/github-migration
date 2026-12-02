@@ -70,6 +70,7 @@ export function profileRecords(
   kind: IdentitySourceKind,
   provider: SourceProvider = draftProvider(kind),
   scopedReports?: ReturnType<typeof latestSourceReports>,
+  directOnly = scopedReports !== undefined,
 ) {
   const teams = kind.endsWith(":team");
   const records = new Map<string, ProfileRecord>();
@@ -82,7 +83,7 @@ export function profileRecords(
     (run) => run.sourceProvider === provider && run.sourceApiUrl === api,
   );
   for (const run of reports) {
-    const repos = authorizedRepositories(run, target, org, scopedReports !== undefined);
+    const repos = authorizedRepositories(run, target, org, directOnly);
     if (!repos) continue;
     applicable = true;
     const coverage = getProfileInventorySummary(run.id)?.projectCount;
@@ -150,6 +151,7 @@ export function profileDraft(
   org: string,
   kind: IdentitySourceKind,
   scopedReports?: ReturnType<typeof latestSourceReports>,
+  directOnly = scopedReports !== undefined,
 ) {
   const { records, status, applicable } = profileRecords(
     target,
@@ -157,6 +159,7 @@ export function profileDraft(
     kind,
     undefined,
     scopedReports,
+    directOnly,
   );
   const mapped: string[] = [];
   for (const saved of listIdentityMappings(target.apiUrl, org)) {

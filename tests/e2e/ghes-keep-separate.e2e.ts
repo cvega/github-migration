@@ -145,8 +145,9 @@ test("saves keep-separate and merge decisions from the keyboard and refuses a re
 	await page.keyboard.type("release-managers");
 	await page.keyboard.press("Enter");
 	await expect(page.getByRole("status")).toHaveText("Saved mapping for release_managers.");
-	await expect(page.getByText("release-managers", { exact: true })).toBeVisible();
-	await expect(page.getByText("Merged into the existing team", { exact: true })).toBeVisible();
+	const mergedTeam = page.getByText("release-managers", { exact: true });
+	await expect(mergedTeam).toBeVisible();
+	await expect(mergedTeam.locator("..")).toContainText("Merged into the existing team");
 	expect(await noHorizontalScroll(page)).toBe(true);
 	await page.screenshot({ path: info.outputPath("ghes-decided-390x844.png"), fullPage: true });
 
