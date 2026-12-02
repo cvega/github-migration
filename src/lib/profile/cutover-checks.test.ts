@@ -215,7 +215,6 @@ test.each([
   },
 );
 
-const lfsHref = "/api/profile/bb?view=lfs";
 const bitbucketSummary: ProfileInventorySummary = {
   ...summary,
   lfsTracking: { found: 0, checked: 3, example: null },
@@ -230,7 +229,6 @@ test.each([
     title: "1 repository uses Git LFS",
     tone: "check",
     detail: "LFS objects aren't part of the export. Push them to GitHub separately after import.",
-    href: lfsHref,
   },
   {
     name: "partly checked Git LFS finding",
@@ -238,7 +236,6 @@ test.each([
     id: "git-lfs",
     title: "At least 2 repositories use Git LFS",
     tone: "check",
-    href: lfsHref,
   },
   {
     name: "fork count",
@@ -290,16 +287,14 @@ test.each([
   title: string;
   tone: "check" | "review";
   detail?: string;
-  href?: string;
-}>)("derives Bitbucket cutover check for $name", ({ patch, id, title, tone, detail, href }) => {
-  const { attention } = deriveCutoverChecks({ ...bitbucketSummary, ...patch }, { lfsHref });
+}>)("derives Bitbucket cutover check for $name", ({ patch, id, title, tone, detail }) => {
+  const { attention } = deriveCutoverChecks({ ...bitbucketSummary, ...patch }, true);
   expect(attention).toEqual([
     {
       id,
       title,
       tone,
       detail: detail ?? expect.stringMatching(/\.$/),
-      ...(href && { href }),
     },
   ]);
 });
@@ -329,7 +324,7 @@ test.each([
 ] satisfies Array<{ name: string; patch: Partial<ProfileInventorySummary>; clear: string[] }>)(
   "clears only checked Bitbucket zeros when coverage is $name",
   ({ patch, clear }) => {
-    expect(deriveCutoverChecks({ ...bitbucketSummary, ...patch }, {})).toEqual({
+    expect(deriveCutoverChecks({ ...bitbucketSummary, ...patch }, true)).toEqual({
       attention: [],
       clear,
     });

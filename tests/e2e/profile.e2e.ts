@@ -323,11 +323,12 @@ for (const width of [1280, 390]) {
 		expect(await plan.locator("xpath=preceding-sibling::section[1]").getAttribute("aria-labelledby")).toBe(await people.getAttribute("aria-labelledby"));
 
 		const storageExport = page.getByRole("link", { name: "Export LFS tracking report (JSON)" });
-		const cutoverExport = cutover.getByRole("link", { name: "Export LFS list (JSON)" });
-		await expect(cutoverExport).toHaveAttribute("href", (await storageExport.getAttribute("href"))!);
+		await expect(page.getByRole("link", { name: /Export LFS/ })).toHaveCount(1);
 		await storageExport.focus();
 		await page.keyboard.press("Tab");
-		await expect(cutoverExport).toBeFocused();
+		await expect(people.getByRole("link", { name: "Map people" })).toBeFocused();
+		await page.keyboard.press("Shift+Tab");
+		await expect(storageExport).toBeFocused();
 		const downloaded = page.waitForEvent("download");
 		await page.keyboard.press("Enter");
 		expect((await downloaded).suggestedFilename()).toMatch(/\.json$/);
