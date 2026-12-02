@@ -14,6 +14,7 @@ import {
   RetryPolicy,
   retryAfterDelayMs,
 } from "$lib/server/core/http/retry";
+import { sourceFetch } from "$lib/server/core/source-ca";
 import { normalizeGitLabApiUrl } from "$lib/server/core/source-url";
 import { GitLabApiError, GitLabPullMirrorAbsentError, GitLabRequestBudgetError } from "./errors";
 import { type GitLabCountObservation, observeFirstPageCount, PageTraversal } from "./pagination";
@@ -116,11 +117,14 @@ export class GitLabClient {
 
   constructor(options: GitLabClientOptions) {
     if (!options.token.trim()) throw new TypeError("GitLab token is required");
-    this.#settings = resolveHttpSettings(options);
     this.apiUrl = normalizeGitLabApiUrl(options.baseUrl, {
       allowInsecureHttp: options.allowInsecureHttp,
     });
     this.#token = options.token;
+    this.#settings = resolveHttpSettings({
+      ...options,
+      fetch: options.fetch ?? sourceFetch(this.apiUrl),
+    });
     this.#retry = new RetryPolicy(this.#settings, apiAborted);
   }
 

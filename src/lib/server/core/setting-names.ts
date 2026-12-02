@@ -37,6 +37,7 @@ export const SETTING_NAMES = [
   "GITLAB_SOURCE_PROFILE_REQUEST_BUDGET",
   "GITLAB_SOURCE_USERNAME",
   "GL_EXPORTER_IMAGE",
+  "SOURCE_CA_BUNDLE",
 ] as const;
 
 export type SettingName = (typeof SETTING_NAMES)[number];

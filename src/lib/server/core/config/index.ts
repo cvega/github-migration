@@ -19,6 +19,7 @@ import { analyzerSettings, instanceSettings } from "./instance";
 import { retentionSettings, timeoutSettings } from "./limits";
 import { bitbucketSourceSettings, gitlabSourceSettings, profileSourceSettings } from "./providers";
 import { type SettingReader, settingReader } from "./read";
+import { sourceCaSetting } from "./source-ca";
 
 export { childProcessEnvironment } from "./environment";
 export { decodeBase64Pem } from "./read";
@@ -28,6 +29,7 @@ function sections(read: SettingReader) {
     instance: instanceSettings(read),
     auth: authSettings(read),
     sources: {
+      caBundle: sourceCaSetting(() => read.trimmed("SOURCE_CA_BUNDLE")),
       github: githubSourceSettings(read),
       gitlab: gitlabSourceSettings(read),
       bitbucket: bitbucketSourceSettings(read),

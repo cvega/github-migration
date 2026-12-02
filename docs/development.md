@@ -31,6 +31,10 @@ Package test, coverage and mutation commands disable automatic dotenv loading. E
 | GitLab profile metric files | `bun scripts/packaging/generate-gitlab-metrics.ts`, then `bun run verify gitlab-metrics` |
 | Runtime packaging | Build both production images and run CI's container smoke path |
 
+On the Linux Docker host with both stock exporter images installed, run
+`bun run test:exporter-ca` to check private source HTTPS. The fixture uses
+a temporary CA, a local HTTPS server and read-only sandboxed exporters.
+
 Playwright starts its own server with seeded `.e2e-data`. Preserve project dependencies, including scoped-dashboard after chromium. Use an environment that supports the configured POSIX server command. Set a different `E2E_PORT` per parallel worker. Use isolated development data for seed or reset commands. For six months of synthetic migration fixtures, use `bun run seed --migrations-only` and start with `MIGRATION_RETENTION_DAYS=190` to retain them.
 
 ## Quality Gates

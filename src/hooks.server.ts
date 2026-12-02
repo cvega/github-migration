@@ -9,6 +9,7 @@ import { createRequestHandler } from "$lib/server/core/request-handler";
 import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
 import { configureMigrationSourceRuntime } from "$lib/server/migrate/ports/source-runtime";
 
+if (!building) config.sources.caBundle();
 configureMigrationSourceRuntime(createMigrationSourceRuntime());
 configureOperatorJobPolicy();
 // `import.meta.hot` exists only under a development server, never in production.

@@ -59,6 +59,9 @@ access privileged on that host. Build exporters with the
 [build helper](configuration.md#build-from-a-private-release-path) and run
 `docker compose config --quiet` after changing files.
 
+For private source certificates, add the [source CA override](../deploy/compose.source-ca.yml)
+and set [SOURCE_CA_BUNDLE](configuration.md#source-connectivity).
+
 ## Volumes
 
 - `/data`: SQLite and WAL files, password hashes, sessions, audit events and

@@ -14,6 +14,7 @@
 export const CONFIG_SECTIONS = [
   "instance",
   "auth",
+  "sources",
   "sources.github",
   "sources.gitlab",
   "sources.bitbucket",
@@ -40,6 +41,7 @@ const GIB = 1024 * 1024 * 1024;
 const SIX_HOURS_MS = 6 * 60 * 60 * 1_000;
 
 export const CONFIG_CATALOG = {
+  SOURCE_CA_BUNDLE: { section: "sources" },
   DATA_DIR: { section: "instance" },
   GH_MIGRATE_USER: { section: "instance" },
   GH_MIGRATE_PASS: { section: "instance", secret: true },

@@ -8,6 +8,7 @@ import { isSettingName, type SettingName } from "./setting-names";
 const RULES = {
   required: "is required",
   "absolute-path": "must be an absolute path",
+  "pem-bundle": "must name a readable PEM bundle containing at least one certificate",
   "pem-private-key": "must be PEM or base64-encoded PEM",
   port: "must be an integer between 1 and 65535",
   "positive-integer": "must be a positive integer",

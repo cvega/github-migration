@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, rm, stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { childProcessEnvironment } from "$lib/server/core/config";
+import { childProcessEnvironment, config } from "$lib/server/core/config";
 import type { ExporterSandboxPolicy } from "$lib/server/core/exporter-sandbox";
 import { exporterHostOverride } from "./source-host";
 import type {
@@ -47,6 +47,15 @@ export interface DockerExporterDefinition {
     output: string,
   ): { environment: string[]; arguments: string[] };
 }
+
+// Both stock entrypoints are "bundle exec". Assemble the trust file inside their sandbox.
+const WITH_SOURCE_CA = [
+  "export SSL_CERT_FILE=/tmp/exporter-ca.pem GIT_SSL_CAINFO=/tmp/exporter-ca.pem",
+  'cat /etc/ssl/certs/ca-certificates.crt > "$SSL_CERT_FILE"',
+  'echo >> "$SSL_CERT_FILE"',
+  'cat /source-ca.pem >> "$SSL_CERT_FILE"',
+  'exec bundle exec "$@"',
+].join("\n");
 
 const OWNER_LABEL = "com.github-migration.migration-id";
 const CONTAINER_ID = /^[a-f0-9]{64}$/;
@@ -202,6 +211,7 @@ export class DockerExporterWorker implements ExporterWorker {
     command: { arguments: string[] },
   ): string[] {
     const sandbox = this.config.sandbox;
+    const bundle = config.sources.caBundle();
     return [
       this.config.exporterRuntime,
       "create",
@@ -228,7 +238,11 @@ export class DockerExporterWorker implements ExporterWorker {
       "--mount",
       `type=volume,source=${this.config.exporterArchiveVolume},target=/workspace`,
       ...Object.keys(environment).flatMap((name) => ["-e", name]),
+      ...(bundle
+        ? ["--mount", `type=bind,source=${bundle.path},target=/source-ca.pem,readonly`]
+        : []),
       this.config.exporterImage,
+      ...(bundle ? ["sh", "-ec", WITH_SOURCE_CA, "source-ca"] : []),
       ...command.arguments,
     ];
   }

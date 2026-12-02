@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { config } from "$lib/server/core/config";
 import { discardBody, readBoundedBody } from "$lib/server/core/http/body";
+import { sourceFetch } from "$lib/server/core/source-ca";
 import { BITBUCKET_CLOUD_API_URL, BITBUCKET_CLOUD_REPO_SLUG } from "$lib/source/editions";
 import type {
   SourceInventoryProgress,
@@ -105,7 +106,7 @@ export class CloudInventoryClient {
   async identities(
     inventory: SourceNamespaceInventory,
     { signal }: { signal?: AbortSignal },
-    transport: Transport = fetch,
+    transport: Transport = sourceFetch(BITBUCKET_CLOUD_API_URL),
   ) {
     const settings = config.sources.bitbucket;
     const scoped = new BitbucketCloudDiscovery(settings.cloudCredentials());
@@ -134,7 +135,7 @@ export class CloudInventoryClient {
   async inventory(
     namespace: string,
     options: { signal?: AbortSignal; onProgress?: (progress: SourceInventoryProgress) => void },
-    transport: Transport = fetch,
+    transport: Transport = sourceFetch(BITBUCKET_CLOUD_API_URL),
   ): Promise<SourceNamespaceInventory> {
     const settings = config.sources.bitbucket;
     if (settings.edition() !== "cloud") throw new Error("Bitbucket Cloud is not active");

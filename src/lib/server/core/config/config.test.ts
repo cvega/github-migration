@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { getCACertificates } from "node:tls";
 import { Glob } from "bun";
 import { type ConfigRule, configIssueOf, configIssueText } from "../config-issue";
 import { SETTING_NAMES, type SettingName } from "../setting-names";
@@ -212,6 +216,7 @@ const INVALID: ReadonlyArray<[SettingName, string, (config: AppConfig) => unknow
     "positive-integer",
   ],
   ["GITLAB_SOURCE_USERNAME", "", (c) => c.sources.gitlab.requiredUsername(), "required"],
+  ["SOURCE_CA_BUNDLE", "/missing/source-ca.pem", (c) => c.sources.caBundle(), "pem-bundle"],
   ["GL_EXPORTER_IMAGE", " ", (c) => c.exporter.gitlabImage(), "required"],
 ];
 
@@ -244,6 +249,24 @@ describe("invalid settings", () => {
     const covered = new Set(INVALID.map(([variable]) => variable));
     expect(SETTING_NAMES.filter((name) => !covered.has(name))).toEqual([]);
   });
+});
+
+test("source trust adds a PEM certificate to the runtime roots and rejects a malformed certificate safely", () => {
+  const directory = mkdtempSync(join(tmpdir(), "source-trust-"));
+  const file = join(directory, "roots.pem");
+  const configured = () => configWith({ SOURCE_CA_BUNDLE: file }).sources.caBundle();
+  try {
+    const roots = getCACertificates("default");
+    writeFileSync(file, roots[0]!);
+    expect(configured()?.ca).toEqual([...roots, roots[0]]);
+    writeFileSync(file, `-----BEGIN CERTIFICATE-----\n${SENTINEL}\n-----END CERTIFICATE-----`);
+    expect(issueOf(configured)).toEqual({
+      variable: "SOURCE_CA_BUNDLE",
+      text: configIssueText("SOURCE_CA_BUNDLE", "pem-bundle"),
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 describe("read-once configuration instances", () => {
