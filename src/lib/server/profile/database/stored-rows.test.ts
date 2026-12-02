@@ -107,8 +107,8 @@ describe("stored profile rows", () => {
   });
 
   test("reports queue counts for one provider", () => {
-    getDb().run(`INSERT INTO profile_queue (provider, namespace, failure)
-      VALUES ('github', 'a', NULL), ('github', 'b', 'denied'), ('gitlab', 'c', NULL)`);
+    getDb().run(`INSERT INTO profile_queue (provider, source_api_url, namespace, failure)
+      VALUES ('github', 'https://api.github.com', 'a', NULL), ('github', 'https://api.github.com', 'b', 'denied'), ('gitlab', 'https://gitlab.com/api/v4', 'c', NULL)`);
     expect(profileQueueStatus("github")).toEqual({ pending: 1, failed: 1 });
     expect(profileQueueStatus("bitbucket-server")).toEqual({ pending: 0, failed: 0 });
   });

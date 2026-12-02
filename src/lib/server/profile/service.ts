@@ -2,6 +2,7 @@ import { MAX_PROFILE_PLAN_REPOS, type ProfilePlanRepo } from "$lib/profile/migra
 import type { RepositoryAnalysisDetail } from "$lib/profile/repository-analysis";
 import type { ProfileInventorySummary } from "$lib/profile/types";
 import { getSourceClients } from "$lib/server/core/auth";
+import type { Hosting } from "$lib/server/core/config/hosting";
 import { safeErrorReason } from "$lib/server/core/safe-error";
 import type { SourceInventoryProgress } from "$lib/source/types";
 import { getSourceProviderAdapter } from "$lib/source-provider";
@@ -135,11 +136,18 @@ function crash(id: string, message: string, inventoryCalls?: () => number): void
   if (run && run.state !== "running") publishProfileEvent(id, { type: "done", state: run.state });
 }
 
-export function startOrgProfile(org: string, deps: ProfileServiceDeps = DEFAULT_DEPS): ProfileRun {
+export function startOrgProfile(
+  org: string,
+  deps: ProfileServiceDeps = DEFAULT_DEPS,
+  hosting?: Hosting,
+): ProfileRun {
   assertProfileAdmission();
   const controller = new AbortController();
   const requests = new AbortController();
-  const clients = deps.buildSourceClients(AbortSignal.any([controller.signal, requests.signal]));
+  const clients = deps.buildSourceClients(
+    AbortSignal.any([controller.signal, requests.signal]),
+    hosting,
+  );
   const id = deps.newId();
   const run = createProfileRun({
     id,

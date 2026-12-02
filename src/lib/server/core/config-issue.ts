@@ -1,3 +1,5 @@
+import type { SourceEdition } from "$lib/source/editions";
+import type { SourceProvider } from "$lib/source-provider";
 import { isSettingName, type SettingName } from "./setting-names";
 
 /**
@@ -61,6 +63,19 @@ export class ConfigIssueError extends TypeError {
     ISSUES.set(this, this.issue);
     Object.freeze(this);
   }
+}
+
+/** Only a fixed settings block is recorded when a selected connection disappears. */
+export function missingProfileConnection(
+  provider: SourceProvider,
+  hosting: SourceEdition["hosting"],
+) {
+  const vendor = { github: "GITHUB", gitlab: "GITLAB", "bitbucket-server": "BITBUCKET" }[provider];
+  const block = hosting === "cloud" ? `${vendor}_CLOUD_SOURCE_*` : `${vendor}_SOURCE_*`;
+  const text = `Selected profile connection is unavailable. Check ${block}.`;
+  const error = new Error(text);
+  ISSUES.set(error, Object.freeze({ variable: null, text }));
+  return error;
 }
 
 /** The issue of an error this module made, or null for anything else, including look-alikes. */

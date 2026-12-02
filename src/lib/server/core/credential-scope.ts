@@ -1,3 +1,4 @@
+import type { Hosting } from "$lib/server/core/config/hosting";
 import { BITBUCKET_CLOUD_REPO_SLUG, BITBUCKET_CLOUD_WORKSPACE_SLUG } from "$lib/source/editions";
 import type { SourceProvider } from "$lib/source/types";
 import {
@@ -54,18 +55,18 @@ function sourceRepositories(input: CredentialScopeInput): unknown[] {
 }
 
 /** Namespaces the server credentials of each provider are limited to; empty means unrestricted. */
-const CONFIGURED_SOURCE_NAMESPACES: Record<SourceProvider, () => string[]> = {
-  github: () => getFormDefaults().sourceOrgs,
-  gitlab: () => config.sources.gitlab.namespaces(),
-  "bitbucket-server": () => config.sources.bitbucket.projectKeys(),
+const CONFIGURED_SOURCE_NAMESPACES: Record<SourceProvider, (hosting?: Hosting) => string[]> = {
+  github: (hosting) => config.sources.github.organizations(hosting),
+  gitlab: (hosting) => config.sources.gitlab.namespaces(hosting),
+  "bitbucket-server": (hosting) => config.sources.bitbucket.projectKeys(hosting),
 };
 
 const WORKSPACE_OUTSIDE_SCOPE = "Bitbucket Cloud workspace is outside configured scope";
 
 // Undefined identifies other editions. An empty Cloud scope still requires valid slugs.
-function configuredWorkspace(provider: SourceProvider): string | undefined {
+function configuredWorkspace(provider: SourceProvider, hosting?: Hosting): string | undefined {
   const bindings: Partial<Record<SourceProvider, string>> =
-    config.sources.bitbucket.edition() === "cloud"
+    (hosting ?? config.sources.bitbucket.edition()) === "cloud"
       ? { "bitbucket-server": config.sources.bitbucket.cloudWorkspace() ?? "" }
       : {};
   return bindings[provider];
@@ -180,11 +181,12 @@ export function validateCredentialScope(input: CredentialScopeInput): string | n
 export function validateProfileCredentialScope(
   sourceProvider: SourceProvider,
   namespace: string,
+  hosting?: Hosting,
 ): string | null {
-  const workspace = configuredWorkspace(sourceProvider);
+  const workspace = configuredWorkspace(sourceProvider, hosting);
   if (workspace !== undefined)
     return workspaceAllowed(workspace, namespace) ? null : WORKSPACE_OUTSIDE_SCOPE;
-  const configured = configuredSourceNamespaces(sourceProvider);
+  const configured = CONFIGURED_SOURCE_NAMESPACES[sourceProvider](hosting);
   if (configured.length === 0 || isInConfiguredScope(sourceProvider, namespace, configured)) {
     return null;
   }
