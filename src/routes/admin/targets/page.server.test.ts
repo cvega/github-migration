@@ -42,18 +42,21 @@ function event(id: string, fields: Record<string, string>) {
 }
 
 test("discover reads one page on the selected target without granting or listing it until an administrator chooses Add", async () => {
-  const remote = spyOn(globalThis, "fetch").mockResolvedValue(
-    Response.json([{ login: "engineering" }], {
-      headers: { link: '<https://fixture.invalid/api/v3/user/orgs?page=3>; rel="next"' },
-    }),
-  );
+  const remote = spyOn(globalThis, "fetch").mockImplementation((async (url) =>
+    String(url).endsWith("/user")
+      ? Response.json({ site_admin: true })
+      : Response.json([{ login: "engineering", id: 90210 }], {
+          headers: {
+            link: '<https://fixture.invalid/api/v3/organizations?since=90210>; rel="next"',
+          },
+        })) as typeof fetch);
   try {
     expect(await actions.discover(event("admin", { connection, cursor: "1" }))).toEqual({
-      discovery: { key: connection, organizations: ["engineering"], next: 2 },
+      discovery: { key: connection, organizations: ["engineering"], next: 90210 },
     });
-    const [url, request] = remote.mock.calls[0]!;
-    expect(String(url)).toContain(`${api}/user/orgs?`);
-    expect(new URL(String(url)).searchParams.get("page")).toBe("2");
+    const [url, request] = remote.mock.calls[1]!;
+    expect(String(url)).toContain(`${api}/organizations?`);
+    expect(new URL(String(url)).searchParams.get("since")).toBe("1");
     expect(new Headers(request?.headers).get("authorization")).toContain("unit-test-only");
     expect(getDb().query("SELECT * FROM target_organizations").all()).toEqual([]);
     expect(await actions.add(event("admin", { connection, org: "engineering" }))).toHaveProperty(

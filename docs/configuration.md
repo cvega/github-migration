@@ -50,7 +50,7 @@ every request passes through that proxy; throttling uses the resolved address.
 | `GITHUB_SOURCE_APP_PRIVATE_KEY` | GitHub source App private key |
 | `GITHUB_SOURCE_APP_INSTALLATION_ID` | GitHub source App installation ID |
 | `GHEC_TARGET_URL` | GHEC API origin. Default `https://api.github.com`; for data residency use `https://api.<subdomain>.ghe.com` |
-| `GHEC_TARGET_ORGS` | GHEC target organization allowlist |
+| `GHEC_TARGET_ORGS` | Allowed target organizations. When empty, discover active owner memberships for a PAT with `admin:org` or the App installation’s organization with administration write permission |
 | `GHEC_TARGET_TOKEN` | GHEC target personal access token |
 | `GHEC_TARGET_APP_ID` | GHEC target App ID |
 | `GHEC_TARGET_APP_PRIVATE_KEY` | GHEC target App private key |
@@ -135,7 +135,7 @@ route uses HTTPS credentials in the exporter and SSH on the GHES side; see
 | `GHES_TARGET_ID` | Stable target profile ID. Default `ghes` |
 | `GHES_TARGET_NAME` | Operator-facing target name |
 | `GHES_TARGET_URL` | GHES API URL |
-| `GHES_TARGET_ORGS` | Comma-separated organization allowlist; listed automatically in **Manage targets** |
+| `GHES_TARGET_ORGS` | Allowed target organizations. When empty, discover organizations on the appliance with the GHES site administrator credential |
 | `GHES_TARGET_USERNAME` | Site-admin login for `ghe-migrator import` (not the SSH account) |
 | `GHES_TARGET_TOKEN` | That site admin's PAT, issued by the appliance; also used for API reads |
 | `GHES_TARGET_SSH_HOST` | Administrative SSH host |

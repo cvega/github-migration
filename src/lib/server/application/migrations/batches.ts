@@ -1,8 +1,8 @@
 import { parsePaginationParams } from "$lib/migrate/types";
 import { validateAuthAvailable } from "$lib/server/application/migration-policy";
-
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
+import { targetAdministrationError } from "$lib/server/core/target-organizations";
 import { listBatchItemsPaginated } from "$lib/server/migrate/database/batches";
 import { startBatch } from "$lib/server/migrate/manager";
 import { batchMigrationSchema, validateBody } from "$lib/server/migrate/schemas";
@@ -27,7 +27,7 @@ export function __setBatchRouteDependenciesForTests(
   };
 }
 
-export function submitBatch(locals: App.Locals, input: Record<string, unknown>) {
+export async function submitBatch(locals: App.Locals, input: Record<string, unknown>) {
   const validated = validateBody(batchMigrationSchema, input);
   if (!validated.ok) return operationResult({ error: validated.error }, { status: 400 });
   let body = validated.value;
@@ -52,6 +52,8 @@ export function submitBatch(locals: App.Locals, input: Record<string, unknown>) 
   }
   const authError = validateAuthAvailable(body);
   if (authError) return operationResult({ error: authError }, { status: 400 });
+  const targetError = await targetAdministrationError(body);
+  if (targetError) return operationResult({ error: targetError }, { status: 403 });
   try {
     const batch = startBatch(body, undefined, locals?.user?.id ?? null);
     recordOperatorAuditEvent(locals, {

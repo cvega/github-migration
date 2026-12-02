@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { migrateStore } from "$lib/server/migrate/database/schema";
@@ -88,4 +88,45 @@ describe("migration collection endpoint", () => {
       error: "Migration target profile 'missing' is not configured",
     });
   });
+});
+
+test("single and batch requests stop before enqueuing any export when the target PAT is a member", async () => {
+  const remote = spyOn(globalThis, "fetch").mockImplementation((async (_url) =>
+    Response.json(
+      {
+        state: "active",
+        role: "member",
+        organization: { login: "dest" },
+      },
+      { headers: { "x-oauth-scopes": "admin:org" } },
+    )) as typeof fetch);
+  try {
+    for (const [handler, fields] of [
+      [POST, { sourceRepo: "org/repo" }],
+      [postBatch, { repos: ["org/repo"] }],
+    ] as const) {
+      const response = await handler({
+        locals: {},
+        request: new Request("http://localhost/api/migrate", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            ...fields,
+            targetProfileId: "ghec",
+            targetOrg: "dest",
+            sourceToken: "unit-source",
+            targetToken: "unit-target",
+          }),
+        }),
+      } as never);
+      expect(response.status).toBe(403);
+      expect((await response.json()).error).toMatch(/organization ownership.*dest/);
+    }
+    expect(
+      remote.mock.calls.every(([url]) => String(url).endsWith("/user/memberships/orgs/dest")),
+    ).toBe(true);
+    expect(getDb().query("SELECT count(*) AS n FROM migrations").get()).toEqual({ n: 0 });
+  } finally {
+    remote.mockRestore();
+  }
 });
