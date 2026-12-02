@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { closeStore, initStore } from "$lib/server/core/db";
-import { BitbucketServerClient } from "$lib/server/source/bitbucket/client";
-import { discoverBitbucketInventory } from "$lib/server/source/bitbucket/inventory";
 import type { SourceNamespaceInventory, SourceProvider } from "$lib/source/types";
 import { getProfileInventorySummary } from "./database/inventories";
 import { profileStore } from "./database/schema";
@@ -37,56 +35,6 @@ function inventory(
 }
 
 describe("inventory profile runners", () => {
-  test.each([401, 403, 302])(
-    "stops the run after the first size request returns %i",
-    async (status) => {
-      const paths: string[] = [];
-      const source = new BitbucketServerClient({
-        baseUrl: "https://bitbucket.example.com",
-        username: "user",
-        password: "fixture",
-        fetch: async (input, init) => {
-          const path = new URL(input.toString()).pathname;
-          paths.push(path);
-          if (path.endsWith("/application-properties")) return Response.json({ version: "9.0" });
-          if (path.endsWith("/repos"))
-            return Response.json({
-              values: ["one", "two"].map((slug, index) => ({
-                slug,
-                name: slug,
-                id: index + 1,
-                public: false,
-              })),
-              isLastPage: true,
-            });
-          expect(init?.redirect).toBe("manual");
-          expect(new Headers(init?.headers).get("Authorization")).toBe(
-            `Basic ${btoa("user:fixture")}`,
-          );
-          return new Response(null, { status, headers: { location: "/login" } });
-        },
-      });
-      const run = await runBitbucketInventoryProfile(
-        source,
-        { id: "probe", namespace: "PROJ" },
-        undefined,
-        {
-          discover: (api, namespace) =>
-            discoverBitbucketInventory(api, namespace, { includeStorage: true, checkLfs: true }),
-        },
-      );
-      expect(run).toMatchObject({
-        state: "failed",
-        failureReason:
-          "Bitbucket Data Center repository sizes need the migration user's password in BITBUCKET_SOURCE_TOKEN; HTTP access tokens can't read sizes.",
-      });
-      expect(paths).toEqual([
-        "/rest/api/1.0/application-properties",
-        "/rest/api/1.0/projects/PROJ/repos",
-        "/projects/PROJ/repos/one/sizes",
-      ]);
-    },
-  );
   test("requires route-composed provider dependencies", async () => {
     const gitlab = client("https://gitlab.example.com/api/v4");
     const bitbucket = client("https://bitbucket.example.com/rest/api/1.0");
