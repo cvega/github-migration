@@ -19,13 +19,13 @@ const counts: Counts = {
   releases: 0,
 };
 const keys = [
-  "GH_TARGET_PAT",
-  "GH_TARGET_APP_ID",
-  "GH_TARGET_APP_PRIVATE_KEY",
-  "GH_TARGET_APP_INSTALLATION_ID",
+  "GHEC_TARGET_TOKEN",
+  "GHEC_TARGET_APP_ID",
+  "GHEC_TARGET_APP_PRIVATE_KEY",
+  "GHEC_TARGET_APP_INSTALLATION_ID",
   "GHES_TARGET_ID",
-  "GHES_TARGET_API_URL",
-  "GHES_TARGET_ADMIN_PAT",
+  "GHES_TARGET_URL",
+  "GHES_TARGET_TOKEN",
 ] as const;
 const saved = new Map<string, string | undefined>();
 const originalGetCounts = targetCountDependencies.getRepoCounts;
@@ -80,9 +80,9 @@ beforeEach(() => {
     saved.set(key, process.env[key]);
     delete process.env[key];
   }
-  process.env.GH_TARGET_PAT = "cloud-token";
-  process.env.GHES_TARGET_ADMIN_PAT = "server-token";
-  process.env.GHES_TARGET_API_URL = "https://ghes.example";
+  process.env.GHEC_TARGET_TOKEN = "cloud-token";
+  process.env.GHES_TARGET_TOKEN = "server-token";
+  process.env.GHES_TARGET_URL = "https://ghes.example";
   reads = [];
   targetCountDependencies.getRepoCounts = async (client, _gql, owner, repo) => {
     reads.push({
@@ -179,7 +179,7 @@ describe("completed migration resource counts", () => {
 
   test("does not send credentials when the configured target no longer matches the migration", async () => {
     persistMigration(migration());
-    process.env.GHES_TARGET_API_URL = "https://replacement.example";
+    process.env.GHES_TARGET_URL = "https://replacement.example";
     expect(await refresh()).toMatchObject({
       status: 502,
       data: { countsError: expect.stringContaining("configured target has changed") },

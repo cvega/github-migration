@@ -50,14 +50,14 @@ let errors: ReturnType<typeof spyOn>;
 let savedCredentialOverride: string | undefined;
 
 beforeEach(() => {
-  savedCredentialOverride = process.env.GH_ALLOW_CREDENTIAL_OVERRIDE;
-  process.env.GH_ALLOW_CREDENTIAL_OVERRIDE = "true";
+  savedCredentialOverride = process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE;
+  process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = "true";
   errors = spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => {
   errors.mockRestore();
-  if (savedCredentialOverride === undefined) delete process.env.GH_ALLOW_CREDENTIAL_OVERRIDE;
-  else process.env.GH_ALLOW_CREDENTIAL_OVERRIDE = savedCredentialOverride;
+  if (savedCredentialOverride === undefined) delete process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE;
+  else process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = savedCredentialOverride;
   closeStore();
 });
 

@@ -12,6 +12,7 @@ const RULES = {
   "pem-private-key": "must be PEM or base64-encoded PEM",
   port: "must be an integer between 1 and 65535",
   "positive-integer": "must be a positive integer",
+  "ghec-api-url": "must be https://api.github.com or https://api.<subdomain>.ghe.com",
   "valid-url": "must be a valid URL",
   "exporter-runtime":
     "must be a command name or path using only A-Z, a-z, 0-9, '.', '_', '/' or '-'",

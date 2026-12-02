@@ -28,17 +28,17 @@ import {
 } from "./queue";
 import { recoverInterruptedMigrations } from "./startup-recovery";
 
-const savedTarget = { id: process.env.GHES_TARGET_ID, url: process.env.GHES_TARGET_API_URL };
+const savedTarget = { id: process.env.GHES_TARGET_ID, url: process.env.GHES_TARGET_URL };
 beforeEach(() => {
   process.env.GHES_TARGET_ID = "enterprise";
-  process.env.GHES_TARGET_API_URL = "https://enterprise.example/api/v3";
+  process.env.GHES_TARGET_URL = "https://enterprise.example/api/v3";
   initStore(":memory:", [migrateStore]);
 });
 afterEach(() => {
   if (savedTarget.id === undefined) delete process.env.GHES_TARGET_ID;
   else process.env.GHES_TARGET_ID = savedTarget.id;
-  if (savedTarget.url === undefined) delete process.env.GHES_TARGET_API_URL;
-  else process.env.GHES_TARGET_API_URL = savedTarget.url;
+  if (savedTarget.url === undefined) delete process.env.GHES_TARGET_URL;
+  else process.env.GHES_TARGET_URL = savedTarget.url;
 });
 afterEach(closeStore);
 
@@ -106,8 +106,8 @@ describe("migration queue", () => {
     (mode) => {
       const record = enterprise("01", "batch", "failed");
       insertMigration(record);
-      if (mode === "missing") delete process.env.GHES_TARGET_API_URL;
-      else process.env.GHES_TARGET_API_URL = "https://other.example/api/v3";
+      if (mode === "missing") delete process.env.GHES_TARGET_URL;
+      else process.env.GHES_TARGET_URL = "https://other.example/api/v3";
       const previous = getMigration(record.id);
       const credentials = { sourceToken: "fixture", targetToken: "fixture" };
       expect(() => restart(record.id, credentials)).toThrow("saved GHES target");
@@ -323,7 +323,7 @@ describe("migration queue", () => {
       insertMigration(enterprise("03", null, "failed"));
       const env = { ...process.env };
       process.env.GHES_TARGET_ID = "enterprise";
-      process.env.GHES_TARGET_API_URL = blocker.targetApiUrl;
+      process.env.GHES_TARGET_URL = blocker.targetApiUrl;
       const executor = getRegisteredMigrationExecutor(blocker);
       using run = spyOn(executor, "run").mockImplementation(async ({ id }) => ({
         ...getMigration(id!)!,
@@ -370,7 +370,7 @@ describe("migration queue", () => {
         for (const id of ["02", "03", started.id])
           expect(getMigration(id)?.state).toBe("succeeded");
       } finally {
-        for (const key of ["GHES_TARGET_ID", "GHES_TARGET_API_URL"]) {
+        for (const key of ["GHES_TARGET_ID", "GHES_TARGET_URL"]) {
           if (env[key] === undefined) delete process.env[key];
           else process.env[key] = env[key];
         }

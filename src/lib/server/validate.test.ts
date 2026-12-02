@@ -86,40 +86,40 @@ describe("validateAuthAvailable", () => {
   // "auth missing" paths deterministically each test fully controls these keys
   // (saved/cleared before, restored after) regardless of the ambient environment.
   const ENV_AUTH_KEYS = [
-    "GH_SOURCE_PAT",
-    "GH_TARGET_PAT",
-    "GH_SOURCE_APP_ID",
-    "GH_SOURCE_APP_PRIVATE_KEY",
-    "GH_SOURCE_APP_INSTALLATION_ID",
-    "GH_TARGET_APP_ID",
-    "GH_TARGET_APP_PRIVATE_KEY",
-    "GH_TARGET_APP_INSTALLATION_ID",
-    "GH_ALLOW_CREDENTIAL_OVERRIDE",
-    "GH_ALLOWED_SOURCE_API_URLS",
-    "GH_ALLOW_INSECURE_SOURCE_TLS",
-    "GH_SOURCE_API_URL",
-    "GH_SOURCE_ORG",
-    "GH_TARGET_ORG",
-    "GITLAB_SOURCE_API_URL",
-    "GITLAB_SOURCE_PAT",
-    "GITLAB_SOURCE_NAMESPACE",
-    "BITBUCKET_SERVER_URL",
-    "BITBUCKET_SERVER_USERNAME",
-    "BITBUCKET_SERVER_PASSWORD",
-    "BITBUCKET_SERVER_PROJECT_KEYS",
+    "GITHUB_SOURCE_TOKEN",
+    "GHEC_TARGET_TOKEN",
+    "GITHUB_SOURCE_APP_ID",
+    "GITHUB_SOURCE_APP_PRIVATE_KEY",
+    "GITHUB_SOURCE_APP_INSTALLATION_ID",
+    "GHEC_TARGET_APP_ID",
+    "GHEC_TARGET_APP_PRIVATE_KEY",
+    "GHEC_TARGET_APP_INSTALLATION_ID",
+    "GITHUB_ALLOW_CREDENTIAL_OVERRIDE",
+    "GITHUB_SOURCE_ALLOWED_URLS",
+    "GITHUB_SOURCE_INSECURE_TLS_URLS",
+    "GITHUB_SOURCE_URL",
+    "GITHUB_SOURCE_ORGS",
+    "GHEC_TARGET_ORGS",
+    "GITLAB_SOURCE_URL",
+    "GITLAB_SOURCE_TOKEN",
+    "GITLAB_SOURCE_GROUPS",
+    "BITBUCKET_SOURCE_URL",
+    "BITBUCKET_SOURCE_USERNAME",
+    "BITBUCKET_SOURCE_TOKEN",
+    "BITBUCKET_SOURCE_PROJECTS",
     "PROFILE_CONNECTION_SCOPE",
-    "BITBUCKET_SERVER_ALLOW_INSECURE_HTTP",
-    "BITBUCKET_SERVER_SSH_USERNAME",
-    "BITBUCKET_SERVER_SSH_PRIVATE_KEY",
-    "BITBUCKET_SERVER_SSH_HOST_KEY_SHA256",
+    "BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP",
+    "BITBUCKET_SOURCE_SSH_USERNAME",
+    "BITBUCKET_SOURCE_SSH_PRIVATE_KEY",
+    "BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256",
     "ARCHIVE_DIR",
-    "GHES_TARGET_API_URL",
-    "GHES_TARGET_ORG",
-    "GHES_TARGET_ADMIN_USERNAME",
-    "GHES_TARGET_ADMIN_PAT",
+    "GHES_TARGET_URL",
+    "GHES_TARGET_ORGS",
+    "GHES_TARGET_USERNAME",
+    "GHES_TARGET_TOKEN",
     "GHES_TARGET_SSH_PRIVATE_KEY",
     "GHES_TARGET_SSH_HOST_KEY_SHA256",
-    "BBS_EXPORTER_IMAGE",
+    "BITBUCKET_EXPORTER_IMAGE",
     "EXPORTER_ARCHIVE_VOLUME",
   ];
   let savedEnv: Record<string, string | undefined>;
@@ -141,8 +141,8 @@ describe("validateAuthAvailable", () => {
 
   test("connection-wide profiling does not widen migration or other providers' scope", () => {
     process.env.PROFILE_CONNECTION_SCOPE = "bitbucket-server";
-    process.env.BITBUCKET_SERVER_PROJECT_KEYS = "TEST";
-    process.env.GITLAB_SOURCE_NAMESPACE = "platform";
+    process.env.BITBUCKET_SOURCE_PROJECTS = "TEST";
+    process.env.GITLAB_SOURCE_GROUPS = "platform";
     expect(validateProfileCredentialScope("bitbucket-server", "PROF01")).toBeNull();
     expect(validateProfileCredentialScope("gitlab", "other")).toContain("not configured");
     expect(
@@ -174,42 +174,42 @@ describe("validateAuthAvailable", () => {
   });
 
   test("rejects request credentials when credential override is disabled", () => {
-    process.env.GH_ALLOW_CREDENTIAL_OVERRIDE = "false";
-    process.env.GH_SOURCE_PAT = "env-source";
-    process.env.GH_TARGET_PAT = "env-target";
+    process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = "false";
+    process.env.GITHUB_SOURCE_TOKEN = "env-source";
+    process.env.GHEC_TARGET_TOKEN = "env-target";
 
     expect(validateAuthAvailable({ sourceToken: "request-source" })).toMatch(/override.*disabled/i);
   });
 
   test("allows server credentials when credential override is disabled", () => {
-    process.env.GH_ALLOW_CREDENTIAL_OVERRIDE = "false";
-    process.env.GH_SOURCE_PAT = "env-source";
-    process.env.GH_TARGET_PAT = "env-target";
+    process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = "false";
+    process.env.GITHUB_SOURCE_TOKEN = "env-source";
+    process.env.GHEC_TARGET_TOKEN = "env-target";
 
     expect(validateAuthAvailable({})).toBeNull();
   });
 
   test("accepts server credentials for the exact configured source API base", () => {
-    process.env.GH_SOURCE_PAT = "env-source";
-    process.env.GH_TARGET_PAT = "env-target";
-    process.env.GH_SOURCE_API_URL = "https://ghes.example.com/api/v3";
+    process.env.GITHUB_SOURCE_TOKEN = "env-source";
+    process.env.GHEC_TARGET_TOKEN = "env-target";
+    process.env.GITHUB_SOURCE_URL = "https://ghes.example.com/api/v3";
 
     expect(validateAuthAvailable({ sourceApiUrl: "https://ghes.example.com/api/v3/" })).toBeNull();
   });
 
   test("uses the configured source API base when server credentials omit the URL", () => {
-    process.env.GH_SOURCE_PAT = "env-source";
-    process.env.GH_TARGET_PAT = "env-target";
-    process.env.GH_SOURCE_API_URL = "https://ghes.example.com/api/v3";
+    process.env.GITHUB_SOURCE_TOKEN = "env-source";
+    process.env.GHEC_TARGET_TOKEN = "env-target";
+    process.env.GITHUB_SOURCE_URL = "https://ghes.example.com/api/v3";
 
     expect(validateAuthAvailable({})).toBeNull();
     expect(resolveEffectiveSourceApiUrl({})).toBe("https://ghes.example.com/api/v3");
   });
 
   test("rejects a same-origin API path substitution when using server credentials", () => {
-    process.env.GH_SOURCE_PAT = "env-source";
-    process.env.GH_TARGET_PAT = "env-target";
-    process.env.GH_SOURCE_API_URL = "https://ghes.example.com/api/v3";
+    process.env.GITHUB_SOURCE_TOKEN = "env-source";
+    process.env.GHEC_TARGET_TOKEN = "env-target";
+    process.env.GITHUB_SOURCE_URL = "https://ghes.example.com/api/v3";
 
     expect(
       validateAuthAvailable({ sourceApiUrl: "https://ghes.example.com/custom/api/v3" }),
@@ -217,9 +217,9 @@ describe("validateAuthAvailable", () => {
   });
 
   test("rejects a different source API origin when using server credentials", () => {
-    process.env.GH_SOURCE_PAT = "env-source";
-    process.env.GH_TARGET_PAT = "env-target";
-    process.env.GH_SOURCE_API_URL = "https://ghes.example.com/api/v3";
+    process.env.GITHUB_SOURCE_TOKEN = "env-source";
+    process.env.GHEC_TARGET_TOKEN = "env-target";
+    process.env.GITHUB_SOURCE_URL = "https://ghes.example.com/api/v3";
 
     expect(validateAuthAvailable({ sourceApiUrl: "https://attacker.example/api/v3" })).toMatch(
       /source API URL.*server-configured/i,
@@ -227,8 +227,8 @@ describe("validateAuthAvailable", () => {
   });
 
   test("allows another source origin when the caller supplies source credentials", () => {
-    process.env.GH_TARGET_PAT = "env-target";
-    process.env.GH_ALLOWED_SOURCE_API_URLS = "https://another-ghes.example/api/v3";
+    process.env.GHEC_TARGET_TOKEN = "env-target";
+    process.env.GITHUB_SOURCE_ALLOWED_URLS = "https://another-ghes.example/api/v3";
     expect(
       validateAuthAvailable({
         sourceApiUrl: "https://another-ghes.example/api/v3",
@@ -238,7 +238,7 @@ describe("validateAuthAvailable", () => {
   });
 
   test("rejects an unlisted source origin even when the caller supplies credentials", () => {
-    process.env.GH_TARGET_PAT = "env-target";
+    process.env.GHEC_TARGET_TOKEN = "env-target";
     expect(
       validateAuthAvailable({
         sourceApiUrl: "https://internal.example/api/v3",
@@ -248,10 +248,10 @@ describe("validateAuthAvailable", () => {
   });
 
   test("limits server credentials to configured source and target organizations", () => {
-    process.env.GH_SOURCE_PAT = "env-source";
-    process.env.GH_TARGET_PAT = "env-target";
-    process.env.GH_SOURCE_ORG = "acme, platform";
-    process.env.GH_TARGET_ORG = "acme-cloud";
+    process.env.GITHUB_SOURCE_TOKEN = "env-source";
+    process.env.GHEC_TARGET_TOKEN = "env-target";
+    process.env.GITHUB_SOURCE_ORGS = "acme, platform";
+    process.env.GHEC_TARGET_ORGS = "acme-cloud";
 
     expect(validateAuthAvailable({ sourceRepo: "other/widget", targetOrg: "acme-cloud" })).toMatch(
       /source organization.*not configured/i,
@@ -265,9 +265,9 @@ describe("validateAuthAvailable", () => {
   });
 
   test("checks server source scope across single, list, and mapped repository inputs", () => {
-    process.env.GH_SOURCE_PAT = "env-source";
-    process.env.GH_TARGET_PAT = "env-target";
-    process.env.GH_SOURCE_ORG = "acme";
+    process.env.GITHUB_SOURCE_TOKEN = "env-source";
+    process.env.GHEC_TARGET_TOKEN = "env-target";
+    process.env.GITHUB_SOURCE_ORGS = "acme";
 
     expect(validateAuthAvailable({ sourceRepo: "other/widget" })).toContain("'other'");
     expect(validateAuthAvailable({ repos: ["acme/a", "other/b"] })).toContain("'other'");
@@ -297,7 +297,7 @@ describe("validateAuthAvailable", () => {
   });
 
   test("denies malformed paths in each server credential repository input", () => {
-    process.env.GH_SOURCE_ORG = "acme";
+    process.env.GITHUB_SOURCE_ORGS = "acme";
     for (const input of [
       { sourceRepo: "acme/group/widget" },
       { repos: ["acme/widget", "missing-owner"] },
@@ -317,7 +317,7 @@ describe("validateAuthAvailable", () => {
   });
 
   test("ignores malformed optional scope inputs without a supplied repository entry", () => {
-    process.env.GH_SOURCE_ORG = "acme";
+    process.env.GITHUB_SOURCE_ORGS = "acme";
     expect(
       validateCredentialScope({
         sourceRepo: "acme/widget",
@@ -329,10 +329,10 @@ describe("validateAuthAvailable", () => {
   });
 
   test("validates profile and persisted server credential scopes", () => {
-    process.env.GH_SOURCE_PAT = "env-source";
-    process.env.GH_TARGET_PAT = "env-target";
-    process.env.GH_SOURCE_API_URL = "https://ghes.example.com/api/v3";
-    process.env.GH_SOURCE_ORG = "acme";
+    process.env.GITHUB_SOURCE_TOKEN = "env-source";
+    process.env.GHEC_TARGET_TOKEN = "env-target";
+    process.env.GITHUB_SOURCE_URL = "https://ghes.example.com/api/v3";
+    process.env.GITHUB_SOURCE_ORGS = "acme";
 
     expect(validateProfileCredentialScope("github", "ACME")).toBeNull();
     expect(validateProfileCredentialScope("github", "other")).toBe(
@@ -355,14 +355,14 @@ describe("validateAuthAvailable", () => {
   test("profile scope accepts the matching member of a trimmed multi-scope list", () => {
     expect(validateProfileCredentialScope("github", "unrestricted")).toBeNull();
 
-    process.env.GH_SOURCE_ORG = " first,  SECOND ";
+    process.env.GITHUB_SOURCE_ORGS = " first,  SECOND ";
     expect(validateProfileCredentialScope("github", "second")).toBeNull();
     expect(validateProfileCredentialScope("github", "third")).toContain("not configured");
 
-    process.env.GITLAB_SOURCE_NAMESPACE = " platform, services/core ";
+    process.env.GITLAB_SOURCE_GROUPS = " platform, services/core ";
     expect(validateProfileCredentialScope("gitlab", "services/core/api")).toBeNull();
 
-    process.env.BITBUCKET_SERVER_PROJECT_KEYS = " FIRST, PROJECT ";
+    process.env.BITBUCKET_SOURCE_PROJECTS = " FIRST, PROJECT ";
     expect(validateProfileCredentialScope("bitbucket-server", "project")).toBeNull();
     expect(validateProfileCredentialScope("bitbucket-server", "project/child")).toContain(
       "not configured",
@@ -370,9 +370,9 @@ describe("validateAuthAvailable", () => {
   });
 
   test("uses target-profile organizations before global target defaults", () => {
-    process.env.GH_TARGET_ORG = "cloud-org";
-    process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
-    process.env.GHES_TARGET_ORG = "server-org";
+    process.env.GHEC_TARGET_ORGS = "cloud-org";
+    process.env.GHES_TARGET_URL = "https://ghes.example.com";
+    process.env.GHES_TARGET_ORGS = "server-org";
 
     expect(
       validateCredentialScope({ targetProfileId: "ghes", targetOrg: "server-org" }),
@@ -386,26 +386,26 @@ describe("validateAuthAvailable", () => {
   });
 
   test("matches any configured target organization", () => {
-    process.env.GH_TARGET_ORG = "first, second";
+    process.env.GHEC_TARGET_ORGS = "first, second";
     expect(validateCredentialScope({ targetOrg: "SECOND" })).toBeNull();
   });
 
   test("reports an invalid persisted source URL without throwing", () => {
-    process.env.GH_SOURCE_API_URL = "https://ghes.example.com/api/v3";
+    process.env.GITHUB_SOURCE_URL = "https://ghes.example.com/api/v3";
     expect(validatePersistedServerCredentialScope({ sourceApiUrl: "not-a-url" })).toBe(
       "Persisted source API URL is invalid",
     );
   });
 
   test("checks persisted organization scope before source URL identity", () => {
-    process.env.GH_SOURCE_ORG = "acme";
+    process.env.GITHUB_SOURCE_ORGS = "acme";
     expect(validatePersistedServerCredentialScope({ sourceRepo: "other/widget" })).toContain(
       "Source organization 'other'",
     );
   });
 
   test("retains the provider when validating a persisted native source URL", () => {
-    process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example.com";
+    process.env.GITLAB_SOURCE_URL = "https://gitlab.example.com";
     expect(
       validatePersistedServerCredentialScope({
         sourceProvider: "gitlab",
@@ -415,7 +415,7 @@ describe("validateAuthAvailable", () => {
   });
 
   test("keeps GitLab server credential scope on namespace boundaries", () => {
-    process.env.GITLAB_SOURCE_NAMESPACE = "platform";
+    process.env.GITLAB_SOURCE_GROUPS = "platform";
 
     for (const [namespace, repository] of [
       ["platform", "platform/widget"],
@@ -439,8 +439,8 @@ describe("validateAuthAvailable", () => {
   });
 
   test("caller-owned credentials do not inherit server organization restrictions", () => {
-    process.env.GH_SOURCE_ORG = "acme";
-    process.env.GH_TARGET_ORG = "acme-cloud";
+    process.env.GITHUB_SOURCE_ORGS = "acme";
+    process.env.GHEC_TARGET_ORGS = "acme-cloud";
 
     expect(
       validateAuthAvailable({
@@ -453,7 +453,7 @@ describe("validateAuthAvailable", () => {
   });
 
   test("caller-owned GitHub credentials do not inherit the server source URL", () => {
-    process.env.GH_SOURCE_API_URL = "https://ghes.example.com/api/v3";
+    process.env.GITHUB_SOURCE_URL = "https://ghes.example.com/api/v3";
 
     expect(resolveEffectiveSourceApiUrl({ sourceToken: "caller-token" })).toBe(
       "https://api.github.com",
@@ -499,8 +499,8 @@ describe("validateAuthAvailable", () => {
   });
 
   test("treats whitespace-only native URLs as omitted", () => {
-    process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example.com";
-    process.env.BITBUCKET_SERVER_URL = "https://bitbucket.example.com";
+    process.env.GITLAB_SOURCE_URL = "https://gitlab.example.com";
+    process.env.BITBUCKET_SOURCE_URL = "https://bitbucket.example.com";
 
     expect(resolveEffectiveSourceApiUrl({ sourceProvider: "gitlab", sourceApiUrl: "   " })).toBe(
       "https://gitlab.example.com/api/v4",
@@ -521,13 +521,13 @@ describe("validateAuthAvailable", () => {
       sourceApiUrl: "http://bitbucket.example.com/rest/api/1.0",
     };
     expect(() => resolveEffectiveSourceApiUrl(input)).toThrow();
-    process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP = "true";
+    process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP = "true";
     expect(resolveEffectiveSourceApiUrl(input)).toBe("http://bitbucket.example.com/rest/api/1.0");
   });
 
   test("trims allowlist entries and ignores blank or invalid administrator URLs", () => {
-    process.env.GH_TARGET_PAT = "target-token";
-    process.env.GH_ALLOWED_SOURCE_API_URLS = " , not-a-url, https://allowed.example.com/api/v3/ , ";
+    process.env.GHEC_TARGET_TOKEN = "target-token";
+    process.env.GITHUB_SOURCE_ALLOWED_URLS = " , not-a-url, https://allowed.example.com/api/v3/ , ";
 
     expect(
       validateAuthAvailable({
@@ -554,15 +554,15 @@ describe("validateAuthAvailable", () => {
   });
 
   test("accepts native Bitbucket server credentials and configured SFTP", () => {
-    process.env.BITBUCKET_SERVER_URL = "https://bitbucket.example.com";
-    process.env.BITBUCKET_SERVER_USERNAME = "migration-user";
-    process.env.BITBUCKET_SERVER_PASSWORD = "bitbucket-password";
-    process.env.BITBUCKET_SERVER_PROJECT_KEYS = "PLATFORM";
-    process.env.BITBUCKET_SERVER_SSH_USERNAME = "bitbucket";
-    process.env.BITBUCKET_SERVER_SSH_PRIVATE_KEY = "private-key";
-    process.env.BITBUCKET_SERVER_SSH_HOST_KEY_SHA256 = "fingerprint";
+    process.env.BITBUCKET_SOURCE_URL = "https://bitbucket.example.com";
+    process.env.BITBUCKET_SOURCE_USERNAME = "migration-user";
+    process.env.BITBUCKET_SOURCE_TOKEN = "bitbucket-password";
+    process.env.BITBUCKET_SOURCE_PROJECTS = "PLATFORM";
+    process.env.BITBUCKET_SOURCE_SSH_USERNAME = "bitbucket";
+    process.env.BITBUCKET_SOURCE_SSH_PRIVATE_KEY = "private-key";
+    process.env.BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256 = "fingerprint";
     process.env.ARCHIVE_DIR = "/tmp/bitbucket-archives";
-    process.env.GH_TARGET_PAT = "target-token";
+    process.env.GHEC_TARGET_TOKEN = "target-token";
 
     const input = {
       sourceProvider: "bitbucket-server" as const,
@@ -575,8 +575,8 @@ describe("validateAuthAvailable", () => {
   });
 
   test("normalizes padded native-provider URLs and controls insecure Bitbucket HTTP", () => {
-    process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example.com";
-    process.env.BITBUCKET_SERVER_URL = "https://bitbucket.example.com";
+    process.env.GITLAB_SOURCE_URL = "https://gitlab.example.com";
+    process.env.BITBUCKET_SOURCE_URL = "https://bitbucket.example.com";
 
     expect(
       resolveEffectiveSourceApiUrl({
@@ -591,20 +591,20 @@ describe("validateAuthAvailable", () => {
       }),
     ).toBe("https://bitbucket.example.com/rest/api/1.0");
 
-    process.env.BITBUCKET_SERVER_URL = "http://bitbucket.example.com";
+    process.env.BITBUCKET_SOURCE_URL = "http://bitbucket.example.com";
     expect(() => resolveEffectiveSourceApiUrl({ sourceProvider: "bitbucket-server" })).toThrow();
-    process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP = "true";
+    process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP = "true";
     expect(resolveEffectiveSourceApiUrl({ sourceProvider: "bitbucket-server" })).toBe(
       "http://bitbucket.example.com/rest/api/1.0",
     );
   });
 
   test("accepts native GitLab credentials, archive storage, and nested namespaces", () => {
-    process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example.com";
-    process.env.GITLAB_SOURCE_PAT = "gitlab-token";
-    process.env.GITLAB_SOURCE_NAMESPACE = "platform";
+    process.env.GITLAB_SOURCE_URL = "https://gitlab.example.com";
+    process.env.GITLAB_SOURCE_TOKEN = "gitlab-token";
+    process.env.GITLAB_SOURCE_GROUPS = "platform";
     process.env.ARCHIVE_DIR = "/tmp/gitlab-archives";
-    process.env.GH_TARGET_PAT = "target-token";
+    process.env.GHEC_TARGET_TOKEN = "target-token";
 
     const input = {
       sourceProvider: "gitlab" as const,
@@ -617,11 +617,11 @@ describe("validateAuthAvailable", () => {
   });
 
   test("rejects GitLab request credentials, changed origins, and out-of-scope namespaces", () => {
-    process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example.com";
-    process.env.GITLAB_SOURCE_PAT = "gitlab-token";
-    process.env.GITLAB_SOURCE_NAMESPACE = "platform/services";
+    process.env.GITLAB_SOURCE_URL = "https://gitlab.example.com";
+    process.env.GITLAB_SOURCE_TOKEN = "gitlab-token";
+    process.env.GITLAB_SOURCE_GROUPS = "platform/services";
     process.env.ARCHIVE_DIR = "/tmp/gitlab-archives";
-    process.env.GH_TARGET_PAT = "target-token";
+    process.env.GHEC_TARGET_TOKEN = "target-token";
 
     expect(
       validateAuthAvailable({
@@ -662,19 +662,19 @@ describe("validateAuthAvailable", () => {
   test("requires an exact TLS exception in addition to the credential allowlist", () => {
     const sourceApiUrl = "https://source.example:8443/team/api/v3";
     const input = { sourceApiUrl, sourceToken: "s", targetToken: "t", noSslVerify: true };
-    process.env.GH_ALLOWED_SOURCE_API_URLS = sourceApiUrl;
+    process.env.GITHUB_SOURCE_ALLOWED_URLS = sourceApiUrl;
     for (const policy of [
       "",
       "*",
       "https://source.example/team/api/v3",
       "https://source.example:8443/api/v3",
     ]) {
-      process.env.GH_ALLOW_INSECURE_SOURCE_TLS = policy;
-      expect(validateAuthAvailable(input)).toContain("GH_ALLOW_INSECURE_SOURCE_TLS");
+      process.env.GITHUB_SOURCE_INSECURE_TLS_URLS = policy;
+      expect(validateAuthAvailable(input)).toContain("GITHUB_SOURCE_INSECURE_TLS_URLS");
     }
-    process.env.GH_ALLOW_INSECURE_SOURCE_TLS = `invalid, ${sourceApiUrl}/`;
+    process.env.GITHUB_SOURCE_INSECURE_TLS_URLS = `invalid, ${sourceApiUrl}/`;
     expect(validateAuthAvailable(input)).toBeNull();
-    delete process.env.GH_ALLOWED_SOURCE_API_URLS;
+    delete process.env.GITHUB_SOURCE_ALLOWED_URLS;
     expect(validateAuthAvailable(input)).toContain("allowlist");
   });
 
@@ -700,11 +700,11 @@ describe("validateAuthAvailable", () => {
   });
 
   test("requires Bitbucket SFTP and configured project-key scope", () => {
-    process.env.BITBUCKET_SERVER_URL = "https://bitbucket.example.com";
-    process.env.BITBUCKET_SERVER_USERNAME = "migration-user";
-    process.env.BITBUCKET_SERVER_PASSWORD = "bitbucket-password";
-    process.env.BITBUCKET_SERVER_PROJECT_KEYS = "PLATFORM";
-    process.env.GH_TARGET_PAT = "target-token";
+    process.env.BITBUCKET_SOURCE_URL = "https://bitbucket.example.com";
+    process.env.BITBUCKET_SOURCE_USERNAME = "migration-user";
+    process.env.BITBUCKET_SOURCE_TOKEN = "bitbucket-password";
+    process.env.BITBUCKET_SOURCE_PROJECTS = "PLATFORM";
+    process.env.GHEC_TARGET_TOKEN = "target-token";
 
     expect(
       validateAuthAvailable({
@@ -713,9 +713,9 @@ describe("validateAuthAvailable", () => {
       }),
     ).toMatch(/SFTP.*not configured/i);
 
-    process.env.BITBUCKET_SERVER_SSH_USERNAME = "bitbucket";
-    process.env.BITBUCKET_SERVER_SSH_PRIVATE_KEY = "private-key";
-    process.env.BITBUCKET_SERVER_SSH_HOST_KEY_SHA256 = "fingerprint";
+    process.env.BITBUCKET_SOURCE_SSH_USERNAME = "bitbucket";
+    process.env.BITBUCKET_SOURCE_SSH_PRIVATE_KEY = "private-key";
+    process.env.BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256 = "fingerprint";
     process.env.ARCHIVE_DIR = "/tmp/bitbucket-archives";
     expect(
       validateAuthAvailable({
@@ -726,15 +726,15 @@ describe("validateAuthAvailable", () => {
   });
 
   test("rejects a changed Bitbucket API origin when using server credentials", () => {
-    process.env.BITBUCKET_SERVER_URL = "https://bitbucket.example.com";
-    process.env.BITBUCKET_SERVER_USERNAME = "migration-user";
-    process.env.BITBUCKET_SERVER_PASSWORD = "bitbucket-password";
-    process.env.BITBUCKET_SERVER_PROJECT_KEYS = "PLATFORM";
-    process.env.BITBUCKET_SERVER_SSH_USERNAME = "bitbucket";
-    process.env.BITBUCKET_SERVER_SSH_PRIVATE_KEY = "private-key";
-    process.env.BITBUCKET_SERVER_SSH_HOST_KEY_SHA256 = "fingerprint";
+    process.env.BITBUCKET_SOURCE_URL = "https://bitbucket.example.com";
+    process.env.BITBUCKET_SOURCE_USERNAME = "migration-user";
+    process.env.BITBUCKET_SOURCE_TOKEN = "bitbucket-password";
+    process.env.BITBUCKET_SOURCE_PROJECTS = "PLATFORM";
+    process.env.BITBUCKET_SOURCE_SSH_USERNAME = "bitbucket";
+    process.env.BITBUCKET_SOURCE_SSH_PRIVATE_KEY = "private-key";
+    process.env.BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256 = "fingerprint";
     process.env.ARCHIVE_DIR = "/tmp/bitbucket-archives";
-    process.env.GH_TARGET_PAT = "target-token";
+    process.env.GHEC_TARGET_TOKEN = "target-token";
 
     expect(
       validateAuthAvailable({
@@ -746,19 +746,19 @@ describe("validateAuthAvailable", () => {
   });
 
   test("accepts Bitbucket-to-GHES exporter execution without Bitbucket SFTP", () => {
-    process.env.BITBUCKET_SERVER_URL = "https://bitbucket.example.com";
-    process.env.BITBUCKET_SERVER_USERNAME = "migration-user";
-    process.env.BITBUCKET_SERVER_PASSWORD = "bitbucket-password";
-    process.env.BITBUCKET_SERVER_PROJECT_KEYS = "PLATFORM";
+    process.env.BITBUCKET_SOURCE_URL = "https://bitbucket.example.com";
+    process.env.BITBUCKET_SOURCE_USERNAME = "migration-user";
+    process.env.BITBUCKET_SOURCE_TOKEN = "bitbucket-password";
+    process.env.BITBUCKET_SOURCE_PROJECTS = "PLATFORM";
     process.env.ARCHIVE_DIR = "/tmp/bitbucket-archives";
-    process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
-    process.env.GHES_TARGET_ORG = "engineering";
-    process.env.GHES_TARGET_ADMIN_USERNAME = "site-admin";
-    process.env.GHES_TARGET_ADMIN_PAT = "site-admin-token";
+    process.env.GHES_TARGET_URL = "https://ghes.example.com";
+    process.env.GHES_TARGET_ORGS = "engineering";
+    process.env.GHES_TARGET_USERNAME = "site-admin";
+    process.env.GHES_TARGET_TOKEN = "site-admin-token";
     process.env.GHES_TARGET_SSH_PRIVATE_KEY =
       "-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----";
     process.env.GHES_TARGET_SSH_HOST_KEY_SHA256 = "fingerprint";
-    process.env.BBS_EXPORTER_IMAGE = "gh-migrate/bbs-exporter:latest";
+    process.env.BITBUCKET_EXPORTER_IMAGE = "gh-migrate/bbs-exporter:latest";
     process.env.EXPORTER_ARCHIVE_VOLUME = "gh-migrate-archives";
 
     expect(
@@ -773,12 +773,12 @@ describe("validateAuthAvailable", () => {
   });
 
   test("rejects caller-owned target credentials for a GHES target", () => {
-    process.env.GH_SOURCE_PAT = "source-token";
+    process.env.GITHUB_SOURCE_TOKEN = "source-token";
     process.env.ARCHIVE_DIR = "/tmp/archives";
-    process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
-    process.env.GHES_TARGET_ORG = "engineering";
-    process.env.GHES_TARGET_ADMIN_USERNAME = "site-admin";
-    process.env.GHES_TARGET_ADMIN_PAT = "site-admin-token";
+    process.env.GHES_TARGET_URL = "https://ghes.example.com";
+    process.env.GHES_TARGET_ORGS = "engineering";
+    process.env.GHES_TARGET_USERNAME = "site-admin";
+    process.env.GHES_TARGET_TOKEN = "site-admin-token";
     process.env.GHES_TARGET_SSH_PRIVATE_KEY = "private-key";
     process.env.GHES_TARGET_SSH_HOST_KEY_SHA256 = "fingerprint";
 

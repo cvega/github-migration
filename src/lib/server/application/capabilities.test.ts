@@ -2,26 +2,26 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { getCapabilityReport, getMigrationCapability, logCapabilityReport } from "./capabilities";
 
 const KEYS = [
-  "GH_SOURCE_PAT",
-  "GH_TARGET_PAT",
-  "GITLAB_SOURCE_API_URL",
-  "GITLAB_SOURCE_PAT",
+  "GITHUB_SOURCE_TOKEN",
+  "GHEC_TARGET_TOKEN",
+  "GITLAB_SOURCE_URL",
+  "GITLAB_SOURCE_TOKEN",
   "GITLAB_SOURCE_USERNAME",
-  "BITBUCKET_SERVER_URL",
-  "BITBUCKET_SERVER_USERNAME",
-  "BITBUCKET_SERVER_PASSWORD",
-  "BITBUCKET_SERVER_SSH_USERNAME",
-  "BITBUCKET_SERVER_SSH_PRIVATE_KEY",
-  "BITBUCKET_SERVER_SSH_HOST_KEY_SHA256",
+  "BITBUCKET_SOURCE_URL",
+  "BITBUCKET_SOURCE_USERNAME",
+  "BITBUCKET_SOURCE_TOKEN",
+  "BITBUCKET_SOURCE_SSH_USERNAME",
+  "BITBUCKET_SOURCE_SSH_PRIVATE_KEY",
+  "BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256",
   "ARCHIVE_DIR",
-  "GHES_TARGET_API_URL",
-  "GHES_TARGET_ADMIN_USERNAME",
-  "GHES_TARGET_ADMIN_PAT",
+  "GHES_TARGET_URL",
+  "GHES_TARGET_USERNAME",
+  "GHES_TARGET_TOKEN",
   "GHES_TARGET_SSH_PRIVATE_KEY",
   "GHES_TARGET_SSH_HOST_KEY_SHA256",
   "GHES_TARGET_SSH_PORT",
-  "GL_EXPORTER_IMAGE",
-  "BBS_EXPORTER_IMAGE",
+  "GITLAB_EXPORTER_IMAGE",
+  "BITBUCKET_EXPORTER_IMAGE",
   "EXPORTER_RUNTIME",
   "GL_EXPORTER_RUNTIME",
   "EXPORTER_ARCHIVE_VOLUME",
@@ -47,18 +47,18 @@ afterEach(() => {
 });
 
 function configureBitbucketGhes(): void {
-  process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
-  process.env.GHES_TARGET_ADMIN_USERNAME = "site-admin";
-  process.env.GHES_TARGET_ADMIN_PAT = "synthetic-admin-token";
+  process.env.GHES_TARGET_URL = "https://ghes.example.com";
+  process.env.GHES_TARGET_USERNAME = "site-admin";
+  process.env.GHES_TARGET_TOKEN = "synthetic-admin-token";
   process.env.GHES_TARGET_SSH_PRIVATE_KEY =
     "-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----";
   process.env.GHES_TARGET_SSH_HOST_KEY_SHA256 = "synthetic-fingerprint";
   process.env.ARCHIVE_DIR = "/archives";
   process.env.EXPORTER_ARCHIVE_VOLUME = "gh-migrate-archives";
-  process.env.BITBUCKET_SERVER_URL = "https://bitbucket.example.com";
-  process.env.BITBUCKET_SERVER_USERNAME = "migration-user";
-  process.env.BITBUCKET_SERVER_PASSWORD = "synthetic-password";
-  process.env.BBS_EXPORTER_IMAGE = "gh-migrate/bbs-exporter:latest";
+  process.env.BITBUCKET_SOURCE_URL = "https://bitbucket.example.com";
+  process.env.BITBUCKET_SOURCE_USERNAME = "migration-user";
+  process.env.BITBUCKET_SOURCE_TOKEN = "synthetic-password";
+  process.env.BITBUCKET_EXPORTER_IMAGE = "gh-migrate/bbs-exporter:latest";
 }
 
 describe("migration capability report", () => {
@@ -74,20 +74,20 @@ describe("migration capability report", () => {
             code: "source-auth-missing",
             message: "Missing GitHub source authentication",
             environment: [
-              "GH_SOURCE_PAT",
-              "GH_SOURCE_APP_ID",
-              "GH_SOURCE_APP_PRIVATE_KEY",
-              "GH_SOURCE_APP_INSTALLATION_ID",
+              "GITHUB_SOURCE_TOKEN",
+              "GITHUB_SOURCE_APP_ID",
+              "GITHUB_SOURCE_APP_PRIVATE_KEY",
+              "GITHUB_SOURCE_APP_INSTALLATION_ID",
             ],
           },
           {
             code: "target-auth-missing",
             message: "Missing GitHub target authentication",
             environment: [
-              "GH_TARGET_PAT",
-              "GH_TARGET_APP_ID",
-              "GH_TARGET_APP_PRIVATE_KEY",
-              "GH_TARGET_APP_INSTALLATION_ID",
+              "GHEC_TARGET_TOKEN",
+              "GHEC_TARGET_APP_ID",
+              "GHEC_TARGET_APP_PRIVATE_KEY",
+              "GHEC_TARGET_APP_INSTALLATION_ID",
             ],
           },
         ],
@@ -101,7 +101,7 @@ describe("migration capability report", () => {
           {
             code: "source-auth-missing",
             message: "Missing GitLab source authentication",
-            environment: ["GITLAB_SOURCE_API_URL", "GITLAB_SOURCE_PAT"],
+            environment: ["GITLAB_SOURCE_URL", "GITLAB_SOURCE_TOKEN"],
           },
           {
             code: "gitlab-archive-storage-missing",
@@ -113,10 +113,10 @@ describe("migration capability report", () => {
             code: "target-auth-missing",
             message: "Missing GitHub target authentication",
             environment: [
-              "GH_TARGET_PAT",
-              "GH_TARGET_APP_ID",
-              "GH_TARGET_APP_PRIVATE_KEY",
-              "GH_TARGET_APP_INSTALLATION_ID",
+              "GHEC_TARGET_TOKEN",
+              "GHEC_TARGET_APP_ID",
+              "GHEC_TARGET_APP_PRIVATE_KEY",
+              "GHEC_TARGET_APP_INSTALLATION_ID",
             ],
           },
         ],
@@ -131,27 +131,27 @@ describe("migration capability report", () => {
             code: "source-auth-missing",
             message: "Missing Bitbucket Server source authentication",
             environment: [
-              "BITBUCKET_SERVER_URL",
-              "BITBUCKET_SERVER_USERNAME",
-              "BITBUCKET_SERVER_PASSWORD",
+              "BITBUCKET_SOURCE_URL",
+              "BITBUCKET_SOURCE_USERNAME",
+              "BITBUCKET_SOURCE_TOKEN",
             ],
           },
           {
             code: "bitbucket-sftp-missing",
             message:
-              "Bitbucket migration SFTP is not configured: BITBUCKET_SERVER_URL is required; BITBUCKET_SERVER_SSH_USERNAME is required; BITBUCKET_SERVER_SSH_PRIVATE_KEY is required; BITBUCKET_SERVER_SSH_HOST_KEY_SHA256 is required; ARCHIVE_DIR is required",
+              "Bitbucket migration SFTP is not configured: BITBUCKET_SOURCE_URL is required; BITBUCKET_SOURCE_SSH_USERNAME is required; BITBUCKET_SOURCE_SSH_PRIVATE_KEY is required; BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256 is required; ARCHIVE_DIR is required",
             environment: [
-              "BITBUCKET_SERVER_URL",
-              "BITBUCKET_SERVER_SSH_USERNAME",
-              "BITBUCKET_SERVER_SSH_PRIVATE_KEY",
-              "BITBUCKET_SERVER_SSH_HOST_KEY_SHA256",
+              "BITBUCKET_SOURCE_URL",
+              "BITBUCKET_SOURCE_SSH_USERNAME",
+              "BITBUCKET_SOURCE_SSH_PRIVATE_KEY",
+              "BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256",
               "ARCHIVE_DIR",
             ],
             issues: [
-              "BITBUCKET_SERVER_URL is required",
-              "BITBUCKET_SERVER_SSH_USERNAME is required",
-              "BITBUCKET_SERVER_SSH_PRIVATE_KEY is required",
-              "BITBUCKET_SERVER_SSH_HOST_KEY_SHA256 is required",
+              "BITBUCKET_SOURCE_URL is required",
+              "BITBUCKET_SOURCE_SSH_USERNAME is required",
+              "BITBUCKET_SOURCE_SSH_PRIVATE_KEY is required",
+              "BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256 is required",
               "ARCHIVE_DIR is required",
             ],
           },
@@ -159,10 +159,10 @@ describe("migration capability report", () => {
             code: "target-auth-missing",
             message: "Missing GitHub target authentication",
             environment: [
-              "GH_TARGET_PAT",
-              "GH_TARGET_APP_ID",
-              "GH_TARGET_APP_PRIVATE_KEY",
-              "GH_TARGET_APP_INSTALLATION_ID",
+              "GHEC_TARGET_TOKEN",
+              "GHEC_TARGET_APP_ID",
+              "GHEC_TARGET_APP_PRIVATE_KEY",
+              "GHEC_TARGET_APP_INSTALLATION_ID",
             ],
           },
         ],
@@ -180,7 +180,7 @@ describe("migration capability report", () => {
         {
           code: "target-profile-not-configured",
           message: "Migration target profile 'missing' is not configured",
-          environment: ["GHES_TARGET_API_URL"],
+          environment: ["GHES_TARGET_URL"],
         },
       ],
     });
@@ -200,8 +200,8 @@ describe("migration capability report", () => {
       }).reasons.map((reason) => reason.code),
     ).toEqual(["source-auth-missing", "gitlab-archive-storage-missing"]);
 
-    process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example.com";
-    process.env.GITLAB_SOURCE_PAT = "gitlab-token";
+    process.env.GITLAB_SOURCE_URL = "https://gitlab.example.com";
+    process.env.GITLAB_SOURCE_TOKEN = "gitlab-token";
     process.env.ARCHIVE_DIR = "/archives";
     expect(getMigrationCapability("gitlab", "ghec", { targetAuthProvided: true })).toMatchObject({
       status: "ready",
@@ -210,18 +210,18 @@ describe("migration capability report", () => {
   });
 
   test("distinguishes supported GHES execution by source provider", () => {
-    process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
-    process.env.GHES_TARGET_ADMIN_USERNAME = "site-admin";
-    process.env.GHES_TARGET_ADMIN_PAT = "admin-token";
+    process.env.GHES_TARGET_URL = "https://ghes.example.com";
+    process.env.GHES_TARGET_USERNAME = "site-admin";
+    process.env.GHES_TARGET_TOKEN = "admin-token";
     process.env.GHES_TARGET_SSH_PRIVATE_KEY =
       "-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----";
     process.env.GHES_TARGET_SSH_HOST_KEY_SHA256 = "fingerprint";
     process.env.ARCHIVE_DIR = "/archives";
     process.env.EXPORTER_ARCHIVE_VOLUME = "gh-migrate-archives";
-    process.env.BITBUCKET_SERVER_URL = "https://bitbucket.example.com";
-    process.env.BITBUCKET_SERVER_USERNAME = "migration-user";
-    process.env.BITBUCKET_SERVER_PASSWORD = "password";
-    process.env.BBS_EXPORTER_IMAGE = "gh-migrate/bbs-exporter:latest";
+    process.env.BITBUCKET_SOURCE_URL = "https://bitbucket.example.com";
+    process.env.BITBUCKET_SOURCE_USERNAME = "migration-user";
+    process.env.BITBUCKET_SOURCE_TOKEN = "password";
+    process.env.BITBUCKET_EXPORTER_IMAGE = "gh-migrate/bbs-exporter:latest";
 
     const capabilities = getCapabilityReport().migrations.filter(
       (capability) => capability.targetPlatform === "ghes",
@@ -288,24 +288,24 @@ describe("migration capability report", () => {
     "reports GitLab-to-GHES from %s ready only with the GitLab exporter settings",
     (url) => {
       configureBitbucketGhes();
-      process.env.GITLAB_SOURCE_API_URL = url;
-      process.env.GITLAB_SOURCE_PAT = "synthetic-gitlab-token";
+      process.env.GITLAB_SOURCE_URL = url;
+      process.env.GITLAB_SOURCE_TOKEN = "synthetic-gitlab-token";
       const blocked = getMigrationCapability("gitlab", "ghes");
       expect(blocked.status).toBe("blocked");
       expect(blocked.reasons.flatMap(({ environment }) => environment)).toEqual([
-        "GL_EXPORTER_IMAGE",
+        "GITLAB_EXPORTER_IMAGE",
         "GITLAB_SOURCE_USERNAME",
       ]);
       expect(JSON.stringify(blocked)).not.toContain("synthetic");
 
       process.env.GITLAB_SOURCE_USERNAME = "migration-user";
-      process.env.GL_EXPORTER_IMAGE = "gh-migrate/gl-exporter:synthetic";
+      process.env.GITLAB_EXPORTER_IMAGE = "gh-migrate/gl-exporter:synthetic";
       expect(getMigrationCapability("gitlab", "ghes")).toMatchObject({
         status: "ready",
         reasons: [],
       });
       // The GHEC route does not need the exporter or the GHES appliance.
-      delete process.env.GL_EXPORTER_IMAGE;
+      delete process.env.GITLAB_EXPORTER_IMAGE;
       delete process.env.GHES_TARGET_SSH_PRIVATE_KEY;
       expect(getMigrationCapability("gitlab", "ghec")).toMatchObject({
         status: "blocked",
@@ -324,7 +324,7 @@ describe("migration capability report", () => {
   });
 
   test("logs route reason codes and setting names without credential values or alias warnings", () => {
-    process.env.GH_SOURCE_PAT = "source-secret";
+    process.env.GITHUB_SOURCE_TOKEN = "source-secret";
     process.env.GL_EXPORTER_RUNTIME = "legacy-runtime";
     const messages: string[] = [];
     const logger = {
@@ -338,19 +338,19 @@ describe("migration capability report", () => {
     expect(messages.join("\n")).not.toContain("source-secret");
     expect(messages.join("\n")).not.toContain("legacy-runtime");
 
-    process.env.GH_TARGET_PAT = "target-secret";
+    process.env.GHEC_TARGET_TOKEN = "target-secret";
     messages.length = 0;
     logCapabilityReport(getCapabilityReport(), logger);
     expect(messages.join("\n")).not.toContain("target-secret");
     expect(messages[0]).toBe(
-      "[setup] Migration capabilities: github->ghec=ready; gitlab->ghec=blocked(source-auth-missing,gitlab-archive-storage-missing: ARCHIVE_DIR is required); bitbucket-server->ghec=blocked(source-auth-missing,bitbucket-sftp-missing: BITBUCKET_SERVER_URL is required; BITBUCKET_SERVER_SSH_USERNAME is required; BITBUCKET_SERVER_SSH_PRIVATE_KEY is required; BITBUCKET_SERVER_SSH_HOST_KEY_SHA256 is required; ARCHIVE_DIR is required)",
+      "[setup] Migration capabilities: github->ghec=ready; gitlab->ghec=blocked(source-auth-missing,gitlab-archive-storage-missing: ARCHIVE_DIR is required); bitbucket-server->ghec=blocked(source-auth-missing,bitbucket-sftp-missing: BITBUCKET_SOURCE_URL is required; BITBUCKET_SOURCE_SSH_USERNAME is required; BITBUCKET_SOURCE_SSH_PRIVATE_KEY is required; BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256 is required; ARCHIVE_DIR is required)",
     );
   });
 
   test("logs the setting names and rules behind a blocked route without values", () => {
     configureBitbucketGhes();
     delete process.env.EXPORTER_ARCHIVE_VOLUME;
-    process.env.GH_TARGET_PAT = "synthetic-target-token";
+    process.env.GHEC_TARGET_TOKEN = "synthetic-target-token";
     const messages: string[] = [];
     logCapabilityReport(getCapabilityReport(), { info: (message) => messages.push(message) });
 

@@ -66,16 +66,16 @@ test.each([
 
 test("each provider resolves a blank source URL to its own server-configured source", () => {
   const keys = [
-    "GH_SOURCE_API_URL",
-    "GITLAB_SOURCE_API_URL",
-    "BITBUCKET_SERVER_URL",
-    "BITBUCKET_SERVER_ALLOW_INSECURE_HTTP",
+    "GITHUB_SOURCE_URL",
+    "GITLAB_SOURCE_URL",
+    "BITBUCKET_SOURCE_URL",
+    "BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP",
   ];
   const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
-  process.env.GH_SOURCE_API_URL = "https://ghes.example.com/api/v3";
-  process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example.com";
-  process.env.BITBUCKET_SERVER_URL = "http://bitbucket.example.com";
-  process.env.BITBUCKET_SERVER_ALLOW_INSECURE_HTTP = "true";
+  process.env.GITHUB_SOURCE_URL = "https://ghes.example.com/api/v3";
+  process.env.GITLAB_SOURCE_URL = "https://gitlab.example.com";
+  process.env.BITBUCKET_SOURCE_URL = "http://bitbucket.example.com";
+  process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP = "true";
   try {
     const { resolveEffectiveSourceApiUrl: resolve } = createMigrationSourceRuntime();
     expect(resolve({})).toBe("https://ghes.example.com/api/v3");

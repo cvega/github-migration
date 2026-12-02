@@ -5,20 +5,20 @@ import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { actions, load } from "./+page.server";
 
 const keys = [
-  "GHES_TARGET_API_URL",
+  "GHES_TARGET_URL",
   "GHES_TARGET_ID",
-  "GHES_TARGET_ADMIN_PAT",
-  "GHES_TARGET_ORG",
+  "GHES_TARGET_TOKEN",
+  "GHES_TARGET_ORGS",
 ] as const;
 const saved = new Map(keys.map((k) => [k, process.env[k]]));
 const api = "https://fixture.invalid/api/v3";
 const connection = JSON.stringify(["fixture", api]);
 beforeEach(() => {
   Object.assign(process.env, {
-    GHES_TARGET_API_URL: api,
+    GHES_TARGET_URL: api,
     GHES_TARGET_ID: "fixture",
-    GHES_TARGET_ADMIN_PAT: "unit-test-only",
-    GHES_TARGET_ORG: "",
+    GHES_TARGET_TOKEN: "unit-test-only",
+    GHES_TARGET_ORGS: "",
   });
   initStore(":memory:", [authStore]);
   getDb().run(`INSERT INTO app_users(id,username,password_hash,role,created_at,updated_at) VALUES

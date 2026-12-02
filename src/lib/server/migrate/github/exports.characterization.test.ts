@@ -73,6 +73,7 @@ function migration(): Migration {
     sourceOrg: "acme",
     sourceRepo: "widget",
     targetOrg: "cloud",
+    targetApiUrl: "https://api.acme.ghe.com",
   } as Migration;
 }
 
@@ -96,7 +97,8 @@ function transport(urls: { git: string; metadata: string }) {
       operations.push(`org:${org}`);
       return "4242";
     },
-    uploadArchive: async (file, name, organizationId, token) => {
+    uploadArchive: async (file, name, organizationId, token, uploadsUrl) => {
+      expect(uploadsUrl).toBe("https://uploads.acme.ghe.com");
       uploads.push({
         name,
         body: new TextDecoder().decode(file instanceof Blob ? await file.arrayBuffer() : file),

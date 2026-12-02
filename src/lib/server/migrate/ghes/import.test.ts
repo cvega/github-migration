@@ -98,15 +98,15 @@ function adapter(worker: ExporterWorker): ExporterGhesSourceAdapter {
 }
 
 // Queued GHES fixtures dispatch only against a configured destination.
-const priorGhesTarget = process.env.GHES_TARGET_API_URL;
+const priorGhesTarget = process.env.GHES_TARGET_URL;
 beforeEach(() => {
-  process.env.GHES_TARGET_API_URL = "https://ghes.example";
+  process.env.GHES_TARGET_URL = "https://ghes.example";
   initStore(":memory:", [migrateStore]);
 });
 afterEach(() => {
   closeStore();
-  if (priorGhesTarget === undefined) delete process.env.GHES_TARGET_API_URL;
-  else process.env.GHES_TARGET_API_URL = priorGhesTarget;
+  if (priorGhesTarget === undefined) delete process.env.GHES_TARGET_URL;
+  else process.env.GHES_TARGET_URL = priorGhesTarget;
 });
 
 describe("GHES import execution", () => {
@@ -229,8 +229,8 @@ describe("GHES import execution", () => {
           createdAt: scenario === "expired" ? new Date(0).toISOString() : record.startedAt,
         });
       }
-      const previous = process.env.GHES_EXPORT_TIMEOUT_MS;
-      process.env.GHES_EXPORT_TIMEOUT_MS = scenario === "running" ? "100" : "60000";
+      const previous = process.env.GHES_TARGET_EXPORT_TIMEOUT_MS;
+      process.env.GHES_TARGET_EXPORT_TIMEOUT_MS = scenario === "running" ? "100" : "60000";
       const registration = activeMigrationRuns.claim(record.id)!;
       activeMigrationRuns.enqueue("next", { sourceRepo: "group/next", targetOrg: "target" });
       const launched: string[] = [];
@@ -273,8 +273,8 @@ describe("GHES import execution", () => {
       } finally {
         activeMigrationRuns.finish(record.id, registration.token);
         activeMigrationRuns.dropQueued("next");
-        if (previous === undefined) delete process.env.GHES_EXPORT_TIMEOUT_MS;
-        else process.env.GHES_EXPORT_TIMEOUT_MS = previous;
+        if (previous === undefined) delete process.env.GHES_TARGET_EXPORT_TIMEOUT_MS;
+        else process.env.GHES_TARGET_EXPORT_TIMEOUT_MS = previous;
       }
     },
   );

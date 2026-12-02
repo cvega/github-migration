@@ -161,7 +161,7 @@ export function sourceTlsPolicyError(sourceApiUrl: string): string | null {
       // Malformed policy entries grant no exception.
     }
   }
-  return "Source TLS verification can only be disabled for an exact source approved in GH_ALLOW_INSECURE_SOURCE_TLS";
+  return "Source TLS verification can only be disabled for an exact source approved in GITHUB_SOURCE_INSECURE_TLS_URLS";
 }
 
 function approvedSourceFetch(baseUrl: string): GitHubFetch {
@@ -212,7 +212,7 @@ export function createClients(opts: {
     fetch: opts.noSslVerify ? approvedSourceFetch(srcBaseUrl) : sourceFetch(srcBaseUrl),
   });
 
-  const tgtBaseUrl = opts.targetApiUrl || "https://api.github.com";
+  const tgtBaseUrl = opts.targetApiUrl || config.targets.ghec.apiUrl();
   return {
     ...createTargetClients(opts.targetAuth, tgtBaseUrl),
     source: srcSide.client,

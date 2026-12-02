@@ -34,21 +34,21 @@ GH_MIGRATE_USER=migration-admin
 GH_MIGRATE_PASS='<unique 12-128 character dashboard password>'
 ORIGIN=http://localhost:3000
 
-BITBUCKET_SERVER_URL=https://bitbucket.example.com
-BITBUCKET_SERVER_USERNAME=bb-migration
-BITBUCKET_SERVER_PASSWORD='<Bitbucket service-account credential>'
-BITBUCKET_SERVER_PROJECT_KEYS=PLAT
+BITBUCKET_SOURCE_URL=https://bitbucket.example.com
+BITBUCKET_SOURCE_USERNAME=bb-migration
+BITBUCKET_SOURCE_TOKEN='<Bitbucket service-account credential>'
+BITBUCKET_SOURCE_PROJECTS=PLAT
 
 GHES_TARGET_NAME='GHES pilot'
-GHES_TARGET_API_URL=https://github.example.com/api/v3
-GHES_TARGET_ORG=pilot-imports
-GHES_TARGET_ADMIN_USERNAME=ghes-migration-admin
-GHES_TARGET_ADMIN_PAT='<PAT for this GHES site administrator>'
+GHES_TARGET_URL=https://github.example.com/api/v3
+GHES_TARGET_ORGS=pilot-imports
+GHES_TARGET_USERNAME=ghes-migration-admin
+GHES_TARGET_TOKEN='<PAT for this GHES site administrator>'
 GHES_TARGET_SSH_HOST=ghes-admin.example.com
 GHES_TARGET_SSH_PRIVATE_KEY='<one-line base64 of the deployment private key>'
 GHES_TARGET_SSH_HOST_KEY_SHA256='SHA256:<verified appliance host fingerprint>'
 
-BBS_EXPORTER_IMAGE=gh-migrate/bitbucket-exporter:1.13.0
+BITBUCKET_EXPORTER_IMAGE=gh-migrate/bitbucket-exporter:1.13.0
 EXPORTER_ARCHIVE_VOLUME=pilot-migration-archives
 ```
 
@@ -71,7 +71,7 @@ docker run --rm --pull=never --network none --read-only --user 65534:65534 \
 ```
 
 Expect `bbs-exporter 1.13.0`; the dashboard starts one container per repository.
-For an approved registry image, set `BBS_EXPORTER_IMAGE` to its `@sha256:` digest,
+For an approved registry image, set `BITBUCKET_EXPORTER_IMAGE` to its `@sha256:` digest,
 pull it and run the same check.
 
 ## 3. Start and check
@@ -96,7 +96,7 @@ bootstrap values as in [Deployment](deployment.md#first-start).
 1. **Profile.** Open **Profile → New profile**, choose **Bitbucket Server**, use
    **Discover namespaces** to pick `PLAT`, and **Start profile**. Confirm the
    report lists `PLAT/widgets`. Profiling only reads the source.
-2. **Grant.** Organizations in `GHES_TARGET_ORG` appear in **Manage targets**.
+2. **Grant.** Organizations in `GHES_TARGET_ORGS` appear in **Manage targets**.
    For another operator, assign `PLAT` to that destination with **View and
    migrate** in **Manage users → user → Migration access**.
 3. **Map.** In **Mappings**, map Bitbucket usernames to existing GHES logins and

@@ -15,7 +15,7 @@ import {
 test("scopes the approved TLS policy to the source API and its App authentication", async () => {
   const origin = "https://fixture.invalid:8443";
   const sourceApiUrl = `${origin}/api/v3`;
-  const oldPolicy = process.env.GH_ALLOW_INSECURE_SOURCE_TLS;
+  const oldPolicy = process.env.GITHUB_SOURCE_INSECURE_TLS_URLS;
   using warn = spyOn(console, "warn").mockImplementation(() => {});
   using transport = spyOn(globalThis, "fetch").mockImplementation((async (
     input: RequestInfo | URL,
@@ -40,7 +40,7 @@ test("scopes the approved TLS policy to the source API and its App authenticatio
     return Response.json({ data: { viewer: { login: "fixture" } } });
   }) as typeof fetch);
   try {
-    process.env.GH_ALLOW_INSECURE_SOURCE_TLS = sourceApiUrl;
+    process.env.GITHUB_SOURCE_INSECURE_TLS_URLS = sourceApiUrl;
     const options = {
       sourceApiUrl,
       sourceAuth: { token: "fixture" },
@@ -69,7 +69,7 @@ test("scopes the approved TLS policy to the source API and its App authenticatio
     await ordinary.source.request("GET /meta");
     expect(() =>
       createClients({ ...options, sourceApiUrl: `${origin}/other/api/v3`, noSslVerify: true }),
-    ).toThrow("GH_ALLOW_INSECURE_SOURCE_TLS");
+    ).toThrow("GITHUB_SOURCE_INSECURE_TLS_URLS");
     expect(warn).toHaveBeenCalledTimes(1);
 
     expect(
@@ -92,8 +92,8 @@ test("scopes the approved TLS policy to the source API and its App authenticatio
       [`${sourceApiUrl}/meta`, undefined, undefined],
     ]);
   } finally {
-    if (oldPolicy === undefined) delete process.env.GH_ALLOW_INSECURE_SOURCE_TLS;
-    else process.env.GH_ALLOW_INSECURE_SOURCE_TLS = oldPolicy;
+    if (oldPolicy === undefined) delete process.env.GITHUB_SOURCE_INSECURE_TLS_URLS;
+    else process.env.GITHUB_SOURCE_INSECURE_TLS_URLS = oldPolicy;
   }
 });
 

@@ -17,14 +17,14 @@ import { mappingKey } from "$lib/source/mapping-key";
 import { saveMappingInput } from "./saved";
 
 const keys = [
-  "GITLAB_SOURCE_API_URL",
-  "GH_TARGET_PAT",
-  "GH_TARGET_ORG",
-  "GHES_TARGET_API_URL",
-  "GHES_TARGET_ORG",
-  "GHES_TARGET_ADMIN_PAT",
+  "GITLAB_SOURCE_URL",
+  "GHEC_TARGET_TOKEN",
+  "GHEC_TARGET_ORGS",
+  "GHES_TARGET_URL",
+  "GHES_TARGET_ORGS",
+  "GHES_TARGET_TOKEN",
   "BITBUCKET_SOURCE_EDITION",
-  "BITBUCKET_SERVER_URL",
+  "BITBUCKET_SOURCE_URL",
 ] as const;
 const original = new Map(keys.map((key) => [key, process.env[key]]));
 const GHES_API = "https://ghes.example.com/api/v3";
@@ -33,12 +33,12 @@ const locals = { authEnabled: false } as App.Locals;
 beforeEach(() => {
   initStore(":memory:", [...DOMAIN_STORES]);
   for (const key of keys) delete process.env[key];
-  process.env.GH_TARGET_ORG = "cloud-org";
-  process.env.GH_TARGET_PAT = "cloud-token";
-  process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
-  process.env.GHES_TARGET_ORG = "server-org";
-  process.env.GHES_TARGET_ADMIN_PAT = "server-token";
-  process.env.BITBUCKET_SERVER_URL = "https://bitbucket.example.com";
+  process.env.GHEC_TARGET_ORGS = "cloud-org";
+  process.env.GHEC_TARGET_TOKEN = "cloud-token";
+  process.env.GHES_TARGET_URL = "https://ghes.example.com";
+  process.env.GHES_TARGET_ORGS = "server-org";
+  process.env.GHES_TARGET_TOKEN = "server-token";
+  process.env.BITBUCKET_SOURCE_URL = "https://bitbucket.example.com";
 });
 
 afterEach(() => {
@@ -215,7 +215,7 @@ describe("saving identity mappings", () => {
   });
 
   test("reports why a Bitbucket identity cannot be built", async () => {
-    delete process.env.BITBUCKET_SERVER_URL;
+    delete process.env.BITBUCKET_SOURCE_URL;
     const result = await saveMappingInput(
       form({
         ...ghes,
@@ -342,9 +342,9 @@ describe("saving identity mappings", () => {
 });
 
 test("typed and profiled GitLab identities round-trip through CSV to the same approval", async () => {
-  process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example/api/v4";
+  process.env.GITLAB_SOURCE_URL = "https://gitlab.example/api/v4";
   const client = new GitLabClient({
-    baseUrl: process.env.GITLAB_SOURCE_API_URL,
+    baseUrl: process.env.GITLAB_SOURCE_URL,
     token: "fixture",
     fetch: async (url) => {
       const path = new URL(url.toString()).pathname;
@@ -423,7 +423,7 @@ test("reclaim source labels survive CSV imports and refuse a replaced source", a
   expect(listIdentityMappings("https://api.github.com", "cloud-org")[0]?.sourceLabel).toBe(
     source.reclaimSource,
   );
-  process.env.BITBUCKET_SERVER_URL = "https://replacement.example";
+  process.env.BITBUCKET_SOURCE_URL = "https://replacement.example";
   expect(await saveMappingInput(form({ ...common, ...source }), locals)).toMatchObject({
     status: 400,
   });

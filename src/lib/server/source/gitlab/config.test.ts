@@ -8,10 +8,10 @@ import {
 } from "./config";
 
 const ENV_KEYS = [
-  "GITLAB_SOURCE_API_URL",
-  "GITLAB_SOURCE_PAT",
-  "GH_SOURCE_API_URL",
-  "GH_SOURCE_PAT",
+  "GITLAB_SOURCE_URL",
+  "GITLAB_SOURCE_TOKEN",
+  "GITHUB_SOURCE_URL",
+  "GITHUB_SOURCE_TOKEN",
   "GITLAB_SOURCE_PROFILE_REQUEST_BUDGET",
 ] as const;
 const originalEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
@@ -26,23 +26,23 @@ afterEach(() => {
 
 describe("GitLab source credentials", () => {
   test("requires explicit GitLab settings and never infers them from GitHub settings", () => {
-    delete process.env.GITLAB_SOURCE_API_URL;
-    delete process.env.GITLAB_SOURCE_PAT;
-    process.env.GH_SOURCE_API_URL = "https://gitlab.example.com/api/v4";
-    process.env.GH_SOURCE_PAT = "gitlab-looking-token";
+    delete process.env.GITLAB_SOURCE_URL;
+    delete process.env.GITLAB_SOURCE_TOKEN;
+    process.env.GITHUB_SOURCE_URL = "https://gitlab.example.com/api/v4";
+    process.env.GITHUB_SOURCE_TOKEN = "gitlab-looking-token";
 
     expect(getGitLabSourceConfig()).toEqual({ apiUrl: "", authAvailable: false });
     expect(() => getGitLabSourceClient()).toThrow(GitLabSourceConfigurationError);
   });
 
   test("requires both the GitLab URL and PAT", () => {
-    process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example.com";
-    delete process.env.GITLAB_SOURCE_PAT;
+    process.env.GITLAB_SOURCE_URL = "https://gitlab.example.com";
+    delete process.env.GITLAB_SOURCE_TOKEN;
     expect(getGitLabSourceConfig().authAvailable).toBe(false);
-    expect(() => getGitLabSourceClient()).toThrow("GITLAB_SOURCE_PAT");
+    expect(() => getGitLabSourceClient()).toThrow("GITLAB_SOURCE_TOKEN");
 
-    delete process.env.GITLAB_SOURCE_API_URL;
-    process.env.GITLAB_SOURCE_PAT = "secret-token";
+    delete process.env.GITLAB_SOURCE_URL;
+    process.env.GITLAB_SOURCE_TOKEN = "secret-token";
     expect(getGitLabSourceConfig().authAvailable).toBe(false);
     expect(() => getGitLabSourceClient()).toThrow(GitLabSourceConfigurationError);
   });
@@ -52,8 +52,8 @@ describe("GitLab source credentials", () => {
       ["   ", "secret-token", ""],
       ["https://gitlab.example.com", "   ", "https://gitlab.example.com/api/v4"],
     ] as const) {
-      process.env.GITLAB_SOURCE_API_URL = apiUrl;
-      process.env.GITLAB_SOURCE_PAT = token;
+      process.env.GITLAB_SOURCE_URL = apiUrl;
+      process.env.GITLAB_SOURCE_TOKEN = token;
 
       expect(getGitLabSourceConfig()).toEqual({ apiUrl: expectedApiUrl, authAvailable: false });
       try {
@@ -67,8 +67,8 @@ describe("GitLab source credentials", () => {
   });
 
   test("normalizes the configured API URL without exposing the PAT", () => {
-    process.env.GITLAB_SOURCE_API_URL = "  https://code.example.com/gitlab/  ";
-    process.env.GITLAB_SOURCE_PAT = " secret-token ";
+    process.env.GITLAB_SOURCE_URL = "  https://code.example.com/gitlab/  ";
+    process.env.GITLAB_SOURCE_TOKEN = " secret-token ";
 
     expect(getGitLabSourceConfig()).toEqual({
       apiUrl: "https://code.example.com/gitlab/api/v4",
@@ -81,13 +81,13 @@ describe("GitLab source credentials", () => {
   });
 
   test("rejects unsafe configured URLs", () => {
-    process.env.GITLAB_SOURCE_API_URL = "http://gitlab.example.com";
-    process.env.GITLAB_SOURCE_PAT = "secret-token";
+    process.env.GITLAB_SOURCE_URL = "http://gitlab.example.com";
+    process.env.GITLAB_SOURCE_TOKEN = "secret-token";
 
     expect(getGitLabSourceConfig()).toEqual({ apiUrl: "", authAvailable: false });
     expect(() => getGitLabSourceClient()).toThrow("must use HTTPS");
 
-    process.env.GITLAB_SOURCE_API_URL = "https://secret@gitlab.example.com";
+    process.env.GITLAB_SOURCE_URL = "https://secret@gitlab.example.com";
     expect(getGitLabSourceConfig()).toEqual({ apiUrl: "", authAvailable: false });
   });
 });

@@ -129,16 +129,16 @@ test.each(["gitlab", "bitbucket-server"] as const)(
 
 describe("gitlab profile request budget", () => {
   const ENV_KEYS = [
-    "GITLAB_SOURCE_API_URL",
-    "GITLAB_SOURCE_PAT",
+    "GITLAB_SOURCE_URL",
+    "GITLAB_SOURCE_TOKEN",
     "GITLAB_SOURCE_PROFILE_REQUEST_BUDGET",
   ] as const;
   const original = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
   let fetchSpy: ReturnType<typeof spyOn<typeof globalThis, "fetch">> | undefined;
 
   beforeEach(() => {
-    process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example.com";
-    process.env.GITLAB_SOURCE_PAT = "secret-token";
+    process.env.GITLAB_SOURCE_URL = "https://gitlab.example.com";
+    process.env.GITLAB_SOURCE_TOKEN = "secret-token";
   });
   afterEach(() => {
     fetchSpy?.mockRestore();

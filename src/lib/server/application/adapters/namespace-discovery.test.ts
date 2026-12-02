@@ -33,7 +33,7 @@ test("enterprise discovery follows later pages and deduplicates eligible namespa
       keys: ["AA", "BB"],
       found: 2,
       outOfScope: 0,
-      scopeVariable: "BITBUCKET_SERVER_PROJECT_KEYS",
+      scopeVariable: "BITBUCKET_SOURCE_PROJECTS",
     });
     expect(cursors).toEqual([0, 17]);
   } finally {
@@ -67,9 +67,9 @@ test("enterprise discovery counts namespaces removed by the credential scope", (
   withEnv(
     {
       PROFILE_CONNECTION_SCOPE: undefined,
-      GITLAB_SOURCE_NAMESPACE: "test-group",
-      GITLAB_SOURCE_API_URL: "https://gitlab.internal.example/api/v4",
-      GITLAB_SOURCE_PAT: "test-token",
+      GITLAB_SOURCE_GROUPS: "test-group",
+      GITLAB_SOURCE_URL: "https://gitlab.internal.example/api/v4",
+      GITLAB_SOURCE_TOKEN: "test-token",
     },
     async () => {
       const result = await enterpriseNamespaces(
@@ -82,7 +82,7 @@ test("enterprise discovery counts namespaces removed by the credential scope", (
         keys: ["test-group"],
         found: 4,
         outOfScope: 2,
-        scopeVariable: "GITLAB_SOURCE_NAMESPACE",
+        scopeVariable: "GITLAB_SOURCE_GROUPS",
       });
     },
   ));
@@ -91,25 +91,25 @@ test("out-of-scope namespaces are filtered before format admission", async () =>
   const cases = [
     {
       provider: "gitlab",
-      env: { GITLAB_SOURCE_NAMESPACE: "test-group" },
+      env: { GITLAB_SOURCE_GROUPS: "test-group" },
       entries: ["a//b", "test-group", "bad path"],
       keys: ["test-group"],
-      scopeVariable: "GITLAB_SOURCE_NAMESPACE",
+      scopeVariable: "GITLAB_SOURCE_GROUPS",
     },
     {
       provider: "bitbucket-server",
-      env: { BITBUCKET_SERVER_PROJECT_KEYS: "PLAT" },
+      env: { BITBUCKET_SOURCE_PROJECTS: "PLAT" },
       entries: ["~USER", "PLAT", "bad key!"],
       keys: ["PLAT"],
-      scopeVariable: "BITBUCKET_SERVER_PROJECT_KEYS",
+      scopeVariable: "BITBUCKET_SOURCE_PROJECTS",
     },
   ] as const;
   for (const item of cases)
     await withEnv(
       {
         PROFILE_CONNECTION_SCOPE: undefined,
-        GITLAB_SOURCE_API_URL: "https://gitlab.internal.example/api/v4",
-        GITLAB_SOURCE_PAT: "test-token",
+        GITLAB_SOURCE_URL: "https://gitlab.internal.example/api/v4",
+        GITLAB_SOURCE_TOKEN: "test-token",
         ...item.env,
       },
       async () => {
@@ -145,17 +145,17 @@ test("empty discovery names the scope variable without exposing provider data", 
       keys: [],
       found: 16,
       outOfScope: 16,
-      scopeVariable: "GITLAB_SOURCE_NAMESPACE",
+      scopeVariable: "GITLAB_SOURCE_GROUPS",
     }),
   ).toBe(
-    "Discovery found 16 GitLab groups, but all are outside the configured scope (GITLAB_SOURCE_NAMESPACE). No profiles queued.",
+    "Discovery found 16 GitLab groups, but all are outside the configured scope (GITLAB_SOURCE_GROUPS). No profiles queued.",
   );
   expect(
     describeEmptyDiscovery("bitbucket-server", {
       keys: [],
       found: 0,
       outOfScope: 0,
-      scopeVariable: "BITBUCKET_SERVER_PROJECT_KEYS",
+      scopeVariable: "BITBUCKET_SOURCE_PROJECTS",
     }),
   ).toBe(
     "Discovery found no Bitbucket Server projects visible to the source credentials. No profiles queued.",
@@ -165,15 +165,17 @@ test("empty discovery names the scope variable without exposing provider data", 
       keys: ["a"],
       found: 3,
       outOfScope: 2,
-      scopeVariable: "GH_SOURCE_ORG",
+      scopeVariable: "GITHUB_SOURCE_ORGS",
     }),
-  ).toBe("2 of 3 GitHub organizations found are outside the configured scope (GH_SOURCE_ORG).");
+  ).toBe(
+    "2 of 3 GitHub organizations found are outside the configured scope (GITHUB_SOURCE_ORGS).",
+  );
   expect(
     describeScopeNotice("github", {
       keys: ["a"],
       found: 1,
       outOfScope: 0,
-      scopeVariable: "GH_SOURCE_ORG",
+      scopeVariable: "GITHUB_SOURCE_ORGS",
     }),
   ).toBeUndefined();
 });
@@ -272,9 +274,9 @@ test("GitLab.com discovery requires an enterprise group before reading pages", (
   withEnv(
     {
       PROFILE_CONNECTION_SCOPE: undefined,
-      GITLAB_SOURCE_NAMESPACE: undefined,
-      GITLAB_SOURCE_API_URL: "https://gitlab.com/api/v4",
-      GITLAB_SOURCE_PAT: "test-token",
+      GITLAB_SOURCE_GROUPS: undefined,
+      GITLAB_SOURCE_URL: "https://gitlab.com/api/v4",
+      GITLAB_SOURCE_TOKEN: "test-token",
     },
     async () => {
       let reads = 0;
@@ -290,9 +292,9 @@ test("GitLab.com discovery requires an enterprise group before reading pages", (
 
 const gitlabEnv = (url: string) => ({
   PROFILE_CONNECTION_SCOPE: undefined,
-  GITLAB_SOURCE_NAMESPACE: undefined,
-  GITLAB_SOURCE_API_URL: url,
-  GITLAB_SOURCE_PAT: "synthetic-token",
+  GITLAB_SOURCE_GROUPS: undefined,
+  GITLAB_SOURCE_URL: url,
+  GITLAB_SOURCE_TOKEN: "synthetic-token",
 });
 
 test("a GitLab.com profile request must name its enterprise group before any request", () =>
@@ -316,7 +318,7 @@ test("a self-managed GitLab profile request may omit the enterprise group", () =
   }));
 
 test("GitLab.com enterprise discovery queues the group's canonical path inside the credential scope", () =>
-  withEnv({ ...gitlabEnv("https://gitlab.com"), GITLAB_SOURCE_NAMESPACE: "acme" }, async () => {
+  withEnv({ ...gitlabEnv("https://gitlab.com"), GITLAB_SOURCE_GROUPS: "acme" }, async () => {
     // Synthetic response shaped to GitLab's group API; no provider response was recorded.
     const requests: string[] = [];
     const network = spyOn(globalThis, "fetch").mockImplementation((async (
@@ -349,13 +351,13 @@ test("GitLab.com enterprise discovery queues the group's canonical path inside t
   }));
 
 test("Bitbucket discovery keeps every project key and names its scope setting", () =>
-  withEnv({ PROFILE_CONNECTION_SCOPE: "github", GH_SOURCE_ORG: undefined }, async () => {
+  withEnv({ PROFILE_CONNECTION_SCOPE: "github", GITHUB_SOURCE_ORGS: undefined }, async () => {
     const result = await enterpriseNamespaces(
       "bitbucket-server",
       new AbortController().signal,
       "",
       page(["AA", "BB"]),
     );
-    expect(result.scopeVariable).toBe("BITBUCKET_SERVER_PROJECT_KEYS");
+    expect(result.scopeVariable).toBe("BITBUCKET_SOURCE_PROJECTS");
     expect(result.keys).toEqual(["AA", "BB"]);
   }));

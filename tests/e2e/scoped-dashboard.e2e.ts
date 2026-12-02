@@ -11,8 +11,8 @@ function seedOperators() {
   const password = randomBytes(16).toString("hex");
   const fixture = fileURLToPath(new URL("./fixtures/portal-users.ts", import.meta.url));
   execFileSync("bun", [fixture, suffix], { env: {
-    ...process.env, BITBUCKET_SERVER_URL: "https://bitbucket.invalid",
-    BITBUCKET_SERVER_PROJECT_KEYS: "", GH_TARGET_ORG: "test-target-org", PORTAL_TEST_PASSWORD: password,
+    ...process.env, BITBUCKET_SOURCE_URL: "https://bitbucket.invalid",
+    BITBUCKET_SOURCE_PROJECTS: "", GHEC_TARGET_ORGS: "test-target-org", PORTAL_TEST_PASSWORD: password,
   } });
   return {suffix,password};
 }
@@ -253,7 +253,7 @@ test("target directory works with native links and forms", async ({ browser, pag
     await page.goto("/admin/targets");
     await page.getByText("Connection details",{exact:true}).focus();
     await page.keyboard.press("Enter");
-    await expect(page.getByText("GH_TARGET_ORG",{exact:true})).toBeVisible();
+    await expect(page.getByText("GHEC_TARGET_ORGS",{exact:true})).toBeVisible();
     await page.getByRole("link",{name:"Add target",exact:true}).click();
     const editor = page.getByRole("region",{name:"Add target"});
     await expect(editor.getByRole("link",{name:"Cloud"})).toHaveAttribute("aria-current","page");

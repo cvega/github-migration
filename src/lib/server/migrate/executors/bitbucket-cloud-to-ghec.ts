@@ -31,7 +31,6 @@ function assertRoute(request: BitbucketToGhecOptions) {
   const profile = requireMigrationTargetProfile(request.targetProfileId);
   if (
     profile.platform !== "ghec" ||
-    profile.apiUrl !== "https://api.github.com" ||
     request.sourceApiUrl !== BITBUCKET_CLOUD_API_URL ||
     request.sourceProvider !== "bitbucket-server" ||
     request.sourceToken ||

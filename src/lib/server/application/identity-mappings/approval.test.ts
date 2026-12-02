@@ -10,14 +10,14 @@ import { DOMAIN_STORES } from "$lib/server/schemas";
 import { inviteIdentity } from "./approval";
 
 const keys = [
-  "GH_TARGET_PAT",
-  "GH_TARGET_ORG",
-  "GH_TARGET_APP_ID",
-  "GH_TARGET_APP_PRIVATE_KEY",
-  "GH_TARGET_APP_INSTALLATION_ID",
-  "GHES_TARGET_API_URL",
-  "GHES_TARGET_ORG",
-  "GHES_TARGET_ADMIN_PAT",
+  "GHEC_TARGET_TOKEN",
+  "GHEC_TARGET_ORGS",
+  "GHEC_TARGET_APP_ID",
+  "GHEC_TARGET_APP_PRIVATE_KEY",
+  "GHEC_TARGET_APP_INSTALLATION_ID",
+  "GHES_TARGET_URL",
+  "GHES_TARGET_ORGS",
+  "GHES_TARGET_TOKEN",
 ] as const;
 const original = new Map(keys.map((key) => [key, process.env[key]]));
 const locals = { authEnabled: false } as App.Locals;
@@ -27,11 +27,11 @@ let invite: ReturnType<typeof spyOn<typeof mannequins, "inviteMappedMannequin">>
 beforeEach(() => {
   initStore(":memory:", [...DOMAIN_STORES]);
   for (const key of keys) delete process.env[key];
-  process.env.GH_TARGET_ORG = "cloud-org";
-  process.env.GH_TARGET_PAT = "cloud-token";
-  process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
-  process.env.GHES_TARGET_ORG = "server-org";
-  process.env.GHES_TARGET_ADMIN_PAT = "server-token";
+  process.env.GHEC_TARGET_ORGS = "cloud-org";
+  process.env.GHEC_TARGET_TOKEN = "cloud-token";
+  process.env.GHES_TARGET_URL = "https://ghes.example.com";
+  process.env.GHES_TARGET_ORGS = "server-org";
+  process.env.GHES_TARGET_TOKEN = "server-token";
   invite = spyOn(mannequins, "inviteMappedMannequin");
 });
 
@@ -86,7 +86,7 @@ describe("inviting a mapped identity", () => {
   });
 
   test("requires configured target authentication", async () => {
-    delete process.env.GHES_TARGET_ADMIN_PAT;
+    delete process.env.GHES_TARGET_TOKEN;
     expect(await inviteIdentity(locals, form())).toMatchObject({
       status: 503,
       data: { mannequinId: "M1", error: "Target authentication is not configured." },
@@ -95,7 +95,7 @@ describe("inviting a mapped identity", () => {
   });
 
   test("refuses a target credential that matches another target's token", async () => {
-    process.env.GH_TARGET_PAT = "server-token";
+    process.env.GHEC_TARGET_TOKEN = "server-token";
     const result = await inviteIdentity(
       locals,
       form({ target: "ghec", organization: "cloud-org" }),

@@ -2,32 +2,32 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { getSetupReadiness } from "./setup";
 
 const KEYS = [
-  "GH_SOURCE_PAT",
-  "GH_TARGET_PAT",
-  "GH_SOURCE_APP_ID",
-  "GH_SOURCE_APP_PRIVATE_KEY",
-  "GH_SOURCE_APP_INSTALLATION_ID",
-  "GH_TARGET_APP_ID",
-  "GH_TARGET_APP_PRIVATE_KEY",
-  "GH_TARGET_APP_INSTALLATION_ID",
-  "GH_SOURCE_API_URL",
-  "GH_SOURCE_ORG",
-  "GH_TARGET_ORG",
-  "GITLAB_SOURCE_API_URL",
-  "GITLAB_SOURCE_PAT",
-  "BITBUCKET_SERVER_URL",
-  "BITBUCKET_SERVER_USERNAME",
-  "BITBUCKET_SERVER_PASSWORD",
-  "BITBUCKET_SERVER_SSH_USERNAME",
-  "BITBUCKET_SERVER_SSH_PRIVATE_KEY",
-  "BITBUCKET_SERVER_SSH_HOST_KEY_SHA256",
+  "GITHUB_SOURCE_TOKEN",
+  "GHEC_TARGET_TOKEN",
+  "GITHUB_SOURCE_APP_ID",
+  "GITHUB_SOURCE_APP_PRIVATE_KEY",
+  "GITHUB_SOURCE_APP_INSTALLATION_ID",
+  "GHEC_TARGET_APP_ID",
+  "GHEC_TARGET_APP_PRIVATE_KEY",
+  "GHEC_TARGET_APP_INSTALLATION_ID",
+  "GITHUB_SOURCE_URL",
+  "GITHUB_SOURCE_ORGS",
+  "GHEC_TARGET_ORGS",
+  "GITLAB_SOURCE_URL",
+  "GITLAB_SOURCE_TOKEN",
+  "BITBUCKET_SOURCE_URL",
+  "BITBUCKET_SOURCE_USERNAME",
+  "BITBUCKET_SOURCE_TOKEN",
+  "BITBUCKET_SOURCE_SSH_USERNAME",
+  "BITBUCKET_SOURCE_SSH_PRIVATE_KEY",
+  "BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256",
   "ARCHIVE_DIR",
-  "GHES_TARGET_API_URL",
-  "GHES_TARGET_ADMIN_USERNAME",
-  "GHES_TARGET_ADMIN_PAT",
+  "GHES_TARGET_URL",
+  "GHES_TARGET_USERNAME",
+  "GHES_TARGET_TOKEN",
   "GHES_TARGET_SSH_PRIVATE_KEY",
   "GHES_TARGET_SSH_HOST_KEY_SHA256",
-  "BBS_EXPORTER_IMAGE",
+  "BITBUCKET_EXPORTER_IMAGE",
   "EXPORTER_ARCHIVE_VOLUME",
 ] as const;
 
@@ -71,9 +71,9 @@ describe("getSetupReadiness", () => {
   });
 
   test("allows profiling when only source auth is configured", () => {
-    process.env.GH_SOURCE_PAT = "source-token";
-    process.env.GH_SOURCE_API_URL = "https://ghes.example.com/api/v3";
-    process.env.GH_SOURCE_ORG = "acme, globex";
+    process.env.GITHUB_SOURCE_TOKEN = "source-token";
+    process.env.GITHUB_SOURCE_URL = "https://ghes.example.com/api/v3";
+    process.env.GITHUB_SOURCE_ORGS = "acme, globex";
 
     const setup = getSetupReadiness(false);
     expect(setup.profileReady).toBe(true);
@@ -84,8 +84,8 @@ describe("getSetupReadiness", () => {
   });
 
   test("allows inventory profiling when only GitLab auth is configured", () => {
-    process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example.com";
-    process.env.GITLAB_SOURCE_PAT = "gitlab-token";
+    process.env.GITLAB_SOURCE_URL = "https://gitlab.example.com";
+    process.env.GITLAB_SOURCE_TOKEN = "gitlab-token";
 
     const setup = getSetupReadiness(false);
     expect(setup.sourceAuthReady).toBe(false);
@@ -98,9 +98,9 @@ describe("getSetupReadiness", () => {
   });
 
   test("allows inventory profiling when only Bitbucket Server auth is configured", () => {
-    process.env.BITBUCKET_SERVER_URL = "https://bitbucket.example.com";
-    process.env.BITBUCKET_SERVER_USERNAME = "migration-user";
-    process.env.BITBUCKET_SERVER_PASSWORD = "bitbucket-password";
+    process.env.BITBUCKET_SOURCE_URL = "https://bitbucket.example.com";
+    process.env.BITBUCKET_SOURCE_USERNAME = "migration-user";
+    process.env.BITBUCKET_SOURCE_TOKEN = "bitbucket-password";
 
     const setup = getSetupReadiness(false);
     expect(setup.sourceAuthReady).toBe(false);
@@ -113,8 +113,8 @@ describe("getSetupReadiness", () => {
   });
 
   test("is complete when source and target credentials are configured", () => {
-    process.env.GH_SOURCE_PAT = "source-token";
-    process.env.GH_TARGET_PAT = "target-token";
+    process.env.GITHUB_SOURCE_TOKEN = "source-token";
+    process.env.GHEC_TARGET_TOKEN = "target-token";
 
     const setup = getSetupReadiness(false);
     expect(setup.automationReady).toBe(true);
@@ -123,26 +123,26 @@ describe("getSetupReadiness", () => {
   });
 
   test("is automation ready with Bitbucket REST, SFTP, and target credentials", () => {
-    process.env.BITBUCKET_SERVER_URL = "https://bitbucket.example.com";
-    process.env.BITBUCKET_SERVER_USERNAME = "migration-user";
-    process.env.BITBUCKET_SERVER_PASSWORD = "bitbucket-password";
-    process.env.BITBUCKET_SERVER_SSH_USERNAME = "bitbucket";
-    process.env.BITBUCKET_SERVER_SSH_PRIVATE_KEY = "private-key";
-    process.env.BITBUCKET_SERVER_SSH_HOST_KEY_SHA256 = "fingerprint";
+    process.env.BITBUCKET_SOURCE_URL = "https://bitbucket.example.com";
+    process.env.BITBUCKET_SOURCE_USERNAME = "migration-user";
+    process.env.BITBUCKET_SOURCE_TOKEN = "bitbucket-password";
+    process.env.BITBUCKET_SOURCE_SSH_USERNAME = "bitbucket";
+    process.env.BITBUCKET_SOURCE_SSH_PRIVATE_KEY = "private-key";
+    process.env.BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256 = "fingerprint";
     process.env.ARCHIVE_DIR = "/tmp/bitbucket-archives";
-    process.env.GH_TARGET_PAT = "target-token";
+    process.env.GHEC_TARGET_TOKEN = "target-token";
 
     expect(getSetupReadiness(false).bitbucketMigrationReady).toBe(true);
     expect(getSetupReadiness(false).automationReady).toBe(true);
-    delete process.env.BITBUCKET_SERVER_SSH_HOST_KEY_SHA256;
+    delete process.env.BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256;
     expect(getSetupReadiness(false).automationReady).toBe(false);
   });
 
   test("is automation ready with GitLab export storage and target credentials", () => {
-    process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example.com";
-    process.env.GITLAB_SOURCE_PAT = "gitlab-token";
+    process.env.GITLAB_SOURCE_URL = "https://gitlab.example.com";
+    process.env.GITLAB_SOURCE_TOKEN = "gitlab-token";
     process.env.ARCHIVE_DIR = "/tmp/gitlab-archives";
-    process.env.GH_TARGET_PAT = "target-token";
+    process.env.GHEC_TARGET_TOKEN = "target-token";
 
     const setup = getSetupReadiness(false);
     expect(setup.gitlabMigrationReady).toBe(true);
@@ -152,17 +152,17 @@ describe("getSetupReadiness", () => {
   });
 
   test("is automation ready when only a Bitbucket-to-GHES route is configured", () => {
-    process.env.BITBUCKET_SERVER_URL = "https://bitbucket.example.com";
-    process.env.BITBUCKET_SERVER_USERNAME = "migration-user";
-    process.env.BITBUCKET_SERVER_PASSWORD = "bitbucket-password";
+    process.env.BITBUCKET_SOURCE_URL = "https://bitbucket.example.com";
+    process.env.BITBUCKET_SOURCE_USERNAME = "migration-user";
+    process.env.BITBUCKET_SOURCE_TOKEN = "bitbucket-password";
     process.env.ARCHIVE_DIR = "/tmp/bitbucket-archives";
-    process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
-    process.env.GHES_TARGET_ADMIN_USERNAME = "site-admin";
-    process.env.GHES_TARGET_ADMIN_PAT = "site-admin-token";
+    process.env.GHES_TARGET_URL = "https://ghes.example.com";
+    process.env.GHES_TARGET_USERNAME = "site-admin";
+    process.env.GHES_TARGET_TOKEN = "site-admin-token";
     process.env.GHES_TARGET_SSH_PRIVATE_KEY =
       "-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----";
     process.env.GHES_TARGET_SSH_HOST_KEY_SHA256 = "fingerprint";
-    process.env.BBS_EXPORTER_IMAGE = "gh-migrate/bbs-exporter:latest";
+    process.env.BITBUCKET_EXPORTER_IMAGE = "gh-migrate/bbs-exporter:latest";
     process.env.EXPORTER_ARCHIVE_VOLUME = "gh-migrate-archives";
 
     const setup = getSetupReadiness(false);
@@ -181,10 +181,10 @@ describe("getSetupReadiness", () => {
   });
 
   test("does not expose or accept unsafe configured source URLs", () => {
-    process.env.GH_SOURCE_PAT = "source-token";
-    process.env.GH_SOURCE_API_URL = "https://secret@ghes.example.com";
-    process.env.GITLAB_SOURCE_PAT = "gitlab-token";
-    process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example.com?private_token=secret";
+    process.env.GITHUB_SOURCE_TOKEN = "source-token";
+    process.env.GITHUB_SOURCE_URL = "https://secret@ghes.example.com";
+    process.env.GITLAB_SOURCE_TOKEN = "gitlab-token";
+    process.env.GITLAB_SOURCE_URL = "https://gitlab.example.com?private_token=secret";
 
     const setup = getSetupReadiness(false);
     expect(setup.sourceAuthReady).toBe(false);

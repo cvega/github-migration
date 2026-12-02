@@ -38,10 +38,10 @@ beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "cloud-manifest-"));
   const env = {
     BITBUCKET_SOURCE_EDITION: "cloud",
-    BITBUCKET_CLOUD_WORKSPACE: "example",
-    BITBUCKET_CLOUD_EMAIL: "fixture@example.invalid",
-    BITBUCKET_CLOUD_API_TOKEN: "fixture",
-    BITBUCKET_CLOUD_TOKEN_EXPIRES_AT: "2099-01-01",
+    BITBUCKET_SOURCE_WORKSPACE: "example",
+    BITBUCKET_SOURCE_USERNAME: "fixture@example.invalid",
+    BITBUCKET_SOURCE_TOKEN: "fixture",
+    BITBUCKET_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
     ARCHIVE_DIR: join(dir, "archives"),
   };
   saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));

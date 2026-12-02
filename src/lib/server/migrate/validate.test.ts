@@ -57,14 +57,14 @@ describe("migration request validation", () => {
 
 describe("provider rules in migration validation", () => {
   const KEYS = [
-    "GH_SOURCE_PAT",
-    "GH_TARGET_PAT",
-    "GH_SOURCE_APP_ID",
-    "GH_SOURCE_APP_PRIVATE_KEY",
-    "GH_SOURCE_APP_INSTALLATION_ID",
-    "GH_TARGET_APP_ID",
-    "GH_TARGET_APP_PRIVATE_KEY",
-    "GH_TARGET_APP_INSTALLATION_ID",
+    "GITHUB_SOURCE_TOKEN",
+    "GHEC_TARGET_TOKEN",
+    "GITHUB_SOURCE_APP_ID",
+    "GITHUB_SOURCE_APP_PRIVATE_KEY",
+    "GITHUB_SOURCE_APP_INSTALLATION_ID",
+    "GHEC_TARGET_APP_ID",
+    "GHEC_TARGET_APP_PRIVATE_KEY",
+    "GHEC_TARGET_APP_INSTALLATION_ID",
   ];
   let saved: Record<string, string | undefined>;
   beforeEach(() => {
@@ -94,7 +94,7 @@ describe("provider rules in migration validation", () => {
       expect(
         determineAuthModeFromRequest({ sourceProvider, sourceRepo: "a/b", targetOrg: "t" }),
       ).toBe("request-pat");
-      process.env.GH_TARGET_PAT = "target";
+      process.env.GHEC_TARGET_TOKEN = "target";
       expect(
         determineAuthModeFromRequest({ sourceProvider, sourceRepo: "a/b", targetOrg: "t" }),
       ).toBe("env-pat");
@@ -103,12 +103,12 @@ describe("provider rules in migration validation", () => {
 
   test("GitHub needs server credentials on both sides", () => {
     const request = { sourceRepo: "a/b", targetOrg: "t" };
-    process.env.GH_TARGET_PAT = "target";
+    process.env.GHEC_TARGET_TOKEN = "target";
     expect(determineAuthModeFromRequest(request)).toBe("request-pat");
     expect(determineAuthModeFromRequest({ ...request, sourceProvider: "github" })).toBe(
       "request-pat",
     );
-    process.env.GH_SOURCE_PAT = "source";
+    process.env.GITHUB_SOURCE_TOKEN = "source";
     expect(determineAuthModeFromRequest(request)).toBe("env-pat");
     expect(determineAuthModeFromRequest({ ...request, sourceToken: "s" })).toBe("request-pat");
   });

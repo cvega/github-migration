@@ -167,7 +167,7 @@
 				{#each connections as c (c.key)}
 					<div>
 						<dt class="font-semibold text-gray-100">{c.label} <span class="wrap-anywhere font-mono text-xs font-normal text-gray-400">{c.apiUrl}</span></dt>
-						<dd>{#if c.scopePinned}Only organizations in <code>{c.platform === "ghec" ? "GH_TARGET_ORG" : "GHES_TARGET_ORG"}</code> are in target scope. Other entries are view only.{:else}No organization allowlist is set for this connection.{/if}</dd>
+						<dd>{#if c.scopePinned}Only organizations in <code>{c.platform === "ghec" ? "GHEC_TARGET_ORGS" : "GHES_TARGET_ORGS"}</code> are in target scope. Other entries are view only.{:else}No organization allowlist is set for this connection.{/if}</dd>
 					</div>
 				{/each}
 			</dl>

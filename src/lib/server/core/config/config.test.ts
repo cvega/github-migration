@@ -46,7 +46,7 @@ describe("configuration catalog", () => {
     // GitHub credentials are read per side through a `${prefix}_<suffix>` template.
     const unread = Object.keys(CONFIG_CATALOG).filter((name) => {
       const side = name.match(
-        /^GH_(?:SOURCE|TARGET)_(PAT|APP_ID|APP_PRIVATE_KEY|APP_INSTALLATION_ID)$/,
+        /^(?:GITHUB_SOURCE|GHEC_TARGET)_(TOKEN|APP_ID|APP_PRIVATE_KEY|APP_INSTALLATION_ID)$/,
       );
       return side ? !text.includes(`\${prefix}_${side[1]}`) : !text.includes(`"${name}"`);
     });
@@ -55,6 +55,36 @@ describe("configuration catalog", () => {
 });
 
 describe("configuration defaults", () => {
+  test("legacy source, target and credential override settings have no effect", () => {
+    const settings = configWith({
+      GH_SOURCE_ORG: "old",
+      GH_TARGET_PAT: "old",
+      GH_ALLOW_CREDENTIAL_OVERRIDE: "false",
+      BITBUCKET_SERVER_PASSWORD: "old",
+      BITBUCKET_CLOUD_EMAIL: "old",
+      GITLAB_SOURCE_NAMESPACE: "old",
+      GHES_TARGET_API_URL: "https://old.example",
+    });
+    expect(settings.sources.github.organizations()).toEqual([]);
+    expect(settings.auth.target.pat()).toBeUndefined();
+    expect(settings.auth.credentialOverrideAllowed()).toBe(true);
+    expect(settings.sources.bitbucket.password()).toBeUndefined();
+    expect(settings.sources.bitbucket.cloudCredentials().email).toBe("");
+    expect(settings.sources.gitlab.namespaces()).toEqual([]);
+    expect(settings.targets.ghes.apiUrl()).toBeUndefined();
+  });
+
+  test.each([
+    "http://api.acme.ghe.com",
+    "https://api.acme.ghe.com.example",
+    "https://github.com",
+    "https://api.acme.ghe.com/token",
+  ])("rejects invalid GHEC target %s", (value) => {
+    expect(issueOf(configWith({ GHEC_TARGET_URL: value }).targets.ghec.apiUrl)?.variable).toBe(
+      "GHEC_TARGET_URL",
+    );
+  });
+
   test("an empty environment yields the documented defaults", () => {
     const config = configWith({});
     expect(config.instance.dataDirectory()).toBe("./data");
@@ -107,8 +137,8 @@ describe("configuration defaults", () => {
     ["soon", 6 * 60 * 60 * 1_000],
   ])("GHES timeouts read %p as %p", (value, expected) => {
     const config = configWith({
-      GHES_EXPORT_TIMEOUT_MS: value,
-      GHES_SSH_COMMAND_TIMEOUT_MS: value,
+      GHES_TARGET_EXPORT_TIMEOUT_MS: value,
+      GHES_TARGET_SSH_TIMEOUT_MS: value,
     });
     expect(config.timeouts.ghesExportMs()).toBe(expected);
     expect(config.timeouts.ghesSshCommandMs()).toBe(expected);
@@ -147,36 +177,37 @@ describe("configuration defaults", () => {
 });
 
 const INVALID: ReadonlyArray<[SettingName, string, (config: AppConfig) => unknown, ConfigRule]> = [
+  ["GHEC_TARGET_URL", "https://example.test", (c) => c.targets.ghec.apiUrl(), "ghec-api-url"],
   ["ANALYSIS_HEALTH_PORT", "70000", (c) => c.analyzer.healthPort(), "port"],
   ["ANALYSIS_HEALTH_PORT", " ", (c) => c.analyzer.healthPort(), "port"],
   ["ARCHIVE_DIR", " ", (c) => c.archive.directory(), "required"],
   ["ARCHIVE_DIR", "relative/archives", (c) => c.archive.directory(), "absolute-path"],
-  ["BBS_EXPORTER_IMAGE", " ", (c) => c.exporter.bitbucketImage(), "required"],
+  ["BITBUCKET_EXPORTER_IMAGE", " ", (c) => c.exporter.bitbucketImage(), "required"],
   [
-    "BITBUCKET_SERVER_MAX_ARCHIVE_BYTES",
+    "BITBUCKET_SOURCE_MAX_ARCHIVE_BYTES",
     "0",
     (c) => c.sources.bitbucket.maxArchiveBytes(),
     "positive-integer",
   ],
-  ["BITBUCKET_SERVER_PASSWORD", " ", (c) => c.sources.bitbucket.requiredPassword(), "required"],
+  ["BITBUCKET_SOURCE_TOKEN", " ", (c) => c.sources.bitbucket.requiredPassword(), "required"],
   [
-    "BITBUCKET_SERVER_SHARED_HOME",
+    "BITBUCKET_SOURCE_SHARED_HOME",
     "shared",
     (c) => c.sources.bitbucket.sharedHome(),
     "absolute-path",
   ],
   [
-    "BITBUCKET_SERVER_SSH_HOST_KEY_SHA256",
+    "BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256",
     "",
     (c) => c.sources.bitbucket.sshHostFingerprint(),
     "required",
   ],
-  ["BITBUCKET_SERVER_SSH_PORT", "-22", (c) => c.sources.bitbucket.sshPort(), "positive-integer"],
-  ["BITBUCKET_SERVER_SSH_PRIVATE_KEY", " ", (c) => c.sources.bitbucket.sshPrivateKey(), "required"],
-  ["BITBUCKET_SERVER_SSH_USERNAME", "", (c) => c.sources.bitbucket.sshUsername(), "required"],
-  ["BITBUCKET_SERVER_URL", "", (c) => c.sources.bitbucket.sftpUrl(), "required"],
-  ["BITBUCKET_SERVER_URL", "not a url", (c) => c.sources.bitbucket.sftpUrl(), "valid-url"],
-  ["BITBUCKET_SERVER_USERNAME", " ", (c) => c.sources.bitbucket.requiredUsername(), "required"],
+  ["BITBUCKET_SOURCE_SSH_PORT", "-22", (c) => c.sources.bitbucket.sshPort(), "positive-integer"],
+  ["BITBUCKET_SOURCE_SSH_PRIVATE_KEY", " ", (c) => c.sources.bitbucket.sshPrivateKey(), "required"],
+  ["BITBUCKET_SOURCE_SSH_USERNAME", "", (c) => c.sources.bitbucket.sshUsername(), "required"],
+  ["BITBUCKET_SOURCE_URL", "", (c) => c.sources.bitbucket.sftpUrl(), "required"],
+  ["BITBUCKET_SOURCE_URL", "not a url", (c) => c.sources.bitbucket.sftpUrl(), "valid-url"],
+  ["BITBUCKET_SOURCE_USERNAME", " ", (c) => c.sources.bitbucket.requiredUsername(), "required"],
   ["EXPORTER_ARCHIVE_VOLUME", "", (c) => c.exporter.archiveVolume(), "required"],
   ["EXPORTER_CPUS", "65", (c) => c.exporter.cpus(), "cpus"],
   ["EXPORTER_CPUS", "1e1", (c) => c.exporter.cpus(), "cpus"],
@@ -184,8 +215,8 @@ const INVALID: ReadonlyArray<[SettingName, string, (config: AppConfig) => unknow
   ["EXPORTER_PIDS_LIMIT", "8", (c) => c.exporter.pidsLimit(), "pids-limit"],
   ["EXPORTER_RUNTIME", "docker run", (c) => c.exporter.runtime(), "exporter-runtime"],
   ["EXPORTER_TMPFS_SIZE", "0g", (c) => c.exporter.tmpfsSize(), "docker-size"],
-  ["GHES_TARGET_ADMIN_PAT", " ", (c) => c.targets.ghes.adminToken(), "required"],
-  ["GHES_TARGET_ADMIN_USERNAME", "", (c) => c.targets.ghes.adminUsername(), "required"],
+  ["GHES_TARGET_TOKEN", " ", (c) => c.targets.ghes.adminToken(), "required"],
+  ["GHES_TARGET_USERNAME", "", (c) => c.targets.ghes.adminUsername(), "required"],
   ["GHES_TARGET_REMOTE_DIR", "tmp", (c) => c.targets.ghes.remoteDirectory(), "absolute-path"],
   ["GHES_TARGET_SSH_HOST_KEY_SHA256", " ", (c) => c.targets.ghes.sshHostFingerprint(), "required"],
   ["GHES_TARGET_SSH_PORT", "65536", (c) => c.targets.ghes.sshPort(), "port"],
@@ -208,7 +239,7 @@ const INVALID: ReadonlyArray<[SettingName, string, (config: AppConfig) => unknow
     (c) => c.sources.gitlab.maxArchiveBytes(),
     "positive-integer",
   ],
-  ["GITLAB_SOURCE_PAT", " ", (c) => c.sources.gitlab.requiredToken(), "required"],
+  ["GITLAB_SOURCE_TOKEN", " ", (c) => c.sources.gitlab.requiredToken(), "required"],
   [
     "GITLAB_SOURCE_PROFILE_REQUEST_BUDGET",
     "many",
@@ -217,7 +248,7 @@ const INVALID: ReadonlyArray<[SettingName, string, (config: AppConfig) => unknow
   ],
   ["GITLAB_SOURCE_USERNAME", "", (c) => c.sources.gitlab.requiredUsername(), "required"],
   ["SOURCE_CA_BUNDLE", "/missing/source-ca.pem", (c) => c.sources.caBundle(), "pem-bundle"],
-  ["GL_EXPORTER_IMAGE", " ", (c) => c.exporter.gitlabImage(), "required"],
+  ["GITLAB_EXPORTER_IMAGE", " ", (c) => c.exporter.gitlabImage(), "required"],
 ];
 
 describe("invalid settings", () => {
@@ -233,7 +264,7 @@ describe("invalid settings", () => {
       GHES_TARGET_SSH_PORT: SENTINEL,
       EXPORTER_RUNTIME: `${SENTINEL} --privileged`,
       ARCHIVE_DIR: SENTINEL,
-      BITBUCKET_SERVER_URL: SENTINEL,
+      BITBUCKET_SOURCE_URL: SENTINEL,
     });
     for (const read of [
       config.targets.ghes.sshPort,
@@ -277,9 +308,9 @@ describe("read-once configuration instances", () => {
       source: () => {
         reads += 1;
         return {
-          GHES_EXPORT_TIMEOUT_MS: String(reads),
-          GITLAB_SOURCE_PAT: ` token-${reads} `,
-          GH_SOURCE_ORG: `org-${reads}`,
+          GHES_TARGET_EXPORT_TIMEOUT_MS: String(reads),
+          GITLAB_SOURCE_TOKEN: ` token-${reads} `,
+          GITHUB_SOURCE_ORGS: `org-${reads}`,
         };
       },
       reads: () => reads,
@@ -332,7 +363,7 @@ describe("read-once configuration instances", () => {
   test("an instance captures only cataloged variables", () => {
     const touched = new Set<string>();
     const environment = new Proxy<Record<string, string>>(
-      { UNRELATED_SECRET: SENTINEL, GH_SOURCE_PAT: "pat" },
+      { UNRELATED_SECRET: SENTINEL, GITHUB_SOURCE_TOKEN: "pat" },
       {
         get(target, key) {
           touched.add(String(key));
@@ -345,20 +376,20 @@ describe("read-once configuration instances", () => {
     );
     const instance = createConfig(() => environment);
     expect(instance.auth.source.pat()).toBe("pat");
-    expect(touched.has("GH_SOURCE_PAT")).toBe(true);
+    expect(touched.has("GITHUB_SOURCE_TOKEN")).toBe(true);
     expect(touched.has("UNRELATED_SECRET")).toBe(false);
   });
 
   test("the process-wide configuration follows live environment overrides", () => {
-    const saved = process.env.GHES_EXPORT_TIMEOUT_MS;
+    const saved = process.env.GHES_TARGET_EXPORT_TIMEOUT_MS;
     try {
-      process.env.GHES_EXPORT_TIMEOUT_MS = "1000";
+      process.env.GHES_TARGET_EXPORT_TIMEOUT_MS = "1000";
       expect(config.timeouts.ghesExportMs()).toBe(1000);
-      process.env.GHES_EXPORT_TIMEOUT_MS = "2000";
+      process.env.GHES_TARGET_EXPORT_TIMEOUT_MS = "2000";
       expect(config.timeouts.ghesExportMs()).toBe(2000);
     } finally {
-      if (saved === undefined) delete process.env.GHES_EXPORT_TIMEOUT_MS;
-      else process.env.GHES_EXPORT_TIMEOUT_MS = saved;
+      if (saved === undefined) delete process.env.GHES_TARGET_EXPORT_TIMEOUT_MS;
+      else process.env.GHES_TARGET_EXPORT_TIMEOUT_MS = saved;
     }
   });
 });

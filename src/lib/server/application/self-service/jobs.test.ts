@@ -31,35 +31,34 @@ import { getVisibleJob, listVisibleJobs, visibleBatch, visibleDashboard } from "
 
 const config = {
   BITBUCKET_SOURCE_EDITION: "data-center",
-  BITBUCKET_CLOUD_WORKSPACE: "src",
-  BITBUCKET_CLOUD_EMAIL: "test@example.invalid",
-  BITBUCKET_CLOUD_API_TOKEN: "local-fixture",
-  BITBUCKET_CLOUD_TOKEN_EXPIRES_AT: "2099-01-01",
-  GH_SOURCE_PAT: "source",
-  GH_SOURCE_ORG: "SRC",
-  GH_SOURCE_API_URL: "https://api.github.com",
-  GH_TARGET_ORG: "dest,other",
-  GH_TARGET_PAT: "target",
-  GITLAB_SOURCE_NAMESPACE: "SRC",
-  GITLAB_SOURCE_API_URL: "https://gitlab.example",
-  GITLAB_SOURCE_PAT: "gitlab",
-  BITBUCKET_SERVER_PROJECT_KEYS: "SRC",
-  BITBUCKET_SERVER_URL: "https://bitbucket.example",
-  BITBUCKET_SERVER_USERNAME: "user",
-  BITBUCKET_SERVER_PASSWORD: "source",
-  BITBUCKET_SERVER_SSH_USERNAME: "ssh",
-  BITBUCKET_SERVER_SSH_PRIVATE_KEY: "-----BEGIN TEST KEY-----",
-  BITBUCKET_SERVER_SSH_HOST_KEY_SHA256: "fake",
+  BITBUCKET_SOURCE_WORKSPACE: "src",
+  BITBUCKET_SOURCE_USERNAME: "test@example.invalid",
+  BITBUCKET_SOURCE_TOKEN: "local-fixture",
+  BITBUCKET_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
+  GITHUB_SOURCE_TOKEN: "source",
+  GITHUB_SOURCE_ORGS: "SRC",
+  GITHUB_SOURCE_URL: "https://api.github.com",
+  GHEC_TARGET_URL: "https://api.github.com",
+  GHEC_TARGET_ORGS: "dest,other",
+  GHEC_TARGET_TOKEN: "target",
+  GITLAB_SOURCE_GROUPS: "SRC",
+  GITLAB_SOURCE_URL: "https://gitlab.example",
+  GITLAB_SOURCE_TOKEN: "gitlab",
+  BITBUCKET_SOURCE_PROJECTS: "SRC",
+  BITBUCKET_SOURCE_URL: "https://bitbucket.example",
+  BITBUCKET_SOURCE_SSH_USERNAME: "ssh",
+  BITBUCKET_SOURCE_SSH_PRIVATE_KEY: "-----BEGIN TEST KEY-----",
+  BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256: "fake",
   ARCHIVE_DIR: "/archives",
   GHES_TARGET_ID: "enterprise",
-  GHES_TARGET_ORG: "dest",
-  GHES_TARGET_API_URL: "https://ghes.example",
-  GHES_TARGET_ADMIN_USERNAME: "admin",
-  GHES_TARGET_ADMIN_PAT: "ghes",
+  GHES_TARGET_ORGS: "dest",
+  GHES_TARGET_URL: "https://ghes.example",
+  GHES_TARGET_USERNAME: "admin",
+  GHES_TARGET_TOKEN: "ghes",
   GHES_TARGET_SSH_PRIVATE_KEY: "-----BEGIN TEST KEY-----",
   GHES_TARGET_SSH_HOST_KEY_SHA256: "fake",
   EXPORTER_ARCHIVE_VOLUME: "test",
-  BBS_EXPORTER_IMAGE: "test",
+  BITBUCKET_EXPORTER_IMAGE: "test",
 };
 let saved: NodeJS.ProcessEnv;
 beforeEach(() => {
@@ -142,6 +141,14 @@ function fixture(
   };
 }
 
+test("a saved GHEC grant cannot move to a different tenant", () => {
+  const { selection, run } = fixture();
+  process.env.GHEC_TARGET_URL = "https://api.tenant.ghe.com";
+  expect(listGrants("alice")).toEqual([]);
+  expect(() => submitOwnBatch("alice", selection)).toThrow();
+  expect(run).not.toHaveBeenCalled();
+});
+
 test("Cloud operator dispatch requires the exact inventoried repository and current grant", async () => {
   process.env.BITBUCKET_SOURCE_EDITION = "cloud";
   const { selection, run } = fixture("bitbucket-server", "ghec", "src");
@@ -150,7 +157,7 @@ test("Cloud operator dispatch requires the exact inventoried repository and curr
   submitOwnBatch("alice", selection);
   await Bun.sleep(0);
   expect(run).toHaveBeenCalledTimes(1);
-  process.env.BITBUCKET_CLOUD_WORKSPACE = "neighbor";
+  process.env.BITBUCKET_SOURCE_WORKSPACE = "neighbor";
   expect(() => submitOwnBatch("alice", selection)).toThrow();
 });
 

@@ -9,17 +9,17 @@ import { DOMAIN_STORES } from "$lib/server/schemas";
 import { load } from "./+layout.server";
 
 const ENV_KEYS = [
-  "GH_SOURCE_API_URL",
-  "GH_SOURCE_ORG",
-  "GH_TARGET_ORG",
-  "GH_SOURCE_APP_ID",
-  "GH_SOURCE_APP_PRIVATE_KEY",
-  "GH_SOURCE_APP_INSTALLATION_ID",
+  "GITHUB_SOURCE_URL",
+  "GITHUB_SOURCE_ORGS",
+  "GHEC_TARGET_ORGS",
+  "GITHUB_SOURCE_APP_ID",
+  "GITHUB_SOURCE_APP_PRIVATE_KEY",
+  "GITHUB_SOURCE_APP_INSTALLATION_ID",
   "GHES_TARGET_NAME",
-  "GHES_TARGET_API_URL",
-  "GHES_TARGET_ORG",
-  "GITLAB_SOURCE_NAMESPACE",
-  "BITBUCKET_SERVER_PROJECT_KEYS",
+  "GHES_TARGET_URL",
+  "GHES_TARGET_ORGS",
+  "GITLAB_SOURCE_GROUPS",
+  "BITBUCKET_SOURCE_PROJECTS",
 ] as const;
 
 const SENTINELS = [
@@ -95,17 +95,17 @@ beforeEach(() => {
   savedEnv = {};
   for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
 
-  process.env.GH_SOURCE_API_URL = "https://internal-source.example.com/api/v3";
-  process.env.GH_SOURCE_ORG = "source-org-sentinel";
-  process.env.GH_TARGET_ORG = "target-org-sentinel";
-  process.env.GH_SOURCE_APP_ID = "internal-app-id";
-  process.env.GH_SOURCE_APP_PRIVATE_KEY = "private-key-sentinel";
-  process.env.GH_SOURCE_APP_INSTALLATION_ID = "12345";
+  process.env.GITHUB_SOURCE_URL = "https://internal-source.example.com/api/v3";
+  process.env.GITHUB_SOURCE_ORGS = "source-org-sentinel";
+  process.env.GHEC_TARGET_ORGS = "target-org-sentinel";
+  process.env.GITHUB_SOURCE_APP_ID = "internal-app-id";
+  process.env.GITHUB_SOURCE_APP_PRIVATE_KEY = "private-key-sentinel";
+  process.env.GITHUB_SOURCE_APP_INSTALLATION_ID = "12345";
   process.env.GHES_TARGET_NAME = "Internal target sentinel";
-  process.env.GHES_TARGET_API_URL = "https://internal-target.example.com/api/v3";
-  process.env.GHES_TARGET_ORG = "target-org-sentinel";
-  process.env.GITLAB_SOURCE_NAMESPACE = "gitlab-namespace-sentinel";
-  process.env.BITBUCKET_SERVER_PROJECT_KEYS = "BITBUCKET-SENTINEL";
+  process.env.GHES_TARGET_URL = "https://internal-target.example.com/api/v3";
+  process.env.GHES_TARGET_ORGS = "target-org-sentinel";
+  process.env.GITLAB_SOURCE_GROUPS = "gitlab-namespace-sentinel";
+  process.env.BITBUCKET_SOURCE_PROJECTS = "BITBUCKET-SENTINEL";
 
   initStore(":memory:", DOMAIN_STORES);
   insertMigration(sentinelMigration());

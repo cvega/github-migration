@@ -3,11 +3,11 @@ import { catalogDefault, type SettingReader } from "./read";
 
 export function gitlabSourceSettings(read: SettingReader) {
   return {
-    apiUrl: (): string | undefined => read.raw("GITLAB_SOURCE_API_URL"),
-    token: (): string | undefined => read.trimmed("GITLAB_SOURCE_PAT"),
-    requiredToken: (): string => read.required("GITLAB_SOURCE_PAT"),
+    apiUrl: (): string | undefined => read.raw("GITLAB_SOURCE_URL"),
+    token: (): string | undefined => read.trimmed("GITLAB_SOURCE_TOKEN"),
+    requiredToken: (): string => read.required("GITLAB_SOURCE_TOKEN"),
     requiredUsername: (): string => read.required("GITLAB_SOURCE_USERNAME"),
-    namespaces: (): string[] => read.tokens("GITLAB_SOURCE_NAMESPACE"),
+    namespaces: (): string[] => read.tokens("GITLAB_SOURCE_GROUPS"),
     defaultProfileRequestBudget: catalogDefault("GITLAB_SOURCE_PROFILE_REQUEST_BUDGET"),
     profileRequestBudget: (): number =>
       read.positiveInteger("GITLAB_SOURCE_PROFILE_REQUEST_BUDGET"),
@@ -23,42 +23,42 @@ function decodeSftpPrivateKey(value: string): string {
 export function bitbucketSourceSettings(read: SettingReader) {
   return {
     edition: () => read.trimmed("BITBUCKET_SOURCE_EDITION") ?? "data-center",
-    cloudWorkspace: () => read.trimmed("BITBUCKET_CLOUD_WORKSPACE"),
+    cloudWorkspace: () => read.trimmed("BITBUCKET_SOURCE_WORKSPACE"),
     cloudCredentials: () => ({
-      workspace: read.trimmed("BITBUCKET_CLOUD_WORKSPACE") ?? "",
-      email: read.trimmed("BITBUCKET_CLOUD_EMAIL") ?? "",
-      apiToken: read.trimmed("BITBUCKET_CLOUD_API_TOKEN") ?? "",
-      expiresAt: Date.parse(read.trimmed("BITBUCKET_CLOUD_TOKEN_EXPIRES_AT") ?? ""),
+      workspace: read.trimmed("BITBUCKET_SOURCE_WORKSPACE") ?? "",
+      email: read.trimmed("BITBUCKET_SOURCE_USERNAME") ?? "",
+      apiToken: read.trimmed("BITBUCKET_SOURCE_TOKEN") ?? "",
+      expiresAt: Date.parse(read.trimmed("BITBUCKET_SOURCE_TOKEN_EXPIRES_AT") ?? ""),
     }),
-    url: (): string | undefined => read.raw("BITBUCKET_SERVER_URL"),
+    url: (): string | undefined => read.raw("BITBUCKET_SOURCE_URL"),
     /** The server URL required for SFTP archive transfer. */
     sftpUrl(): URL {
-      const value = read.required("BITBUCKET_SERVER_URL");
+      const value = read.required("BITBUCKET_SOURCE_URL");
       try {
         return new URL(value);
       } catch {
-        throw new ConfigIssueError("BITBUCKET_SERVER_URL", "valid-url");
+        throw new ConfigIssueError("BITBUCKET_SOURCE_URL", "valid-url");
       }
     },
-    username: (): string | undefined => read.trimmed("BITBUCKET_SERVER_USERNAME"),
-    requiredUsername: (): string => read.required("BITBUCKET_SERVER_USERNAME"),
+    username: (): string | undefined => read.trimmed("BITBUCKET_SOURCE_USERNAME"),
+    requiredUsername: (): string => read.required("BITBUCKET_SOURCE_USERNAME"),
     /** Passwords are used exactly as configured for the source API. */
-    password: (): string | undefined => read.raw("BITBUCKET_SERVER_PASSWORD"),
-    requiredPassword: (): string => read.required("BITBUCKET_SERVER_PASSWORD"),
-    allowInsecureHttp: (): boolean => read.flag("BITBUCKET_SERVER_ALLOW_INSECURE_HTTP"),
+    password: (): string | undefined => read.raw("BITBUCKET_SOURCE_TOKEN"),
+    requiredPassword: (): string => read.required("BITBUCKET_SOURCE_TOKEN"),
+    allowInsecureHttp: (): boolean => read.flag("BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP"),
     projectKeys: (): string[] =>
       read.trimmed("BITBUCKET_SOURCE_EDITION") === "cloud"
-        ? [read.trimmed("BITBUCKET_CLOUD_WORKSPACE") ?? ""]
-        : read.tokens("BITBUCKET_SERVER_PROJECT_KEYS"),
-    sshHost: (): string | undefined => read.trimmed("BITBUCKET_SERVER_SSH_HOST"),
-    sshPort: (): number => read.positiveInteger("BITBUCKET_SERVER_SSH_PORT"),
-    sshUsername: (): string => read.required("BITBUCKET_SERVER_SSH_USERNAME"),
+        ? [read.trimmed("BITBUCKET_SOURCE_WORKSPACE") ?? ""]
+        : read.tokens("BITBUCKET_SOURCE_PROJECTS"),
+    sshHost: (): string | undefined => read.trimmed("BITBUCKET_SOURCE_SSH_HOST"),
+    sshPort: (): number => read.positiveInteger("BITBUCKET_SOURCE_SSH_PORT"),
+    sshUsername: (): string => read.required("BITBUCKET_SOURCE_SSH_USERNAME"),
     sshPrivateKey: (): string =>
-      decodeSftpPrivateKey(read.required("BITBUCKET_SERVER_SSH_PRIVATE_KEY")),
+      decodeSftpPrivateKey(read.required("BITBUCKET_SOURCE_SSH_PRIVATE_KEY")),
     sshHostFingerprint: (): string =>
-      read.required("BITBUCKET_SERVER_SSH_HOST_KEY_SHA256").replace(/^SHA256:/i, ""),
-    sharedHome: (): string => read.remoteDirectory("BITBUCKET_SERVER_SHARED_HOME"),
-    maxArchiveBytes: (): number => read.positiveInteger("BITBUCKET_SERVER_MAX_ARCHIVE_BYTES"),
+      read.required("BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256").replace(/^SHA256:/i, ""),
+    sharedHome: (): string => read.remoteDirectory("BITBUCKET_SOURCE_SHARED_HOME"),
+    maxArchiveBytes: (): number => read.positiveInteger("BITBUCKET_SOURCE_MAX_ARCHIVE_BYTES"),
   };
 }
 

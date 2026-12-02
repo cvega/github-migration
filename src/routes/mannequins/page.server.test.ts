@@ -29,30 +29,30 @@ function refresh() {
 }
 
 const keys = [
-  "GITLAB_SOURCE_API_URL",
-  "BITBUCKET_SERVER_URL",
-  "GH_TARGET_PAT",
-  "GH_TARGET_ORG",
-  "GH_TARGET_APP_ID",
-  "GH_TARGET_APP_PRIVATE_KEY",
-  "GH_TARGET_APP_INSTALLATION_ID",
+  "GITLAB_SOURCE_URL",
+  "BITBUCKET_SOURCE_URL",
+  "GHEC_TARGET_TOKEN",
+  "GHEC_TARGET_ORGS",
+  "GHEC_TARGET_APP_ID",
+  "GHEC_TARGET_APP_PRIVATE_KEY",
+  "GHEC_TARGET_APP_INSTALLATION_ID",
   "GHES_TARGET_ID",
-  "GHES_TARGET_API_URL",
-  "GHES_TARGET_ORG",
-  "GHES_TARGET_ADMIN_PAT",
+  "GHES_TARGET_URL",
+  "GHES_TARGET_ORGS",
+  "GHES_TARGET_TOKEN",
 ] as const;
 const original = new Map(keys.map((key) => [key, process.env[key]]));
 
 beforeEach(() => {
   initStore(":memory:", [...DOMAIN_STORES]);
   for (const key of keys) delete process.env[key];
-  process.env.GH_TARGET_ORG = "cloud-org";
-  process.env.GITLAB_SOURCE_API_URL = "https://gitlab.example/api/v4";
-  process.env.BITBUCKET_SERVER_URL = "https://source";
-  process.env.GH_TARGET_PAT = "cloud-token";
-  process.env.GHES_TARGET_API_URL = "https://ghes.example.com";
-  process.env.GHES_TARGET_ORG = "server-org";
-  process.env.GHES_TARGET_ADMIN_PAT = "server-token";
+  process.env.GHEC_TARGET_ORGS = "cloud-org";
+  process.env.GITLAB_SOURCE_URL = "https://gitlab.example/api/v4";
+  process.env.BITBUCKET_SOURCE_URL = "https://source";
+  process.env.GHEC_TARGET_TOKEN = "cloud-token";
+  process.env.GHES_TARGET_URL = "https://ghes.example.com";
+  process.env.GHES_TARGET_ORGS = "server-org";
+  process.env.GHES_TARGET_TOKEN = "server-token";
 });
 
 afterEach(() => {
@@ -326,7 +326,7 @@ describe("mannequin target selection", () => {
   });
 
   test("scopes pending team decisions to the selected organization and users to the instance", async () => {
-    process.env.GHES_TARGET_ORG = "server-org,other-org";
+    process.env.GHES_TARGET_ORGS = "server-org,other-org";
     const api = "https://ghes.example.com/api/v3";
     const team = mappingKey("https://bitbucket.example/rest/api/1.0", "project_admin_access");
     for (const org of ["server-org", "other-org"])
@@ -442,8 +442,8 @@ describe("mannequin target selection", () => {
   });
 
   test("does not send a GHES token to GitHub.com and defaults to GHES", async () => {
-    process.env.GH_TARGET_PAT = "server-token";
-    process.env.GHES_TARGET_ORG = "";
+    process.env.GHEC_TARGET_TOKEN = "server-token";
+    process.env.GHES_TARGET_ORGS = "";
     const fetchMock = spyOn(globalThis, "fetch");
     try {
       const cloud = await load({
@@ -1060,7 +1060,7 @@ describe("organization-scoped Mappings", () => {
   }
 
   test("a GHEC mannequin CSV saves map decisions for its own organization only", async () => {
-    process.env.GH_TARGET_ORG = "cloud-org,cloud-two";
+    process.env.GHEC_TARGET_ORGS = "cloud-org,cloud-two";
     expect(
       await upload(
         "ghec",
@@ -1076,7 +1076,7 @@ describe("organization-scoped Mappings", () => {
   });
 
   test("a GHES team CSV merges into a team of one organization only", async () => {
-    process.env.GHES_TARGET_ORG = "server-org,other-org";
+    process.env.GHES_TARGET_ORGS = "server-org,other-org";
     const api = "https://ghes.example.com/api/v3";
     const team = mappingKey("https://gitlab.example/api/v4", "ops");
     expect(

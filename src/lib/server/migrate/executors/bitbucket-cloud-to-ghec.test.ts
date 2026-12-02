@@ -44,8 +44,9 @@ beforeEach(async () => {
   initStore(":memory:", [migrateStore, authStore]);
   for (const [k, v] of Object.entries({
     BITBUCKET_SOURCE_EDITION: "cloud",
-    BITBUCKET_CLOUD_WORKSPACE: "workspace",
-    GH_TARGET_ORG: "cloud",
+    BITBUCKET_SOURCE_WORKSPACE: "workspace",
+    GHEC_TARGET_URL: "https://api.acme.ghe.com",
+    GHEC_TARGET_ORGS: "cloud",
   })) {
     const prev = process.env[k];
     process.env[k] = v;
@@ -87,7 +88,8 @@ beforeEach(async () => {
         await Bun.write(file, "synthetic");
         return file;
       },
-      uploadArchive: async () => {
+      uploadArchive: async (_file, _name, _org, _token, uploadsUrl) => {
+        expect(uploadsUrl).toBe("https://uploads.acme.ghe.com");
         uploads++;
         if (lostAck === "archive_upload") throw new Error("lost response");
         return "gei://fixture";
@@ -128,9 +130,10 @@ afterEach(async () => {
 test("start persists the remote ID and recovery monitors once without building or submitting again", async () => {
   expect((await cloudToGhec.run(request)).state).toBe("succeeded");
   const row = getMigration("cloud")!;
+  expect(row.targetApiUrl).toBe("https://api.acme.ghe.com");
   expect(row.githubMigrationId).toBe("import");
   expect((await cloudToGhec.resume(row, () => {})).state).toBe("succeeded");
-  process.env.BITBUCKET_CLOUD_WORKSPACE = "renamed";
+  process.env.BITBUCKET_SOURCE_WORKSPACE = "renamed";
   expect((await cloudToGhec.resume(row, () => {})).state).toBe("reconciliation_required");
   expect(archived).toBe(1);
   expect(writes).toBe(1);

@@ -1,5 +1,5 @@
 /**
- * Characterizes the GHES SSH command deadline: GHES_SSH_COMMAND_TIMEOUT_MS is
+ * Characterizes the GHES SSH command deadline: GHES_TARGET_SSH_TIMEOUT_MS is
  * read when a client is constructed, an explicit deadline wins, and an unusable
  * value keeps the six-hour default rather than failing.
  */
@@ -7,7 +7,7 @@ import { afterEach, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { GhesSshClient } from "./ssh";
 
-const KEY = "GHES_SSH_COMMAND_TIMEOUT_MS";
+const KEY = "GHES_TARGET_SSH_TIMEOUT_MS";
 const saved = process.env[KEY];
 const GUID = "migration-guid-123";
 const config = { remoteDirectory: "/data/user/tmp" } as ConstructorParameters<

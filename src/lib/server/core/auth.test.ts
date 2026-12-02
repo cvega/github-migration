@@ -25,18 +25,19 @@ import {
 import type { GitHubClient, RateLimitInfo } from "./github";
 
 const AUTH_ENV_KEYS = [
-  "GH_SOURCE_PAT",
-  "GH_TARGET_PAT",
-  "GH_SOURCE_APP_ID",
-  "GH_SOURCE_APP_PRIVATE_KEY",
-  "GH_SOURCE_APP_INSTALLATION_ID",
-  "GH_TARGET_APP_ID",
-  "GH_TARGET_APP_PRIVATE_KEY",
-  "GH_TARGET_APP_INSTALLATION_ID",
-  "GH_ALLOW_CREDENTIAL_OVERRIDE",
-  "GH_SOURCE_API_URL",
-  "GH_SOURCE_ORG",
-  "GH_TARGET_ORG",
+  "GITHUB_SOURCE_TOKEN",
+  "GHEC_TARGET_TOKEN",
+  "GITHUB_SOURCE_APP_ID",
+  "GITHUB_SOURCE_APP_PRIVATE_KEY",
+  "GITHUB_SOURCE_APP_INSTALLATION_ID",
+  "GHEC_TARGET_APP_ID",
+  "GHEC_TARGET_APP_PRIVATE_KEY",
+  "GHEC_TARGET_APP_INSTALLATION_ID",
+  "GITHUB_ALLOW_CREDENTIAL_OVERRIDE",
+  "GITHUB_SOURCE_URL",
+  "GITHUB_SOURCE_ORGS",
+  "GHEC_TARGET_URL",
+  "GHEC_TARGET_ORGS",
 ];
 
 let saved: Record<string, string | undefined>;
@@ -62,15 +63,15 @@ afterEach(() => {
 const PEM = "-----BEGIN KEY-----\nabc\n-----END KEY-----";
 
 function setSourceApp() {
-  process.env.GH_SOURCE_APP_ID = "111";
-  process.env.GH_SOURCE_APP_PRIVATE_KEY = PEM;
-  process.env.GH_SOURCE_APP_INSTALLATION_ID = "222";
+  process.env.GITHUB_SOURCE_APP_ID = "111";
+  process.env.GITHUB_SOURCE_APP_PRIVATE_KEY = PEM;
+  process.env.GITHUB_SOURCE_APP_INSTALLATION_ID = "222";
 }
 
 function setTargetApp() {
-  process.env.GH_TARGET_APP_ID = "333";
-  process.env.GH_TARGET_APP_PRIVATE_KEY = PEM;
-  process.env.GH_TARGET_APP_INSTALLATION_ID = "444";
+  process.env.GHEC_TARGET_APP_ID = "333";
+  process.env.GHEC_TARGET_APP_PRIVATE_KEY = PEM;
+  process.env.GHEC_TARGET_APP_INSTALLATION_ID = "444";
 }
 
 describe("availability predicates", () => {
@@ -81,7 +82,7 @@ describe("availability predicates", () => {
   });
 
   test("an env PAT makes auth available but not 'app configured'", () => {
-    process.env.GH_SOURCE_PAT = "ghp_x";
+    process.env.GITHUB_SOURCE_TOKEN = "ghp_x";
     expect(isSourceAuthAvailable()).toBe(true);
     expect(isSourceAppConfigured()).toBe(false);
   });
@@ -97,12 +98,12 @@ describe("availability predicates", () => {
 
   test("every App credential field is required on both sides", () => {
     for (const missing of ["id", "key", "installation"] as const) {
-      process.env.GH_SOURCE_APP_ID = missing === "id" ? "" : "111";
-      process.env.GH_SOURCE_APP_PRIVATE_KEY = missing === "key" ? "" : PEM;
-      process.env.GH_SOURCE_APP_INSTALLATION_ID = missing === "installation" ? "" : "222";
-      process.env.GH_TARGET_APP_ID = missing === "id" ? "" : "333";
-      process.env.GH_TARGET_APP_PRIVATE_KEY = missing === "key" ? "" : PEM;
-      process.env.GH_TARGET_APP_INSTALLATION_ID = missing === "installation" ? "" : "444";
+      process.env.GITHUB_SOURCE_APP_ID = missing === "id" ? "" : "111";
+      process.env.GITHUB_SOURCE_APP_PRIVATE_KEY = missing === "key" ? "" : PEM;
+      process.env.GITHUB_SOURCE_APP_INSTALLATION_ID = missing === "installation" ? "" : "222";
+      process.env.GHEC_TARGET_APP_ID = missing === "id" ? "" : "333";
+      process.env.GHEC_TARGET_APP_PRIVATE_KEY = missing === "key" ? "" : PEM;
+      process.env.GHEC_TARGET_APP_INSTALLATION_ID = missing === "installation" ? "" : "444";
 
       expect(isSourceAppConfigured()).toBe(false);
       expect(isSourceAuthAvailable()).toBe(false);
@@ -118,7 +119,7 @@ describe("getAuthConfig", () => {
   });
 
   test("reports pat mode with the PAT ceiling when only a PAT is set", () => {
-    process.env.GH_SOURCE_PAT = "ghp_x";
+    process.env.GITHUB_SOURCE_TOKEN = "ghp_x";
     const cfg = getAuthConfig();
     expect(cfg.source.mode).toBe("pat");
     expect(cfg.source.hasEnvPat).toBe(true);
@@ -127,9 +128,9 @@ describe("getAuthConfig", () => {
 
   test("reports github-app mode with the app ceiling and ids", () => {
     setSourceApp();
-    process.env.GH_SOURCE_PAT = "source-pat";
+    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
     setTargetApp();
-    process.env.GH_TARGET_PAT = "target-pat";
+    process.env.GHEC_TARGET_TOKEN = "target-pat";
     const cfg = getAuthConfig();
     expect(cfg).toEqual({
       source: {
@@ -152,20 +153,20 @@ describe("getAuthConfig", () => {
 
 describe("getGitHubSourceConfig", () => {
   test("reports normalized configured source auth and rejects an invalid URL", () => {
-    process.env.GH_SOURCE_PAT = "source-pat";
-    process.env.GH_SOURCE_API_URL = "https://ghes.example.com/api/v3/";
+    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
+    process.env.GITHUB_SOURCE_URL = "https://ghes.example.com/api/v3/";
     expect(getGitHubSourceConfig()).toEqual({
       apiUrl: "https://ghes.example.com/api/v3",
       authAvailable: true,
     });
 
-    process.env.GH_SOURCE_API_URL = "not-a-url";
+    process.env.GITHUB_SOURCE_URL = "not-a-url";
     expect(getGitHubSourceConfig()).toEqual({ apiUrl: "", authAvailable: false });
   });
 
   test("uses the cloud API for a whitespace-only configured URL", () => {
-    process.env.GH_SOURCE_PAT = "source-pat";
-    process.env.GH_SOURCE_API_URL = "   ";
+    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
+    process.env.GITHUB_SOURCE_URL = "   ";
     expect(getGitHubSourceConfig()).toEqual({
       apiUrl: "https://api.github.com",
       authAvailable: true,
@@ -175,7 +176,7 @@ describe("getGitHubSourceConfig", () => {
 
 describe("getSourceClients", () => {
   test("constructs production clients with the default dependency set", () => {
-    process.env.GH_SOURCE_PAT = "source-pat";
+    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
 
     const clients = getSourceClients();
 
@@ -186,8 +187,8 @@ describe("getSourceClients", () => {
   });
 
   test("passes normalized auth and URL to the client", () => {
-    process.env.GH_SOURCE_PAT = "source-pat";
-    process.env.GH_SOURCE_API_URL = "  https://ghes.example.com/  ";
+    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
+    process.env.GITHUB_SOURCE_URL = "  https://ghes.example.com/  ";
     const graphqlClient = () => {};
     const fakeClient = {
       graphql: graphqlClient,
@@ -212,8 +213,8 @@ describe("getSourceClients", () => {
   });
 
   test.each(["discovery", "profile"])("counts each REST retry dispatch for %s", async (kind) => {
-    process.env.GH_SOURCE_PAT = "source-pat";
-    process.env.GH_SOURCE_API_URL = "https://github.invalid";
+    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
+    process.env.GITHUB_SOURCE_URL = "https://github.invalid";
     using transport = spyOn(globalThis, "fetch")
       .mockResolvedValue(Response.json({ login: "acme" }))
       .mockResolvedValueOnce(Response.json({ message: "Unavailable" }, { status: 503 }));
@@ -228,8 +229,8 @@ describe("getSourceClients", () => {
   });
 
   test("counts REST pagination pages and GraphQL through the same profile client", async () => {
-    process.env.GH_SOURCE_PAT = "source-pat";
-    process.env.GH_SOURCE_API_URL = "https://github.invalid";
+    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
+    process.env.GITHUB_SOURCE_URL = "https://github.invalid";
     using transport = spyOn(globalThis, "fetch")
       .mockRejectedValue(new Error("Unexpected fixture request"))
       .mockResolvedValueOnce(
@@ -257,8 +258,8 @@ describe("getSourceClients", () => {
   test.each(["discovery", "profile"])(
     "excludes requests aborted before %s dispatch",
     async (kind) => {
-      process.env.GH_SOURCE_PAT = "source-pat";
-      process.env.GH_SOURCE_API_URL = "https://github.invalid";
+      process.env.GITHUB_SOURCE_TOKEN = "source-pat";
+      process.env.GITHUB_SOURCE_URL = "https://github.invalid";
       using transport = spyOn(globalThis, "fetch").mockResolvedValue(
         Response.json({ login: "acme" }),
       );
@@ -272,7 +273,7 @@ describe("getSourceClients", () => {
   );
 
   test("uses cloud defaults and restores a previous client dependency", () => {
-    process.env.GH_SOURCE_PAT = "source-pat";
+    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
     const selected: string[] = [];
     const fakeClient = {
       graphql: () => {},
@@ -333,15 +334,15 @@ describe("fetchLiveRateLimits", () => {
     });
 
     expect(await fetchLiveRateLimits()).toEqual({ source: null, target: null });
-    process.env.GH_SOURCE_PAT = "source-pat";
+    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
     expect(await fetchLiveRateLimits()).toEqual({ source: sourceRate, target: null });
     expect(clientCalls).toBe(1);
   });
 
   test("fetches both sides, caches the result, and refreshes after the TTL", async () => {
-    process.env.GH_SOURCE_PAT = "source-pat";
-    process.env.GH_TARGET_PAT = "target-pat";
-    process.env.GH_SOURCE_API_URL = "https://ghes.example/api/v3";
+    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
+    process.env.GHEC_TARGET_TOKEN = "target-pat";
+    process.env.GITHUB_SOURCE_URL = "https://ghes.example/api/v3";
     let now = 1_000_000;
     const clients: Array<{ token: string; baseUrl: string }> = [];
     restoreRateLimitDependencies = __setRateLimitDependenciesForTests({
@@ -373,9 +374,9 @@ describe("fetchLiveRateLimits", () => {
   });
 
   test("returns the successful side when the other rate-limit request fails", async () => {
-    process.env.GH_SOURCE_PAT = "source-pat";
-    process.env.GH_TARGET_PAT = "target-pat";
-    process.env.GH_SOURCE_API_URL = "https://ghes.example/api/v3";
+    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
+    process.env.GHEC_TARGET_TOKEN = "target-pat";
+    process.env.GITHUB_SOURCE_URL = "https://ghes.example/api/v3";
     restoreRateLimitDependencies = __setRateLimitDependenciesForTests({
       createSingleClient: (_auth, baseUrl) => ({ baseUrl }) as unknown as GitHubClient,
       getRateLimit: async (client) => {
@@ -391,7 +392,7 @@ describe("fetchLiveRateLimits", () => {
   });
 
   test("caches a failed side until the TTL instead of retrying it", async () => {
-    process.env.GH_TARGET_PAT = "target-pat";
+    process.env.GHEC_TARGET_TOKEN = "target-pat";
     let now = 50_000;
     let requests = 0;
     restoreRateLimitDependencies = __setRateLimitDependenciesForTests({
@@ -413,7 +414,7 @@ describe("fetchLiveRateLimits", () => {
   });
 
   test("leaves a side null when its client cannot be built", async () => {
-    process.env.GH_SOURCE_PAT = "source-pat";
+    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
     let builds = 0;
     let requests = 0;
     restoreRateLimitDependencies = __setRateLimitDependenciesForTests({
@@ -434,10 +435,11 @@ describe("fetchLiveRateLimits", () => {
   });
 
   test("checks a GitHub App side with its installation credentials", async () => {
-    process.env.GH_TARGET_APP_ID = "12";
-    process.env.GH_TARGET_APP_PRIVATE_KEY =
+    process.env.GHEC_TARGET_URL = "https://api.acme.ghe.com";
+    process.env.GHEC_TARGET_APP_ID = "12";
+    process.env.GHEC_TARGET_APP_PRIVATE_KEY =
       "-----BEGIN RSA PRIVATE KEY-----\nkey\n-----END RSA PRIVATE KEY-----";
-    process.env.GH_TARGET_APP_INSTALLATION_ID = "34";
+    process.env.GHEC_TARGET_APP_INSTALLATION_ID = "34";
     const auths: unknown[] = [];
     restoreRateLimitDependencies = __setRateLimitDependenciesForTests({
       createSingleClient: (auth, baseUrl) => {
@@ -451,13 +453,13 @@ describe("fetchLiveRateLimits", () => {
     expect(auths).toEqual([
       {
         auth: expect.objectContaining({ appId: "12", installationId: 34 }),
-        baseUrl: "https://api.github.com",
+        baseUrl: "https://api.acme.ghe.com",
       },
     ]);
   });
 
   test("fetches only the configured side", async () => {
-    process.env.GH_SOURCE_PAT = "source-pat";
+    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
     const clients: string[] = [];
     restoreRateLimitDependencies = __setRateLimitDependenciesForTests({
       createSingleClient: (_auth, baseUrl) => {
@@ -472,7 +474,7 @@ describe("fetchLiveRateLimits", () => {
   });
 
   test("fetches only the configured target side", async () => {
-    process.env.GH_TARGET_PAT = "target-pat";
+    process.env.GHEC_TARGET_TOKEN = "target-pat";
     const clients: string[] = [];
     restoreRateLimitDependencies = __setRateLimitDependenciesForTests({
       createSingleClient: (_auth, baseUrl) => {
@@ -487,7 +489,7 @@ describe("fetchLiveRateLimits", () => {
   });
 
   test("refreshes at the exact cache expiry boundary", async () => {
-    process.env.GH_SOURCE_PAT = "source-pat";
+    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
     let now = 10_000;
     let requests = 0;
     restoreRateLimitDependencies = __setRateLimitDependenciesForTests({
@@ -506,7 +508,7 @@ describe("fetchLiveRateLimits", () => {
   });
 
   test("reuses the cache with the default clock", async () => {
-    process.env.GH_SOURCE_PAT = "source-pat";
+    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
     let requests = 0;
     restoreRateLimitDependencies = __setRateLimitDependenciesForTests({
       createSingleClient: () => ({}) as GitHubClient,
@@ -525,13 +527,13 @@ describe("fetchLiveRateLimits", () => {
 describe("resolveSourceAuth priority", () => {
   test("request token wins over everything", () => {
     setSourceApp();
-    process.env.GH_SOURCE_PAT = "env-pat";
+    process.env.GITHUB_SOURCE_TOKEN = "env-pat";
     expect(resolveSourceAuth("req-token")).toEqual({ token: "req-token" });
   });
 
   test("request app wins over env when no request token", () => {
     setSourceApp();
-    process.env.GH_SOURCE_PAT = "env-pat";
+    process.env.GITHUB_SOURCE_TOKEN = "env-pat";
     const result = resolveSourceAuth(undefined, {
       appId: "9",
       privateKey: PEM,
@@ -551,9 +553,9 @@ describe("resolveSourceAuth priority", () => {
   });
 
   test("decodes a base64 environment App private key", () => {
-    process.env.GH_SOURCE_APP_ID = "111";
-    process.env.GH_SOURCE_APP_PRIVATE_KEY = Buffer.from(PEM).toString("base64");
-    process.env.GH_SOURCE_APP_INSTALLATION_ID = "222";
+    process.env.GITHUB_SOURCE_APP_ID = "111";
+    process.env.GITHUB_SOURCE_APP_PRIVATE_KEY = Buffer.from(PEM).toString("base64");
+    process.env.GITHUB_SOURCE_APP_INSTALLATION_ID = "222";
 
     expect(resolveSourceAuth()).toEqual({ appId: "111", privateKey: PEM, installationId: 222 });
   });
@@ -575,7 +577,7 @@ describe("resolveSourceAuth priority", () => {
   });
 
   test("env PAT is the last resort before throwing", () => {
-    process.env.GH_SOURCE_PAT = "env-pat";
+    process.env.GITHUB_SOURCE_TOKEN = "env-pat";
     expect(resolveSourceAuth()).toEqual({ token: "env-pat" });
   });
 
@@ -590,13 +592,13 @@ describe("resolveTargetAuth", () => {
   });
 
   test("uses the target env PAT", () => {
-    process.env.GH_TARGET_PAT = "tgt-pat";
+    process.env.GHEC_TARGET_TOKEN = "tgt-pat";
     expect(resolveTargetAuth()).toEqual({ token: "tgt-pat" });
   });
 
   test("uses request token, request App, then env App in priority order", () => {
     setTargetApp();
-    process.env.GH_TARGET_PAT = "env-pat";
+    process.env.GHEC_TARGET_TOKEN = "env-pat";
     const requestApp = { appId: "9", privateKey: PEM, installationId: "8" };
 
     expect(resolveTargetAuth("request-token", requestApp)).toEqual({ token: "request-token" });
@@ -612,22 +614,22 @@ describe("resolveTargetAuth", () => {
 describe("isCredentialOverrideAllowed", () => {
   test("defaults to allowed when unset or empty", () => {
     expect(isCredentialOverrideAllowed()).toBe(true);
-    process.env.GH_ALLOW_CREDENTIAL_OVERRIDE = "";
+    process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = "";
     expect(isCredentialOverrideAllowed()).toBe(true);
-    process.env.GH_ALLOW_CREDENTIAL_OVERRIDE = "   ";
+    process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = "   ";
     expect(isCredentialOverrideAllowed()).toBe(true);
   });
 
   test("treats false/0/no/off (any case, padded) as locked", () => {
     for (const v of ["false", "0", "no", "off", "FALSE", " Off "]) {
-      process.env.GH_ALLOW_CREDENTIAL_OVERRIDE = v;
+      process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = v;
       expect(isCredentialOverrideAllowed()).toBe(false);
     }
   });
 
   test("keeps override allowed for true/1/other values", () => {
     for (const v of ["true", "1", "yes", "anything"]) {
-      process.env.GH_ALLOW_CREDENTIAL_OVERRIDE = v;
+      process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = v;
       expect(isCredentialOverrideAllowed()).toBe(true);
     }
   });
@@ -639,26 +641,26 @@ describe("getFormDefaults", () => {
   });
 
   test("reads and trims the source API URL", () => {
-    process.env.GH_SOURCE_API_URL = "  https://ghes.example.com/api/v3  ";
+    process.env.GITHUB_SOURCE_URL = "  https://ghes.example.com/api/v3  ";
     expect(getFormDefaults().sourceApiUrl).toBe("https://ghes.example.com/api/v3");
   });
 
   test("drops an invalid source API URL from form defaults", () => {
-    process.env.GH_SOURCE_API_URL = "not-a-url";
+    process.env.GITHUB_SOURCE_URL = "not-a-url";
     expect(getFormDefaults().sourceApiUrl).toBe("");
   });
 
   test("parses one or many orgs split on commas/whitespace, de-duplicated", () => {
-    process.env.GH_SOURCE_ORG = "octo-org";
-    process.env.GH_TARGET_ORG = "acme, acme,  beta\ngamma";
+    process.env.GITHUB_SOURCE_ORGS = "octo-org";
+    process.env.GHEC_TARGET_ORGS = "acme, acme,  beta\ngamma";
     const fd = getFormDefaults();
     expect(fd.sourceOrgs).toEqual(["octo-org"]);
     expect(fd.targetOrgs).toEqual(["acme", "beta", "gamma"]);
   });
 
   test("drops empty list entries and trims every configured organization", () => {
-    process.env.GH_SOURCE_ORG = "  acme,\tplatform  , ,\nacme ";
-    process.env.GH_TARGET_ORG = "  target-a target-b  ";
+    process.env.GITHUB_SOURCE_ORGS = "  acme,\tplatform  , ,\nacme ";
+    process.env.GHEC_TARGET_ORGS = "  target-a target-b  ";
 
     expect(getFormDefaults()).toMatchObject({
       sourceOrgs: ["acme", "platform"],

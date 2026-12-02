@@ -86,8 +86,8 @@ test("records the administrator and IDs for successful analysis actions", async 
     return actions[action]!(event);
   }
 
-  const previousToken = process.env.GH_SOURCE_PAT;
-  process.env.GH_SOURCE_PAT = sourceToken;
+  const previousToken = process.env.GITHUB_SOURCE_TOKEN;
+  process.env.GITHUB_SOURCE_TOKEN = sourceToken;
   try {
     const started = await run("startAnalysis");
     expect(started).toHaveProperty("analysisSuccess");
@@ -124,7 +124,7 @@ test("records the administrator and IDs for successful analysis actions", async 
       })),
     );
   } finally {
-    if (previousToken === undefined) delete process.env.GH_SOURCE_PAT;
-    else process.env.GH_SOURCE_PAT = previousToken;
+    if (previousToken === undefined) delete process.env.GITHUB_SOURCE_TOKEN;
+    else process.env.GITHUB_SOURCE_TOKEN = previousToken;
   }
 });
