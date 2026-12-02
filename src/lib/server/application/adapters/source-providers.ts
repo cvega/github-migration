@@ -7,6 +7,7 @@
  */
 import { getFormDefaults, getGitHubSourceConfig } from "$lib/server/core/auth";
 import { config } from "$lib/server/core/config";
+import type { ConfigVariable } from "$lib/server/core/config/catalog";
 import type { Hosting } from "$lib/server/core/config/hosting";
 import {
   type ConfigIssue,
@@ -39,7 +40,7 @@ interface GhecArchiveTransport {
 
 export interface ServerSourceProviderAdapter {
   /** Settings that give the dashboard server credentials for this source. */
-  sourceAuthSettings(hosting?: Hosting): string[];
+  sourceAuthSettings(hosting?: Hosting): ConfigVariable[];
   /** Hosted services have built-in URLs, even when their settings block is empty. */
   cloudConfigured(): boolean;
   connection(hosting?: Hosting): { apiUrl: string; authAvailable: boolean };
@@ -60,8 +61,8 @@ const PUBLIC_GITHUB_API_URL = "https://api.github.com";
 const github: ServerSourceProviderAdapter = {
   sourceAuthSettings: (hosting) => {
     const prefix = hosting === "cloud" ? "GITHUB_CLOUD_SOURCE" : "GITHUB_SOURCE";
-    return ["TOKEN", "APP_ID", "APP_PRIVATE_KEY", "APP_INSTALLATION_ID"].map(
-      (key) => `${prefix}_${key}`,
+    return (["TOKEN", "APP_ID", "APP_PRIVATE_KEY", "APP_INSTALLATION_ID"] as const).map(
+      (key) => `${prefix}_${key}` as const,
     );
   },
   cloudConfigured: () =>

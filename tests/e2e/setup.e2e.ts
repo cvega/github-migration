@@ -27,11 +27,14 @@ test("reports server configuration readiness and opens profile", async ({ page }
 	for (const label of ["GitHub.com", "GitLab Self-Managed", "Bitbucket Cloud", "Bitbucket Data Center"]) {
 		await expect(cloud.getByText(label, { exact: true })).toHaveCount(1);
 	}
-	await expect(cloud.getByText("Bitbucket Cloud isn't configured. Set BITBUCKET_CLOUD_SOURCE_USERNAME, BITBUCKET_CLOUD_SOURCE_TOKEN, BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT.", { exact: true })).toBeVisible();
+	await expect(cloud.getByText("Bitbucket Cloud isn't configured. Set BITBUCKET_CLOUD_SOURCE_TOKEN, BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT.", { exact: true })).toBeVisible();
 	await expect(cloud.getByText(/Missing GitHub target authentication/)).toHaveCount(1);
 	const enterprise = page.getByRole("article").filter({ hasText: "bitbucket-migration-test" });
 	await expect(enterprise.getByText("GHES_TARGET_TOKEN is required", { exact: true })).toHaveCount(1);
-	await expect(enterprise.getByText("EXPORTER_ARCHIVE_VOLUME is required", { exact: true }).first()).toBeVisible();
+	for (const target of [cloud, enterprise]) {
+		await expect(target.getByText("ARCHIVE_DIR is required", { exact: true })).toHaveCount(1);
+	}
+	await expect(enterprise.getByText("EXPORTER_ARCHIVE_VOLUME is required", { exact: true })).toHaveCount(1);
 	expect(errors).toEqual([]);
 	for (const width of [1280, 390]) {
 		await page.setViewportSize({ width, height: 844 });
