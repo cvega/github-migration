@@ -19,13 +19,14 @@ import {
 } from "$lib/server/core/credential-scope";
 import { sourceTlsPolicyError } from "$lib/server/core/github";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
+import { matchSourceEdition } from "$lib/source/editions";
 import {
   findSourceProviderAdapter,
   getMigrationExecutor,
   getSourceProviderAdapter,
   type SourceProvider,
 } from "$lib/source-provider";
-import { resolveEffectiveSourceApiUrl } from "./ports/source-runtime";
+import { migrationConnectionError, resolveEffectiveSourceApiUrl } from "./ports/source-runtime";
 
 export function validateMigrationTargetSelection(input: {
   sourceProvider?: SourceProvider;
@@ -60,13 +61,12 @@ export function validatePersistedServerCredentialScope(input: CredentialScopeInp
   const scopeError = validateCredentialScope(input);
   if (scopeError) return scopeError;
   try {
-    if (
-      resolveEffectiveSourceApiUrl(input) !==
-      resolveEffectiveSourceApiUrl({ sourceProvider: getInputSourceProvider(input) })
-    ) {
-      return "Persisted source API URL no longer matches the server-configured source";
-    }
-    return null;
+    return migrationConnectionError(
+      getInputSourceProvider(input),
+      typeof input.sourceApiUrl === "string"
+        ? input.sourceApiUrl
+        : resolveEffectiveSourceApiUrl(input),
+    );
   } catch {
     return "Persisted source API URL is invalid";
   }
@@ -86,8 +86,11 @@ export function determineAuthModeFromRequest(request: CreateMigrationRequest): A
     if (isTargetAuthAvailable()) return "env-pat";
     return "request-pat";
   }
-  if (isSourceAppConfigured() && isTargetAppConfigured()) return "env-app";
-  if (isSourceAuthAvailable() && isTargetAuthAvailable()) return "env-pat";
+  const hosting = request.sourceApiUrl
+    ? matchSourceEdition("github", request.sourceApiUrl)?.hosting
+    : undefined;
+  if (isSourceAppConfigured(hosting) && isTargetAppConfigured()) return "env-app";
+  if (isSourceAuthAvailable(hosting) && isTargetAuthAvailable()) return "env-pat";
   return "request-pat";
 }
 

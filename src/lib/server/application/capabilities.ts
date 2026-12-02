@@ -3,6 +3,8 @@ import {
   supportsMigrationTarget,
   type TargetPlatform,
 } from "$lib/migration-target";
+import type { Hosting } from "$lib/server/core/config/hosting";
+import { matchSourceEdition } from "$lib/source/editions";
 import {
   getSourceProviderAdapter,
   SOURCE_PROVIDERS,
@@ -11,7 +13,10 @@ import {
 import { isTargetAuthAvailable } from "../core/auth";
 import type { ConfigIssue } from "../core/config-issue";
 import { getMigrationTargetProfile, getMigrationTargetProfiles } from "../core/targets";
-import { getServerSourceProviderAdapter } from "./adapters/source-providers";
+import {
+  getServerSourceProviderAdapter,
+  migrationConnectionError,
+} from "./adapters/source-providers";
 
 type CapabilityStatus = "ready" | "blocked" | "unsupported";
 
@@ -35,6 +40,7 @@ interface CapabilityReason {
 
 export interface MigrationCapability {
   sourceProvider: SourceProvider;
+  sourceEdition?: string;
   targetProfileId: string;
   targetPlatform: TargetPlatform | null;
   status: CapabilityStatus;
@@ -46,6 +52,7 @@ export interface CapabilityReport {
 }
 
 export interface CapabilityContext {
+  sourceApiUrl?: string;
   sourceAuthProvided?: boolean;
   targetAuthProvided?: boolean;
 }
@@ -111,11 +118,19 @@ function sourceAuthReason(
   const server = getServerSourceProviderAdapter(sourceProvider);
   const requestAuth =
     adapter.capabilities.requestSourceCredentials && context.sourceAuthProvided === true;
-  if (requestAuth || server.serverAuthAvailable()) return null;
+  if (requestAuth) return null;
+  const error = context.sourceApiUrl
+    ? migrationConnectionError(sourceProvider, context.sourceApiUrl)
+    : null;
+  if (!error && (context.sourceApiUrl || server.connection().authAvailable)) return null;
   return {
     code: "source-auth-missing",
-    message: `Missing ${adapter.displayName} source authentication`,
-    environment: server.sourceAuthSettings,
+    message: error ?? `Missing ${adapter.displayName} source authentication`,
+    environment: server.sourceAuthSettings(
+      context.sourceApiUrl
+        ? matchSourceEdition(sourceProvider, context.sourceApiUrl)?.hosting
+        : undefined,
+    ),
   };
 }
 
@@ -125,7 +140,10 @@ function ghecExecutionReasons(
   context: CapabilityContext,
 ): CapabilityReason[] {
   const reasons: CapabilityReason[] = [];
-  const archive = getServerSourceProviderAdapter(sourceProvider).ghecArchive;
+  const hosting = context.sourceApiUrl
+    ? matchSourceEdition(sourceProvider, context.sourceApiUrl)?.hosting
+    : undefined;
+  const archive = getServerSourceProviderAdapter(sourceProvider).ghecArchive(hosting);
   const archiveIssues = archive?.issues() ?? [];
   if (archive && archiveIssues.length > 0) {
     reasons.push(configIssueReason(archive.code, archive.summary, archiveIssues));
@@ -144,8 +162,12 @@ function ghecExecutionReasons(
 function ghesExecutionReasons(
   sourceProvider: SourceProvider,
   targetProfileId: string,
+  hosting?: Hosting,
 ): CapabilityReason[] {
-  const issues = getServerSourceProviderAdapter(sourceProvider).ghesConfigIssues?.(targetProfileId);
+  const issues = getServerSourceProviderAdapter(sourceProvider).ghesConfigIssues?.(
+    targetProfileId,
+    hosting,
+  );
   if (!issues?.length) return [];
   const { displayName } = getSourceProviderAdapter(sourceProvider);
   return [
@@ -164,18 +186,15 @@ export function getMigrationCapability(
 ): MigrationCapability {
   const targetProfile = getMigrationTargetProfile(targetProfileId);
   if (!targetProfile) return unconfiguredTarget(sourceProvider, targetProfileId);
+  const apiUrl =
+    context.sourceApiUrl ?? getServerSourceProviderAdapter(sourceProvider).connection().apiUrl;
+  const edition = matchSourceEdition(sourceProvider, apiUrl);
   const route = {
     sourceProvider,
     targetProfileId: targetProfile.id,
     targetPlatform: targetProfile.platform,
   };
-  if (
-    !supportsMigrationTarget(
-      sourceProvider,
-      targetProfile.platform,
-      getServerSourceProviderAdapter(sourceProvider).grantSourceApiUrl() || undefined,
-    )
-  ) {
+  if (!supportsMigrationTarget(sourceProvider, targetProfile.platform, apiUrl || undefined)) {
     const message = unsupportedRouteMessage(sourceProvider, targetProfile);
     return {
       ...route,
@@ -188,15 +207,31 @@ export function getMigrationCapability(
     ...(sourceAuth ? [sourceAuth] : []),
     ...(targetProfile.platform === "ghec"
       ? ghecExecutionReasons(sourceProvider, context)
-      : ghesExecutionReasons(sourceProvider, targetProfile.id)),
+      : ghesExecutionReasons(sourceProvider, targetProfile.id, edition?.hosting)),
   ];
   return { ...route, status: reasons.length === 0 ? "ready" : "blocked", reasons };
+}
+
+function connectionCapabilities(provider: SourceProvider, targetId: string): MigrationCapability[] {
+  const adapter = getServerSourceProviderAdapter(provider);
+  const routes: MigrationCapability[] = [];
+  for (const hosting of ["cloud", "self-hosted"] as const) {
+    if (hosting === "cloud" && !adapter.cloudConfigured()) continue;
+    const { apiUrl } = adapter.connection(hosting);
+    const edition = matchSourceEdition(provider, apiUrl);
+    if (edition?.hosting !== hosting) continue;
+    routes.push({
+      ...getMigrationCapability(provider, targetId, { sourceApiUrl: apiUrl }),
+      sourceEdition: edition.id,
+    });
+  }
+  return routes.length ? routes : [getMigrationCapability(provider, targetId)];
 }
 
 export function getCapabilityReport(): CapabilityReport {
   return {
     migrations: getMigrationTargetProfiles().flatMap((target) =>
-      SOURCE_PROVIDERS.map((provider) => getMigrationCapability(provider, target.id)),
+      SOURCE_PROVIDERS.flatMap((provider) => connectionCapabilities(provider, target.id)),
     ),
   };
 }
@@ -206,7 +241,7 @@ export function logCapabilityReport(
   logger: CapabilityLogger = console,
 ): void {
   const routes = report.migrations.map((capability) => {
-    const route = `${capability.sourceProvider}->${capability.targetProfileId}`;
+    const route = `${capability.sourceEdition ?? capability.sourceProvider}->${capability.targetProfileId}`;
     if (capability.status === "ready") return `${route}=ready`;
     const reasonCodes = capability.reasons
       .map((reason) =>

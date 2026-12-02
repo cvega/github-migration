@@ -44,6 +44,8 @@ const settings = {
   GHES_TARGET_ID: "enterprise",
   GHES_TARGET_ORGS: "on-prem",
   GITLAB_SOURCE_URL: "https://gitlab.example",
+  GITLAB_SOURCE_TOKEN: "",
+  GITLAB_CLOUD_SOURCE_TOKEN: "",
   BITBUCKET_SOURCE_URL: "https://bb.example",
 };
 const original = new Map(Object.keys(settings).map((key) => [key, process.env[key]]));
@@ -87,6 +89,19 @@ describe("exact operator grants", () => {
     process.env.BITBUCKET_CLOUD_SOURCE_WORKSPACE = "moved";
     expect(listGrants("alice")).toEqual([]);
   });
+  test("simultaneous GitLab connections retain independent grants for the same namespace", () => {
+    process.env.GITLAB_SOURCE_TOKEN = "self";
+    process.env.GITLAB_CLOUD_SOURCE_TOKEN = "cloud";
+    const hosted = { ...gitlab, sourceApiUrl: "https://gitlab.com/api/v4", canMigrate: true };
+    assignGrant("admin", "alice", gitlab);
+    assignGrant("admin", "alice", hosted);
+    expect(grantsForSource("alice", "gitlab", gitlab.sourceApiUrl, "team")).toMatchObject([gitlab]);
+    expect(grantsForSource("alice", "gitlab", hosted.sourceApiUrl, "team")).toMatchObject([hosted]);
+    delete process.env.GITLAB_SOURCE_TOKEN;
+    expect(grantsForSource("alice", "gitlab", gitlab.sourceApiUrl, "team")).toEqual([]);
+    expect(grantsForSource("alice", "gitlab", hosted.sourceApiUrl, "team")).toMatchObject([hosted]);
+  });
+
   test("listed targets are independent of environment defaults, connection-specific, and never imply grants or credential scope", () => {
     const connection = targetConnections().find((c) => c.id === "enterprise")!;
     changeCatalogTarget("admin", connection.key, "new-target", true);

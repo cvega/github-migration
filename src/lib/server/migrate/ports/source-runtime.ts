@@ -1,4 +1,5 @@
 import type { SourceUrlInput } from "$lib/server/core/credential-scope";
+import type { SourceProvider } from "$lib/source-provider";
 
 export interface GitLabMigrationSourceClient {
   apiUrl: string;
@@ -42,9 +43,10 @@ export interface BitbucketMigrationSourceClient {
 
 export interface MigrationSourceRuntime {
   buildCloudArchive(workspace: string, slug: string, signal?: AbortSignal): Promise<string>;
+  migrationConnectionError(provider: SourceProvider, apiUrl: string): string | null;
   resolveEffectiveSourceApiUrl(input: SourceUrlInput): string;
-  getGitLabMigrationSourceClient(): GitLabMigrationSourceClient;
-  getGitLabGhesSourceClient(): GitLabGhesSourceClient;
+  getGitLabMigrationSourceClient(url?: string): GitLabMigrationSourceClient;
+  getGitLabGhesSourceClient(url: string): GitLabGhesSourceClient;
   getBitbucketMigrationSourceClient(): BitbucketMigrationSourceClient;
   getBitbucketMigrationSourceConfig(): { apiUrl: string; authAvailable: boolean };
   downloadGitLabMigrationArchive(
@@ -73,16 +75,20 @@ function getRuntime(): MigrationSourceRuntime {
   return runtime;
 }
 
+export function migrationConnectionError(provider: SourceProvider, apiUrl: string) {
+  return getRuntime().migrationConnectionError(provider, apiUrl);
+}
+
 export function resolveEffectiveSourceApiUrl(input: SourceUrlInput): string {
   return getRuntime().resolveEffectiveSourceApiUrl(input);
 }
 
-export function getGitLabMigrationSourceClient(): GitLabMigrationSourceClient {
-  return getRuntime().getGitLabMigrationSourceClient();
+export function getGitLabMigrationSourceClient(url?: string): GitLabMigrationSourceClient {
+  return getRuntime().getGitLabMigrationSourceClient(url);
 }
 
-export function getGitLabGhesSourceClient(): GitLabGhesSourceClient {
-  return getRuntime().getGitLabGhesSourceClient();
+export function getGitLabGhesSourceClient(url: string): GitLabGhesSourceClient {
+  return getRuntime().getGitLabGhesSourceClient(url);
 }
 
 export function getBitbucketMigrationSourceClient(): BitbucketMigrationSourceClient {

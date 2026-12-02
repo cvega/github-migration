@@ -1,3 +1,4 @@
+import { missingSourceConnection } from "$lib/server/core/config-issue";
 import { getInputSourceProvider } from "$lib/server/core/credential-scope";
 import {
   isDefinitiveExportRejection,
@@ -13,11 +14,21 @@ import {
 import { downloadGitLabArchive } from "$lib/server/source/gitlab/archive";
 import { GitLabApiError } from "$lib/server/source/gitlab/client";
 import { getGitLabSourceClient } from "$lib/server/source/gitlab/config";
-import { getServerSourceProviderAdapter } from "./source-providers";
+import { matchSourceEdition } from "$lib/source/editions";
+
+import { getServerSourceProviderAdapter, migrationConnectionError } from "./source-providers";
+
+function gitlabClient(url?: string) {
+  const hosting = url ? matchSourceEdition("gitlab", url)?.hosting : undefined;
+  if (url && migrationConnectionError("gitlab", url))
+    throw missingSourceConnection("gitlab", hosting ?? "self-hosted", "migration");
+  return getGitLabSourceClient(hosting);
+}
 
 export function createMigrationSourceRuntime(): MigrationSourceRuntime {
   return {
     buildCloudArchive,
+    migrationConnectionError,
     resolveEffectiveSourceApiUrl: (input) => {
       const requested = typeof input.sourceApiUrl === "string" ? input.sourceApiUrl.trim() : "";
       return getServerSourceProviderAdapter(getInputSourceProvider(input)).resolveSourceApiUrl(
@@ -25,10 +36,10 @@ export function createMigrationSourceRuntime(): MigrationSourceRuntime {
         Boolean(input.sourceToken || input.sourceApp),
       );
     },
-    getGitLabMigrationSourceClient: getGitLabSourceClient,
-    getGitLabGhesSourceClient: getGitLabSourceClient,
-    getBitbucketMigrationSourceClient: getBitbucketServerSourceClient,
-    getBitbucketMigrationSourceConfig: getBitbucketServerSourceConfig,
+    getGitLabMigrationSourceClient: gitlabClient,
+    getGitLabGhesSourceClient: gitlabClient,
+    getBitbucketMigrationSourceClient: () => getBitbucketServerSourceClient("self-hosted"),
+    getBitbucketMigrationSourceConfig: () => getBitbucketServerSourceConfig("self-hosted"),
     downloadGitLabMigrationArchive: downloadGitLabArchive,
     downloadBitbucketMigrationArchive: downloadBitbucketArchive,
     isDefinitiveGitLabApiError: (error) =>

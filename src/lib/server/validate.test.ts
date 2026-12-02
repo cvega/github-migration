@@ -87,6 +87,11 @@ describe("validateAuthAvailable", () => {
   // (saved/cleared before, restored after) regardless of the ambient environment.
   const ENV_AUTH_KEYS = [
     "GITHUB_SOURCE_TOKEN",
+    "GITLAB_CLOUD_SOURCE_TOKEN",
+    "GITLAB_CLOUD_SOURCE_USERNAME",
+    "GITLAB_CLOUD_SOURCE_GROUPS",
+    "GITHUB_CLOUD_SOURCE_TOKEN",
+    "GITHUB_CLOUD_SOURCE_ORGS",
     "GHEC_TARGET_TOKEN",
     "GITHUB_SOURCE_APP_ID",
     "GITHUB_SOURCE_APP_PRIVATE_KEY",
@@ -165,7 +170,7 @@ describe("validateAuthAvailable", () => {
 
   test("rejects when source auth is missing", () => {
     const err = validateAuthAvailable({ targetToken: "t" });
-    expect(err).toContain("source");
+    expect(err).toContain("SOURCE_*");
   });
 
   test("rejects when target auth is missing", () => {
@@ -183,7 +188,7 @@ describe("validateAuthAvailable", () => {
 
   test("allows server credentials when credential override is disabled", () => {
     process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = "false";
-    process.env.GITHUB_SOURCE_TOKEN = "env-source";
+    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "env-source";
     process.env.GHEC_TARGET_TOKEN = "env-target";
 
     expect(validateAuthAvailable({})).toBeNull();
@@ -213,7 +218,7 @@ describe("validateAuthAvailable", () => {
 
     expect(
       validateAuthAvailable({ sourceApiUrl: "https://ghes.example.com/custom/api/v3" }),
-    ).toMatch(/source API URL.*server-configured/i);
+    ).toMatch(/Selected migration connection is unavailable/);
   });
 
   test("rejects a different source API origin when using server credentials", () => {
@@ -222,7 +227,7 @@ describe("validateAuthAvailable", () => {
     process.env.GITHUB_SOURCE_URL = "https://ghes.example.com/api/v3";
 
     expect(validateAuthAvailable({ sourceApiUrl: "https://attacker.example/api/v3" })).toMatch(
-      /source API URL.*server-configured/i,
+      /Selected migration connection is unavailable/,
     );
   });
 
@@ -248,9 +253,9 @@ describe("validateAuthAvailable", () => {
   });
 
   test("limits server credentials to configured source and target organizations", () => {
-    process.env.GITHUB_SOURCE_TOKEN = "env-source";
+    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "env-source";
     process.env.GHEC_TARGET_TOKEN = "env-target";
-    process.env.GITHUB_SOURCE_ORGS = "acme, platform";
+    process.env.GITHUB_CLOUD_SOURCE_ORGS = "acme, platform";
     process.env.GHEC_TARGET_ORGS = "acme-cloud";
 
     expect(validateAuthAvailable({ sourceRepo: "other/widget", targetOrg: "acme-cloud" })).toMatch(
@@ -265,9 +270,9 @@ describe("validateAuthAvailable", () => {
   });
 
   test("checks server source scope across single, list, and mapped repository inputs", () => {
-    process.env.GITHUB_SOURCE_TOKEN = "env-source";
+    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "env-source";
     process.env.GHEC_TARGET_TOKEN = "env-target";
-    process.env.GITHUB_SOURCE_ORGS = "acme";
+    process.env.GITHUB_CLOUD_SOURCE_ORGS = "acme";
 
     expect(validateAuthAvailable({ sourceRepo: "other/widget" })).toContain("'other'");
     expect(validateAuthAvailable({ repos: ["acme/a", "other/b"] })).toContain("'other'");
@@ -349,7 +354,7 @@ describe("validateAuthAvailable", () => {
         sourceRepo: "acme/widget",
         sourceApiUrl: "https://other.example.com/api/v3",
       }),
-    ).toBe("Persisted source API URL no longer matches the server-configured source");
+    ).toBe("Selected migration connection is unavailable. Check GITHUB_SOURCE_*.");
   });
 
   test("profile scope accepts the matching member of a trimmed multi-scope list", () => {
@@ -405,6 +410,7 @@ describe("validateAuthAvailable", () => {
   });
 
   test("retains the provider when validating a persisted native source URL", () => {
+    process.env.GITLAB_SOURCE_TOKEN = "fixture";
     process.env.GITLAB_SOURCE_URL = "https://gitlab.example.com";
     expect(
       validatePersistedServerCredentialScope({
@@ -636,7 +642,7 @@ describe("validateAuthAvailable", () => {
         sourceApiUrl: "https://other.example.com/api/v4",
         sourceRepo: "platform/services/widget",
       }),
-    ).toMatch(/source API URL.*server-configured/i);
+    ).toMatch(/Selected migration connection is unavailable/);
     expect(
       validateAuthAvailable({ sourceProvider: "gitlab", sourceRepo: "platform/other/widget" }),
     ).toMatch(/GitLab namespace.*not configured/i);
@@ -742,7 +748,7 @@ describe("validateAuthAvailable", () => {
         sourceApiUrl: "https://other.example.com/rest/api/1.0",
         sourceRepo: "PLATFORM/widget",
       }),
-    ).toBe("Source API URL must match the server-configured Bitbucket source");
+    ).toBe("Selected migration connection is unavailable. Check BITBUCKET_SOURCE_*.");
   });
 
   test("accepts Bitbucket-to-GHES exporter execution without Bitbucket SFTP", () => {

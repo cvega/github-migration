@@ -53,6 +53,8 @@ export default defineConfig({
       GITLAB_SOURCE_URL: "https://gitlab.example.com/api/v4",
       GITLAB_SOURCE_TOKEN: "",
       GITLAB_SOURCE_GROUPS: "",
+      // A second edition with incomplete credentials exercises Setup’s per-connection blockers.
+      BITBUCKET_CLOUD_SOURCE_USERNAME: "fixture@example.invalid",
       BITBUCKET_SOURCE_URL: "https://bitbucket.invalid",
       BITBUCKET_SOURCE_USERNAME: "fixture",
       BITBUCKET_SOURCE_TOKEN: "fixture",

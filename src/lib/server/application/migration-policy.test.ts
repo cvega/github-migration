@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { validateAuthAvailable } from "./migration-policy";
 
 const KEYS = [
+  "GITLAB_CLOUD_SOURCE_TOKEN",
+  "GITLAB_CLOUD_SOURCE_USERNAME",
+  "GITLAB_CLOUD_SOURCE_GROUPS",
+  "GITHUB_CLOUD_SOURCE_TOKEN",
+  "GITHUB_CLOUD_SOURCE_ORGS",
   "GITHUB_SOURCE_TOKEN",
   "GHEC_TARGET_TOKEN",
   "GITHUB_SOURCE_APP_ID",
@@ -64,9 +69,14 @@ function configureGitLab(): void {
 /** GitLab plus the GHES appliance and gl-exporter settings, all synthetic. */
 function configureGitLabGhes(sourceUrl: string): void {
   configureGitLab();
-  process.env.GITLAB_SOURCE_URL = sourceUrl;
-  process.env.GITLAB_SOURCE_GROUPS = "acme";
-  process.env.GITLAB_SOURCE_USERNAME = "migration-user";
+  const prefix = sourceUrl === "https://gitlab.com" ? "GITLAB_CLOUD_SOURCE" : "GITLAB_SOURCE";
+  if (prefix === "GITLAB_CLOUD_SOURCE") {
+    delete process.env.GITLAB_SOURCE_URL;
+    delete process.env.GITLAB_SOURCE_TOKEN;
+    process.env.GITLAB_CLOUD_SOURCE_TOKEN = "synthetic-cloud";
+  }
+  process.env[`${prefix}_GROUPS`] = "acme";
+  process.env[`${prefix}_USERNAME`] = "migration-user";
   process.env.GITLAB_EXPORTER_IMAGE = "gh-migrate/gl-exporter:synthetic";
   process.env.GHES_TARGET_URL = "https://ghes.example.com";
   process.env.GHES_TARGET_USERNAME = "site-admin";
@@ -139,13 +149,15 @@ describe("migration admission by source provider", () => {
   });
   test("admits a configured GitLab.com source through the shared GHEC route", () => {
     configureGitLab();
-    process.env.GITLAB_SOURCE_URL = "https://gitlab.com";
+    delete process.env.GITLAB_SOURCE_URL;
+    process.env.GITLAB_CLOUD_SOURCE_TOKEN = "fixture";
     expect(validateAuthAvailable({ sourceProvider: "gitlab" })).toBeNull();
   });
   test("keeps GitLab.com server credentials on the configured namespace and origin", () => {
     configureGitLab();
-    process.env.GITLAB_SOURCE_URL = "https://gitlab.com";
-    process.env.GITLAB_SOURCE_GROUPS = "acme";
+    delete process.env.GITLAB_SOURCE_URL;
+    process.env.GITLAB_CLOUD_SOURCE_TOKEN = "fixture";
+    process.env.GITLAB_CLOUD_SOURCE_GROUPS = "acme";
     const admit = (sourceRepo: string, sourceApiUrl?: string) =>
       validateAuthAvailable({ sourceProvider: "gitlab", sourceRepo, sourceApiUrl });
     expect(admit("acme/team/widget")).toBeNull();
@@ -154,7 +166,7 @@ describe("migration admission by source provider", () => {
       "GitLab namespace 'gitlab-org' is not configured for server credentials",
     );
     expect(admit("acme/widget", "https://gitlab.example.com")).toBe(
-      "Source API URL must match the server-configured GitLab source",
+      "Selected migration connection is unavailable. Check GITLAB_SOURCE_*.",
     );
     for (const url of ["http://gitlab.com", "https://gitlab.com:8443", "https://gitlab.com/x"]) {
       expect(admit("acme/widget", url)).toBe("Source API URL is invalid");
@@ -184,8 +196,8 @@ describe("migration admission by source provider", () => {
       expect(admit({ sourceRepo: "other/widget" })).toBe(
         "GitLab namespace 'other' is not configured for server credentials",
       );
-      expect(admit({ sourceApiUrl: otherEditionUrl })).toBe(
-        "Source API URL must match the server-configured GitLab source",
+      expect(admit({ sourceApiUrl: otherEditionUrl })).toContain(
+        otherEditionUrl === "https://gitlab.com" ? "GITLAB_CLOUD_SOURCE_*" : "GITLAB_SOURCE_*",
       );
       expect(admit({ sourceToken: "request" })).toBe(
         "GitLab source credentials must be configured on the server",
@@ -198,9 +210,13 @@ describe("migration admission by source provider", () => {
 
     test("is not ready until the GitLab exporter can authenticate", () => {
       configureGitLabGhes(sourceUrl);
-      delete process.env.GITLAB_SOURCE_USERNAME;
+      const setting =
+        sourceUrl === "https://gitlab.com"
+          ? "GITLAB_CLOUD_SOURCE_USERNAME"
+          : "GITLAB_SOURCE_USERNAME";
+      delete process.env[setting];
       expect(admit()).toBe(
-        "GHES migration execution is not fully configured for GitLab: GITLAB_SOURCE_USERNAME is required",
+        `GHES migration execution is not fully configured for GitLab: ${setting} is required`,
       );
       // The GHEC route is unaffected by the GHES exporter settings.
       expect(admit({ targetProfileId: undefined })).toBeNull();
@@ -242,10 +258,10 @@ describe("migration admission by source provider", () => {
     process.env.GITLAB_SOURCE_URL = "https://gitlab.example.com";
     process.env.BITBUCKET_SOURCE_URL = "https://bitbucket.example.com";
     expect(validateAuthAvailable({ sourceProvider: "gitlab" })).toBe(
-      "Missing GitLab source authentication",
+      "Selected migration connection is unavailable. Check GITLAB_SOURCE_*.",
     );
     expect(validateAuthAvailable({ sourceProvider: "bitbucket-server" })).toBe(
-      "Missing Bitbucket Data Center source authentication",
+      "Selected migration connection is unavailable. Check BITBUCKET_SOURCE_*.",
     );
   });
 
@@ -264,7 +280,7 @@ describe("migration admission by source provider", () => {
         sourceProvider: "gitlab",
         sourceApiUrl: "https://gitlab.other.example/api/v4",
       }),
-    ).toBe("Source API URL must match the server-configured GitLab source");
+    ).toBe("Selected migration connection is unavailable. Check GITLAB_SOURCE_*.");
     process.env.GITLAB_SOURCE_GROUPS = "platform";
     expect(validateAuthAvailable({ sourceProvider: "gitlab", sourceRepo: "other/app" })).toBe(
       "GitLab namespace 'other' is not configured for server credentials",
@@ -279,18 +295,18 @@ describe("migration admission by source provider", () => {
         sourceProvider: "bitbucket-server",
         sourceApiUrl: "https://bitbucket.other.example",
       }),
-    ).toBe("Source API URL must match the server-configured Bitbucket source");
+    ).toBe("Selected migration connection is unavailable. Check BITBUCKET_SOURCE_*.");
     expect(
       validateAuthAvailable({ sourceProvider: "bitbucket-server", sourceApiUrl: "not a url" }),
     ).toBe("Source API URL is invalid");
   });
 
   test("a GitHub source with server credentials must use the configured GitHub URL", () => {
-    process.env.GITHUB_SOURCE_TOKEN = "synthetic-source";
+    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "synthetic-source";
     process.env.GHEC_TARGET_TOKEN = "synthetic-target";
     expect(validateAuthAvailable({})).toBeNull();
     expect(validateAuthAvailable({ sourceApiUrl: "https://ghes.example.com/api/v3" })).toBe(
-      "Source API URL must match the server-configured source when using server credentials",
+      "Selected migration connection is unavailable. Check GITHUB_SOURCE_*.",
     );
   });
 });

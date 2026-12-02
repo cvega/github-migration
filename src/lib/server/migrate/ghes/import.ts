@@ -170,7 +170,7 @@ export type GhesImportClient = Pick<
 export interface ExporterGhesSourceAdapter {
   provider: ExporterSourceProvider;
   displayName: string;
-  getConfig(profileId?: string): GhesTargetConnectionConfig;
+  getConfig(profileId: string, sourceApiUrl: string): GhesTargetConnectionConfig;
   assertSource(migration: Migration): void;
   createWorker(config: GhesTargetConnectionConfig): ExporterWorker;
   createSshClient(config: GhesTargetConnectionConfig): GhesImportClient;
@@ -276,7 +276,7 @@ async function removeFailedExporter(
 function startImport(run: ImportRun): StartedImport {
   let config: GhesTargetConnectionConfig;
   try {
-    config = run.source.getConfig(run.migration.targetProfileId);
+    config = run.source.getConfig(run.migration.targetProfileId, run.migration.sourceApiUrl);
     if (config.profile.apiUrl !== run.migration.targetApiUrl) {
       throw new ReconciliationRequiredError("Configured GHES target URL changed after submission");
     }

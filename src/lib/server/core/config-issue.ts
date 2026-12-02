@@ -66,13 +66,14 @@ export class ConfigIssueError extends TypeError {
 }
 
 /** Only a fixed settings block is recorded when a selected connection disappears. */
-export function missingProfileConnection(
+export function missingSourceConnection(
   provider: SourceProvider,
   hosting: SourceEdition["hosting"],
+  purpose: "migration" | "profile",
 ) {
   const vendor = { github: "GITHUB", gitlab: "GITLAB", "bitbucket-server": "BITBUCKET" }[provider];
   const block = hosting === "cloud" ? `${vendor}_CLOUD_SOURCE_*` : `${vendor}_SOURCE_*`;
-  const text = `Selected profile connection is unavailable. Check ${block}.`;
+  const text = `Selected ${purpose === "migration" ? "migration" : "profile"} connection is unavailable. Check ${block}.`;
   const error = new Error(text);
   ISSUES.set(error, Object.freeze({ variable: null, text }));
   return error;

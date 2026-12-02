@@ -1,4 +1,4 @@
-import { getFormDefaults, isCredentialOverrideAllowed } from "$lib/server/core/auth";
+import { getGitHubSourceConfig, isCredentialOverrideAllowed } from "$lib/server/core/auth";
 import { config } from "$lib/server/core/config";
 import {
   type CredentialScopeInput,
@@ -14,16 +14,15 @@ import {
   type SourceProvider,
   type SourceProviderAdapter,
 } from "$lib/source-provider";
-import { getServerSourceProviderAdapter } from "./adapters/source-providers";
 import { getMigrationCapability } from "./capabilities";
 import { type OperationResult, operationResult } from "./operation-result";
 import { parseJsonBody } from "./request-body";
 
 function allowedRequestSourceApiUrls(): Set<string> {
-  const configured = getFormDefaults().sourceApiUrl;
   const candidates = [
     "https://api.github.com",
-    configured,
+    getGitHubSourceConfig("cloud").apiUrl,
+    getGitHubSourceConfig("self-hosted").apiUrl,
     ...config.sources.github.allowedApiUrls(),
   ];
   const allowed = new Set<string>();
@@ -166,6 +165,7 @@ function sourceTlsOverride({ input, sourceApiUrl }: ResolvedAdmissionRequest): R
 
 function routeReadiness(request: ResolvedAdmissionRequest): Rejection | null {
   const capability = getMigrationCapability(request.provider, request.targetProfileId ?? "ghec", {
+    sourceApiUrl: request.sourceApiUrl,
     sourceAuthProvided:
       request.adapter.capabilities.requestSourceCredentials && request.hasRequestSourceCredentials,
     targetAuthProvided: !request.targetsGhes && request.hasRequestTargetCredentials,
@@ -177,8 +177,8 @@ function routeReadiness(request: ResolvedAdmissionRequest): Rejection | null {
   );
 }
 
-function credentialScope({ input }: ResolvedAdmissionRequest): Rejection | null {
-  return rejection("credential-scope", validateCredentialScope(input));
+function credentialScope({ input, sourceApiUrl }: ResolvedAdmissionRequest): Rejection | null {
+  return rejection("credential-scope", validateCredentialScope({ ...input, sourceApiUrl }));
 }
 
 /**
@@ -186,7 +186,7 @@ function credentialScope({ input }: ResolvedAdmissionRequest): Rejection | null 
  * credentials only the source they were configured for.
  */
 function allowedSourceUrl(request: ResolvedAdmissionRequest): Rejection | null {
-  const { adapter, provider, sourceApiUrl } = request;
+  const { adapter, sourceApiUrl } = request;
   if (adapter.capabilities.requestSourceCredentials && request.hasRequestSourceCredentials) {
     return allowedRequestSourceApiUrls().has(sourceApiUrl)
       ? null
@@ -195,10 +195,7 @@ function allowedSourceUrl(request: ResolvedAdmissionRequest): Rejection | null {
           "Source API URL is not in the administrator-approved source allowlist",
         );
   }
-  return rejection(
-    "source-url-not-allowed",
-    getServerSourceProviderAdapter(provider).configuredSourceUrlError(sourceApiUrl),
-  );
+  return null;
 }
 
 /** Rules that hold before the source URL is resolved, in the order they are reported. */

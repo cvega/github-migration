@@ -1,10 +1,12 @@
 import { lstat, mkdir, rename, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import { config } from "$lib/server/core/config";
+import type { Hosting } from "$lib/server/core/config/hosting";
 import { type ConfigIssue, collectConfigIssues } from "$lib/server/core/config-issue";
+import { matchSourceEdition } from "$lib/source/editions";
 import type { GitLabClient } from "./client";
 
-type GitLabArchiveClient = Pick<GitLabClient, "downloadProjectExport">;
+type GitLabArchiveClient = Pick<GitLabClient, "downloadProjectExport"> & { apiUrl?: string };
 
 interface GitLabArchiveConfig {
   archiveDirectory: string;
@@ -21,11 +23,11 @@ const archiveDirectory = config.archive.directory;
 const maxArchiveBytes = config.sources.gitlab.maxArchiveBytes;
 const downloadTimeoutMs = config.timeouts.gitlabArchiveDownloadMs;
 
-function defaultDependencies(): GitLabArchiveDependencies {
+function defaultDependencies(hosting?: Hosting): GitLabArchiveDependencies {
   return {
     config: {
       archiveDirectory: archiveDirectory(),
-      maxArchiveBytes: maxArchiveBytes(),
+      maxArchiveBytes: maxArchiveBytes(hosting),
       downloadTimeoutMs: downloadTimeoutMs(),
     },
     newId: () => Bun.randomUUIDv7(),
@@ -33,8 +35,8 @@ function defaultDependencies(): GitLabArchiveDependencies {
 }
 
 /** Settings and fixed rules that keep GitLab archive storage from working; never values. */
-export function getGitLabArchiveStorageIssues(): ConfigIssue[] {
-  return collectConfigIssues([archiveDirectory, maxArchiveBytes, downloadTimeoutMs]);
+export function getGitLabArchiveStorageIssues(hosting?: Hosting): ConfigIssue[] {
+  return collectConfigIssues([archiveDirectory, () => maxArchiveBytes(hosting), downloadTimeoutMs]);
 }
 
 export async function downloadGitLabArchive(
@@ -44,7 +46,11 @@ export async function downloadGitLabArchive(
   dependencies?: GitLabArchiveDependencies,
 ): Promise<string> {
   signal?.throwIfAborted();
-  const deps = dependencies ?? defaultDependencies();
+  const deps =
+    dependencies ??
+    defaultDependencies(
+      client.apiUrl ? matchSourceEdition("gitlab", client.apiUrl)?.hosting : undefined,
+    );
   const root = resolve(deps.config.archiveDirectory);
   await mkdir(root, { recursive: true, mode: 0o700 });
   const finalPath = resolve(root, `gitlab-${deps.newId()}.tar.gz`);

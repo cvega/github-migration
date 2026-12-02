@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { getCapabilityReport, getMigrationCapability, logCapabilityReport } from "./capabilities";
 
 const KEYS = [
+  "GITLAB_CLOUD_SOURCE_TOKEN",
+  "GITLAB_CLOUD_SOURCE_USERNAME",
+  "GITLAB_CLOUD_SOURCE_GROUPS",
+  "GITHUB_CLOUD_SOURCE_TOKEN",
+  "GITHUB_CLOUD_SOURCE_ORGS",
   "GITHUB_SOURCE_TOKEN",
   "GHEC_TARGET_TOKEN",
   "GITLAB_SOURCE_URL",
@@ -288,17 +293,18 @@ describe("migration capability report", () => {
     "reports GitLab-to-GHES from %s ready only with the GitLab exporter settings",
     (url) => {
       configureBitbucketGhes();
-      process.env.GITLAB_SOURCE_URL = url;
-      process.env.GITLAB_SOURCE_TOKEN = "synthetic-gitlab-token";
+      const prefix = url === "https://gitlab.com" ? "GITLAB_CLOUD_SOURCE" : "GITLAB_SOURCE";
+      if (prefix === "GITLAB_SOURCE") process.env.GITLAB_SOURCE_URL = url;
+      process.env[`${prefix}_TOKEN`] = "synthetic-gitlab-token";
       const blocked = getMigrationCapability("gitlab", "ghes");
       expect(blocked.status).toBe("blocked");
       expect(blocked.reasons.flatMap(({ environment }) => environment)).toEqual([
         "GITLAB_EXPORTER_IMAGE",
-        "GITLAB_SOURCE_USERNAME",
+        `${prefix}_USERNAME`,
       ]);
       expect(JSON.stringify(blocked)).not.toContain("synthetic");
 
-      process.env.GITLAB_SOURCE_USERNAME = "migration-user";
+      process.env[`${prefix}_USERNAME`] = "migration-user";
       process.env.GITLAB_EXPORTER_IMAGE = "gh-migrate/gl-exporter:synthetic";
       expect(getMigrationCapability("gitlab", "ghes")).toMatchObject({
         status: "ready",
@@ -324,7 +330,7 @@ describe("migration capability report", () => {
   });
 
   test("logs route reason codes and setting names without credential values or alias warnings", () => {
-    process.env.GITHUB_SOURCE_TOKEN = "source-secret";
+    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "source-secret";
     process.env.GL_EXPORTER_RUNTIME = "legacy-runtime";
     const messages: string[] = [];
     const logger = {
@@ -333,7 +339,7 @@ describe("migration capability report", () => {
     };
     logCapabilityReport(getCapabilityReport(), logger);
 
-    expect(messages.join("\n")).toContain("github->ghec=blocked(target-auth-missing)");
+    expect(messages.join("\n")).toContain("github-com->ghec=blocked(target-auth-missing)");
     expect(messages).toHaveLength(1);
     expect(messages.join("\n")).not.toContain("source-secret");
     expect(messages.join("\n")).not.toContain("legacy-runtime");
@@ -343,7 +349,7 @@ describe("migration capability report", () => {
     logCapabilityReport(getCapabilityReport(), logger);
     expect(messages.join("\n")).not.toContain("target-secret");
     expect(messages[0]).toBe(
-      "[setup] Migration capabilities: github->ghec=ready; gitlab->ghec=blocked(source-auth-missing,gitlab-archive-storage-missing: ARCHIVE_DIR is required); bitbucket-server->ghec=blocked(source-auth-missing,bitbucket-sftp-missing: BITBUCKET_SOURCE_URL is required; BITBUCKET_SOURCE_SSH_USERNAME is required; BITBUCKET_SOURCE_SSH_PRIVATE_KEY is required; BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256 is required; ARCHIVE_DIR is required)",
+      "[setup] Migration capabilities: github-com->ghec=ready; gitlab->ghec=blocked(source-auth-missing,gitlab-archive-storage-missing: ARCHIVE_DIR is required); bitbucket-server->ghec=blocked(source-auth-missing,bitbucket-sftp-missing: BITBUCKET_SOURCE_URL is required; BITBUCKET_SOURCE_SSH_USERNAME is required; BITBUCKET_SOURCE_SSH_PRIVATE_KEY is required; BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256 is required; ARCHIVE_DIR is required)",
     );
   });
 
@@ -355,7 +361,7 @@ describe("migration capability report", () => {
     logCapabilityReport(getCapabilityReport(), { info: (message) => messages.push(message) });
 
     expect(messages[0]).toContain(
-      "bitbucket-server->ghes=blocked(ghes-execution-invalid: EXPORTER_ARCHIVE_VOLUME is required)",
+      "bitbucket-dc->ghes=blocked(ghes-execution-invalid: EXPORTER_ARCHIVE_VOLUME is required)",
     );
     expect(messages[0]).not.toContain("synthetic");
   });
