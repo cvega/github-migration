@@ -82,6 +82,8 @@
 		return value ? [{ ...tile, value }] : [];
 	}) : []);
 	const cutover = $derived(cutoverChecks && summary ? deriveCutoverChecks(summary, bitbucket) : null);
+	const lfsRow = $derived(cutover?.attention.find(({ id }) => id === "git-lfs"));
+	const lfsHref = $derived(profileId ? `/api/profile/${encodeURIComponent(profileId)}?view=lfs` : undefined);
 	const toCheck = $derived(cutover?.attention.filter(({ tone }) => tone === "check").length ?? 0);
 	const clear = $derived(new Intl.ListFormat("en", { style: "long" }).format(cutover?.clear ?? []));
 	let membershipOpen = $state(false);
@@ -207,7 +209,7 @@
 				<div class="col-span-2 rounded-lg border border-gray-700 bg-gray-900 p-4 sm:col-span-1">
 					<div class="flex items-center justify-between gap-2">
 						<div class="text-lg font-semibold text-gray-50">{tracking.checked ? `${tracking.found} of ${tracking.checked}` : "Not verified"}</div>
-						{#if profileId}<a href={`/api/profile/${encodeURIComponent(profileId)}?view=lfs`} download aria-label="Export LFS tracking report (JSON)" title="Export LFS tracking report (JSON)" class="inline-flex items-center gap-1 text-xs text-blue-400 hover:underline"><Octicon name="download" size={12} />Export</a>{/if}
+						{#if lfsHref && !lfsRow}<a href={lfsHref} download aria-label="Export LFS tracking report (JSON)" title="Export LFS tracking report (JSON)" class="inline-flex items-center gap-1 text-xs text-blue-400 hover:underline"><Octicon name="download" size={12} />Export</a>{/if}
 					</div>
 					<div class="mt-1 flex items-center gap-1.5 text-xs text-gray-400"><Octicon name="file-binary" size={12} class="text-gray-500" />Repos with LFS tracking rules</div>
 					{#if tracking.checked && tracking.checked < summary.projectsCaptured}<div class="mt-1 text-xs text-gray-400">{summary.projectsCaptured - tracking.checked} not verified</div>{/if}
@@ -231,6 +233,9 @@
 								<h3 class="font-semibold text-gray-50">{row.title}</h3>
 								<p class="mt-1 text-gray-400">{row.detail}</p>
 							</div>
+							{#if lfsHref && row === lfsRow}
+								<a href={lfsHref} download class="shrink-0 text-blue-400 hover:underline">Export list</a>
+							{/if}
 						</div>
 					{/each}
 					{#if clear}

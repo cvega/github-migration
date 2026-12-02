@@ -322,13 +322,15 @@ for (const width of [1280, 390]) {
 		await expect(plan).toContainText("PLATFORM/legacy-web-with-a-long-repository-name-for-mobile-layout-checks");
 		expect(await plan.locator("xpath=preceding-sibling::section[1]").getAttribute("aria-labelledby")).toBe(await people.getAttribute("aria-labelledby"));
 
-		const storageExport = page.getByRole("link", { name: "Export LFS tracking report (JSON)" });
-		await expect(page.getByRole("link", { name: /Export LFS/ })).toHaveCount(1);
-		await storageExport.focus();
+		const exportHref = "/api/profile/seed-e2e-bitbucket-profile?view=lfs";
+		const cutoverExport = cutover.getByRole("link", { name: "Export list" });
+		await expect(cutoverExport).toHaveAttribute("href", exportHref);
+		await expect(page.locator(`a[href="${exportHref}"]`)).toHaveCount(1);
+		await cutoverExport.focus();
 		await page.keyboard.press("Tab");
 		await expect(people.getByRole("link", { name: "Map people" })).toBeFocused();
 		await page.keyboard.press("Shift+Tab");
-		await expect(storageExport).toBeFocused();
+		await expect(cutoverExport).toBeFocused();
 		const downloaded = page.waitForEvent("download");
 		await page.keyboard.press("Enter");
 		expect((await downloaded).suggestedFilename()).toMatch(/\.json$/);
@@ -336,3 +338,20 @@ for (const width of [1280, 390]) {
 		await page.screenshot({ path: testInfo.outputPath("bitbucket-cutover.png"), fullPage: true });
 	});
 }
+
+
+test("keeps the LFS download in Source storage when no cutover row applies", async ({ page }) => {
+	await page.goto("/profile/seed-e2e-bitbucket-no-lfs");
+	const cutover = page.getByRole("region", { name: "Before cutover" });
+	await expect(cutover).toContainText("No Git LFS tracking rules found.");
+	await expect(cutover.getByRole("link", { name: "Export list" })).toHaveCount(0);
+
+	const exportHref = "/api/profile/seed-e2e-bitbucket-no-lfs?view=lfs";
+	const storage = page.getByRole("heading", { name: "Source storage" }).locator("..");
+	const report = storage.getByRole("link", { name: "Export LFS tracking report (JSON)" });
+	await expect(report).toHaveAttribute("href", exportHref);
+	await expect(page.locator(`a[href="${exportHref}"]`)).toHaveCount(1);
+	const downloaded = page.waitForEvent("download");
+	await report.press("Enter");
+	expect((await downloaded).suggestedFilename()).toMatch(/\.json$/);
+});

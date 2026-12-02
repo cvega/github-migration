@@ -934,6 +934,26 @@ for (const [position, project] of bitbucketProjects.entries()) {
   );
 }
 
+db.run(`
+  INSERT INTO profile_runs
+    (id, source_provider, source_api_url, org, state, total_repos, profiled_repos, started_at, completed_at)
+  SELECT 'seed-e2e-bitbucket-no-lfs', source_provider, source_api_url, 'LFS-FALLBACK', state,
+    total_repos, profiled_repos, started_at, completed_at
+  FROM profile_runs WHERE id = 'seed-e2e-bitbucket-profile'
+`);
+db.run(`
+  INSERT INTO profile_source_inventories (run_id, project_count, summary, fetched_at)
+  SELECT 'seed-e2e-bitbucket-no-lfs', project_count, json_remove(summary, '$.identityCounts'), fetched_at
+  FROM profile_source_inventories WHERE run_id = 'seed-e2e-bitbucket-profile'
+`);
+db.run(`
+  INSERT INTO profile_source_inventory_projects (run_id, position, source_id, path, payload)
+  SELECT 'seed-e2e-bitbucket-no-lfs', position, source_id, replace(path, 'PLATFORM/', 'LFS-FALLBACK/'),
+    json_set(payload, '$.path', replace(path, 'PLATFORM/', 'LFS-FALLBACK/'),
+      '$.providerDetails.rootLfsRules', 'none')
+  FROM profile_source_inventory_projects WHERE run_id = 'seed-e2e-bitbucket-profile'
+`);
+
 const insertFailedNativeMigration = db.prepare(
   `INSERT INTO migrations (
      id, source_provider, source_api_url, source_org, source_repo,
