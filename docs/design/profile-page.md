@@ -14,3 +14,9 @@ Order on the page: summary tiles, Repository contents, Source storage, Before cu
 ![Profile page with checks and people to map](mockups/profile/profile-gitlab.png)
 
 ![Membership panel open, and the all-clear state](mockups/profile/profile-states.png)
+
+## Bitbucket Data Center
+
+Same structure, with Bitbucket's own checks. Before cutover rows come from what the Bitbucket profile collects: repositories using Git LFS (check: LFS objects are pushed separately after import), forks (review: they arrive as standalone repositories), archived repositories, repositories without a default branch, and unknown sizes. The clear line lists what was checked and is fine. The People and teams strip and its per-repository counts are replaced by the same people card. Build migration plan is unchanged and follows the people card.
+
+![Bitbucket profile page with checks and people to map](mockups/profile/profile-bitbucket.png)
