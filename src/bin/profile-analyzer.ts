@@ -13,6 +13,7 @@ const settings = config.analyzer;
 const dataDirectory = settings.dataDirectory();
 const workspaceRoot = settings.workspaceRoot();
 const operationalCeilingBytes = settings.workspaceLimitBytes();
+const sourceCa = config.sources.caBundle()?.ca;
 const controller = new AbortController();
 
 process.on("SIGINT", () => controller.abort());
@@ -24,6 +25,7 @@ try {
   console.log(`[profile-analyzer] Watching for repository analysis jobs in ${workspaceRoot}`);
   const options = {
     workspaceRoot,
+    sourceCa,
     leaseOwner: `profile-analyzer-${process.pid}`,
     operationalCeilingBytes,
     signal: controller.signal,

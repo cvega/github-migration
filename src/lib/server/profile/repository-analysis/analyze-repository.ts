@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdir, rm, statfs } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, rm, statfs, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { getCACertificates } from "node:tls";
 import { childProcessEnvironment } from "$lib/server/core/config";
 import { sourceBaseUrl } from "$lib/source-provider";
 import type {
@@ -37,6 +38,7 @@ export interface RepositoryAnalyzerDependencies {
 
 export interface RepositoryAnalyzerOptions {
   workspaceRoot: string;
+  sourceCa?: readonly string[];
   timeoutMs?: number;
   operationalCeilingBytes?: number;
   onProgress?: ReportAnalyzerProgress;
@@ -183,22 +185,33 @@ async function cloneMirror(
   const token = await dependencies.getSourceToken(job.sourceApiUrl, job.nameWithOwner);
   const cloneUrl = `${sourceBaseUrl(job.sourceApiUrl)}/${job.nameWithOwner}.git`;
   const authorization = Buffer.from(`x-access-token:${token}`).toString("base64");
-  const gitEnvironment = {
+  const gitEnvironment: Record<string, string> = {
     GIT_TERMINAL_PROMPT: "0",
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: `http.${cloneUrl}.extraHeader`,
     GIT_CONFIG_VALUE_0: `Authorization: Basic ${authorization}`,
   };
+  if (options.sourceCa && cloneUrl.startsWith("https://")) {
+    // The attempt workspace owns this file, including cleanup after failed clones.
+    const bundle = resolve(dirname(mirror), "clone-ca.pem");
+    const roots = new Set([...getCACertificates("system"), ...options.sourceCa]);
+    await writeFile(bundle, [...roots].join("\n"), { mode: 0o600, flag: "wx" });
+    gitEnvironment.GIT_CONFIG_COUNT = "2";
+    gitEnvironment.GIT_CONFIG_KEY_1 = `http.${cloneUrl}.sslCAInfo`;
+    gitEnvironment.GIT_CONFIG_VALUE_1 = bundle;
+  }
   options.onProgress?.("cloning repository", timeoutMs + COMMAND_PROGRESS_GRACE_MS);
-  await successful(
-    dependencies,
-    "Git mirror clone",
-    ["git", "clone", "--mirror", cloneUrl, mirror],
-    {
-      environment: gitEnvironment,
-      timeoutMs,
-    },
-  );
+  const result = await dependencies.run(["git", "clone", "--mirror", cloneUrl, mirror], {
+    environment: gitEnvironment,
+    timeoutMs,
+  });
+  if (result.exitCode === 0) return;
+  if (/certificate verification failed|SSL certificate problem/i.test(result.stderr)) {
+    throw new RepositoryAnalysisError(
+      "Git mirror clone failed certificate verification; check SOURCE_CA_BUNDLE",
+    );
+  }
+  throw new RepositoryAnalysisError(`Git mirror clone failed (exit code ${result.exitCode})`);
 }
 
 /** An empty mirror has no refs, so git-sizer and Git LFS are skipped rather than run on nothing. */

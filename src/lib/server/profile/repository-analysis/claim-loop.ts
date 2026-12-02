@@ -12,6 +12,7 @@ const LEASE_MS = 60_000;
 
 export interface RepositoryAnalysisLoopOptions {
   workspaceRoot: string;
+  sourceCa?: readonly string[];
   leaseOwner: string;
   operationalCeilingBytes?: number;
   idleMs?: number;
@@ -54,6 +55,7 @@ export async function processNextRepositoryAnalysisJob(
       job,
       {
         workspaceRoot: options.workspaceRoot,
+        sourceCa: options.sourceCa,
         operationalCeilingBytes: options.operationalCeilingBytes,
         onProgress: options.onProgress,
       },
