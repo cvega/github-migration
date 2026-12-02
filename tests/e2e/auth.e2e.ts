@@ -20,7 +20,7 @@ test("signs out a separately authenticated session", async ({ browser }) => {
   await page.getByLabel("Username").fill("e2e-admin");
   await page.getByLabel("Password").fill("e2e-bootstrap-password");
   await page.getByRole("button", { name: "Sign in" }).click();
-  await page.locator("summary").click();
+  await page.getByLabel("Open user menu for e2e-admin").click();
   await page.getByRole("button", { name: "Sign out" }).click();
 
   await expect(page).toHaveURL(/\/login$/);
