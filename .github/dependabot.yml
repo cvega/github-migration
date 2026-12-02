@@ -1,7 +1,7 @@
 # Dependabot keeps dependencies and CI actions current.
 #
 # Update PRs are titled as Conventional Commits (build/ci + a deps scope) so they
-# pass the PR-title gate in pr.yml and land in the right cliff.toml changelog
+# pass the PR-title gate in pr-title.yml and land in the right cliff.toml changelog
 # section. Minor and patch updates are grouped per ecosystem to cut PR noise;
 # major updates open as individual PRs for deliberate review.
 #

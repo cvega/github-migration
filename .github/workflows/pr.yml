@@ -1,51 +1,21 @@
-# Pull-request checks: fast feedback for developers. Validates the PR title as
-# a Conventional Commit (it becomes the squash-merge commit and feeds the
-# changelog) and runs the full quality-gate suite.
+# Verify changes to the code under review. Metadata edits belong in pr-title.yml.
 name: "CI: pull request"
 
 on:
   pull_request:
-    types: [opened, edited, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize, ready_for_review]
 
-# Edits that change neither the title nor the base branch get an isolated group
-# so a skipped run cannot cancel Verify.
 concurrency:
-  group: pr-${{ github.event.pull_request.number }}-${{ github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base && github.run_id || 'checks' }}
+  group: pr-${{ github.event.pull_request.number }}-checks
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  title:
-    if: github.event.action != 'edited' || github.event.changes.title != null || github.event.changes.base != null
-    name: PR title (Conventional Commits)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      pull-requests: read
-    steps:
-      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          # Keep in sync with cliff.toml's commit groups.
-          types: |
-            feat
-            fix
-            perf
-            refactor
-            docs
-            test
-            style
-            build
-            ci
-            chore
-            revert
-
   verify:
     name: Verify
-    if: ${{ !github.event.pull_request.draft && (github.event.action != 'edited' || github.event.changes.title != null || github.event.changes.base != null) }}
+    if: ${{ !github.event.pull_request.draft }}
     uses: ./.github/workflows/verify.yml
 
   # Runs only the mutation lanes whose source, tests or config the PR touched.
@@ -54,7 +24,7 @@ jobs:
   # the forced full suite.
   mutation:
     name: Mutation (changed lanes)
-    if: ${{ !github.event.pull_request.draft && (github.event.action != 'edited' || github.event.changes.title != null || github.event.changes.base != null) }}
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
