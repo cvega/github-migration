@@ -8,6 +8,10 @@ and `ANALYSIS_DIR=/analysis`. Installation is in [Deployment](deployment.md).
 
 Sources use vendor names (GitHub, GitLab, Bitbucket). Targets use edition names (GHEC, GHES). Each connection uses a URL and a token or supported App credentials. Plural scope settings (ORGS, GROUPS, PROJECTS) accept lists. Empty source scope settings allow profiling and migration across the namespaces the credential can reach. Operator grants still apply to exact source and destination pairs.
 
+The dashboard and analyzer refuse to start while a setting from before the
+uniform names (such as `GH_SOURCE_PAT` or `BITBUCKET_SERVER_URL`) has a value,
+and name each old setting with its replacement.
+
 ## Core
 
 | Variable | Purpose |

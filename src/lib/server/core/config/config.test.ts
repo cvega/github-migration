@@ -6,9 +6,16 @@ import { getCACertificates } from "node:tls";
 import { Glob } from "bun";
 import { type ConfigRule, configIssueOf, configIssueText } from "../config-issue";
 import { SETTING_NAMES, type SettingName } from "../setting-names";
-import { CONFIG_CATALOG, CONFIG_SECTIONS } from "./catalog";
+import { CONFIG_CATALOG, CONFIG_SECTIONS, DEPLOYMENT_ONLY_VARIABLES } from "./catalog";
 import type { Environment } from "./environment";
-import { type AppConfig, childProcessEnvironment, config, createConfig } from "./index";
+import {
+  type AppConfig,
+  assertNoRenamedSettings,
+  childProcessEnvironment,
+  config,
+  createConfig,
+} from "./index";
+import { RENAMED_SETTINGS } from "./renamed";
 
 const SENTINEL = "inert-config-sentinel";
 
@@ -51,6 +58,47 @@ describe("configuration catalog", () => {
       return side ? !text.includes(`\${prefix}_${side[1]}`) : !text.includes(`"${name}"`);
     });
     expect(unread).toEqual([]);
+  });
+});
+
+describe("renamed settings", () => {
+  function refusalOf(environment: Environment): string | null {
+    try {
+      assertNoRenamedSettings(() => environment);
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+    return null;
+  }
+
+  test("names each old setting and its replacement without the configured value", () => {
+    const message = refusalOf({
+      GH_SOURCE_PAT: SENTINEL,
+      BITBUCKET_CLOUD_EMAIL: SENTINEL,
+      GHES_SSH_COMMAND_TIMEOUT_MS: SENTINEL,
+      GITHUB_SOURCE_TOKEN: SENTINEL,
+    });
+    expect(message).toContain("GH_SOURCE_PAT -> GITHUB_SOURCE_TOKEN");
+    expect(message).toContain("BITBUCKET_CLOUD_EMAIL -> BITBUCKET_SOURCE_USERNAME");
+    expect(message).toContain("GHES_SSH_COMMAND_TIMEOUT_MS -> GHES_TARGET_SSH_TIMEOUT_MS");
+    expect(message).not.toContain(SENTINEL);
+  });
+
+  test("current names, blank old entries and an empty environment start", () => {
+    expect(refusalOf({})).toBeNull();
+    expect(refusalOf({ GH_SOURCE_PAT: "", GH_TARGET_ORG: "  " })).toBeNull();
+    expect(
+      refusalOf(Object.fromEntries(Object.keys(CONFIG_CATALOG).map((name) => [name, SENTINEL]))),
+    ).toBeNull();
+  });
+
+  test("every old setting is refused and every replacement is a current name", () => {
+    const old = Object.keys(RENAMED_SETTINGS);
+    const message = refusalOf(Object.fromEntries(old.map((name) => [name, SENTINEL])));
+    for (const name of old) expect(message).toContain(`${name} -> `);
+    const known = new Set<string>([...Object.keys(CONFIG_CATALOG), ...DEPLOYMENT_ONLY_VARIABLES]);
+    expect(Object.values(RENAMED_SETTINGS).filter((name) => !known.has(name))).toEqual([]);
+    expect(old.filter((name) => known.has(name))).toEqual([]);
   });
 });
 

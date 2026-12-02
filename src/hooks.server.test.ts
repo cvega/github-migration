@@ -43,6 +43,23 @@ function runHookScript(script: string, env: Record<string, string>) {
   return Bun.spawnSync([process.execPath, "--no-env-file", "-e", script], { env, timeout: 10_000 });
 }
 
+test("refuses to start while a renamed setting is set, naming it without its value", () => {
+  const dataDirectory = mkdtempSync(join(tmpdir(), "gh-migrate-hook-renamed-"));
+  try {
+    const result = runHookScript(startHook, {
+      DATA_DIR: dataDirectory,
+      GH_MIGRATE_ALLOW_UNAUTHENTICATED: "true",
+      GH_TARGET_PAT: "renamed-setting-sentinel",
+    });
+    const stderr = result.stderr.toString();
+    expect(result.exitCode).not.toBe(0);
+    expect(stderr).toContain("GH_TARGET_PAT -> GHEC_TARGET_TOKEN");
+    expect(stderr).not.toContain("renamed-setting-sentinel");
+  } finally {
+    rmSync(dataDirectory, { recursive: true, force: true });
+  }
+});
+
 test("outside a development reload a second evaluation never retires the first", () => {
   const dataDirectory = mkdtempSync(join(tmpdir(), "gh-migrate-hook-production-"));
   try {
