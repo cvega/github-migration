@@ -6,13 +6,14 @@ import {
   describeDiscoveryFailure,
   describeEmptyDiscovery,
   describeScopeNotice,
+  discoverNamespacePage,
   enterpriseNamespaces,
   enterpriseSelectionError,
 } from "./namespace-discovery";
 
 test("enterprise discovery follows later pages and deduplicates eligible namespaces", async () => {
-  const previous = process.env.PROFILE_CONNECTION_SCOPE;
-  process.env.PROFILE_CONNECTION_SCOPE = "bitbucket-server";
+  const previous = process.env.BITBUCKET_SOURCE_PROJECTS;
+  delete process.env.BITBUCKET_SOURCE_PROJECTS;
   try {
     const cursors: number[] = [];
     const keys = await enterpriseNamespaces(
@@ -37,8 +38,8 @@ test("enterprise discovery follows later pages and deduplicates eligible namespa
     });
     expect(cursors).toEqual([0, 17]);
   } finally {
-    if (previous === undefined) delete process.env.PROFILE_CONNECTION_SCOPE;
-    else process.env.PROFILE_CONNECTION_SCOPE = previous;
+    if (previous === undefined) delete process.env.BITBUCKET_SOURCE_PROJECTS;
+    else process.env.BITBUCKET_SOURCE_PROJECTS = previous;
   }
 });
 
@@ -66,7 +67,6 @@ const page = (keys: string[]) => async () => ({
 test("enterprise discovery counts namespaces removed by the credential scope", () =>
   withEnv(
     {
-      PROFILE_CONNECTION_SCOPE: undefined,
       GITLAB_SOURCE_GROUPS: "test-group",
       GITLAB_SOURCE_URL: "https://gitlab.internal.example/api/v4",
       GITLAB_SOURCE_TOKEN: "test-token",
@@ -107,7 +107,6 @@ test("out-of-scope namespaces are filtered before format admission", async () =>
   for (const item of cases)
     await withEnv(
       {
-        PROFILE_CONNECTION_SCOPE: undefined,
         GITLAB_SOURCE_URL: "https://gitlab.internal.example/api/v4",
         GITLAB_SOURCE_TOKEN: "test-token",
         ...item.env,
@@ -273,7 +272,6 @@ test("discovery failure descriptions never echo provider messages, URLs or secre
 test("GitLab.com discovery requires an enterprise group before reading pages", () =>
   withEnv(
     {
-      PROFILE_CONNECTION_SCOPE: undefined,
       GITLAB_SOURCE_GROUPS: undefined,
       GITLAB_SOURCE_URL: "https://gitlab.com/api/v4",
       GITLAB_SOURCE_TOKEN: "test-token",
@@ -291,7 +289,6 @@ test("GitLab.com discovery requires an enterprise group before reading pages", (
   ));
 
 const gitlabEnv = (url: string) => ({
-  PROFILE_CONNECTION_SCOPE: undefined,
   GITLAB_SOURCE_GROUPS: undefined,
   GITLAB_SOURCE_URL: url,
   GITLAB_SOURCE_TOKEN: "synthetic-token",
@@ -351,7 +348,7 @@ test("GitLab.com enterprise discovery queues the group's canonical path inside t
   }));
 
 test("Bitbucket discovery keeps every project key and names its scope setting", () =>
-  withEnv({ PROFILE_CONNECTION_SCOPE: "github", GITHUB_SOURCE_ORGS: undefined }, async () => {
+  withEnv({ BITBUCKET_SOURCE_PROJECTS: undefined }, async () => {
     const result = await enterpriseNamespaces(
       "bitbucket-server",
       new AbortController().signal,
@@ -361,3 +358,70 @@ test("Bitbucket discovery keeps every project key and names its scope setting", 
     expect(result.scopeVariable).toBe("BITBUCKET_SOURCE_PROJECTS");
     expect(result.keys).toEqual(["AA", "BB"]);
   }));
+
+test("GitHub discovers credential-visible organizations and filters an explicit list", () =>
+  withEnv({ GITHUB_SOURCE_TOKEN: "fixture", GITHUB_SOURCE_ORGS: undefined }, async () => {
+    const network = spyOn(globalThis, "fetch").mockImplementation((async () =>
+      Response.json([{ login: "one" }, { login: "two" }])) as unknown as typeof fetch);
+    try {
+      const discover = async () =>
+        (await discoverNamespacePage("github", 0, new AbortController().signal)).entries.map(
+          (item) => item.key,
+        );
+      expect(await discover()).toEqual(["one", "two"]);
+      process.env.GITHUB_SOURCE_ORGS = "two";
+      expect(await discover()).toEqual(["two"]);
+    } finally {
+      network.mockRestore();
+    }
+  }));
+
+test("self-managed GitLab discovers every visible top-level group with an empty scope", () =>
+  withEnv(gitlabEnv("https://gitlab.example"), async () => {
+    const result = await enterpriseNamespaces(
+      "gitlab",
+      new AbortController().signal,
+      "",
+      page(["one", "one/sub", "two"]),
+    );
+    expect(result.keys).toEqual(["one", "two"]);
+  }));
+
+test("Cloud discovers accessible workspaces across pages when the workspace is unset", () =>
+  withEnv(
+    {
+      BITBUCKET_SOURCE_EDITION: "cloud",
+      BITBUCKET_SOURCE_WORKSPACE: undefined,
+      BITBUCKET_SOURCE_USERNAME: "fixture@example.invalid",
+      BITBUCKET_SOURCE_TOKEN: "fixture",
+      BITBUCKET_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
+    },
+    async () => {
+      const urls: string[] = [];
+      const network = spyOn(globalThis, "fetch").mockImplementation((async (request: Request) => {
+        urls.push(request.url);
+        const slug = urls.length === 1 ? "one" : "two";
+        return Response.json({
+          values: [{ workspace: { slug } }],
+          next:
+            slug === "one"
+              ? "https://api.bitbucket.org/2.0/user/workspaces?page=2&pagelen=50"
+              : undefined,
+        });
+      }) as typeof fetch);
+      try {
+        const discover = () =>
+          enterpriseNamespaces("bitbucket-server", new AbortController().signal, "");
+        expect((await discover()).keys).toEqual(["one", "two"]);
+        process.env.BITBUCKET_SOURCE_WORKSPACE = "two";
+        expect((await discover()).keys).toEqual(["two"]);
+        expect(urls).toEqual(
+          [1, 2].map(
+            (page) => `https://api.bitbucket.org/2.0/user/workspaces?page=${page}&pagelen=50`,
+          ),
+        );
+      } finally {
+        network.mockRestore();
+      }
+    },
+  ));

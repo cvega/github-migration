@@ -45,7 +45,6 @@ test("rejects unscoped credential use and unsafe pagination before preparing a r
 test("requires scoped credentials and a known finite expiry", () => {
   for (const overrides of [
     { workspace: "../other" },
-    { workspace: "" },
     { email: "a:b@example.invalid" },
     { apiToken: "" },
     { expiresAt: Number.NaN },

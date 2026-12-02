@@ -54,7 +54,7 @@ export function getActiveBitbucketSourceConfig(): BitbucketServerSourceConfig {
   const connection = settings.cloudCredentials();
   const apiUrl = BITBUCKET_CLOUD_API_URL;
   try {
-    new BitbucketCloudDiscovery(connection).request(connection.workspace);
+    new BitbucketCloudDiscovery(connection).checkExpiry();
     return { apiUrl, authAvailable: true };
   } catch {
     return { apiUrl, authAvailable: false };

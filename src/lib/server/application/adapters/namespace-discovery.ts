@@ -2,6 +2,7 @@ import { getSourceClients, isSourceAppConfigured } from "$lib/server/core/auth";
 import { config } from "$lib/server/core/config";
 import { validateProfileCredentialScope } from "$lib/server/core/credential-scope";
 import { organizationPage } from "$lib/server/core/github-organizations";
+import { cloudWorkspacePage } from "$lib/server/source/bitbucket/cloud-inventory";
 import { getBitbucketServerSourceClient } from "$lib/server/source/bitbucket/config";
 import { getGitLabSourceClient, getGitLabSourceConfig } from "$lib/server/source/gitlab/config";
 import { getSourceProviderAdapter, type SourceProvider } from "$lib/source-provider";
@@ -15,14 +16,8 @@ interface NamespacePage {
 }
 
 async function bitbucketProjectPage(cursor: number, signal: AbortSignal): Promise<NamespacePage> {
-  if (config.sources.bitbucket.edition() === "cloud") {
-    const key = config.sources.bitbucket.cloudWorkspace();
-    return {
-      host: "api.bitbucket.org",
-      entries: key && cursor === 0 ? [{ key, name: key }] : [],
-      next: null,
-    };
-  }
+  if (config.sources.bitbucket.edition() === "cloud")
+    return cloudWorkspacePage(cursor, limit, signal);
   const client = getBitbucketServerSourceClient();
   const data = await client.get<{
     values: { key: string; name: string }[];
@@ -185,7 +180,11 @@ const NAMESPACE_DISCOVERY: Record<SourceProvider, NamespaceDiscovery> = {
     },
   },
   "bitbucket-server": {
-    scopeVariable: "BITBUCKET_SOURCE_PROJECTS",
+    get scopeVariable() {
+      return config.sources.bitbucket.edition() === "cloud"
+        ? "BITBUCKET_SOURCE_WORKSPACE"
+        : "BITBUCKET_SOURCE_PROJECTS";
+    },
     readPage: bitbucketProjectPage,
     walkEnterprise: walkVisibleNamespaces,
     profilesIncludeDescendants: false,

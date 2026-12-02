@@ -3,6 +3,7 @@ import { parseSourceApiUrl, validateProviderSourceHost } from "./url";
 
 export const BITBUCKET_CLOUD_API_URL = "https://api.bitbucket.org/2.0";
 
+export const BITBUCKET_CLOUD_WORKSPACE_SLUG = /^[a-z0-9][a-z0-9_-]*$/;
 export const BITBUCKET_CLOUD_REPO_SLUG = /^[a-z0-9][a-z0-9._-]{0,254}$/;
 
 type EditionId =

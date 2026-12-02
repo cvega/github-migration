@@ -101,12 +101,7 @@ const gitlab: ServerSourceProviderAdapter = {
 const bitbucketServer: ServerSourceProviderAdapter = {
   get sourceAuthSettings() {
     return config.sources.bitbucket.edition() === "cloud"
-      ? [
-          "BITBUCKET_SOURCE_WORKSPACE",
-          "BITBUCKET_SOURCE_USERNAME",
-          "BITBUCKET_SOURCE_TOKEN",
-          "BITBUCKET_SOURCE_TOKEN_EXPIRES_AT",
-        ]
+      ? ["BITBUCKET_SOURCE_USERNAME", "BITBUCKET_SOURCE_TOKEN", "BITBUCKET_SOURCE_TOKEN_EXPIRES_AT"]
       : ["BITBUCKET_SOURCE_URL", "BITBUCKET_SOURCE_USERNAME", "BITBUCKET_SOURCE_TOKEN"];
   },
   serverAuthAvailable: () => getActiveBitbucketSourceConfig().authAvailable,

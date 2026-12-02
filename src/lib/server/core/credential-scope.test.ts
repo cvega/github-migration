@@ -10,7 +10,6 @@ const SCOPE_KEYS = [
   "GHEC_TARGET_ORGS",
   "GITLAB_SOURCE_GROUPS",
   "BITBUCKET_SOURCE_PROJECTS",
-  "PROFILE_CONNECTION_SCOPE",
   "GHES_TARGET_URL",
 ];
 let saved: Record<string, string | undefined>;
@@ -106,10 +105,10 @@ describe("profile credential scope per provider", () => {
     expect(validateProfileCredentialScope("bitbucket-server", "TEST2")).toContain("not configured");
   });
 
-  test("an unconfigured scope or connection-wide profiling allows any namespace", () => {
+  test("an unconfigured scope allows any namespace", () => {
     delete process.env.GITLAB_SOURCE_GROUPS;
     expect(validateProfileCredentialScope("gitlab", "anything")).toBeNull();
-    process.env.PROFILE_CONNECTION_SCOPE = "github";
+    delete process.env.GITHUB_SOURCE_ORGS;
     expect(validateProfileCredentialScope("github", "other")).toBeNull();
   });
 });
@@ -204,9 +203,22 @@ describe("characterization: migration credential scope rules", () => {
     expect(scope("acme-ws/Bad-Slug")).toBe("Invalid Bitbucket Cloud repository slug");
   });
 
-  test("Bitbucket Cloud binds profiles to the workspace even with connection-wide profiling", () => {
+  test("an empty Cloud workspace admits reachable workspaces for profiles and migrations", () => {
     useBitbucketCloud();
-    process.env.PROFILE_CONNECTION_SCOPE = "bitbucket-server";
+    delete process.env.BITBUCKET_SOURCE_WORKSPACE;
+    for (const namespace of ["first", "second"]) {
+      expect(validateProfileCredentialScope("bitbucket-server", namespace)).toBeNull();
+      expect(
+        validateCredentialScope({
+          sourceProvider: "bitbucket-server",
+          sourceRepo: `${namespace}/repo`,
+        }),
+      ).toBeNull();
+    }
+  });
+
+  test("Bitbucket Cloud binds profiles to the workspace", () => {
+    useBitbucketCloud();
     expect(validateProfileCredentialScope("bitbucket-server", "acme-ws")).toBeNull();
     expect(validateProfileCredentialScope("bitbucket-server", "other")).toBe(
       "Bitbucket Cloud workspace is outside configured scope",

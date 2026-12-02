@@ -72,7 +72,7 @@ uses the external read-only exporter and transfers its archive over SSH.
 
 ## Bitbucket Cloud
 
-The Cloud client lists repositories in the configured workspace. It validates
+The Cloud client lists repositories in the selected workspace. It validates
 workspace, repository path and UUID on each page. Git size can be available
 even when the other storage categories are unavailable. Private identity reads
 share a 50-request allowance across workspace members and repository PR

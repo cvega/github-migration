@@ -97,6 +97,28 @@ async function fetchJson(request: Request, transport: Transport, signal?: AbortS
   ) as unknown;
 }
 
+const workspacePage = z.object({
+  values: z.array(z.object({ workspace: z.object({ slug: z.string() }) })),
+  next: z.string().optional(),
+});
+
+export async function cloudWorkspacePage(cursor: number, limit: number, signal: AbortSignal) {
+  const settings = config.sources.bitbucket;
+  const key = settings.cloudWorkspace();
+  const host = new URL(BITBUCKET_CLOUD_API_URL).host;
+  if (key) return { host, entries: cursor === 0 ? [{ key, name: key }] : [], next: null };
+  const client = new BitbucketCloudDiscovery(settings.cloudCredentials());
+  const request = client.workspaceListRequest(cursor + 1, limit);
+  const data = workspacePage.parse(
+    await fetchJson(request, sourceFetch(BITBUCKET_CLOUD_API_URL), signal),
+  );
+  return {
+    host,
+    entries: data.values.map(({ workspace: { slug } }) => ({ key: slug, name: slug })),
+    next: data.next ? cursor + 1 : null,
+  };
+}
+
 export class CloudInventoryClient {
   readonly apiUrl = BITBUCKET_CLOUD_API_URL;
   #calls = 0;

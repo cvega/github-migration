@@ -17,7 +17,7 @@ import { archiveSettings, exporterSettings, ghesTargetSettings } from "./ghes";
 import { authSettings, ghecTargetSettings, githubSourceSettings } from "./github";
 import { analyzerSettings, instanceSettings } from "./instance";
 import { retentionSettings, timeoutSettings } from "./limits";
-import { bitbucketSourceSettings, gitlabSourceSettings, profileSourceSettings } from "./providers";
+import { bitbucketSourceSettings, gitlabSourceSettings } from "./providers";
 import { type SettingReader, settingReader } from "./read";
 import { sourceCaSetting } from "./source-ca";
 
@@ -33,7 +33,6 @@ function sections(read: SettingReader) {
       github: githubSourceSettings(read),
       gitlab: gitlabSourceSettings(read),
       bitbucket: bitbucketSourceSettings(read),
-      profile: profileSourceSettings(read),
     },
     targets: {
       ghec: ghecTargetSettings(read),
