@@ -206,7 +206,7 @@ async function cloneMirror(
     timeoutMs,
   });
   if (result.exitCode === 0) return;
-  if (/server certificate verification failed|SSL certificate problem/i.test(result.stderr)) {
+  if (/certificate verification failed|SSL certificate problem/i.test(result.stderr)) {
     throw new RepositoryAnalysisError(
       "Git mirror clone failed certificate verification; check SOURCE_CA_BUNDLE",
     );
