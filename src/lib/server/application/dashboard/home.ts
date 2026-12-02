@@ -12,7 +12,7 @@ import {
   getProfileRepositoryIdentities,
 } from "$lib/server/profile/database/inventories";
 import { latestSourceReports } from "$lib/server/profile/database/runs";
-import { getSourceProviderAdapter } from "$lib/source-provider";
+import { getSourceProviderAdapter, supportsProfileCutover } from "$lib/source-provider";
 
 type Reports = ReturnType<typeof latestSourceReports>;
 
@@ -147,8 +147,10 @@ export function profileMapping(
 ) {
   const { run, assignments, inventorySummary } = detail;
   const counts = inventorySummary?.identityCounts;
+  const sourceKind = peopleKinds.find((kind) => kind === `ghe-migrator:${run.sourceProvider}`);
   if (
-    !getSourceProviderAdapter(run.sourceProvider).profileFeatures.cutoverChecks ||
+    !sourceKind ||
+    !supportsProfileCutover(getSourceProviderAdapter(run.sourceProvider), run.sourceApiUrl) ||
     run.state !== "completed" ||
     counts?.people.kind !== "exact" ||
     counts.teams.kind !== "exact"
@@ -167,8 +169,8 @@ export function profileMapping(
     return null;
   const { id, sourceProvider, sourceApiUrl, org: namespace } = run;
   const reports = [{ id, sourceProvider, sourceApiUrl, namespace }];
-  const people = profileDraft(target, org, "ghe-migrator:gitlab", reports, !!assignments);
-  const teams = profileDraft(target, org, "ghe-migrator:gitlab:team", reports, !!assignments);
+  const people = profileDraft(target, org, sourceKind, reports, !!assignments);
+  const teams = profileDraft(target, org, `${sourceKind}:team`, reports, !!assignments);
   if (
     evidenceStatus([people.summary.status, teams.summary.status]) !== "exact" ||
     people.mapped.length + people.rows.length !== counts.people.value ||

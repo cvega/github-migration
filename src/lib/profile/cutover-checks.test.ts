@@ -214,3 +214,124 @@ test.each([
     ).toEqual({ attention: [], clear: [...clear] });
   },
 );
+
+const lfsHref = "/api/profile/bb?view=lfs";
+const bitbucketSummary: ProfileInventorySummary = {
+  ...summary,
+  lfsTracking: { found: 0, checked: 3, example: null },
+  metrics: { forks: exact(0) },
+};
+
+test.each([
+  {
+    name: "exact Git LFS finding",
+    patch: { lfsTracking: { found: 1, checked: 3, example: "PROJECT/repo" } },
+    id: "git-lfs",
+    title: "1 repository uses Git LFS",
+    tone: "check",
+    detail: "LFS objects aren't part of the export. Push them to GitHub separately after import.",
+    href: lfsHref,
+  },
+  {
+    name: "partly checked Git LFS finding",
+    patch: { lfsTracking: { found: 2, checked: 2, example: "PROJECT/repo" } },
+    id: "git-lfs",
+    title: "At least 2 repositories use Git LFS",
+    tone: "check",
+    href: lfsHref,
+  },
+  {
+    name: "fork count",
+    patch: { metrics: { forks: exact(2) } },
+    id: "forks",
+    title: "2 forks",
+    tone: "review",
+    detail: "They arrive as standalone repositories. The link to their parent doesn't carry over.",
+  },
+  {
+    name: "fork count in incomplete inventory",
+    patch: { metrics: { forks: exact(2) }, projectCount: lower(3) },
+    id: "forks",
+    title: "At least 2 forks",
+    tone: "review",
+  },
+  {
+    name: "archived repository",
+    patch: { archivedProjects: 1 },
+    id: "archived-projects",
+    title: "1 archived repository",
+    tone: "review",
+  },
+  {
+    name: "missing default branch",
+    patch: { projectsWithoutDefaultBranch: 2 },
+    id: "missing-default-branch",
+    title: "2 repositories without a default branch",
+    tone: "review",
+  },
+  {
+    name: "unavailable repository size",
+    patch: { storage: { ...storage, repositorySizeBytes: unavailable } },
+    id: "storage",
+    title: "Unknown sizes",
+    tone: "check",
+  },
+  {
+    name: "bounded attachment size",
+    patch: { storage: { ...storage, uploadsSizeBytes: lower(10) } },
+    id: "storage",
+    title: "Unknown sizes",
+    tone: "check",
+  },
+] satisfies Array<{
+  name: string;
+  patch: Partial<ProfileInventorySummary>;
+  id: string;
+  title: string;
+  tone: "check" | "review";
+  detail?: string;
+  href?: string;
+}>)("derives Bitbucket cutover check for $name", ({ patch, id, title, tone, detail, href }) => {
+  const { attention } = deriveCutoverChecks({ ...bitbucketSummary, ...patch }, { lfsHref });
+  expect(attention).toEqual([
+    {
+      id,
+      title,
+      tone,
+      detail: detail ?? expect.stringMatching(/\.$/),
+      ...(href && { href }),
+    },
+  ]);
+});
+
+const clearRepositoryChecks = [
+  "archived repositories",
+  "repositories without a default branch",
+  "unknown sizes",
+];
+test.each([
+  {
+    name: "exact",
+    patch: {},
+    clear: ["Git LFS tracking rules", "forks", ...clearRepositoryChecks],
+  },
+  {
+    name: "absent",
+    patch: { lfsTracking: undefined, metrics: undefined },
+    clear: clearRepositoryChecks,
+  },
+  {
+    name: "partly checked",
+    patch: { lfsTracking: { found: 0, checked: 2, example: null }, metrics: { forks: lower(0) } },
+    clear: clearRepositoryChecks,
+  },
+  { name: "incomplete", patch: { projectCount: lower(3) }, clear: [] },
+] satisfies Array<{ name: string; patch: Partial<ProfileInventorySummary>; clear: string[] }>)(
+  "clears only checked Bitbucket zeros when coverage is $name",
+  ({ patch, clear }) => {
+    expect(deriveCutoverChecks({ ...bitbucketSummary, ...patch }, {})).toEqual({
+      attention: [],
+      clear,
+    });
+  },
+);

@@ -11,6 +11,7 @@ import {
   SOURCE_PROVIDERS,
   sourceBaseUrl,
   sourceProjectUrl,
+  supportsProfileCutover,
 } from "./source-provider";
 
 describe("source provider adapters", () => {
@@ -467,6 +468,15 @@ describe("provider rules carried by the adapters", () => {
     },
   );
 
+  test.each([
+    ["github", "https://api.github.com", false],
+    ["gitlab", "https://gitlab.com/api/v4", true],
+    ["bitbucket-server", "https://bitbucket.example/rest/api/1.0", true],
+    ["bitbucket-server", "https://api.bitbucket.org/2.0", false],
+  ] as const)("selects cutover coverage for %s at %s", (provider, apiUrl, expected) => {
+    expect(supportsProfileCutover(getSourceProviderAdapter(provider), apiUrl)).toBe(expected);
+  });
+
   test("names each provider's namespaces and profile features", () => {
     const names = SOURCE_PROVIDERS.map((provider) => {
       const { presentation, profileFeatures } = getSourceProviderAdapter(provider);
@@ -491,7 +501,12 @@ describe("provider rules carried by the adapters", () => {
       [
         "Bitbucket",
         "Project Key",
-        { repositoryAnalysis: false, lfsTrackingReport: true, activityReport: true },
+        {
+          cutoverChecks: true,
+          repositoryAnalysis: false,
+          lfsTrackingReport: true,
+          activityReport: true,
+        },
       ],
     ]);
   });

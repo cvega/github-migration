@@ -301,3 +301,37 @@ for (const width of [1280, 390]) {
 		await expect(page.getByText("No repositories match the current filters.")).toBeVisible();
 	});
 }
+
+for (const width of [1280, 390]) {
+	test(`shows Bitbucket cutover, scoped people, and planning at ${width}px`, async ({ page }, testInfo) => {
+		await page.setViewportSize({ width, height: 844 });
+		await page.goto("/profile/seed-e2e-bitbucket-profile");
+		const cutover = page.getByRole("region", { name: "Before cutover" });
+		await expect(cutover).toContainText("2 to check · 3 to review");
+		await expect(page.getByText("Pull mirrors", { exact: true })).toHaveCount(0);
+		await expect(cutover.getByRole("heading", { name: "1 repository uses Git LFS" })).toBeVisible();
+		await expect(cutover.getByRole("heading", { name: "2 forks" })).toBeVisible();
+		await expect(cutover.getByRole("heading", { name: "1 archived repository" })).toBeVisible();
+		await expect(cutover.getByRole("heading", { name: "1 repository without a default branch" })).toBeVisible();
+		await expect(cutover.getByRole("heading", { name: "Unknown sizes" })).toBeVisible();
+		await expect(page.getByText("Counts by repository")).toHaveCount(0);
+		const people = page.getByRole("region", { name: "1 person and 1 team to map" });
+		await expect(people).toContainText("0 of 1 people mapped");
+		await expect(people.getByRole("link", { name: "Map people" })).toHaveAttribute("href", "/mannequins?target=enterprise&org=bitbucket-migration-test");
+		const plan = page.getByRole("region", { name: "Build migration plan" });
+		await expect(plan).toContainText("PLATFORM/legacy-web-with-a-long-repository-name-for-mobile-layout-checks");
+		expect(await plan.locator("xpath=preceding-sibling::section[1]").getAttribute("aria-labelledby")).toBe(await people.getAttribute("aria-labelledby"));
+
+		const storageExport = page.getByRole("link", { name: "Export LFS tracking report (JSON)" });
+		const cutoverExport = cutover.getByRole("link", { name: "Export LFS list (JSON)" });
+		await expect(cutoverExport).toHaveAttribute("href", (await storageExport.getAttribute("href"))!);
+		await storageExport.focus();
+		await page.keyboard.press("Tab");
+		await expect(cutoverExport).toBeFocused();
+		const downloaded = page.waitForEvent("download");
+		await page.keyboard.press("Enter");
+		expect((await downloaded).suggestedFilename()).toMatch(/\.json$/);
+		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+		await page.screenshot({ path: testInfo.outputPath("bitbucket-cutover.png"), fullPage: true });
+	});
+}

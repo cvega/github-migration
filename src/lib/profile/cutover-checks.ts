@@ -109,27 +109,104 @@ function addDependencyChecks(result: CutoverChecks, summary: ProfileInventorySum
   review(result, metrics?.mirrors, "push-mirrors", "enabled push mirrors", mirrors, "push mirrors");
 }
 
-export function deriveCutoverChecks(summary: ProfileInventorySummary): CutoverChecks {
+function addBitbucketChecks(
+  result: CutoverChecks,
+  summary: ProfileInventorySummary,
+  complete: boolean,
+  href?: string,
+): void {
+  const tracking = summary.lfsTracking;
+  const checked = complete && tracking?.checked === summary.projectsCaptured;
+  if (tracking && tracking.found > 0) {
+    const count = countLabel({ kind: checked ? "exact" : "at-least", value: tracking.found });
+    result.attention.push({
+      id: "git-lfs",
+      tone: "check",
+      title: `${count} ${tracking.found === 1 ? "repository uses" : "repositories use"} Git LFS`,
+      detail: "LFS objects aren't part of the export. Push them to GitHub separately after import.",
+      ...(href && { href }),
+    });
+  } else if (checked && tracking?.found === 0) {
+    result.clear.push("Git LFS tracking rules");
+  }
+
+  const forks = summary.metrics?.forks;
+  const forkCount =
+    !complete && forks?.kind === "exact" ? { ...forks, kind: "at-least" as const } : forks;
+  review(
+    result,
+    forkCount,
+    "forks",
+    forkCount?.kind !== "unavailable" && forkCount?.value === 1 ? "fork" : "forks",
+    "They arrive as standalone repositories. The link to their parent doesn't carry over.",
+    "forks",
+  );
+}
+
+function addBitbucketStorageChecks(
+  result: CutoverChecks,
+  summary: ProfileInventorySummary,
+  complete: boolean,
+): void {
+  const sizes = [summary.storage.repositorySizeBytes, summary.storage.uploadsSizeBytes];
+  const reported = sizes.filter(
+    (size) => size.kind !== "unavailable" || size.reason !== "unsupported",
+  );
+  if (complete && reported.length > 0 && reported.every((size) => size.kind === "exact")) {
+    result.clear.push("unknown sizes");
+  } else if (summary.projectsCaptured > 0 && reported.some((size) => size.kind !== "exact")) {
+    result.attention.push({
+      id: "storage",
+      tone: "check",
+      title: "Unknown sizes",
+      detail:
+        "Verify missing repository or attachment sizes in Bitbucket before planning the transfer.",
+    });
+  }
+}
+
+export function deriveCutoverChecks(
+  summary: ProfileInventorySummary,
+  bitbucket?: { lfsHref?: string },
+): CutoverChecks {
   const result: CutoverChecks = { attention: [], clear: [] };
-  addPolicyChecks(result, summary);
   const complete =
     summary.projectCount.kind === "exact" &&
     summary.projectCount.value === summary.projectsCaptured;
+  if (bitbucket) addBitbucketChecks(result, summary, complete, bitbucket.lfsHref);
+  else addPolicyChecks(result, summary);
   const kind = complete ? "exact" : "at-least";
-  const archived = { kind, value: summary.archivedProjects } as const;
-  const archivedDetail = "Decide whether to migrate them. They arrive archived on GitHub.";
+  const archived = { kind, value: summary.archivedProjects };
+  const item = bitbucket ? "repositories" : "projects";
+  const single = bitbucket && kind === "exact" && archived.value === 1;
   review(
     result,
     archived,
     "archived-projects",
-    "archived projects",
-    archivedDetail,
-    "archived projects",
+    single ? "archived repository" : `archived ${item}`,
+    single
+      ? "Decide whether to migrate it. It arrives archived on GitHub."
+      : "Decide whether to migrate them. They arrive archived on GitHub.",
+    `archived ${item}`,
   );
-  const branchless = { kind, value: summary.projectsWithoutDefaultBranch } as const;
-  const branch = "projects without a default branch";
-  const branchDetail = "Confirm whether these projects need a default branch before migration.";
-  review(result, branchless, "missing-default-branch", branch, branchDetail, branch);
+  const branchless = { kind, value: summary.projectsWithoutDefaultBranch };
+  const branch = `${item} without a default branch`;
+  review(
+    result,
+    branchless,
+    "missing-default-branch",
+    bitbucket && kind === "exact" && branchless.value === 1
+      ? "repository without a default branch"
+      : branch,
+    bitbucket
+      ? "Confirm whether a default branch is needed before migration."
+      : "Confirm whether these projects need a default branch before migration.",
+    branch,
+  );
+  if (bitbucket) {
+    addBitbucketStorageChecks(result, summary, complete);
+    return result;
+  }
   addDependencyChecks(result, summary);
 
   const unavailableStorage = Object.values(summary.storage).filter(
