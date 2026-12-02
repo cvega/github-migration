@@ -4,7 +4,7 @@ import {
   type TargetPlatform,
 } from "$lib/migration-target";
 import type { Hosting } from "$lib/server/core/config/hosting";
-import { matchSourceEdition } from "$lib/source/editions";
+import { matchSourceEdition, type SourceEdition } from "$lib/source/editions";
 import {
   getSourceProviderAdapter,
   SOURCE_PROVIDERS,
@@ -40,7 +40,7 @@ interface CapabilityReason {
 
 export interface MigrationCapability {
   sourceProvider: SourceProvider;
-  sourceEdition?: string;
+  sourceEdition?: SourceEdition["id"];
   targetProfileId: string;
   targetPlatform: TargetPlatform | null;
   status: CapabilityStatus;

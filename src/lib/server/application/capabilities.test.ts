@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { getMigrationTargetProfiles } from "../core/targets";
 import { getCapabilityReport, getMigrationCapability, logCapabilityReport } from "./capabilities";
+import { setupRoutes } from "./dashboard/setup-routes";
 
 const KEYS = [
+  "GITHUB_SOURCE_URL",
+  "GITHUB_CLOUD_SOURCE_URL",
+  "BITBUCKET_CLOUD_SOURCE_USERNAME",
   "GITLAB_CLOUD_SOURCE_TOKEN",
   "GITLAB_CLOUD_SOURCE_USERNAME",
   "GITLAB_CLOUD_SOURCE_GROUPS",
@@ -67,6 +72,33 @@ function configureBitbucketGhes(): void {
 }
 
 describe("migration capability report", () => {
+  test.each([
+    ["", "GitHub.com"],
+    ["https://api.example.ghe.com", "GHE.com"],
+  ])("labels both connections for each vendor with GitHub cloud at %s", (apiUrl, githubLabel) => {
+    Object.assign(process.env, {
+      GITHUB_CLOUD_SOURCE_URL: apiUrl,
+      GITHUB_CLOUD_SOURCE_TOKEN: "fixture",
+      GITHUB_SOURCE_URL: "https://ghes.example.com",
+      GITLAB_SOURCE_URL: "https://gitlab.example.com",
+      GITLAB_CLOUD_SOURCE_TOKEN: "fixture",
+      BITBUCKET_SOURCE_URL: "https://bitbucket.example.com",
+      BITBUCKET_CLOUD_SOURCE_USERNAME: "fixture",
+    });
+    const [target] = getMigrationTargetProfiles();
+    if (!target) throw new Error("Missing default GHEC target");
+    const { routes, targetIssues } = setupRoutes(target, getCapabilityReport().migrations);
+    expect(routes.map(({ label }) => label)).toEqual([
+      githubLabel,
+      "GitHub Enterprise Server",
+      "GitLab.com",
+      "GitLab Self-Managed",
+      "Bitbucket Cloud",
+      "Bitbucket Data Center",
+    ]);
+    expect(targetIssues).toHaveLength(1);
+  });
+
   test("reports stable blockers for every default-target source route", () => {
     expect(getCapabilityReport().migrations).toEqual([
       {
