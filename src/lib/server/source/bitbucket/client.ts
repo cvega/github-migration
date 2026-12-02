@@ -22,6 +22,7 @@ export interface BitbucketServerClientOptions extends HttpClientOptions {
 
 export interface BitbucketRequestOptions {
   distinguishMissingFile?: boolean;
+  distinguishMissingCommit?: boolean;
   signal?: AbortSignal;
   maxItems?: number;
   maxItemsLabel?: string;
@@ -55,11 +56,13 @@ export class BitbucketServerApiError extends Error {
 }
 
 export class BitbucketFileNotFoundError extends BitbucketServerApiError {}
+export class BitbucketCommitNotFoundError extends BitbucketServerApiError {}
 
 const API_LABEL = "Bitbucket Server API";
-/** A missing-file 404 envelope is inspected only within this many bytes. */
+/** A 404 envelope is inspected only within this many bytes. */
 const MAX_NOT_FOUND_ERROR_BYTES = 16_384;
 const NO_SUCH_PATH = "com.atlassian.bitbucket.content.NoSuchPathException";
+const NO_SUCH_COMMIT = "com.atlassian.bitbucket.commit.NoSuchCommitException";
 
 function apiAborted(): BitbucketServerApiError {
   return new BitbucketServerApiError(0, "Bitbucket Server API request aborted");
@@ -329,7 +332,10 @@ export class BitbucketServerClient {
     response: Response,
     options: BitbucketRequestOptions,
   ): Promise<BitbucketServerApiError> {
-    if (response.status === 404 && options.distinguishMissingFile) {
+    if (
+      response.status === 404 &&
+      (options.distinguishMissingFile || options.distinguishMissingCommit)
+    ) {
       const error = await readBoundedBody(
         response,
         MAX_NOT_FOUND_ERROR_BYTES,
@@ -337,8 +343,13 @@ export class BitbucketServerClient {
       )
         .then((text) => JSON.parse(text) as { errors?: Array<{ exceptionName?: string }> })
         .catch(() => null);
-      if (error?.errors?.[0]?.exceptionName === NO_SUCH_PATH) {
+      if (options.signal?.aborted) throw apiAborted();
+      const exception = error?.errors?.[0]?.exceptionName;
+      if (options.distinguishMissingFile && exception === NO_SUCH_PATH) {
         return new BitbucketFileNotFoundError(404, "File not found at revision");
+      }
+      if (options.distinguishMissingCommit && exception === NO_SUCH_COMMIT) {
+        return new BitbucketCommitNotFoundError(404, "Commit not found at revision");
       }
     }
     await discardBody(response);

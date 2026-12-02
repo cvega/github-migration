@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  BitbucketCommitNotFoundError,
   BitbucketFileNotFoundError,
   BitbucketServerApiError,
   BitbucketServerClient,
@@ -166,6 +167,59 @@ describe("Bitbucket Server retry policy", () => {
 });
 
 describe("Bitbucket Server error classification", () => {
+  test("recognizes a missing commit only when requested, without exposing error content", async () => {
+    const missing = {
+      errors: [
+        {
+          exceptionName: "com.atlassian.bitbucket.commit.NoSuchCommitException",
+          message: "private response",
+        },
+      ],
+    };
+    const asked = bitbucket([json(missing, 404)]);
+    await expect(
+      asked.client.get("/projects/P/repos/r/commits", {}, { distinguishMissingCommit: true }),
+    ).rejects.toBeInstanceOf(BitbucketCommitNotFoundError);
+    const notAsked = bitbucket([json(missing, 404)]);
+    await expect(notAsked.client.get("/projects/P/repos/r/commits")).rejects.toMatchObject({
+      status: 404,
+      message: "Bitbucket Server API request failed with HTTP 404",
+    });
+    const oversized = bitbucket([new Response("private response".repeat(2000), { status: 404 })]);
+    await expect(
+      oversized.client.get("/projects/P/repos/r/commits", {}, { distinguishMissingCommit: true }),
+    ).rejects.toMatchObject({
+      status: 404,
+      message: "Bitbucket Server API request failed with HTTP 404",
+    });
+  });
+
+  test("propagates cancellation while reading a missing commit response", async () => {
+    const controller = new AbortController();
+    const response = new Response(
+      new ReadableStream({
+        pull(stream) {
+          controller.abort();
+          stream.enqueue(new TextEncoder().encode("{}"));
+          stream.close();
+        },
+      }),
+      { status: 404 },
+    );
+    const { client, calls } = bitbucket([response]);
+    await expect(
+      client.get(
+        "/projects/P/repos/r/commits",
+        {},
+        {
+          distinguishMissingCommit: true,
+          signal: controller.signal,
+        },
+      ),
+    ).rejects.toMatchObject({ status: 0, message: "Bitbucket Server API request aborted" });
+    expect(calls).toHaveLength(1);
+  });
+
   test("distinguishes a missing file from other 404 responses only when asked", async () => {
     const missing = {
       errors: [{ exceptionName: "com.atlassian.bitbucket.content.NoSuchPathException" }],

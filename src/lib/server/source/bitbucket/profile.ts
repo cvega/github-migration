@@ -11,6 +11,7 @@ import type {
 } from "$lib/source/types";
 import { enrichmentWorkers } from "../enrichment-workers";
 import {
+  BitbucketCommitNotFoundError,
   BitbucketServerApiError,
   type BitbucketServerClient,
   encodeBitbucketSegment,
@@ -131,7 +132,7 @@ function validCommitPage(response: unknown): response is Record<string, unknown>
     limit >= 1 &&
     limit <= COMMIT_PAGE_LIMIT &&
     response.values.length <= limit &&
-    !(response.isLastPage && "nextPageStart" in response)
+    !(response.isLastPage && response.nextPageStart != null)
   );
 }
 
@@ -184,11 +185,22 @@ export async function collectBitbucketCommitMetric(
     const response = await client.get<unknown>(
       `${repositoryPath(project)}/commits`,
       { until: project.defaultBranch, withCounts: true, start: 0, limit: COMMIT_PAGE_LIMIT },
-      { signal: options.signal },
+      { signal: options.signal, distinguishMissingCommit: true },
     );
     return metric("repository-commits", commitPageObservation(response, observeTip), nowMs);
   } catch (error) {
-    const observation = classifyCollectorFailure(error, BITBUCKET_COMMITS_SCOPE);
+    const scope = BITBUCKET_COMMITS_SCOPE;
+    let observation = classifyCollectorFailure(error, scope);
+    if (error instanceof BitbucketCommitNotFoundError) {
+      try {
+        const path = `${repositoryPath(project)}/branches`;
+        const page = await client.get<unknown>(path, { limit: 1 }, { signal: options.signal });
+        if (isRecord(page) && page.size === 0 && Array.isArray(page.values) && !page.values.length)
+          observation = { kind: "exact", value: 0, basis: "reported", scope };
+      } catch (branchError) {
+        observation = classifyCollectorFailure(branchError, scope);
+      }
+    }
     return metric("repository-commits", observation, nowMs);
   }
 }
