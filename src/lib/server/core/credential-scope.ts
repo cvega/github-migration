@@ -1,5 +1,9 @@
 import type { Hosting } from "$lib/server/core/config/hosting";
-import { BITBUCKET_CLOUD_REPO_SLUG, BITBUCKET_CLOUD_WORKSPACE_SLUG } from "$lib/source/editions";
+import {
+  BITBUCKET_CLOUD_REPO_SLUG,
+  BITBUCKET_CLOUD_WORKSPACE_SLUG,
+  matchSourceEdition,
+} from "$lib/source/editions";
 import type { SourceProvider } from "$lib/source/types";
 import {
   getSourceProjectIdentity,
@@ -71,9 +75,6 @@ function configuredWorkspace(provider: SourceProvider, hosting?: Hosting): strin
       : {};
   return bindings[provider];
 }
-function configuredSourceNamespaces(provider: SourceProvider): string[] {
-  return CONFIGURED_SOURCE_NAMESPACES[provider]();
-}
 
 function isInConfiguredScope(provider: SourceProvider, namespace: string, configured: string[]) {
   return configured.some((scope) => isNamespaceInScope(provider, namespace, scope));
@@ -114,8 +115,9 @@ function workspaceAllowed(configured: string, namespace: string): boolean {
 function workspaceScopeError(
   provider: SourceProvider,
   { path, namespace }: RequestedRepository,
+  hosting?: Hosting,
 ): string | null {
-  const workspace = configuredWorkspace(provider);
+  const workspace = configuredWorkspace(provider, hosting);
   if (workspace === undefined) return null;
   if (!workspaceAllowed(workspace, namespace)) return WORKSPACE_OUTSIDE_SCOPE;
   if (!BITBUCKET_CLOUD_REPO_SLUG.test(path.slice(namespace.length + 1)))
@@ -137,11 +139,12 @@ function repositoryScopeError(
   provider: SourceProvider,
   repository: unknown,
   configured: string[],
+  hosting?: Hosting,
 ): string | null {
   const requested = parseRepository(provider, repository);
   if (!requested) return "Invalid source repository path for server credentials";
   return (
-    workspaceScopeError(provider, requested) ??
+    workspaceScopeError(provider, requested, hosting) ??
     namespaceScopeError(provider, requested.namespace, configured)
   );
 }
@@ -149,9 +152,13 @@ function repositoryScopeError(
 /** Server source credentials may reach only repositories in the configured namespaces. */
 function sourceScopeError(provider: SourceProvider, input: CredentialScopeInput): string | null {
   if (input.sourceToken || input.sourceApp) return null;
-  const configured = configuredSourceNamespaces(provider);
+  const hosting =
+    typeof input.sourceApiUrl === "string"
+      ? matchSourceEdition(provider, input.sourceApiUrl)?.hosting
+      : undefined;
+  const configured = CONFIGURED_SOURCE_NAMESPACES[provider](hosting);
   for (const repository of sourceRepositories(input)) {
-    const error = repositoryScopeError(provider, repository, configured);
+    const error = repositoryScopeError(provider, repository, configured, hosting);
     if (error) return error;
   }
   return null;

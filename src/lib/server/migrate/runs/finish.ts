@@ -1,5 +1,6 @@
 import type { Migration, MigrationState } from "$lib/migrate/types";
 import { isTerminalMigrationState } from "$lib/migration-state";
+import { configIssueOf } from "$lib/server/core/config-issue";
 import { publicFailureMessage } from "$lib/server/core/safe-error";
 import {
   getMigration,
@@ -115,12 +116,14 @@ function settleError(drainQueue: () => void, id: string, runToken: symbol, error
 
   const state = hasUnresolvedRemoteWork(id) ? "reconciliation_required" : "failed";
   // Provider errors can retain GraphQL variables, headers and signed URLs.
-  const failureReason = publicFailureMessage(
-    error,
-    state === "reconciliation_required"
-      ? "Unexpected executor failure with unresolved remote work; review the source and target before restarting"
-      : "Unexpected executor failure before a final result was recorded; check the source and target before restarting",
-  );
+  const failureReason =
+    configIssueOf(error)?.text ??
+    publicFailureMessage(
+      error,
+      state === "reconciliation_required"
+        ? "Unexpected executor failure with unresolved remote work; review the source and target before restarting"
+        : "Unexpected executor failure before a final result was recorded; check the source and target before restarting",
+    );
   console.error(`[migrate] ${id}: ${failureReason}`);
   const settled = updateMigrationState(
     id,

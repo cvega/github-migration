@@ -1,6 +1,7 @@
 import { tryParsePersistedRequestOptions } from "$lib/migrate/request-options";
 import type { CreateMigrationRequest, Migration, MigrationEvent } from "$lib/migrate/types";
 import { resolveSourceAuth, resolveTargetAuth } from "$lib/server/core/auth";
+import { configIssueOf } from "$lib/server/core/config-issue";
 import {
   createClients,
   doesOrgExist,
@@ -123,7 +124,11 @@ async function preflight(
 function createRequestClients(options: GitHubToGhecOptions, migration: Migration): GitHubClients {
   return dependencies.createClients({
     sourceApiUrl: migration.sourceApiUrl,
-    sourceAuth: dependencies.resolveSourceAuth(options.sourceToken, options.sourceApp),
+    sourceAuth: dependencies.resolveSourceAuth(
+      options.sourceToken,
+      options.sourceApp,
+      migration.sourceApiUrl,
+    ),
     targetApiUrl: migration.targetApiUrl,
     targetAuth: dependencies.resolveTargetAuth(options.targetToken, options.targetApp),
     noSslVerify: options.noSslVerify,
@@ -375,6 +380,7 @@ async function settleRunFailure(
     progress.reason = "GHEC import outcome is unknown; check the target before restarting";
   } else {
     migration.state = "failed";
+    progress.reason = configIssueOf(error)?.text ?? progress.reason;
   }
   completeFailure(migration, progress.reason);
   if (migration.state === "failed") {
@@ -400,7 +406,7 @@ function createRecoveryClients(
   return dependencies.createClients({
     sourceApiUrl: migration.sourceApiUrl,
     noSslVerify: requestOptions?.noSslVerify,
-    sourceAuth: dependencies.resolveSourceAuth(),
+    sourceAuth: dependencies.resolveSourceAuth(undefined, undefined, migration.sourceApiUrl),
     targetApiUrl: migration.targetApiUrl,
     targetAuth: dependencies.resolveTargetAuth(),
   });

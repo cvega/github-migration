@@ -44,6 +44,8 @@ beforeEach(async () => {
   initStore(":memory:", [migrateStore, authStore]);
   for (const [k, v] of Object.entries({
     BITBUCKET_CLOUD_SOURCE_TOKEN: "cloud",
+    BITBUCKET_CLOUD_SOURCE_USERNAME: "worker@example.invalid",
+    BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
     BITBUCKET_CLOUD_SOURCE_WORKSPACE: "workspace",
     GHEC_TARGET_URL: "https://api.acme.ghe.com",
     GHEC_TARGET_ORGS: "cloud",

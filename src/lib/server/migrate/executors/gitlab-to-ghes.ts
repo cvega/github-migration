@@ -7,6 +7,7 @@ import {
   type GitLabGhesSourceClient,
   getGitLabGhesSourceClient,
 } from "$lib/server/migrate/ports/source-runtime";
+import { matchSourceEdition } from "$lib/source/editions";
 import { GitLabExporterWorker } from "../exporters/gitlab";
 import type { ExporterWorker } from "../exporters/worker";
 import {
@@ -22,7 +23,7 @@ import { GhesSshClient } from "../ghes/ssh";
 
 interface GitLabGhesDependencies {
   getConfig: typeof getGhesTargetExecutionConfig;
-  getSourceClient(): GitLabGhesSourceClient;
+  getSourceClient(url: string): GitLabGhesSourceClient;
   createWorker(config: ReturnType<typeof getGhesTargetExecutionConfig>): ExporterWorker;
   createSshClient(config: GhesTargetConnectionConfig): GhesImportClient;
   wait: typeof defaultGhesWait;
@@ -49,23 +50,25 @@ function path(migration: Migration): string {
 function adapter(): ExporterGhesSourceAdapter {
   // Resolved on first use so an unconfigured source settles through the checkpoint rules.
   let resolved: GitLabGhesSourceClient | undefined;
-  const client = () => {
-    resolved ??= dependencies.getSourceClient();
+  const client = (migration: Migration) => {
+    resolved ??= dependencies.getSourceClient(migration.sourceApiUrl);
     return resolved;
   };
   return {
     provider: "gitlab",
     displayName: "GitLab",
-    getConfig: dependencies.getConfig,
+    getConfig: (profile, url) =>
+      dependencies.getConfig(profile, matchSourceEdition("gitlab", url)?.hosting),
     assertSource(migration) {
-      if (client().apiUrl !== migration.sourceApiUrl)
+      if (client(migration).apiUrl !== migration.sourceApiUrl)
         throw new GhesImportDiagnostic("Configured GitLab source URL changed after submission");
     },
     createWorker: (config) =>
       dependencies.createWorker(config as ReturnType<typeof getGhesTargetExecutionConfig>),
     createSshClient: dependencies.createSshClient,
-    sourceWasLocked: (migration, signal) => client().isProjectArchived(path(migration), signal),
-    unlockSource: (migration) => client().unarchiveProject(path(migration)),
+    sourceWasLocked: (migration, signal) =>
+      client(migration).isProjectArchived(path(migration), signal),
+    unlockSource: (migration) => client(migration).unarchiveProject(path(migration)),
     wait: dependencies.wait,
   };
 }

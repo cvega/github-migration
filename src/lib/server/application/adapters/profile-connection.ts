@@ -1,6 +1,6 @@
 import { getGitHubSourceConfig } from "$lib/server/core/auth";
 import { config } from "$lib/server/core/config";
-import { missingProfileConnection } from "$lib/server/core/config-issue";
+import { missingSourceConnection } from "$lib/server/core/config-issue";
 import { getActiveBitbucketSourceConfig } from "$lib/server/source/bitbucket/config";
 import { getGitLabSourceConfig } from "$lib/server/source/gitlab/config";
 import { matchSourceEdition, normalizeEditionApiUrl } from "$lib/source/editions";
@@ -17,7 +17,7 @@ export function resolveProfileConnection(provider: SourceProvider, requested?: u
   const raw = requested === undefined ? configured().apiUrl : requested;
   const edition = typeof raw === "string" && matchSourceEdition(provider, raw);
   const hosting = edition ? edition.hosting : "self-hosted";
-  const failure = () => missingProfileConnection(provider, hosting);
+  const failure = () => missingSourceConnection(provider, hosting, "profile");
   if (!edition) throw failure();
   const connection = configured(hosting);
   if (!connection.authAvailable) throw failure();

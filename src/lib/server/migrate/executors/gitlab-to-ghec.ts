@@ -58,7 +58,7 @@ export async function resumeGitLabToGhecMigration(
     dependencies,
     getSourceExportId: () =>
       getResumableSourceExportId(migration.id) === "gitlab" ? "gitlab" : null,
-    getSourceClient: dependencies.getSourceClient,
+    getSourceClient: () => dependencies.getSourceClient(migration.sourceApiUrl),
     resumeMessage: () => "Resuming GitLab export",
     executeFromExport: (options, sourceClient, clients, markRemoteStartMayHaveSucceeded) =>
       executeFromExport(options, migration, sourceClient, clients, markRemoteStartMayHaveSucceeded),
@@ -173,7 +173,7 @@ async function executeFromExport(
 
 export async function runGitLabToGhecMigration(options: GitLabToGhecOptions): Promise<Migration> {
   assertSupportedOptions(options);
-  const sourceClient = dependencies.getSourceClient();
+  const sourceClient = dependencies.getSourceClient(options.sourceApiUrl);
   const migration = createMigration(options, sourceClient.apiUrl);
   return runNativeToGhecMigration({
     request: options,

@@ -1,4 +1,5 @@
 import type { MigrationTargetProfile } from "$lib/migration-target";
+import type { Hosting } from "$lib/server/core/config/hosting";
 import { config } from "./config";
 import { type ConfigIssue, collectConfigIssues } from "./config-issue";
 import {
@@ -78,8 +79,8 @@ function getExporterConfig(): Pick<
 
 const gitlabSettings = {
   exporterImage: () => config.exporter.gitlabImage(),
-  gitlabUsername: () => config.sources.gitlab.requiredUsername(),
-  gitlabToken: () => config.sources.gitlab.requiredToken(),
+  gitlabUsername: (hosting?: Hosting) => config.sources.gitlab.requiredUsername(hosting),
+  gitlabToken: (hosting?: Hosting) => config.sources.gitlab.requiredToken(hosting),
 };
 
 const bitbucketSettings = {
@@ -94,13 +95,16 @@ const EXPORTER_SOURCE_SETTINGS = {
   "bitbucket-server": bitbucketSettings,
 } as const;
 
-export function getGhesTargetExecutionConfig(profileId?: string): GhesTargetExecutionConfig {
+export function getGhesTargetExecutionConfig(
+  profileId?: string,
+  hosting?: Hosting,
+): GhesTargetExecutionConfig {
   return {
     ...getGhesTargetConnectionConfig(profileId),
     ...getExporterConfig(),
     exporterImage: gitlabSettings.exporterImage(),
-    gitlabUsername: gitlabSettings.gitlabUsername(),
-    gitlabToken: gitlabSettings.gitlabToken(),
+    gitlabUsername: gitlabSettings.gitlabUsername(hosting),
+    gitlabToken: gitlabSettings.gitlabToken(hosting),
   };
 }
 
@@ -124,6 +128,7 @@ export function getBitbucketGhesTargetExecutionConfig(
 export function getGhesTargetConfigIssues(
   profileId?: string,
   sourceProvider: "gitlab" | "bitbucket-server" = "gitlab",
+  hosting?: Hosting,
 ): ConfigIssue[] {
   return [
     ...getGhesArchiveConfigIssues(profileId),
@@ -131,7 +136,7 @@ export function getGhesTargetConfigIssues(
       config.exporter.runtime,
       config.exporter.archiveVolume,
       ...exporterSandboxChecks,
-      ...Object.values(EXPORTER_SOURCE_SETTINGS[sourceProvider]),
+      ...Object.values(EXPORTER_SOURCE_SETTINGS[sourceProvider]).map((read) => () => read(hosting)),
     ]),
   ];
 }

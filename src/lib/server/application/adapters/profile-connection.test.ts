@@ -7,10 +7,14 @@ import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { dispatchProfiles } from "$lib/server/profile/database/queue";
 import { profileStore } from "$lib/server/profile/database/schema";
 import { stopActiveProfileRuns } from "$lib/server/profile/service";
+import { resolveSourceAuth } from "../../core/auth";
+import { getCapabilityReport } from "../capabilities";
+import { checkMigrationAdmission } from "../migration-policy";
 import { queueEnterpriseProfiles } from "../profiles/queue";
 import { discoverNamespacePage } from "./namespace-discovery";
 import { resolveProfileConnection } from "./profile-connection";
 import { profileStarters, startQueuedProfile } from "./profile-starters";
+import { createMigrationSourceRuntime } from "./source-runtime";
 
 const values = {
   GITHUB_SOURCE_URL: "https://gh.example",
@@ -145,4 +149,66 @@ test("a missing Bitbucket Cloud credential setting fails before profile startup"
   expect(() =>
     startQueuedProfile("bitbucket-server", "shared", "https://api.bitbucket.org/2.0"),
   ).toThrow("BITBUCKET_CLOUD_SOURCE_*");
+});
+
+test("both configured editions are independently admitted, reported and authenticated", async () => {
+  const runtime = createMigrationSourceRuntime();
+  const routes = getCapabilityReport().migrations.filter(
+    (route) => route.targetProfileId === "ghec",
+  );
+  expect(routes.map((route) => route.sourceEdition)).toEqual([
+    "github-com",
+    "ghes",
+    "gitlab-com",
+    "gitlab-self-managed",
+    "bitbucket-cloud",
+    "bitbucket-dc",
+  ]);
+  for (const [url, token] of [
+    ["https://api.github.com", "cloud"],
+    ["https://gh.example/api/v3", "self"],
+  ] as const) {
+    expect(checkMigrationAdmission({ sourceApiUrl: url, targetToken: "request" })).toEqual({
+      admitted: true,
+    });
+    expect(resolveSourceAuth(undefined, undefined, url)).toEqual({ token });
+  }
+  const requests: string[][] = [];
+  const network = spyOn(globalThis, "fetch").mockImplementation((async (url, options) => {
+    const req = new Request(url, options);
+    requests.push([req.url, req.headers.get("private-token") ?? ""]);
+    return Response.json({ export_status: "finished" });
+  }) as typeof fetch);
+  try {
+    for (const [url, token] of [
+      ["https://gitlab.com/api/v4", "cloud"],
+      ["https://gl.example/api/v4", "self"],
+    ] as const) {
+      const client = runtime.getGitLabMigrationSourceClient(url);
+      await client.getProjectExport("group/widget");
+      expect(requests.at(-1)).toEqual([`${url}/projects/group%2Fwidget/export`, token]);
+    }
+    expect(runtime.getBitbucketMigrationSourceClient().apiUrl).toBe(
+      "https://bb.example/rest/api/1.0",
+    );
+    expect(
+      runtime.migrationConnectionError("bitbucket-server", "https://api.bitbucket.org/2.0"),
+    ).toBeNull();
+    process.env.BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT = "2000-01-01";
+    expect(
+      getCapabilityReport()
+        .migrations.filter((r) => r.sourceProvider === "bitbucket-server")
+        .map((r) => [r.sourceEdition, r.reasons[0]?.code]),
+    ).toEqual([
+      ["bitbucket-cloud", "source-auth-missing"],
+      ["bitbucket-dc", "bitbucket-sftp-missing"],
+    ]);
+    delete process.env.GITLAB_SOURCE_TOKEN;
+    expect(() => runtime.getGitLabMigrationSourceClient("https://gl.example/api/v4")).toThrow(
+      "GITLAB_SOURCE_*",
+    );
+    expect(requests).toHaveLength(2);
+  } finally {
+    network.mockRestore();
+  }
 });

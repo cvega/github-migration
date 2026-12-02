@@ -66,6 +66,8 @@ describe("migration manager", () => {
   test("records system recovery of an approved checkpoint once and resumes its saved ID", async () => {
     const prior = process.env.GITHUB_SOURCE_INSECURE_TLS_URLS;
     const priorSource = process.env.GITHUB_SOURCE_URL;
+    const priorAuth = process.env.GITHUB_SOURCE_TOKEN;
+    process.env.GITHUB_SOURCE_TOKEN = "fixture";
     const host = "https://source.example/api/v3";
     const record = {
       ...migration("checkpoint", "running"),
@@ -107,6 +109,8 @@ describe("migration manager", () => {
         },
       ]);
     } finally {
+      if (priorAuth === undefined) delete process.env.GITHUB_SOURCE_TOKEN;
+      else process.env.GITHUB_SOURCE_TOKEN = priorAuth;
       if (priorSource === undefined) delete process.env.GITHUB_SOURCE_URL;
       else process.env.GITHUB_SOURCE_URL = priorSource;
       if (prior === undefined) delete process.env.GITHUB_SOURCE_INSECURE_TLS_URLS;
@@ -358,7 +362,7 @@ describe("migration manager", () => {
 
 describe("migration retirement", () => {
   const host = "https://source.example/api/v3";
-  const saved = { source: process.env.GITHUB_SOURCE_URL };
+  const saved = { source: process.env.GITHUB_SOURCE_URL, token: process.env.GITHUB_SOURCE_TOKEN };
 
   function checkpointed(id: string): Migration {
     return {
@@ -394,9 +398,12 @@ describe("migration retirement", () => {
 
   beforeEach(() => {
     process.env.GITHUB_SOURCE_URL = host;
+    process.env.GITHUB_SOURCE_TOKEN = "fixture";
   });
   afterEach(() => {
     reopenMigrationAdmission();
+    if (saved.token === undefined) delete process.env.GITHUB_SOURCE_TOKEN;
+    else process.env.GITHUB_SOURCE_TOKEN = saved.token;
     if (saved.source === undefined) delete process.env.GITHUB_SOURCE_URL;
     else process.env.GITHUB_SOURCE_URL = saved.source;
   });

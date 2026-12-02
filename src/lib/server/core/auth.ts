@@ -22,7 +22,9 @@
 
 import type { AppAuth, AuthInput } from "$lib/migrate/types";
 import type { Hosting } from "$lib/server/core/config/hosting";
+import { matchSourceEdition } from "$lib/source/editions";
 import { config, decodeBase64Pem } from "./config";
+import { missingSourceConnection } from "./config-issue";
 import {
   createProfileClient,
   createSingleClient,
@@ -202,12 +204,22 @@ function resolveAuth(
  * Resolve source auth input.
  * Priority: request PAT → request App → env App → env PAT → error.
  */
-export function resolveSourceAuth(requestToken?: string, requestApp?: AppAuth): AuthInput {
+export function resolveSourceAuth(
+  requestToken?: string,
+  requestApp?: AppAuth,
+  sourceApiUrl?: string,
+): AuthInput {
+  const hosting = sourceApiUrl ? matchSourceEdition("github", sourceApiUrl)?.hosting : undefined;
+  if (sourceApiUrl && !requestToken && !requestApp) {
+    const connection = getGitHubSourceConfig(hosting);
+    if (!hosting || connection.apiUrl !== sourceApiUrl || !connection.authAvailable)
+      throw missingSourceConnection("github", hosting ?? "self-hosted", "migration");
+  }
   return resolveAuth(
     requestToken,
     requestApp,
-    getSourceAppConfig,
-    config.auth.source.pat(),
+    () => getSourceAppConfig(hosting),
+    config.auth.source.pat(hosting),
     "source",
   );
 }

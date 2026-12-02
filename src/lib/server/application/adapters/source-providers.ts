@@ -5,13 +5,14 @@
  * syntax and route support live in the client-safe `$lib/source-provider`
  * registry; credentials never leave the provider configuration modules.
  */
-import {
-  getFormDefaults,
-  getGitHubSourceConfig,
-  isSourceAuthAvailable,
-} from "$lib/server/core/auth";
+import { getFormDefaults, getGitHubSourceConfig } from "$lib/server/core/auth";
 import { config } from "$lib/server/core/config";
-import { type ConfigIssue, collectConfigIssues } from "$lib/server/core/config-issue";
+import type { Hosting } from "$lib/server/core/config/hosting";
+import {
+  type ConfigIssue,
+  collectConfigIssues,
+  missingSourceConnection,
+} from "$lib/server/core/config-issue";
 import {
   getGhesArchiveConfigIssues,
   getGhesTargetConfigIssues,
@@ -23,7 +24,7 @@ import { getActiveBitbucketSourceConfig } from "$lib/server/source/bitbucket/con
 import { getGitLabArchiveStorageIssues } from "$lib/server/source/gitlab/archive";
 import { normalizeGitLabApiUrl } from "$lib/server/source/gitlab/client";
 import { getGitLabSourceConfig } from "$lib/server/source/gitlab/config";
-import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
+import { BITBUCKET_CLOUD_API_URL, matchSourceEdition } from "$lib/source/editions";
 import type { SourceProvider } from "$lib/source-provider";
 
 /** Archive transport that a GHEC migration from this source needs configured first. */
@@ -38,69 +39,64 @@ interface GhecArchiveTransport {
 
 export interface ServerSourceProviderAdapter {
   /** Settings that give the dashboard server credentials for this source. */
-  sourceAuthSettings: string[];
-  /** Whether server credentials for this source are configured. */
-  serverAuthAvailable(): boolean;
-  /** URL of the configured source connection that grants name, or "" when none is valid. */
-  grantSourceApiUrl(): string;
+  sourceAuthSettings(hosting?: Hosting): string[];
+  /** Hosted services have built-in URLs, even when their settings block is empty. */
+  cloudConfigured(): boolean;
+  connection(hosting?: Hosting): { apiUrl: string; authAvailable: boolean };
   /**
    * Normalize the source URL of a migration request. A blank URL means the
    * server-configured source, except that GitHub request credentials default to
    * the public API instead.
    */
   resolveSourceApiUrl(requested: string, hasRequestCredentials: boolean): string;
-  /** Rejection when a server-credential migration names a source other than the configured one. */
-  configuredSourceUrlError(effectiveSourceApiUrl: string): string | null;
   /** Null when a GHEC migration needs no archive transport from the dashboard. */
-  ghecArchive: GhecArchiveTransport | null;
+  ghecArchive(hosting?: Hosting): GhecArchiveTransport | null;
   /** GHES execution settings that are missing or invalid; null when GHES is not an execution route. */
-  ghesConfigIssues: ((targetProfileId: string) => ConfigIssue[]) | null;
+  ghesConfigIssues: ((targetProfileId: string, hosting?: Hosting) => ConfigIssue[]) | null;
 }
 
 const PUBLIC_GITHUB_API_URL = "https://api.github.com";
 
 const github: ServerSourceProviderAdapter = {
-  sourceAuthSettings: [
-    "GITHUB_SOURCE_TOKEN",
-    "GITHUB_SOURCE_APP_ID",
-    "GITHUB_SOURCE_APP_PRIVATE_KEY",
-    "GITHUB_SOURCE_APP_INSTALLATION_ID",
-  ],
-  serverAuthAvailable: isSourceAuthAvailable,
-  grantSourceApiUrl: () => getGitHubSourceConfig().apiUrl,
+  sourceAuthSettings: (hosting) => {
+    const prefix = hosting === "cloud" ? "GITHUB_CLOUD_SOURCE" : "GITHUB_SOURCE";
+    return ["TOKEN", "APP_ID", "APP_PRIVATE_KEY", "APP_INSTALLATION_ID"].map(
+      (key) => `${prefix}_${key}`,
+    );
+  },
+  cloudConfigured: () =>
+    getGitHubSourceConfig("cloud").authAvailable ||
+    config.sources.github.apiUrl("cloud") !== PUBLIC_GITHUB_API_URL,
+  connection: getGitHubSourceConfig,
   resolveSourceApiUrl: (requested, hasRequestCredentials) => {
     const serverUrl = hasRequestCredentials ? "" : getFormDefaults().sourceApiUrl;
     return normalizeGitHubApiUrl(requested || serverUrl || PUBLIC_GITHUB_API_URL);
   },
-  configuredSourceUrlError: (effective) =>
-    effective === normalizeGitHubApiUrl(getFormDefaults().sourceApiUrl || PUBLIC_GITHUB_API_URL)
-      ? null
-      : "Source API URL must match the server-configured source when using server credentials",
-  ghecArchive: null,
+  ghecArchive: () => null,
   ghesConfigIssues: null,
 };
 
 const gitlab: ServerSourceProviderAdapter = {
-  sourceAuthSettings: ["GITLAB_SOURCE_URL", "GITLAB_SOURCE_TOKEN"],
-  serverAuthAvailable: () => getGitLabSourceConfig().authAvailable,
-  grantSourceApiUrl: () => getGitLabSourceConfig().apiUrl,
+  sourceAuthSettings: (hosting) =>
+    hosting === "cloud"
+      ? ["GITLAB_CLOUD_SOURCE_TOKEN"]
+      : ["GITLAB_SOURCE_URL", "GITLAB_SOURCE_TOKEN"],
+  cloudConfigured: () => Boolean(config.sources.gitlab.token("cloud")),
+  connection: getGitLabSourceConfig,
   resolveSourceApiUrl: (requested) =>
     normalizeGitLabApiUrl(requested || config.sources.gitlab.apiUrl() || ""),
-  configuredSourceUrlError: (effective) =>
-    effective === getGitLabSourceConfig().apiUrl
-      ? null
-      : "Source API URL must match the server-configured GitLab source",
-  ghecArchive: {
+  ghecArchive: (hosting) => ({
     code: "gitlab-archive-storage-missing",
     summary: "GitLab migration archive storage is not configured",
-    issues: getGitLabArchiveStorageIssues,
-  },
-  ghesConfigIssues: (targetProfileId) => getGhesTargetConfigIssues(targetProfileId, "gitlab"),
+    issues: () => getGitLabArchiveStorageIssues(hosting),
+  }),
+  ghesConfigIssues: (targetProfileId, hosting) =>
+    getGhesTargetConfigIssues(targetProfileId, "gitlab", hosting),
 };
 
 const bitbucketServer: ServerSourceProviderAdapter = {
-  get sourceAuthSettings() {
-    return config.sources.bitbucket.edition() === "cloud"
+  sourceAuthSettings(hosting) {
+    return (hosting ?? config.sources.bitbucket.edition()) === "cloud"
       ? [
           "BITBUCKET_CLOUD_SOURCE_USERNAME",
           "BITBUCKET_CLOUD_SOURCE_TOKEN",
@@ -108,21 +104,20 @@ const bitbucketServer: ServerSourceProviderAdapter = {
         ]
       : ["BITBUCKET_SOURCE_URL", "BITBUCKET_SOURCE_USERNAME", "BITBUCKET_SOURCE_TOKEN"];
   },
-  serverAuthAvailable: () => getActiveBitbucketSourceConfig().authAvailable,
-  grantSourceApiUrl: () => getActiveBitbucketSourceConfig().apiUrl,
+  cloudConfigured: () =>
+    Boolean(
+      config.sources.bitbucket.password("cloud") || config.sources.bitbucket.username("cloud"),
+    ),
+  connection: getActiveBitbucketSourceConfig,
   resolveSourceApiUrl: (requested) =>
-    config.sources.bitbucket.edition() === "cloud" &&
-    (!requested || requested === BITBUCKET_CLOUD_API_URL)
+    requested === BITBUCKET_CLOUD_API_URL ||
+    (!requested && config.sources.bitbucket.edition() === "cloud")
       ? BITBUCKET_CLOUD_API_URL
       : normalizeBitbucketServerApiUrl(requested || config.sources.bitbucket.url() || "", {
           allowInsecureHttp: config.sources.bitbucket.allowInsecureHttp(),
         }),
-  configuredSourceUrlError: (effective) =>
-    effective === getActiveBitbucketSourceConfig().apiUrl
-      ? null
-      : "Source API URL must match the server-configured Bitbucket source",
-  get ghecArchive(): GhecArchiveTransport {
-    if (config.sources.bitbucket.edition() === "cloud")
+  ghecArchive(hosting): GhecArchiveTransport {
+    if ((hosting ?? config.sources.bitbucket.edition()) === "cloud")
       return {
         code: "bitbucket-cloud-storage-missing",
         summary: "Bitbucket Cloud archive storage is not configured",
@@ -134,8 +129,8 @@ const bitbucketServer: ServerSourceProviderAdapter = {
       issues: getBitbucketSftpIssues,
     };
   },
-  ghesConfigIssues: (targetProfileId) =>
-    config.sources.bitbucket.edition() === "cloud"
+  ghesConfigIssues: (targetProfileId, hosting) =>
+    (hosting ?? config.sources.bitbucket.edition()) === "cloud"
       ? getGhesArchiveConfigIssues(targetProfileId)
       : getGhesTargetConfigIssues(targetProfileId, "bitbucket-server"),
 };
@@ -150,4 +145,13 @@ export function getServerSourceProviderAdapter(
   provider: SourceProvider,
 ): ServerSourceProviderAdapter {
   return SERVER_SOURCE_PROVIDER_ADAPTERS[provider];
+}
+
+export function migrationConnectionError(provider: SourceProvider, apiUrl: string): string | null {
+  const edition = matchSourceEdition(provider, apiUrl);
+  if (!edition) return "Persisted source API URL is invalid";
+  const connection = getServerSourceProviderAdapter(provider).connection(edition.hosting);
+  return connection.apiUrl === apiUrl && connection.authAvailable
+    ? null
+    : missingSourceConnection(provider, edition.hosting, "migration").message;
 }

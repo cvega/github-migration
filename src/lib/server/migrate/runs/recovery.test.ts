@@ -47,7 +47,13 @@ function migration(id: string, state: Migration["state"]): Migration {
   };
 }
 
-const GHES_KEYS = ["GHES_TARGET_ID", "GHES_TARGET_URL"] as const;
+const GHES_KEYS = [
+  "GHES_TARGET_ID",
+  "GHES_TARGET_URL",
+  "GITHUB_SOURCE_TOKEN",
+  "GITHUB_SOURCE_URL",
+  "GITHUB_CLOUD_SOURCE_TOKEN",
+] as const;
 const priorGhes = new Map<string, string | undefined>();
 beforeEach(() => {
   for (const key of GHES_KEYS) priorGhes.set(key, process.env[key]);
@@ -79,12 +85,42 @@ describe("migration recovery", () => {
     ]);
   });
 
+  test("recovering with only the sibling connection keeps the missing source's remote ID for review", () => {
+    process.env.GITHUB_SOURCE_URL = "https://appliance.example";
+    process.env.GITHUB_SOURCE_TOKEN = "self";
+    delete process.env.GITHUB_CLOUD_SOURCE_TOKEN;
+    for (const state of ["running", "queued"] as const) insertMigration(migration(state, state));
+    insertMigration({
+      ...migration("self", "running"),
+      sourceApiUrl: "https://appliance.example/api/v3",
+    });
+    const resumed: string[] = [];
+    recoverMigrationRuns({
+      launchRecoveredPipeline(row) {
+        resumed.push(row.id);
+        return true;
+      },
+      drainQueue() {},
+    });
+    expect(resumed).toEqual(["self"]);
+    expect(getMigration("running")).toMatchObject({
+      state: "reconciliation_required",
+      githubMigrationId: "remote-id",
+      failureReason: expect.stringContaining("GITHUB_CLOUD_SOURCE_*"),
+    });
+    expect(getMigration("queued")).toMatchObject({
+      state: "failed",
+      failureReason: expect.stringContaining("GITHUB_CLOUD_SOURCE_*"),
+    });
+  });
+
   test("revalidates stored TLS overrides before resuming queued or checkpointed jobs", () => {
     const sourceApiUrl = "https://source.example/api/v3";
     const priorPolicy = process.env.GITHUB_SOURCE_INSECURE_TLS_URLS;
     const priorSource = process.env.GITHUB_SOURCE_URL;
     try {
       process.env.GITHUB_SOURCE_URL = sourceApiUrl;
+      process.env.GITHUB_SOURCE_TOKEN = "fixture";
       delete process.env.GITHUB_SOURCE_INSECURE_TLS_URLS;
       for (const state of ["running", "queued"] as const) {
         insertMigration({
@@ -114,9 +150,7 @@ describe("migration recovery", () => {
           .all(),
       ).toEqual([{ resource_id: "queued" }, { resource_id: "running" }]);
       for (const state of ["running", "queued"]) {
-        expect(getMigration(`wrong-source-${state}`)?.failureReason).toContain(
-          "server-configured source",
-        );
+        expect(getMigration(`wrong-source-${state}`)?.failureReason).toContain("GITHUB_SOURCE_*");
       }
       expect(getMigration("running")).toMatchObject({
         state: "reconciliation_required",

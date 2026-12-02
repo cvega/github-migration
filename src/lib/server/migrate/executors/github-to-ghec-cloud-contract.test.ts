@@ -501,7 +501,7 @@ describe("GitHub.com direct cloud recovery (synthetic provider responses)", () =
     expect(harness.archiveTransport).not.toHaveBeenCalled();
     expect(harness.ghesVersionChecks).not.toHaveBeenCalled();
     // Recovery uses server credentials only, never request-scoped ones.
-    expect(harness.sourceAuthCalls).toEqual([[]]);
+    expect(harness.sourceAuthCalls).toEqual([[undefined, undefined, recovered?.sourceApiUrl]]);
     // Source archival was approved but is not retried after recovery.
     expect(harness.sourceArchival).not.toHaveBeenCalled();
     expect(events.at(-1)).toMatchObject({

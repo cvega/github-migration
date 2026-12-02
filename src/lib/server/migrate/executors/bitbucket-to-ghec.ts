@@ -1,4 +1,5 @@
 import type { CreateMigrationRequest, Migration } from "$lib/migrate/types";
+import { missingSourceConnection } from "$lib/server/core/config-issue";
 import type { GitHubTargetClients } from "$lib/server/core/github";
 import { sleep } from "$lib/server/core/polling";
 import { safeErrorReason } from "$lib/server/core/safe-error";
@@ -148,6 +149,8 @@ export async function runBitbucketToGhecMigration(
   options: BitbucketToGhecOptions,
 ): Promise<Migration> {
   const sourceClient = dependencies.getSourceClient();
+  if (options.sourceApiUrl && sourceClient.apiUrl !== options.sourceApiUrl)
+    throw missingSourceConnection("bitbucket-server", "self-hosted", "migration");
   const migration = createMigration(options, sourceClient.apiUrl);
   return runNativeToGhecMigration({
     request: options,

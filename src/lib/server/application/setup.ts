@@ -35,14 +35,12 @@ export interface SetupReadiness {
 }
 
 function ghecSourceReady(report: CapabilityReport, sourceProvider: SourceProvider): boolean {
-  const capability = report.migrations.find(
+  return report.migrations.some(
     (candidate) =>
-      candidate.sourceProvider === sourceProvider && candidate.targetPlatform === "ghec",
-  );
-  return (
-    capability !== undefined &&
-    capability.status !== "unsupported" &&
-    capability.reasons.every((reason) => reason.code === "target-auth-missing")
+      candidate.sourceProvider === sourceProvider &&
+      candidate.targetPlatform === "ghec" &&
+      candidate.status !== "unsupported" &&
+      candidate.reasons.every((reason) => reason.code === "target-auth-missing"),
   );
 }
 

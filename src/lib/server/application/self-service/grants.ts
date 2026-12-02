@@ -1,5 +1,8 @@
 import { supportsMigrationTarget } from "$lib/migration-target";
-import { getServerSourceProviderAdapter } from "$lib/server/application/adapters/source-providers";
+import {
+  getServerSourceProviderAdapter,
+  migrationConnectionError,
+} from "$lib/server/application/adapters/source-providers";
 import { recordAuditEvent } from "$lib/server/core/auth/audit";
 import { findUserById } from "$lib/server/core/auth/users";
 import {
@@ -8,6 +11,7 @@ import {
 } from "$lib/server/core/credential-scope";
 import { getDb } from "$lib/server/core/db";
 import { latestSourceReports } from "$lib/server/profile/database/runs";
+import { matchSourceEdition } from "$lib/source/editions";
 import {
   getSourceProviderAdapter,
   isSourceProvider,
@@ -27,17 +31,19 @@ export interface Grant {
 export class GrantPolicyError extends Error {}
 
 export function configuredGrantSource(provider: SourceProvider): string {
-  return getServerSourceProviderAdapter(provider).grantSourceApiUrl();
+  return getServerSourceProviderAdapter(provider).connection().apiUrl;
 }
 
 type Source = Pick<Grant, "sourceProvider" | "sourceApiUrl" | "namespace">;
 type Connections = ReturnType<typeof targetConnections>;
 
 function sourceRestriction(source: Source) {
+  if (!isSourceProvider(source.sourceProvider)) return "Invalid source provider.";
+  const hosting = matchSourceEdition(source.sourceProvider, source.sourceApiUrl)?.hosting;
   if (
-    !isSourceProvider(source.sourceProvider) ||
-    !source.sourceApiUrl ||
-    source.sourceApiUrl !== configuredGrantSource(source.sourceProvider)
+    !hosting ||
+    (source.sourceApiUrl !== configuredGrantSource(source.sourceProvider) &&
+      migrationConnectionError(source.sourceProvider, source.sourceApiUrl) !== null)
   )
     return "This report belongs to a source connection that is no longer configured.";
   if (
@@ -45,12 +51,13 @@ function sourceRestriction(source: Source) {
     !/^[A-Za-z0-9._/-]+$/.test(source.namespace)
   )
     return "This source name cannot be used for an exact mapping.";
-  return validateProfileCredentialScope(source.sourceProvider, source.namespace);
+  return validateProfileCredentialScope(source.sourceProvider, source.namespace, hosting);
 }
 
 function migrationRestriction(grant: Omit<Grant, "canMigrate">) {
   return validateCredentialScope({
     sourceProvider: grant.sourceProvider,
+    sourceApiUrl: grant.sourceApiUrl,
     targetProfileId: grant.targetProfileId,
     targetOrg: grant.targetOrg,
     sourceRepo: `${grant.namespace}/repo`,

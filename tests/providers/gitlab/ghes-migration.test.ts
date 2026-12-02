@@ -55,6 +55,11 @@ const targetOrg = "fixture-target";
 const targetRepo = "imported-widget";
 const ENV_KEYS = [
   "GITLAB_SOURCE_URL",
+  "GITLAB_CLOUD_SOURCE_TOKEN",
+  "GITLAB_CLOUD_SOURCE_USERNAME",
+  "GITLAB_CLOUD_SOURCE_GROUPS",
+  "GITHUB_CLOUD_SOURCE_TOKEN",
+  "GITHUB_CLOUD_SOURCE_ORGS",
   "GITLAB_SOURCE_TOKEN",
   "GITLAB_SOURCE_USERNAME",
   "GITLAB_SOURCE_GROUPS",
@@ -91,11 +96,12 @@ afterEach(() => {
 });
 
 function configure(tier: GhesTier, archiveDirectory: string): void {
+  const prefix = tier.hosting === "cloud" ? "GITLAB_CLOUD_SOURCE" : "GITLAB_SOURCE";
+  if (tier.hosting !== "cloud") process.env.GITLAB_SOURCE_URL = tier.origin;
   Object.assign(process.env, {
-    GITLAB_SOURCE_URL: tier.origin,
-    GITLAB_SOURCE_TOKEN: sourceToken,
-    GITLAB_SOURCE_USERNAME: "migration-user",
-    GITLAB_SOURCE_GROUPS: tier.namespace.split("/")[0],
+    [`${prefix}_TOKEN`]: sourceToken,
+    [`${prefix}_USERNAME`]: "migration-user",
+    [`${prefix}_GROUPS`]: tier.namespace.split("/")[0],
     GITLAB_EXPORTER_IMAGE: "gh-migrate/gl-exporter:synthetic",
     EXPORTER_RUNTIME: "docker",
     EXPORTER_ARCHIVE_VOLUME: "gh-migrate-archives",
@@ -352,6 +358,10 @@ async function setup(
   signal?: AbortController,
 ) {
   configure(tier, directory);
+  if (tier.hosting === "self-hosted") {
+    process.env.GITLAB_CLOUD_SOURCE_TOKEN = "other-connection";
+    process.env.GITLAB_CLOUD_SOURCE_USERNAME = "other-user";
+  }
   const plan = {
     id: `ghes-${tier.project}-${tier.hosting}`,
     sourceProvider: "gitlab",
@@ -433,7 +443,10 @@ async function setup(
     new Error("No recorded target counts"),
   );
   const restore = __setGitLabToGhesDependenciesForTests({
-    getSourceClient: () => source,
+    getSourceClient: (apiUrl) => {
+      expect(apiUrl).toBe(source.apiUrl);
+      return source;
+    },
     createWorker: (config) => {
       workerConfigs.push(config);
       return new GitLabExporterWorker(config, runtime.dependencies);
@@ -543,8 +556,8 @@ for (const tier of ghesTiers) {
         "GitLab source credentials must be configured on the server",
       );
       const other = tier.hosting === "cloud" ? "https://gitlab.example.invalid" : "https://gitlab.com";
-      expect(validateAuthAvailable({ ...request, sourceApiUrl: other })).toBe(
-        "Source API URL must match the server-configured GitLab source",
+      expect(validateAuthAvailable({ ...request, sourceApiUrl: other })).toContain(
+        tier.hosting === "cloud" ? "GITLAB_SOURCE_*" : "GITLAB_CLOUD_SOURCE_*",
       );
       process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = "true";
       expect(validateAuthAvailable({ ...request, targetToken: "request" })).toBe(

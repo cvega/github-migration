@@ -169,6 +169,7 @@ test("production shutdown leaves a running migration untouched and ignores repea
       DATA_DIR: dataDirectory,
       GH_MIGRATE_ALLOW_UNAUTHENTICATED: "true",
       GITHUB_SOURCE_URL: "https://source.example/api/v3",
+      GITHUB_SOURCE_TOKEN: "fixture",
     },
     stdout: "pipe",
     stderr: "pipe",
