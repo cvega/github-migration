@@ -215,7 +215,11 @@ test("admin maintains a target list independently, then maps a filtered provider
   await expect(editor).toHaveCount(0);
   await page.getByRole("link",{name:"Add target",exact:true}).click();
   await editor.getByRole("button",{name:"Find organizations"}).click();
-  await expect(page.getByRole("alert")).toContainText("Check target credentials");
+  await expect(editor.getByRole("listitem")).toHaveText([
+    /test-target-org\s*Already listed/,
+    /alternate-org\s*Already listed/,
+    /archive-org\s*Already listed/,
+  ]);
   await editor.getByLabel("Organization login").fill(org);
   await editor.getByRole("button",{name:"Add target"}).click();
   await expect(page.getByRole("status")).toContainText("No user access was granted");
