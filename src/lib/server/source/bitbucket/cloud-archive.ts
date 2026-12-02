@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { config } from "$lib/server/core/config";
 import { discardBody, readBoundedBody } from "$lib/server/core/http/body";
+import { sourceFetch } from "$lib/server/core/source-ca";
 import { isAtlassianAccountId } from "$lib/source/bitbucket-cloud-account";
 import { BITBUCKET_CLOUD_REPO_SLUG } from "$lib/source/editions";
 import { BitbucketCloudDiscovery } from "./cloud-discovery";
@@ -280,7 +281,7 @@ export async function buildCloudArchive(
   slug: string,
   signal?: AbortSignal,
   io: CloudIo = {
-    fetch: globalThis.fetch,
+    fetch: sourceFetch("https://api.bitbucket.org"),
     runGit: execute,
   },
 ) {

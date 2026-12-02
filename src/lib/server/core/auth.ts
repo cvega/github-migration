@@ -31,6 +31,7 @@ import {
   normalizeGitHubApiUrl,
   type RateLimitInfo,
 } from "./github";
+import { sourceFetch } from "./source-ca";
 
 type DisplayAuthMode = "pat" | "github-app";
 
@@ -227,7 +228,7 @@ export function getSourceClients(signal?: AbortSignal): {
 } {
   const sourceAuth = resolveSourceAuth();
   const sourceApiUrl = normalizeGitHubApiUrl(configuredSourceApiUrl());
-  const transport = globalThis.fetch;
+  const transport = sourceFetch(sourceApiUrl);
   let apiCalls = 0;
   // Each retry and pagination page reaches fetch, even when request hooks run only once.
   const fetch = async (url: RequestInfo | URL, init?: RequestInit) => {
@@ -319,9 +320,10 @@ function requestRateLimit(
   auth: AuthInput,
   baseUrl: string,
   record: (rate: RateLimitInfo) => void,
+  request?: { fetch: ReturnType<typeof sourceFetch> },
 ): Promise<void> {
   return rateLimitDependencies
-    .getRateLimit(rateLimitDependencies.createSingleClient(auth, baseUrl))
+    .getRateLimit(rateLimitDependencies.createSingleClient(auth, baseUrl, request))
     .then(record)
     .catch(() => {});
 }
@@ -340,9 +342,14 @@ async function requestLiveRateLimits(
     if (sourceAuth) {
       const sourceBaseUrl = config.sources.github.apiUrl() || config.sources.github.defaultApiUrl;
       fetches.push(
-        requestRateLimit(sourceAuth, sourceBaseUrl, (rate) => {
-          results.source = rate;
-        }),
+        requestRateLimit(
+          sourceAuth,
+          sourceBaseUrl,
+          (rate) => {
+            results.source = rate;
+          },
+          { fetch: sourceFetch(sourceBaseUrl) },
+        ),
       );
     }
     if (targetAuth) {

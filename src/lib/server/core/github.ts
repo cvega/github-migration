@@ -15,6 +15,7 @@ import { config } from "./config";
 import { parseLinkRelations } from "./http/link-header";
 import { MAX_TIMER_DELAY_MS } from "./http/options";
 import { sleep } from "./polling";
+import { sourceFetch } from "./source-ca";
 
 export { sourceBaseUrl } from "$lib/source-provider";
 
@@ -207,12 +208,9 @@ export function createClients(opts: {
     );
   }
 
-  const srcSide = buildSide(
-    opts.sourceAuth,
-    srcBaseUrl,
-    throttleOpts,
-    opts.noSslVerify ? { fetch: approvedSourceFetch(srcBaseUrl) } : undefined,
-  );
+  const srcSide = buildSide(opts.sourceAuth, srcBaseUrl, throttleOpts, {
+    fetch: opts.noSslVerify ? approvedSourceFetch(srcBaseUrl) : sourceFetch(srcBaseUrl),
+  });
 
   const tgtBaseUrl = opts.targetApiUrl || "https://api.github.com";
   return {
@@ -299,7 +297,7 @@ export function createProfileClient(
 ): GitHubClient & { drainProfileRequests(): Promise<void> } {
   const active = new AsyncLocalStorage<AbortSignal>();
   const pending = new Set<Promise<unknown>>();
-  const transport = runBoundFetch(runSignal, active, options.fetch ?? globalThis.fetch);
+  const transport = runBoundFetch(runSignal, active, options.fetch ?? sourceFetch(baseUrl));
   const client = buildSide(
     auth,
     normalizeGitHubApiUrl(baseUrl),

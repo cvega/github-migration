@@ -1,0 +1,18 @@
+# Optional overlay. Keep the same path on the daemon host and in both services.
+services:
+  gh-migrate:
+    volumes:
+      - type: bind
+        source: ${SOURCE_CA_BUNDLE:?Set the absolute path to the source CA bundle}
+        target: ${SOURCE_CA_BUNDLE}
+        read_only: true
+        bind:
+          create_host_path: false
+  profile-analyzer:
+    volumes:
+      - type: bind
+        source: ${SOURCE_CA_BUNDLE}
+        target: ${SOURCE_CA_BUNDLE}
+        read_only: true
+        bind:
+          create_host_path: false

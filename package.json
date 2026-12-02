@@ -19,6 +19,7 @@
     "release:prep": "bun scripts/release/release-prep.ts",
     "seed": "bun scripts/fixtures/seed.ts",
     "test": "bun test --no-env-file",
+    "test:exporter-ca": "bun --no-env-file tests/providers/exporter-source-ca.ts",
     "test:changed": "bun test --no-env-file --changed",
     "test:e2e": "bun --no-env-file run --bun playwright test",
     "test:e2e:cloud": "bun --no-env-file run --bun playwright test --config playwright.cloud.config.ts",

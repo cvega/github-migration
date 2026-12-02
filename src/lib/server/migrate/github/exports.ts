@@ -5,6 +5,7 @@ import { config } from "$lib/server/core/config";
 import type { GitHubClients } from "$lib/server/core/github";
 import { type GitHubClient, isVersionAtLeast, sourceTlsPolicyError } from "$lib/server/core/github";
 import { sleep } from "$lib/server/core/polling";
+import { sourceFetch } from "$lib/server/core/source-ca";
 import { getGitHubSourcePlatform } from "$lib/source-provider";
 import { getOrgDatabaseId } from "./migration-source";
 import { uploadArchive } from "./upload";
@@ -444,7 +445,8 @@ function fetchArchiveFromSource(
   assertTrustedArchiveHost(url, options.sourceApiUrl);
   const policyError = options.noSslVerify && sourceTlsPolicyError(options.sourceApiUrl);
   if (policyError) throw new Error(policyError);
-  return fetch(url, {
+  const transport = options.noSslVerify ? fetch : sourceFetch(options.sourceApiUrl);
+  return transport(url, {
     headers: { Authorization: `Bearer ${token}` },
     redirect: "manual",
     signal,

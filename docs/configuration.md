@@ -183,4 +183,16 @@ Then add the override as in [Compose file layout](deployment.md#compose-file-lay
 
 ### Source connectivity
 
+| Variable | Purpose |
+|---|---|
+| `SOURCE_CA_BUNDLE` | Optional path to a PEM file of additional trusted source certificates |
+
 Configure the source URL once for profiling and export. Its port must be reachable from Docker containers on the machine running the exporters.
+
+For private source HTTPS, set `SOURCE_CA_BUNDLE` to a readable PEM certificate
+bundle. With Compose, set it in `.env` to an absolute path on the Docker
+daemon host and append `deploy/compose.source-ca.yml` to `COMPOSE_FILE`.
+The override mounts the file read-only at the same path in the dashboard and
+analyzer. Exporters mount it directly from the daemon host and combine it
+with the stock image's public roots. Grant all three container users read
+access. Recreate the services after changing the file or setting.

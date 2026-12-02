@@ -3,6 +3,7 @@ import { Octokit } from "@octokit/rest";
 import { getGitHubSourceConfig } from "$lib/server/core/auth";
 import { config, decodeBase64Pem } from "$lib/server/core/config";
 import { validateProfileCredentialScope } from "$lib/server/core/credential-scope";
+import { sourceFetch } from "$lib/server/core/source-ca";
 import { getSourceProjectIdentity } from "$lib/source-provider";
 import { RepositoryAnalysisError } from "./analyze-repository";
 
@@ -31,6 +32,7 @@ export async function getRepositoryAnalysisSourceToken(
         installationId,
       },
       baseUrl: sourceApiUrl,
+      request: { fetch: sourceFetch(sourceApiUrl) },
     });
     const result = await client.auth({ type: "installation" });
     if (

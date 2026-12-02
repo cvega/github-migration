@@ -8,6 +8,7 @@ import {
 import { collectPages, readPagingQuery } from "$lib/server/core/http/paging";
 import { type ApiQuery, buildApiUrl } from "$lib/server/core/http/path";
 import { type AttemptResult, isRetryableStatus, RetryPolicy } from "$lib/server/core/http/retry";
+import { sourceFetch } from "$lib/server/core/source-ca";
 import { normalizeBitbucketServerApiUrl } from "$lib/server/core/source-url";
 
 export { normalizeBitbucketServerApiUrl } from "$lib/server/core/source-url";
@@ -82,11 +83,14 @@ export class BitbucketServerClient {
   constructor(options: BitbucketServerClientOptions) {
     if (!options.username.trim()) throw new TypeError("Bitbucket Server username is required");
     if (!options.password) throw new TypeError("Bitbucket Server password is required");
-    this.#settings = resolveHttpSettings(options);
     this.apiUrl = normalizeBitbucketServerApiUrl(options.baseUrl, {
       allowInsecureHttp: options.allowInsecureHttp,
     });
     this.#authorization = `Basic ${Buffer.from(`${options.username}:${options.password}`).toString("base64")}`;
+    this.#settings = resolveHttpSettings({
+      ...options,
+      fetch: options.fetch ?? sourceFetch(this.apiUrl),
+    });
     this.#retry = new RetryPolicy(this.#settings, apiAborted);
   }
 
