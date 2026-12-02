@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { readApiErrorReason } from "$lib/api-error";
 	import type { SourceProvider } from "$lib/source-provider";
 
 	let {provider, onselect}: {provider: SourceProvider; onselect: (key:string)=>void} = $props();
@@ -16,14 +17,20 @@
 		message="";
 		try {
 			const response=await fetch(`/api/profile/discover?provider=${provider}&cursor=${cursor}`);
-			if (!response.ok) throw new Error(`Discovery failed (HTTP ${response.status}). Check source read access and try again.`);
+			if (!response.ok) {
+				message = await readApiErrorReason(
+					response,
+					`Discovery failed (HTTP ${response.status}). Check source read access and try again.`,
+				);
+				return;
+			}
 			const page=await response.json();
 			entries=[...new Map<string,{key:string;name:string}>((cursor ? [...entries,...page.entries] : page.entries).map((e:{key:string;name:string})=>[e.key,e])).values()];
 			host=page.host;
 			next=page.next;
 			observedAt=page.observedAt;
-		} catch (error) {
-			message=error instanceof Error ? error.message : "Discovery failed.";
+		} catch {
+			message = "Discovery failed. Check source read access and try again.";
 		} finally { busy=false; }
 	}
 </script>
