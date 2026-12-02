@@ -3,6 +3,7 @@ import type { AuthUser } from "$lib/auth-user";
 import type { Migration } from "$lib/migrate/types";
 import * as auth from "$lib/server/core/auth";
 import { initStore } from "$lib/server/core/db";
+import * as organizations from "$lib/server/core/target-organizations";
 import { insertEvent } from "$lib/server/migrate/database/events";
 import { insertMigration } from "$lib/server/migrate/database/migrations";
 import { DOMAIN_STORES } from "$lib/server/schemas";
@@ -45,14 +46,15 @@ const AUTHENTICATED_USER: AuthUser = {
   mustChangePassword: false,
 };
 
-function event(authEnabled: boolean, user?: AuthUser) {
+function event(authEnabled: boolean, user?: AuthUser, routeId?: string) {
   return {
     locals: { authEnabled, user },
+    route: { id: routeId },
   };
 }
 
-async function loadLayout(authEnabled: boolean, user?: AuthUser) {
-  const data = await load(event(authEnabled, user) as Parameters<typeof load>[0]);
+async function loadLayout(authEnabled: boolean, user?: AuthUser, routeId?: string) {
+  const data = await load(event(authEnabled, user, routeId) as Parameters<typeof load>[0]);
   if (!data) throw new Error("Root layout did not return data");
   return data;
 }
@@ -163,4 +165,17 @@ describe("root layout authentication boundary", () => {
     expect(serialized).toContain("internal-repo-sentinel");
     expect(serialized).toContain("failure-summary-sentinel");
   });
+});
+
+test("only the new migration picker loads target organizations", async () => {
+  const picker = spyOn(organizations, "pickerTarget");
+  try {
+    const profile = await loadLayout(false, undefined, "/profile/[id]");
+    expect(profile.targetProfiles?.length).toBeGreaterThan(0);
+    expect(picker).not.toHaveBeenCalled();
+    await loadLayout(false, undefined, "/migrate/new");
+    expect(picker).toHaveBeenCalled();
+  } finally {
+    picker.mockRestore();
+  }
 });

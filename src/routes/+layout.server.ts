@@ -4,7 +4,7 @@ import type { LayoutServerLoad } from "./$types";
 
 export const load: LayoutServerLoad = async ({ locals, route }) => {
   const summary = dashboardSummary(locals);
-  if (route?.id !== "/migrate/new" && route?.id !== "/profile/[id]") return summary;
+  if (route?.id !== "/migrate/new") return summary;
   if (!summary.targetProfiles) return summary;
   const targetProfiles = await Promise.all(summary.targetProfiles.map(pickerTarget));
   return { ...summary, targetProfiles };
