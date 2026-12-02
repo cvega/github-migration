@@ -23,7 +23,7 @@ function startAnalyzer(env: Record<string, string>) {
 }
 
 test("starts with current setting names", () => {
-  const result = startAnalyzer({ GITHUB_SOURCE_TOKEN: "current-setting-sentinel" });
+  const result = startAnalyzer({ GITHUB_CLOUD_SOURCE_TOKEN: "current-setting-sentinel" });
   expect(result.exitCode, result.output).toBe(0);
   expect(result.output).toContain("[profile-analyzer] No queued jobs");
 });
@@ -34,4 +34,12 @@ test("refuses to start while a renamed setting is set, naming it without its val
   expect(result.output).toContain("BITBUCKET_SERVER_PASSWORD -> BITBUCKET_SOURCE_TOKEN");
   expect(result.output).not.toContain("renamed-setting-sentinel");
   expect(result.output).not.toContain("Watching for repository analysis jobs");
+});
+
+test("rejects a hosted source in the self-hosted block before opening the queue", () => {
+  const result = startAnalyzer({ GITHUB_SOURCE_TOKEN: "old-cloud-token" });
+  expect(result.exitCode).not.toBe(0);
+  expect(result.output).toContain("GitHub.com now uses GITHUB_CLOUD_SOURCE_*");
+  expect(result.output).not.toContain("old-cloud-token");
+  expect(result.output).not.toContain("No queued jobs");
 });

@@ -10,6 +10,7 @@ import { createAnalyzerHealth } from "$lib/server/profile/repository-analysis/he
 import { DOMAIN_STORES } from "$lib/server/schemas";
 
 assertNoRenamedSettings();
+config.sources.assertHosting();
 const settings = config.analyzer;
 const dataDirectory = settings.dataDirectory();
 const workspaceRoot = settings.workspaceRoot();

@@ -20,11 +20,11 @@ let saved: Record<string, string | undefined>;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "cloud-contract-"));
   const env = {
-    BITBUCKET_SOURCE_EDITION: "cloud",
-    BITBUCKET_SOURCE_WORKSPACE: "example",
-    BITBUCKET_SOURCE_USERNAME: "fixture@example.invalid",
-    BITBUCKET_SOURCE_TOKEN: "fixture",
-    BITBUCKET_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
+
+    BITBUCKET_CLOUD_SOURCE_WORKSPACE: "example",
+    BITBUCKET_CLOUD_SOURCE_USERNAME: "fixture@example.invalid",
+    BITBUCKET_CLOUD_SOURCE_TOKEN: "fixture",
+    BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
     ARCHIVE_DIR: dir,
   };
   saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
@@ -54,7 +54,7 @@ test("combined archive preserves the Git ref, repository identity, PR metadata a
       expect(options.env.GIT_CONFIG_NOSYSTEM).toBe("1");
       expect(options.env.GIT_CONFIG_GLOBAL).toBe("/dev/null");
       expect(args.join(" ")).not.toContain("fixture:");
-      expect(options.env).not.toHaveProperty("BITBUCKET_SOURCE_TOKEN");
+      expect(options.env).not.toHaveProperty("BITBUCKET_CLOUD_SOURCE_TOKEN");
       expect(options.env).not.toHaveProperty("GHEC_TARGET_TOKEN");
       expect(url).toBe("https://bitbucket.org/example/widget.git");
       const git = (...args: string[]) =>

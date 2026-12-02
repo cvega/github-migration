@@ -30,11 +30,12 @@ import { getVisibleDetail } from "./visible-events";
 import { getVisibleJob, listVisibleJobs, visibleBatch, visibleDashboard } from "./visible-jobs";
 
 const config = {
-  BITBUCKET_SOURCE_EDITION: "data-center",
-  BITBUCKET_SOURCE_WORKSPACE: "src",
+  BITBUCKET_CLOUD_SOURCE_TOKEN: "",
+  BITBUCKET_CLOUD_SOURCE_WORKSPACE: "src",
+  BITBUCKET_CLOUD_SOURCE_USERNAME: "test@example.invalid",
   BITBUCKET_SOURCE_USERNAME: "test@example.invalid",
   BITBUCKET_SOURCE_TOKEN: "local-fixture",
-  BITBUCKET_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
+  BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
   GITHUB_SOURCE_TOKEN: "source",
   GITHUB_SOURCE_ORGS: "SRC",
   GITHUB_SOURCE_URL: "https://api.github.com",
@@ -150,14 +151,14 @@ test("a saved GHEC grant cannot move to a different tenant", () => {
 });
 
 test("Cloud operator dispatch requires the exact inventoried repository and current grant", async () => {
-  process.env.BITBUCKET_SOURCE_EDITION = "cloud";
+  process.env.BITBUCKET_CLOUD_SOURCE_TOKEN = "cloud";
   const { selection, run } = fixture("bitbucket-server", "ghec", "src");
   expect(() => submitOwnBatch("alice", { ...selection, repos: ["other"] })).toThrow();
   expect(() => submitOwnBatch("alice", { ...selection, repos: ["Repo"] })).toThrow();
   submitOwnBatch("alice", selection);
   await Bun.sleep(0);
   expect(run).toHaveBeenCalledTimes(1);
-  process.env.BITBUCKET_SOURCE_WORKSPACE = "neighbor";
+  process.env.BITBUCKET_CLOUD_SOURCE_WORKSPACE = "neighbor";
   expect(() => submitOwnBatch("alice", selection)).toThrow();
 });
 

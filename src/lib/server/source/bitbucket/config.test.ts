@@ -11,9 +11,10 @@ const ENV_KEYS = [
   "BITBUCKET_SOURCE_USERNAME",
   "BITBUCKET_SOURCE_TOKEN",
   "BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP",
-  "BITBUCKET_SOURCE_EDITION",
-  "BITBUCKET_SOURCE_WORKSPACE",
-  "BITBUCKET_SOURCE_TOKEN_EXPIRES_AT",
+  "BITBUCKET_CLOUD_SOURCE_TOKEN",
+  "BITBUCKET_CLOUD_SOURCE_USERNAME",
+  "BITBUCKET_CLOUD_SOURCE_WORKSPACE",
+  "BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT",
 ] as const;
 const originalEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
 
@@ -27,7 +28,7 @@ afterEach(() => {
 
 describe("Bitbucket Server source credentials", () => {
   beforeEach(() => {
-    process.env.BITBUCKET_SOURCE_EDITION = "data-center";
+    delete process.env.BITBUCKET_CLOUD_SOURCE_TOKEN;
     delete process.env.BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP;
   });
 
@@ -104,23 +105,17 @@ describe("active Bitbucket source edition", () => {
   }
 
   function configureCloud() {
-    process.env.BITBUCKET_SOURCE_WORKSPACE = "migration-workspace";
-    process.env.BITBUCKET_SOURCE_USERNAME = "migration@example.com";
-    process.env.BITBUCKET_SOURCE_TOKEN = "fixture-token";
-    process.env.BITBUCKET_SOURCE_TOKEN_EXPIRES_AT = new Date(
+    process.env.BITBUCKET_CLOUD_SOURCE_WORKSPACE = "migration-workspace";
+    process.env.BITBUCKET_CLOUD_SOURCE_USERNAME = "migration@example.com";
+    process.env.BITBUCKET_CLOUD_SOURCE_TOKEN = "fixture-token";
+    process.env.BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT = new Date(
       Date.now() + 60 * 60 * 1_000,
     ).toISOString();
   }
 
-  test.each([
-    ["unset", undefined],
-    ["data-center", "data-center"],
-  ])("selects Data Center with edition %s", (_, edition) => {
+  test("selects Data Center when the cloud token is absent", () => {
     configureDataCenter();
-    configureCloud();
-    if (edition === undefined) delete process.env.BITBUCKET_SOURCE_EDITION;
-    else process.env.BITBUCKET_SOURCE_EDITION = edition;
-
+    delete process.env.BITBUCKET_CLOUD_SOURCE_TOKEN;
     expect(getActiveBitbucketSourceConfig()).toEqual({
       apiUrl: "https://bitbucket.example.com/scm/rest/api/1.0",
       authAvailable: true,
@@ -130,7 +125,6 @@ describe("active Bitbucket source edition", () => {
   test("selects Cloud and disables Data Center even with valid Data Center credentials", () => {
     configureDataCenter();
     configureCloud();
-    process.env.BITBUCKET_SOURCE_EDITION = "cloud";
 
     expect(getActiveBitbucketSourceConfig()).toEqual({ apiUrl: cloudApiUrl, authAvailable: true });
     expect(getBitbucketServerSourceConfig()).toEqual(unavailable);
@@ -138,25 +132,15 @@ describe("active Bitbucket source edition", () => {
   });
 
   test.each([
-    ["BITBUCKET_SOURCE_WORKSPACE", "invalid/workspace"],
-    ["BITBUCKET_SOURCE_USERNAME", "invalid-email"],
-    ["BITBUCKET_SOURCE_TOKEN", ""],
-    ["BITBUCKET_SOURCE_TOKEN_EXPIRES_AT", "2000-01-01T00:00:00Z"],
-    ["BITBUCKET_SOURCE_TOKEN_EXPIRES_AT", "invalid-expiry"],
+    ["BITBUCKET_CLOUD_SOURCE_WORKSPACE", "invalid/workspace"],
+    ["BITBUCKET_CLOUD_SOURCE_USERNAME", "invalid-email"],
+    ["BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT", "2000-01-01T00:00:00Z"],
+    ["BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT", "invalid-expiry"],
   ])("marks Cloud authentication unavailable with %s set to %s", (key, value) => {
     configureDataCenter();
     configureCloud();
-    process.env.BITBUCKET_SOURCE_EDITION = "cloud";
     process.env[key] = value;
 
     expect(getActiveBitbucketSourceConfig()).toEqual({ apiUrl: cloudApiUrl, authAvailable: false });
-  });
-
-  test("leaves the active source unavailable for an unknown edition", () => {
-    configureDataCenter();
-    configureCloud();
-    process.env.BITBUCKET_SOURCE_EDITION = "unknown";
-    expect(getActiveBitbucketSourceConfig()).toEqual(unavailable);
-    expect(() => getBitbucketServerSourceClient()).toThrow(BitbucketServerSourceConfigurationError);
   });
 });

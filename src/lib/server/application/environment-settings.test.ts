@@ -130,7 +130,7 @@ describe("GitHub source and target credentials", () => {
   });
 
   test("repository analysis trims recoverable source credentials", async () => {
-    set({ GITHUB_SOURCE_TOKEN: "  source-token  ", GITHUB_SOURCE_APP_ID: "  " });
+    set({ GITHUB_CLOUD_SOURCE_TOKEN: "  source-token  ", GITHUB_CLOUD_SOURCE_APP_ID: "  " });
     expect(await getRepositoryAnalysisSourceToken("https://api.github.com", "acme/widget")).toBe(
       "source-token",
     );

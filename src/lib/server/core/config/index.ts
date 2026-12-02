@@ -15,6 +15,7 @@
 import { type EnvironmentSource, processEnvironment, readOnce } from "./environment";
 import { archiveSettings, exporterSettings, ghesTargetSettings } from "./ghes";
 import { authSettings, ghecTargetSettings, githubSourceSettings } from "./github";
+import { assertSourceHosting } from "./hosting";
 import { analyzerSettings, instanceSettings } from "./instance";
 import { retentionSettings, timeoutSettings } from "./limits";
 import { bitbucketSourceSettings, gitlabSourceSettings } from "./providers";
@@ -30,6 +31,7 @@ function sections(read: SettingReader) {
     instance: instanceSettings(read),
     auth: authSettings(read),
     sources: {
+      assertHosting: () => assertSourceHosting(read),
       caBundle: sourceCaSetting(() => read.trimmed("SOURCE_CA_BUNDLE")),
       github: githubSourceSettings(read),
       gitlab: gitlabSourceSettings(read),

@@ -3,12 +3,12 @@ import { generateKeyPairSync } from "node:crypto";
 import { getRepositoryAnalysisSourceToken } from "./source-auth";
 
 const AUTH_ENV_KEYS = [
-  "GITHUB_SOURCE_TOKEN",
+  "GITHUB_CLOUD_SOURCE_TOKEN",
   "GITHUB_SOURCE_APP_ID",
   "GITHUB_SOURCE_APP_PRIVATE_KEY",
   "GITHUB_SOURCE_APP_INSTALLATION_ID",
   "GITHUB_SOURCE_URL",
-  "GITHUB_SOURCE_ORGS",
+  "GITHUB_CLOUD_SOURCE_ORGS",
 ] as const;
 const originalFetch = globalThis.fetch;
 const privateKey = generateKeyPairSync("rsa", { modulusLength: 2048 })
@@ -62,7 +62,7 @@ describe("repository analysis source authentication", () => {
   });
 
   test("falls back to the configured source PAT", async () => {
-    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
+    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "source-pat";
     await expect(
       getRepositoryAnalysisSourceToken("https://api.github.com", "acme/repo"),
     ).resolves.toBe("source-pat");
@@ -75,15 +75,15 @@ describe("repository analysis source authentication", () => {
   });
 
   test("a queued profile cannot use credentials after the source instance or organization changes", async () => {
-    process.env.GITHUB_SOURCE_TOKEN = "fixture";
-    process.env.GITHUB_SOURCE_ORGS = "acme";
+    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "fixture";
+    process.env.GITHUB_CLOUD_SOURCE_ORGS = "acme";
     await expect(
       getRepositoryAnalysisSourceToken("https://old.example/api/v3", "acme/repo"),
     ).rejects.toThrow("configured GitHub source");
     await expect(
       getRepositoryAnalysisSourceToken("https://api.github.com", "former/repo"),
     ).rejects.toThrow("scope");
-    delete process.env.GITHUB_SOURCE_ORGS;
+    delete process.env.GITHUB_CLOUD_SOURCE_ORGS;
     await expect(
       getRepositoryAnalysisSourceToken("https://api.github.com", "former/repo"),
     ).resolves.toBe("fixture");

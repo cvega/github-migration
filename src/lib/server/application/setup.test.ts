@@ -3,6 +3,7 @@ import { getSetupReadiness } from "./setup";
 
 const KEYS = [
   "GITHUB_SOURCE_TOKEN",
+  "GITHUB_CLOUD_SOURCE_TOKEN",
   "GHEC_TARGET_TOKEN",
   "GITHUB_SOURCE_APP_ID",
   "GITHUB_SOURCE_APP_PRIVATE_KEY",
@@ -113,7 +114,7 @@ describe("getSetupReadiness", () => {
   });
 
   test("is complete when source and target credentials are configured", () => {
-    process.env.GITHUB_SOURCE_TOKEN = "source-token";
+    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "source-token";
     process.env.GHEC_TARGET_TOKEN = "target-token";
 
     const setup = getSetupReadiness(false);

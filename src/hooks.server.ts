@@ -11,6 +11,7 @@ import { configureMigrationSourceRuntime } from "$lib/server/migrate/ports/sourc
 
 if (!building) {
   assertNoRenamedSettings();
+  config.sources.assertHosting();
   config.sources.caBundle();
 }
 configureMigrationSourceRuntime(createMigrationSourceRuntime());

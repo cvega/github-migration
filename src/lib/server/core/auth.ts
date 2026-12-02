@@ -340,7 +340,7 @@ async function requestLiveRateLimits(
   try {
     const fetches: Promise<void>[] = [];
     if (sourceAuth) {
-      const sourceBaseUrl = config.sources.github.apiUrl() || config.sources.github.defaultApiUrl;
+      const sourceBaseUrl = config.sources.github.apiUrlOrDefault();
       fetches.push(
         requestRateLimit(
           sourceAuth,

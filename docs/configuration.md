@@ -6,11 +6,13 @@ when its feature runs, and a rejected value is reported by name and rule, never
 by value. Compose and the images set `DATA_DIR=/data`, `ARCHIVE_DIR=/archives`
 and `ANALYSIS_DIR=/analysis`. Installation is in [Deployment](deployment.md).
 
-Sources use vendor names (GitHub, GitLab, Bitbucket). Targets use edition names (GHEC, GHES). Each connection uses a URL and a token or supported App credentials. Plural scope settings (ORGS, GROUPS, PROJECTS) accept lists. Empty source scope settings allow profiling and migration across the namespaces the credential can reach. Operator grants still apply to exact source and destination pairs.
+Cloud and self-hosted sources have separate credential and scope settings. Current workflows use one edition per vendor. A configured cloud token (or complete GitHub Cloud App) selects the cloud block, including when both blocks are configured. Otherwise workflows read the self-hosted block. Targets use edition names (GHEC, GHES). Each connection uses a URL and a token or supported App credentials. Plural scope settings (ORGS, GROUPS, PROJECTS) accept lists. Empty source scope settings allow profiling and migration across the namespaces the credential can reach. Operator grants still apply to exact source and destination pairs.
 
 The dashboard and analyzer refuse to start while a setting from before the
 uniform names (such as `GH_SOURCE_PAT` or `BITBUCKET_SERVER_URL`) has a value,
-and name each old setting with its replacement.
+and name each old setting with its replacement. Remove `BITBUCKET_SOURCE_EDITION`
+and move Cloud credentials, workspace and token expiry to the Cloud block. Move
+GitHub.com and GitLab.com source settings to their Cloud blocks before startup.
 
 ## Core
 
@@ -43,24 +45,40 @@ Sign-in allows five attempts per username and address, twenty per address, per
 A wrong `ORIGIN` rejects logins and JSON writes. Set the proxy headers only when
 every request passes through that proxy; throttling uses the resolved address.
 
-## GitHub Source And Target
+## GitHub.com and GHE.com Source
 
 | Variable | Purpose |
 |---|---|
-| `GITHUB_SOURCE_URL` | GitHub source API URL. Default `https://api.github.com` |
-| `GITHUB_SOURCE_ORGS` | GitHub source organization scope |
+| `GITHUB_CLOUD_SOURCE_URL` | Leave blank for `https://api.github.com`. For GHE.com set `https://api.<subdomain>.ghe.com` |
+| `GITHUB_CLOUD_SOURCE_TOKEN` | GitHub source personal access token |
+| `GITHUB_CLOUD_SOURCE_APP_ID` | GitHub source App ID |
+| `GITHUB_CLOUD_SOURCE_APP_INSTALLATION_ID` | GitHub source App installation ID |
+| `GITHUB_CLOUD_SOURCE_APP_PRIVATE_KEY` | GitHub source App private key |
+| `GITHUB_CLOUD_SOURCE_ORGS` | GitHub source organization scope |
+
+## GitHub Enterprise Server Source
+
+| Variable | Purpose |
+|---|---|
+| `GITHUB_SOURCE_URL` | Required GHES API URL |
 | `GITHUB_SOURCE_TOKEN` | GitHub source personal access token |
 | `GITHUB_SOURCE_APP_ID` | GitHub source App ID |
-| `GITHUB_SOURCE_APP_PRIVATE_KEY` | GitHub source App private key |
 | `GITHUB_SOURCE_APP_INSTALLATION_ID` | GitHub source App installation ID |
+| `GITHUB_SOURCE_APP_PRIVATE_KEY` | GitHub source App private key |
+| `GITHUB_SOURCE_ORGS` | GitHub source organization scope |
+| `GITHUB_SOURCE_INSECURE_TLS_URLS` | Comma-separated normalized GitHub source API URLs (including port and path) that may use `noSslVerify`. Empty by default |
+| `GITHUB_SOURCE_ALLOWED_URLS` | Allowlist for request-overridden GitHub source API URLs |
+
+## GHEC Target
+
+| Variable | Purpose |
+|---|---|
 | `GHEC_TARGET_URL` | GHEC API origin. Default `https://api.github.com`; for data residency use `https://api.<subdomain>.ghe.com` |
 | `GHEC_TARGET_ORGS` | Allowed target organizations. When empty, discover active owner memberships for a PAT with `admin:org` or the App installation’s organization with administration write permission |
 | `GHEC_TARGET_TOKEN` | GHEC target personal access token |
 | `GHEC_TARGET_APP_ID` | GHEC target App ID |
 | `GHEC_TARGET_APP_PRIVATE_KEY` | GHEC target App private key |
 | `GHEC_TARGET_APP_INSTALLATION_ID` | GHEC target App installation ID |
-| `GITHUB_SOURCE_INSECURE_TLS_URLS` | Comma-separated normalized GitHub source API URLs (including port and path) that may use `noSslVerify`. Empty by default |
-| `GITHUB_SOURCE_ALLOWED_URLS` | Allowlist for request-overridden GitHub source API URLs |
 
 Configure a PAT or all three App values per side. Prefer the App: its tokens
 refresh, so recovery never depends on a stored request secret. Skipping TLS
@@ -78,21 +96,31 @@ the CA. An allowed exception is audited and rechecked at dispatch and recovery.
 
 Sizing is in [Deployment](deployment.md#repository-analysis).
 
-## GitLab Source
+## GitLab.com Source
+
+| Variable | Purpose |
+|---|---|
+| `GITLAB_CLOUD_SOURCE_USERNAME` | Username passed to the GitLab exporter (GHES route) |
+| `GITLAB_CLOUD_SOURCE_TOKEN` | GitLab access token |
+| `GITLAB_CLOUD_SOURCE_GROUPS` | Group scope for server-owned credentials |
+| `GITLAB_CLOUD_SOURCE_MAX_ARCHIVE_BYTES` | Largest accepted export. Default 40 GiB |
+| `GITLAB_CLOUD_SOURCE_ARCHIVE_DOWNLOAD_TIMEOUT_MS` | Export download timeout. Default 30 minutes |
+| `GITLAB_CLOUD_SOURCE_PROFILE_REQUEST_BUDGET` | Positive integer cap on every API request one profile run makes, retries and pages included. Default `100000`; an invalid value rejects the profile |
+
+## GitLab Self-Managed Source
 
 | Variable | Purpose |
 |---|---|
 | `GITLAB_SOURCE_URL` | GitLab base or API URL |
-| `GITLAB_SOURCE_TOKEN` | GitLab access token |
 | `GITLAB_SOURCE_USERNAME` | Username passed to the GitLab exporter (GHES route) |
+| `GITLAB_SOURCE_TOKEN` | GitLab access token |
 | `GITLAB_SOURCE_GROUPS` | Group scope for server-owned credentials |
 | `GITLAB_SOURCE_MAX_ARCHIVE_BYTES` | Largest accepted export. Default 40 GiB |
 | `GITLAB_SOURCE_ARCHIVE_DOWNLOAD_TIMEOUT_MS` | Export download timeout. Default 30 minutes |
 | `GITLAB_SOURCE_PROFILE_REQUEST_BUDGET` | Positive integer cap on every API request one profile run makes, retries and pages included. Default `100000`; an invalid value rejects the profile |
 
-GitLab credentials are server-owned. For GitLab.com, use `https://gitlab.com`
-(or `/api/v4`) exactly: HTTPS, default port, no path prefix, no redirects. Set
-`GITLAB_SOURCE_GROUPS` to the enterprise group; an enterprise-wide GitLab.com
+GitLab credentials are server-owned. GitLab.com uses the fixed API at `https://gitlab.com/api/v4`. Set
+`GITLAB_CLOUD_SOURCE_GROUPS` to the enterprise group; an enterprise-wide GitLab.com
 profile must name it. A spent request budget still completes the profile;
 uncollected data is marked unavailable (`request-budget`).
 
@@ -100,11 +128,10 @@ uncollected data is marked unavailable (`request-budget`).
 
 | Variable | Purpose |
 |---|---|
-| `BITBUCKET_SOURCE_EDITION` | `cloud`, or the default `data-center` |
-| `BITBUCKET_SOURCE_WORKSPACE` | Optional exact Cloud workspace slug. Leave empty to discover accessible workspaces (requires `read:workspace:bitbucket`) |
-| `BITBUCKET_SOURCE_USERNAME` | Atlassian account email for REST Basic authentication |
-| `BITBUCKET_SOURCE_TOKEN` | API token with repository and pull-request read scopes |
-| `BITBUCKET_SOURCE_TOKEN_EXPIRES_AT` | Token expiry as ISO 8601; required |
+| `BITBUCKET_CLOUD_SOURCE_USERNAME` | Atlassian account email for REST Basic authentication |
+| `BITBUCKET_CLOUD_SOURCE_TOKEN` | API token with repository and pull-request read scopes |
+| `BITBUCKET_CLOUD_SOURCE_WORKSPACE` | Optional exact Cloud workspace slug. Leave empty to discover accessible workspaces (requires `read:workspace:bitbucket`) |
+| `BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT` | Token expiry as ISO 8601; required |
 
 Cloud uses `https://api.bitbucket.org/2.0` and builds its archive in the
 dashboard, so it needs a writable absolute `ARCHIVE_DIR` with room for the mirror

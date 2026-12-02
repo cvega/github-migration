@@ -21,8 +21,8 @@ import { GET as lookup } from "../lookup/+server";
 import { GET } from "./+server";
 
 const keys = [
-  "BITBUCKET_SOURCE_EDITION",
-  "BITBUCKET_SOURCE_WORKSPACE",
+  "BITBUCKET_CLOUD_SOURCE_TOKEN",
+  "BITBUCKET_CLOUD_SOURCE_WORKSPACE",
   "BITBUCKET_SOURCE_PROJECTS",
   "GITLAB_SOURCE_URL",
   "GITLAB_SOURCE_GROUPS",
@@ -327,8 +327,8 @@ describe("profile mapping drafts", () => {
   test("Cloud searches scoped names, nicknames and account IDs and counts distinct repositories in the profile", async () => {
     const cloud = "https://api.bitbucket.org/2.0";
     const cloudKind = "ghe-migrator:bitbucket-server";
-    process.env.BITBUCKET_SOURCE_EDITION = "cloud";
-    process.env.BITBUCKET_SOURCE_WORKSPACE = "platform";
+    process.env.BITBUCKET_CLOUD_SOURCE_TOKEN = "cloud";
+    process.env.BITBUCKET_CLOUD_SOURCE_WORKSPACE = "platform";
     const row = {
       sourceIdentity: mappingKey(cloud, "uuid"),
       displayName: "Maria Lopez",
@@ -348,7 +348,7 @@ describe("profile mapping drafts", () => {
       expect(await checkName(query, "people", cloudKind)).toEqual([
         { identity: row.accountId, name: "Maria Lopez", detail: "mlo · seen in 2 repositories" },
       ]);
-    delete process.env.BITBUCKET_SOURCE_WORKSPACE;
+    delete process.env.BITBUCKET_CLOUD_SOURCE_WORKSPACE;
     expect(await checkName("mlo", "people", cloudKind)).toEqual([
       {
         identity: row.accountId,
@@ -356,7 +356,7 @@ describe("profile mapping drafts", () => {
         detail: "mlo · platform · seen in 2 repositories",
       },
     ]);
-    process.env.BITBUCKET_SOURCE_WORKSPACE = "other";
+    process.env.BITBUCKET_CLOUD_SOURCE_WORKSPACE = "other";
     expect(await checkName("mlo", "people", cloudKind)).toEqual([]);
   });
 

@@ -363,21 +363,24 @@ test("Bitbucket discovery keeps every project key and names its scope setting", 
   }));
 
 test("GitHub discovers credential-visible organizations and filters an explicit list", () =>
-  withEnv({ GITHUB_SOURCE_TOKEN: "fixture", GITHUB_SOURCE_ORGS: undefined }, async () => {
-    const network = spyOn(globalThis, "fetch").mockImplementation((async () =>
-      Response.json([{ login: "one" }, { login: "two" }])) as unknown as typeof fetch);
-    try {
-      const discover = async () =>
-        (await discoverNamespacePage("github", 0, new AbortController().signal)).entries.map(
-          (item) => item.key,
-        );
-      expect(await discover()).toEqual(["one", "two"]);
-      process.env.GITHUB_SOURCE_ORGS = "two";
-      expect(await discover()).toEqual(["two"]);
-    } finally {
-      network.mockRestore();
-    }
-  }));
+  withEnv(
+    { GITHUB_CLOUD_SOURCE_TOKEN: "fixture", GITHUB_CLOUD_SOURCE_ORGS: undefined },
+    async () => {
+      const network = spyOn(globalThis, "fetch").mockImplementation((async () =>
+        Response.json([{ login: "one" }, { login: "two" }])) as unknown as typeof fetch);
+      try {
+        const discover = async () =>
+          (await discoverNamespacePage("github", 0, new AbortController().signal)).entries.map(
+            (item) => item.key,
+          );
+        expect(await discover()).toEqual(["one", "two"]);
+        process.env.GITHUB_CLOUD_SOURCE_ORGS = "two";
+        expect(await discover()).toEqual(["two"]);
+      } finally {
+        network.mockRestore();
+      }
+    },
+  ));
 
 test("self-managed GitLab discovers every visible top-level group with an empty scope", () =>
   withEnv(gitlabEnv("https://gitlab.example"), async () => {
@@ -393,11 +396,10 @@ test("self-managed GitLab discovers every visible top-level group with an empty 
 test("Cloud discovers accessible workspaces across pages when the workspace is unset", () =>
   withEnv(
     {
-      BITBUCKET_SOURCE_EDITION: "cloud",
-      BITBUCKET_SOURCE_WORKSPACE: undefined,
-      BITBUCKET_SOURCE_USERNAME: "fixture@example.invalid",
-      BITBUCKET_SOURCE_TOKEN: "fixture",
-      BITBUCKET_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
+      BITBUCKET_CLOUD_SOURCE_WORKSPACE: undefined,
+      BITBUCKET_CLOUD_SOURCE_USERNAME: "fixture@example.invalid",
+      BITBUCKET_CLOUD_SOURCE_TOKEN: "fixture",
+      BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
     },
     async () => {
       const urls: string[] = [];
@@ -416,7 +418,7 @@ test("Cloud discovers accessible workspaces across pages when the workspace is u
         const discover = () =>
           enterpriseNamespaces("bitbucket-server", new AbortController().signal, "");
         expect((await discover()).keys).toEqual(["one", "two"]);
-        process.env.BITBUCKET_SOURCE_WORKSPACE = "two";
+        process.env.BITBUCKET_CLOUD_SOURCE_WORKSPACE = "two";
         expect((await discover()).keys).toEqual(["two"]);
         expect(urls).toEqual(
           [1, 2].map(

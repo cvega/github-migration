@@ -22,11 +22,11 @@ test.each(["success", "lost import reply"])(
   async (scenario) => {
     const dir = await mkdtemp(join(tmpdir(), "cloud-ghes-"));
     const settings = {
-      BITBUCKET_SOURCE_EDITION: "cloud",
-      BITBUCKET_SOURCE_WORKSPACE: "example",
-      BITBUCKET_SOURCE_USERNAME: "fixture@example.invalid",
-      BITBUCKET_SOURCE_TOKEN: "fixture",
-      BITBUCKET_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
+
+      BITBUCKET_CLOUD_SOURCE_WORKSPACE: "example",
+      BITBUCKET_CLOUD_SOURCE_USERNAME: "fixture@example.invalid",
+      BITBUCKET_CLOUD_SOURCE_TOKEN: "fixture",
+      BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
       ARCHIVE_DIR: dir,
       GHES_TARGET_URL: "https://ghes.invalid/api/v3",
       GHES_TARGET_ID: "fixture-ghes",

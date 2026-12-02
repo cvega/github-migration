@@ -1,7 +1,16 @@
 import { ConfigIssueError } from "../config-issue";
+import { githubConfigured, type Hosting } from "./hosting";
 import { catalogDefault, type SettingReader } from "./read";
 
-type Side = "GITHUB_SOURCE" | "GHEC_TARGET";
+function githubHosting(read: SettingReader): Hosting {
+  return githubConfigured(read, "cloud") ? "cloud" : "self-hosted";
+}
+
+function sourcePrefix(hosting: Hosting) {
+  return hosting === "cloud" ? "GITHUB_CLOUD_SOURCE" : "GITHUB_SOURCE";
+}
+
+type Side = "GITHUB_CLOUD_SOURCE" | "GITHUB_SOURCE" | "GHEC_TARGET";
 
 const OVERRIDE_DISABLED = new Set(["false", "0", "no", "off"]);
 
@@ -20,7 +29,10 @@ export function authSettings(read: SettingReader) {
     }),
   });
   return {
-    source: side("GITHUB_SOURCE"),
+    source: {
+      pat: (hosting = githubHosting(read)) => side(sourcePrefix(hosting)).pat(),
+      app: (hosting = githubHosting(read)) => side(sourcePrefix(hosting)).app(),
+    },
     target: side("GHEC_TARGET"),
     /** Allowed unless explicitly disabled with false, 0, no or off (any case). */
     credentialOverrideAllowed(): boolean {
@@ -31,12 +43,18 @@ export function authSettings(read: SettingReader) {
 }
 
 export function githubSourceSettings(read: SettingReader) {
+  const cloudDefault = catalogDefault("GITHUB_CLOUD_SOURCE_URL");
+  const apiUrl = (hosting = githubHosting(read)) =>
+    hosting === "cloud"
+      ? (read.trimmed("GITHUB_CLOUD_SOURCE_URL") ?? cloudDefault)
+      : read.raw("GITHUB_SOURCE_URL");
   return {
-    defaultApiUrl: catalogDefault("GITHUB_SOURCE_URL"),
-    apiUrl: (): string | undefined => read.raw("GITHUB_SOURCE_URL"),
-    apiUrlOrDefault: (): string =>
-      read.trimmed("GITHUB_SOURCE_URL") || catalogDefault("GITHUB_SOURCE_URL"),
-    organizations: (): string[] => read.uniqueTokens("GITHUB_SOURCE_ORGS"),
+    apiUrl,
+    apiUrlOrDefault: (hosting?: Hosting): string =>
+      apiUrl(hosting)?.trim() ||
+      (hosting === "self-hosted" || githubConfigured(read, "self-hosted") ? "" : cloudDefault),
+    organizations: (hosting = githubHosting(read)): string[] =>
+      read.uniqueTokens(hosting === "cloud" ? "GITHUB_CLOUD_SOURCE_ORGS" : "GITHUB_SOURCE_ORGS"),
     /** Entries are validated by the caller; an invalid entry grants nothing. */
     allowedApiUrls: (): string[] => read.commaEntries("GITHUB_SOURCE_ALLOWED_URLS"),
     insecureTlsApiUrls: (): string[] =>

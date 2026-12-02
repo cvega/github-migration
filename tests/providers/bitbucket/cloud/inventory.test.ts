@@ -15,11 +15,11 @@ let saved: Record<string, string | undefined>;
 
 beforeEach(() => {
   const env = {
-    BITBUCKET_SOURCE_EDITION: "cloud",
-    BITBUCKET_SOURCE_WORKSPACE: "example",
-    BITBUCKET_SOURCE_USERNAME: "fixture@example.invalid",
-    BITBUCKET_SOURCE_TOKEN: "fixture",
-    BITBUCKET_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
+
+    BITBUCKET_CLOUD_SOURCE_WORKSPACE: "example",
+    BITBUCKET_CLOUD_SOURCE_USERNAME: "fixture@example.invalid",
+    BITBUCKET_CLOUD_SOURCE_TOKEN: "fixture",
+    BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
   };
   saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
   Object.assign(process.env, env);
@@ -264,7 +264,7 @@ describe("Bitbucket Cloud inventory", () => {
   });
 
   test("requires the Cloud edition", async () => {
-    process.env.BITBUCKET_SOURCE_EDITION = "data-center";
+    delete process.env.BITBUCKET_CLOUD_SOURCE_TOKEN;
     const { send, seen } = transport([]);
     await expect(new CloudInventoryClient().inventory("example", {}, send)).rejects.toThrow(
       "Bitbucket Cloud is not active",
