@@ -244,7 +244,7 @@ describe("migration admission by source provider", () => {
       "Missing GitLab source authentication",
     );
     expect(validateAuthAvailable({ sourceProvider: "bitbucket-server" })).toBe(
-      "Missing Bitbucket Server source authentication",
+      "Missing Bitbucket Data Center source authentication",
     );
   });
 

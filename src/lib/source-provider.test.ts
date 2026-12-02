@@ -330,7 +330,7 @@ describe("source provider adapters", () => {
     expect(adapter.projectName("PLATFORM_1/widget.repo")).toBe("widget.repo");
     expect(adapter.projectName("invalid")).toBe("");
     expect(adapter.provider).toBe("bitbucket-server");
-    expect(adapter.displayName).toBe("Bitbucket Server");
+    expect(adapter.displayName).toBe("Bitbucket Data Center");
     expect(adapter.namespaceLabel).toBe("project key");
     expect(adapter.profileKind).toBe("source-inventory");
     expect(adapter.profileCapacityKey).toBe("bitbucket-server");

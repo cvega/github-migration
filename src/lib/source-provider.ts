@@ -351,7 +351,7 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
   "bitbucket-server": {
     provider: "bitbucket-server",
     editions: SOURCE_EDITIONS["bitbucket-server"],
-    displayName: "Bitbucket Server",
+    displayName: "Bitbucket Data Center",
     namespaceLabel: "project key",
     profileKind: "source-inventory",
     profileCapacityKey: "bitbucket-server",
