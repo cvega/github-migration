@@ -89,8 +89,6 @@ export const CONFIG_CATALOG = {
   },
   BITBUCKET_SOURCE_MAX_ARCHIVE_BYTES: { section: "sources.bitbucket", default: 40 * GIB },
 
-  PROFILE_CONNECTION_SCOPE: { section: "sources.profile" },
-
   GHEC_TARGET_URL: { section: "targets.ghec", default: "https://api.github.com" },
   GHEC_TARGET_ORGS: { section: "targets.ghec" },
 

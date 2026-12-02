@@ -107,7 +107,6 @@ describe("validateAuthAvailable", () => {
     "BITBUCKET_SOURCE_USERNAME",
     "BITBUCKET_SOURCE_TOKEN",
     "BITBUCKET_SOURCE_PROJECTS",
-    "PROFILE_CONNECTION_SCOPE",
     "BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP",
     "BITBUCKET_SOURCE_SSH_USERNAME",
     "BITBUCKET_SOURCE_SSH_PRIVATE_KEY",
@@ -139,11 +138,12 @@ describe("validateAuthAvailable", () => {
     }
   });
 
-  test("connection-wide profiling does not widen migration or other providers' scope", () => {
-    process.env.PROFILE_CONNECTION_SCOPE = "bitbucket-server";
+  test("explicit scope restricts both profiles and migration", () => {
     process.env.BITBUCKET_SOURCE_PROJECTS = "TEST";
     process.env.GITLAB_SOURCE_GROUPS = "platform";
-    expect(validateProfileCredentialScope("bitbucket-server", "PROF01")).toBeNull();
+    expect(validateProfileCredentialScope("bitbucket-server", "PROF01")).toContain(
+      "not configured",
+    );
     expect(validateProfileCredentialScope("gitlab", "other")).toContain("not configured");
     expect(
       validateCredentialScope({

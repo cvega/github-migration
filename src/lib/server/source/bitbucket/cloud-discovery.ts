@@ -1,3 +1,5 @@
+import { BITBUCKET_CLOUD_WORKSPACE_SLUG } from "$lib/source/editions";
+
 interface CloudDiscoveryConnection {
   workspace: string;
   email: string;
@@ -7,7 +9,6 @@ interface CloudDiscoveryConnection {
 }
 
 const API_ORIGIN = "https://api.bitbucket.org";
-const WORKSPACE_SLUG = /^[a-z0-9][a-z0-9_-]*$/;
 
 /** Request preparation for a single workspace inventory traversal. */
 export class BitbucketCloudDiscovery {
@@ -18,7 +19,7 @@ export class BitbucketCloudDiscovery {
 
   constructor({ workspace, email, apiToken, expiresAt }: CloudDiscoveryConnection) {
     if (
-      !WORKSPACE_SLUG.test(workspace) ||
+      (workspace !== "" && !BITBUCKET_CLOUD_WORKSPACE_SLUG.test(workspace)) ||
       !/^[^:\s@]+@[^:\s@]+$/.test(email) ||
       !apiToken.trim() ||
       !Number.isFinite(expiresAt)
@@ -31,11 +32,30 @@ export class BitbucketCloudDiscovery {
   }
 
   headers(workspace: string, now = Date.now()): Headers {
-    if (workspace !== this.#workspace) throw new Error("Bitbucket Cloud workspace is out of scope");
+    if (
+      (this.#workspace && workspace !== this.#workspace) ||
+      !BITBUCKET_CLOUD_WORKSPACE_SLUG.test(workspace)
+    )
+      throw new Error("Bitbucket Cloud workspace is out of scope");
+    return this.#authHeaders(now);
+  }
+
+  workspaceListRequest(page: number, limit: number): Request {
+    return new Request(`${API_ORIGIN}/2.0/user/workspaces?page=${page}&pagelen=${limit}`, {
+      headers: this.#authHeaders(Date.now()),
+      redirect: "error",
+    });
+  }
+
+  #authHeaders(now: number): Headers {
+    this.checkExpiry(now);
+    return new Headers({ Authorization: this.#authorization });
+  }
+
+  checkExpiry(now = Date.now()): void {
     if (!Number.isFinite(now) || now >= this.#expiresAt) {
       throw new Error("Bitbucket Cloud API token expired. Rotate the token before discovery.");
     }
-    return new Headers({ Authorization: this.#authorization });
   }
 
   request(workspace: string, next?: string, now = Date.now()): Request {

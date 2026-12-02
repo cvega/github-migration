@@ -125,17 +125,12 @@ test("only an authenticated administrator can load or change assignments", async
   }
 });
 
-test("51 profiled projects stay selectable with a two-project migration scope; only the chosen pair is delegated", async () => {
-  const keys = [
-    "BITBUCKET_SOURCE_URL",
-    "BITBUCKET_SOURCE_PROJECTS",
-    "PROFILE_CONNECTION_SCOPE",
-  ] as const;
+test("an empty project scope allows exact grants and a narrowed scope rejects stale choices", async () => {
+  const keys = ["BITBUCKET_SOURCE_URL", "BITBUCKET_SOURCE_PROJECTS"] as const;
   const saved = keys.map((k) => process.env[k]);
   try {
     process.env.BITBUCKET_SOURCE_URL = "https://bb.example";
-    process.env.BITBUCKET_SOURCE_PROJECTS = "P00,P01";
-    process.env.PROFILE_CONNECTION_SCOPE = "bitbucket-server";
+    delete process.env.BITBUCKET_SOURCE_PROJECTS;
     const api = configuredGrantSource("bitbucket-server");
     getDb().run("DELETE FROM profile_runs");
     const insert =
@@ -156,9 +151,12 @@ test("51 profiled projects stay selectable with a two-project migration scope; o
       return req as Parameters<typeof load>[0];
     };
     const choice = (await load(eventFor(restricted.key)))!.destinations[0]!;
-    expect(choice.migrationRestriction).toContain("P50");
+    expect(choice.migrationRestriction).toBeNull();
     const input = { source: restricted.key, route: choice.key, permission: "migrate" };
+    process.env.BITBUCKET_SOURCE_PROJECTS = "P00,P01";
+    expect((await load(eventFor(restricted.key)))!.destinations).toEqual([]);
     expect(await action("assign", "admin", "alice", input)).toMatchObject({ status: 400 });
+    delete process.env.BITBUCKET_SOURCE_PROJECTS;
     expect(
       await action("assign", "admin", "alice", { ...input, permission: "view" }),
     ).toHaveProperty("success");

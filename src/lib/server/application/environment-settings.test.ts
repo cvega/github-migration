@@ -191,11 +191,11 @@ describe("migration targets", () => {
 });
 
 describe("source scopes and transport policy", () => {
-  test("profile connection scope exempts listed providers", () => {
-    set({ GITLAB_SOURCE_GROUPS: "group", PROFILE_CONNECTION_SCOPE: "bitbucket-server" });
+  test("an empty GitLab scope admits every group", () => {
+    set({ GITLAB_SOURCE_GROUPS: "group" });
     expect(validateProfileCredentialScope("gitlab", "group/sub")).toBeNull();
     expect(validateProfileCredentialScope("gitlab", "other")).toContain("not configured");
-    set({ PROFILE_CONNECTION_SCOPE: "gitlab, bitbucket-server" });
+    set({ GITLAB_SOURCE_GROUPS: "" });
     expect(validateProfileCredentialScope("gitlab", "other")).toBeNull();
   });
 

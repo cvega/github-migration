@@ -6,7 +6,7 @@ when its feature runs, and a rejected value is reported by name and rule, never
 by value. Compose and the images set `DATA_DIR=/data`, `ARCHIVE_DIR=/archives`
 and `ANALYSIS_DIR=/analysis`. Installation is in [Deployment](deployment.md).
 
-Sources use vendor names (GitHub, GitLab, Bitbucket). Targets use edition names (GHEC, GHES). Each connection uses a URL and a token or supported App credentials. Plural scope settings (ORGS, GROUPS, PROJECTS) accept lists. Bitbucket Cloud uses a single workspace.
+Sources use vendor names (GitHub, GitLab, Bitbucket). Targets use edition names (GHEC, GHES). Each connection uses a URL and a token or supported App credentials. Plural scope settings (ORGS, GROUPS, PROJECTS) accept lists. Empty source scope settings allow profiling and migration across the namespaces the credential can reach. Operator grants still apply to exact source and destination pairs.
 
 ## Core
 
@@ -97,7 +97,7 @@ uncollected data is marked unavailable (`request-budget`).
 | Variable | Purpose |
 |---|---|
 | `BITBUCKET_SOURCE_EDITION` | `cloud`, or the default `data-center` |
-| `BITBUCKET_SOURCE_WORKSPACE` | Exact Cloud workspace slug; this is the migration scope |
+| `BITBUCKET_SOURCE_WORKSPACE` | Optional exact Cloud workspace slug. Leave empty to discover accessible workspaces (requires `read:workspace:bitbucket`) |
 | `BITBUCKET_SOURCE_USERNAME` | Atlassian account email for REST Basic authentication |
 | `BITBUCKET_SOURCE_TOKEN` | API token with repository and pull-request read scopes |
 | `BITBUCKET_SOURCE_TOKEN_EXPIRES_AT` | Token expiry as ISO 8601; required |
@@ -115,7 +115,6 @@ and archive. Coverage and limits are in the
 | `BITBUCKET_SOURCE_USERNAME` | API username |
 | `BITBUCKET_SOURCE_TOKEN` | API password or token |
 | `BITBUCKET_SOURCE_PROJECTS` | Project-key allowlist for server-owned credentials |
-| `PROFILE_CONNECTION_SCOPE` | Provider IDs (`bitbucket-server`, `gitlab`, `github`) whose profiling and discovery cover everything the credential reads. Never widens migration |
 | `BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP` | Allow plain HTTP for a trusted source. Default `false` |
 | `BITBUCKET_SOURCE_SSH_HOST` | Source SSH host for native archive retrieval (GHEC route) |
 | `BITBUCKET_SOURCE_SSH_PORT` | Source SSH port. Default `22` |

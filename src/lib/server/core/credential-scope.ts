@@ -1,4 +1,4 @@
-import { BITBUCKET_CLOUD_REPO_SLUG } from "$lib/source/editions";
+import { BITBUCKET_CLOUD_REPO_SLUG, BITBUCKET_CLOUD_WORKSPACE_SLUG } from "$lib/source/editions";
 import type { SourceProvider } from "$lib/source/types";
 import {
   getSourceProjectIdentity,
@@ -62,8 +62,8 @@ const CONFIGURED_SOURCE_NAMESPACES: Record<SourceProvider, () => string[]> = {
 
 const WORKSPACE_OUTSIDE_SCOPE = "Bitbucket Cloud workspace is outside configured scope";
 
-// A Cloud workspace is a credential boundary even for connection-wide profile access.
-function requiredWorkspace(provider: SourceProvider): string | undefined {
+// Undefined identifies other editions. An empty Cloud scope still requires valid slugs.
+function configuredWorkspace(provider: SourceProvider): string | undefined {
   const bindings: Partial<Record<SourceProvider, string>> =
     config.sources.bitbucket.edition() === "cloud"
       ? { "bitbucket-server": config.sources.bitbucket.cloudWorkspace() ?? "" }
@@ -103,14 +103,20 @@ function parseRepository(
   }
 }
 
-/** Bitbucket Cloud server credentials reach one exact workspace and only valid slugs. */
+function workspaceAllowed(configured: string, namespace: string): boolean {
+  return (
+    (!configured || namespace === configured) && BITBUCKET_CLOUD_WORKSPACE_SLUG.test(namespace)
+  );
+}
+
+/** Even without a workspace restriction, Cloud requests need valid workspace and repository slugs. */
 function workspaceScopeError(
   provider: SourceProvider,
   { path, namespace }: RequestedRepository,
 ): string | null {
-  const workspace = requiredWorkspace(provider);
+  const workspace = configuredWorkspace(provider);
   if (workspace === undefined) return null;
-  if (namespace !== workspace) return WORKSPACE_OUTSIDE_SCOPE;
+  if (!workspaceAllowed(workspace, namespace)) return WORKSPACE_OUTSIDE_SCOPE;
   if (!BITBUCKET_CLOUD_REPO_SLUG.test(path.slice(namespace.length + 1)))
     return "Invalid Bitbucket Cloud repository slug";
   return null;
@@ -175,9 +181,9 @@ export function validateProfileCredentialScope(
   sourceProvider: SourceProvider,
   namespace: string,
 ): string | null {
-  const workspace = requiredWorkspace(sourceProvider);
-  if (workspace !== undefined) return namespace === workspace ? null : WORKSPACE_OUTSIDE_SCOPE;
-  if (config.sources.profile.connectionScope().includes(sourceProvider)) return null;
+  const workspace = configuredWorkspace(sourceProvider);
+  if (workspace !== undefined)
+    return workspaceAllowed(workspace, namespace) ? null : WORKSPACE_OUTSIDE_SCOPE;
   const configured = configuredSourceNamespaces(sourceProvider);
   if (configured.length === 0 || isInConfiguredScope(sourceProvider, namespace, configured)) {
     return null;

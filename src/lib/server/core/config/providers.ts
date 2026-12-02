@@ -48,7 +48,7 @@ export function bitbucketSourceSettings(read: SettingReader) {
     allowInsecureHttp: (): boolean => read.flag("BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP"),
     projectKeys: (): string[] =>
       read.trimmed("BITBUCKET_SOURCE_EDITION") === "cloud"
-        ? [read.trimmed("BITBUCKET_SOURCE_WORKSPACE") ?? ""]
+        ? [read.trimmed("BITBUCKET_SOURCE_WORKSPACE")].filter((key): key is string => !!key)
         : read.tokens("BITBUCKET_SOURCE_PROJECTS"),
     sshHost: (): string | undefined => read.trimmed("BITBUCKET_SOURCE_SSH_HOST"),
     sshPort: (): number => read.positiveInteger("BITBUCKET_SOURCE_SSH_PORT"),
@@ -59,12 +59,5 @@ export function bitbucketSourceSettings(read: SettingReader) {
       read.required("BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256").replace(/^SHA256:/i, ""),
     sharedHome: (): string => read.remoteDirectory("BITBUCKET_SOURCE_SHARED_HOME"),
     maxArchiveBytes: (): number => read.positiveInteger("BITBUCKET_SOURCE_MAX_ARCHIVE_BYTES"),
-  };
-}
-
-export function profileSourceSettings(read: SettingReader) {
-  return {
-    /** Providers whose profiles may cover the connection's full readable scope. */
-    connectionScope: (): string[] => read.tokens("PROFILE_CONNECTION_SCOPE"),
   };
 }

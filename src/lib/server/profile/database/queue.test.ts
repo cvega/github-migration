@@ -8,8 +8,8 @@ beforeEach(() => initStore(":memory:", [profileStore]));
 afterEach(closeStore);
 
 test("deduplicates namespace work, waits for the active lane, and continues after failure", () => {
-  const previous = process.env.PROFILE_CONNECTION_SCOPE;
-  process.env.PROFILE_CONNECTION_SCOPE = "bitbucket-server";
+  const previous = process.env.BITBUCKET_SOURCE_PROJECTS;
+  delete process.env.BITBUCKET_SOURCE_PROJECTS;
   try {
     const provider = "bitbucket-server";
     expect(enqueueProfiles(provider, ["A", "B", "a"])).toBe(2);
@@ -33,7 +33,7 @@ test("deduplicates namespace work, waits for the active lane, and continues afte
     expect(started).toEqual(["A", "B"]);
     expect(profileQueueStatus(provider)).toEqual({ pending: 0, failed: 0 });
   } finally {
-    if (previous === undefined) delete process.env.PROFILE_CONNECTION_SCOPE;
-    else process.env.PROFILE_CONNECTION_SCOPE = previous;
+    if (previous === undefined) delete process.env.BITBUCKET_SOURCE_PROJECTS;
+    else process.env.BITBUCKET_SOURCE_PROJECTS = previous;
   }
 });

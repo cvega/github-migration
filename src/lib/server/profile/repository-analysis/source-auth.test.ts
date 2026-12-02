@@ -9,7 +9,6 @@ const AUTH_ENV_KEYS = [
   "GITHUB_SOURCE_APP_INSTALLATION_ID",
   "GITHUB_SOURCE_URL",
   "GITHUB_SOURCE_ORGS",
-  "PROFILE_CONNECTION_SCOPE",
 ] as const;
 const originalFetch = globalThis.fetch;
 const privateKey = generateKeyPairSync("rsa", { modulusLength: 2048 })
@@ -84,7 +83,7 @@ describe("repository analysis source authentication", () => {
     await expect(
       getRepositoryAnalysisSourceToken("https://api.github.com", "former/repo"),
     ).rejects.toThrow("scope");
-    process.env.PROFILE_CONNECTION_SCOPE = "github";
+    delete process.env.GITHUB_SOURCE_ORGS;
     await expect(
       getRepositoryAnalysisSourceToken("https://api.github.com", "former/repo"),
     ).resolves.toBe("fixture");
