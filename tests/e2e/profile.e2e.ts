@@ -25,6 +25,42 @@ test("explains an enterprise discovery that is entirely outside the configured s
 	await expect(page.getByRole("dialog").getByRole("alert")).toHaveText(error);
 });
 
+for (const width of [1280, 390]) {
+	test(`shows the namespace discovery failure and retry fallback at ${width}px`, async ({ page }, testInfo) => {
+		await page.setViewportSize({ width, height: 844 });
+		const hydrated = page.waitForRequest(request => request.url().endsWith("/api/rate-limits"));
+		await page.route("**/api/profile/queue?provider=bitbucket-server", route =>
+			route.fulfill({ json: { pending: 0, failed: 0 } }));
+		const discovery = "**/api/profile/discover?provider=bitbucket-server&cursor=0";
+		const error = "The Bitbucket Server TLS certificate is not trusted by the dashboard. Check the certificate chain or trusted CA bundle.";
+		await page.route(discovery, route =>
+			route.fulfill({ status: 502, json: { error, reason: "tls_untrusted" } }));
+		await page.goto("/profile");
+		await hydrated;
+		await page.getByRole("button", { name: "New profile" }).click();
+		const dialog = page.getByRole("dialog");
+		await dialog.getByRole("radio", { name: "One project" }).check();
+		const project = dialog.getByRole("combobox", { name: "project key" });
+		const projectKey = "LONG_PROJECT_KEY_FOR_REPOSITORY_INVENTORY_2026";
+		await project.fill(projectKey);
+		const discover = dialog.getByRole("button", { name: "Discover namespaces" });
+		await discover.focus();
+		await discover.press("Enter");
+		const alert = dialog.getByRole("alert");
+		await expect(alert).toBeVisible();
+		await dialog.screenshot({ path: testInfo.outputPath("discovery-error.png") });
+		await expect(alert).toHaveText(error);
+
+		await page.unroute(discovery);
+		await page.route(discovery, route =>
+			route.fulfill({ status: 503, contentType: "text/plain", body: "Upstream response" }));
+		await discover.click();
+		await expect(alert).toHaveText("Discovery failed (HTTP 503). Check source read access and try again.");
+		await expect(project).toHaveValue(projectKey);
+		expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+	});
+}
+
 test("reviews and filters a completed source profile", async ({ page }) => {
 	const hydrated = page.waitForRequest((request) => request.url().endsWith("/api/rate-limits"));
 	await page.goto("/profile");
