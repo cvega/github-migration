@@ -225,28 +225,14 @@ test("privileged labeling uses only API calls and body edits get isolated from V
   expect(sync.on.push!.branches).toEqual(["main"]);
 });
 
-// Evaluates a workflow expression against the GitHub context subset it uses.
-const evaluate = (source: string, github: unknown) =>
-  new Function("github", `return (${source});`)(github);
-const context = (event: Record<string, unknown>) => ({
-  run_id: 99,
-  event: { changes: {}, pull_request: { number: 7, draft: false }, ...event },
-});
-
-test.each<[string, Record<string, unknown>, boolean]>([
-  ["opened", { action: "opened" }, true],
-  ["synchronize", { action: "synchronize" }, true],
-  ["body-only edit", { action: "edited", changes: { body: {} } }, false],
-  ["title edit", { action: "edited", changes: { title: {} } }, true],
-  ["retarget", { action: "edited", changes: { base: { ref: {} } } }, true],
-])("PR checks on %s", async (_name, event, runs) => {
+test("PR edits only trigger title validation, while code and ready events trigger Verify", async () => {
   const checks = await workflow("pr");
-  const github = context(event);
-  for (const job of Object.values(checks.jobs))
-    expect(Boolean(evaluate(job.if!.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), github))).toBe(runs);
-  const group = checks.concurrency.group.replace(/\$\{\{(.+?)\}\}/g, (_, e: string) =>
-    String(evaluate(e, github)),
-  );
-  // Skipped edits get their own group so they cannot cancel Verify.
-  expect(group).toBe(runs ? "pr-7-checks" : "pr-7-99");
+  const title = await workflow("pr-title");
+  const verifyEvents = ["opened", "reopened", "synchronize", "ready_for_review"];
+  expect(checks.on).toEqual({ pull_request: { types: verifyEvents } });
+  expect(title.on.pull_request!.types?.toSorted()).toEqual([...verifyEvents, "edited"].sort());
+  expect(Object.keys(title.jobs)).toEqual(["title"]);
+  expect(title.concurrency).toBeUndefined();
+  for (const job of [checks.jobs.verify, checks.jobs.mutation])
+    expect(job?.if).toBe(`\${{ !github.event.pull_request.draft }}`);
 });
