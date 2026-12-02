@@ -529,7 +529,8 @@ function approvedMappings(
   publicBase?: string,
 ): ApprovedIdentities {
   const approvals = new Map<string, ApprovedIdentity>();
-  for (const mapping of listIdentityMappings(migration.targetApiUrl, migration.targetOrg)) {
+  const origin = new URL(migration.sourceApiUrl).origin;
+  for (const mapping of listIdentityMappings(migration.targetApiUrl, migration.targetOrg, origin)) {
     if (mapping.status === "approved" && mapping.sourceKind === kind && mapping.targetLogin)
       approvals.set(mapping.sourceIdentity, {
         target: mapping.targetLogin,

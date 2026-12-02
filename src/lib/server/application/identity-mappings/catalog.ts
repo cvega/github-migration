@@ -53,10 +53,13 @@ function mappingRow(profile: TargetProfile, organization: string, mapping: Ident
     host: new URL(profile.webUrl).host,
     targetOrg: mapping.targetOrg,
     organization,
+    sourceOrigin: mapping.sourceOrigin,
     sourceKind: mapping.sourceKind,
     sourceKey: mapping.sourceIdentity,
     sourceLabel: parts?.name ?? mapping.sourceIdentity,
-    sourceDescription: parts ? mappingSource(mapping.sourceKind, parts.api) : mapping.sourceLabel,
+    sourceDescription: parts
+      ? mappingSource(mapping.sourceKind, parts.api)
+      : mapping.sourceLabel || mapping.sourceOrigin || null,
     targetLogin: mapping.targetLogin,
     decision: mapping.decision,
     status: mapping.status,
@@ -140,6 +143,20 @@ function listedMappings(
   return { identityMappings, pendingElsewhere };
 }
 
+function configuredSources(providers: readonly ("github" | "bitbucket-server" | "gitlab")[]) {
+  return providers.flatMap((provider) => {
+    const api = configuredGrantSource(provider);
+    if (!api) return [];
+    const workspace =
+      api === BITBUCKET_CLOUD_API_URL
+        ? (config.sources.bitbucket.cloudWorkspace() ?? "")
+        : undefined;
+    return [
+      { provider, label: mappingSource(provider, api), origin: new URL(api).origin, workspace },
+    ];
+  });
+}
+
 export async function identityMappingSummary(url: URL) {
   const targets = getMigrationTargetProfiles();
   const cloud = getMigrationTargetProfile("ghec");
@@ -182,18 +199,8 @@ export async function identityMappingSummary(url: URL) {
     scopes,
     targetOrganizations,
     organization,
-    reclaimSources: (["github", "bitbucket-server", "gitlab"] as const).flatMap((provider) => {
-      const api = configuredGrantSource(provider);
-      return api ? [{ provider, label: mappingSource(provider, api) }] : [];
-    }),
-    mappingSources: (["bitbucket-server", "gitlab"] as const).flatMap((provider) => {
-      const api = configuredGrantSource(provider);
-      const workspace =
-        api === BITBUCKET_CLOUD_API_URL
-          ? (config.sources.bitbucket.cloudWorkspace() ?? "")
-          : undefined;
-      return api ? [{ provider, label: mappingSource(provider, api), workspace }] : [];
-    }),
+    reclaimSources: configuredSources(["github", "bitbucket-server", "gitlab"]),
+    mappingSources: configuredSources(["bitbucket-server", "gitlab"]),
     targetAuthReady,
     error: credentialError,
   };

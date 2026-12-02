@@ -465,6 +465,7 @@ describe("stored migration reads", () => {
     expect(listIdentityMappings(api, "ACME")).toEqual([
       {
         targetApiUrl: api,
+        sourceOrigin: "https://source",
         targetOrg: null,
         sourceKind: "ghe-migrator:gitlab",
         sourceIdentity: mappingKey("https://source/rest/api/1.0", "amy"),
@@ -474,6 +475,7 @@ describe("stored migration reads", () => {
       },
       {
         targetApiUrl: api,
+        sourceOrigin: "https://source",
         targetOrg: null,
         sourceKind: "ghe-migrator:gitlab",
         sourceIdentity: mappingKey("https://source/rest/api/1.0", "zed"),

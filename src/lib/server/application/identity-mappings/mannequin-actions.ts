@@ -72,7 +72,10 @@ async function applyMannequinMatch(
   // An approval can change while checking membership. Confirm its unique owner before reserving the invitation.
   const approvals = approvedMappings(target, organization);
   const owner = approvals.find(
-    (row) => row.sourceKind === mapping.sourceKind && row.sourceIdentity === mapping.sourceIdentity,
+    (row) =>
+      row.sourceOrigin === mapping.sourceOrigin &&
+      row.sourceKind === mapping.sourceKind &&
+      row.sourceIdentity === mapping.sourceIdentity,
   );
   if (
     !owner ||

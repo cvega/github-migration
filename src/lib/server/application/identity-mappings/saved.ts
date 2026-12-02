@@ -44,7 +44,15 @@ function referencedIdentity(
   data: FormData,
 ): string | null {
   const key = String(data.get("sourceKey") ?? "");
-  return findIdentityMapping(targetApiUrl, organization, sourceKind, key)?.sourceIdentity ?? null;
+  return (
+    findIdentityMapping(
+      targetApiUrl,
+      organization,
+      sourceKind,
+      key,
+      String(data.get("sourceOrigin") ?? ""),
+    )?.sourceIdentity ?? null
+  );
 }
 
 export function editSavedMapping(data: FormData, locals: App.Locals) {
@@ -71,7 +79,16 @@ export function editSavedMapping(data: FormData, locals: App.Locals) {
   } catch (error) {
     return fail(400, { error: error instanceof Error ? error.message : "Invalid mapping." });
   }
-  if (!editIdentityMapping(target.apiUrl, organization, sourceKind, mapping, previous))
+  if (
+    !editIdentityMapping(
+      target.apiUrl,
+      organization,
+      sourceKind,
+      mapping,
+      previous,
+      String(data.get("sourceOrigin") ?? ""),
+    )
+  )
     return fail(409, { error: STALE_ROW });
   recordOperatorAuditEvent(locals, {
     action: "migration.identity_mapping_edited",
@@ -101,7 +118,13 @@ export function removeSavedMapping(data: FormData, locals: App.Locals) {
   const sourceIdentity = referencedIdentity(target.apiUrl, organization, sourceKind, data);
   if (
     sourceIdentity === null ||
-    !removeIdentityMapping(target.apiUrl, organization, sourceKind, sourceIdentity)
+    !removeIdentityMapping(
+      target.apiUrl,
+      organization,
+      sourceKind,
+      sourceIdentity,
+      String(data.get("sourceOrigin") ?? ""),
+    )
   ) {
     return fail(409, { error: "The mapping no longer exists or cannot be removed." });
   }
@@ -175,6 +198,7 @@ async function submittedMappings(
   target: MappingTarget,
   organization: string,
   sourceKind: IdentitySourceKind,
+  reclaimOrigin: string,
 ): Promise<ParsedIdentityCsv | null> {
   const api = configuredMappingApi(sourceKind);
   if (
@@ -188,7 +212,12 @@ async function submittedMappings(
   const file = data.get("csv");
   if (file instanceof File && file.size > 0) {
     if (file.size > MAX_CSV_BYTES) return null;
-    return parseIdentityCsv(sourceKind, await uploadedCsvText(file), api, organization);
+    return parseIdentityCsv(
+      sourceKind,
+      await uploadedCsvText(file),
+      api || reclaimOrigin,
+      organization,
+    );
   }
   const mapping = validateIdentityInput(sourceKind, {
     sourceIdentity: data.has("sourceKey")
@@ -202,15 +231,34 @@ async function submittedMappings(
   return { mappings: [mapping], undecided: 0 };
 }
 
-function reclaimSourceLabel(data: FormData, target: MappingTarget, kind: IdentitySourceKind) {
-  if (!data.has("reclaimProvider")) return null;
+function reclaimSource(data: FormData, target: MappingTarget, kind: IdentitySourceKind) {
+  const csvOrigin = selectedReclaimOrigin(data, kind);
+  if (!data.has("reclaimProvider")) return { label: null, origin: csvOrigin };
   const provider = data.get("reclaimProvider");
   if (kind !== "mannequin-login" || target.platform !== "ghec" || !isSourceProvider(provider))
     throw new Error("Choose a configured reclaim source.");
   const api = configuredGrantSource(provider);
-  if (!api || mappingSource(provider, api) !== data.get("reclaimSource"))
+  if (
+    !api ||
+    (csvOrigin && new URL(api).origin !== csvOrigin) ||
+    mappingSource(provider, api) !== data.get("reclaimSource") ||
+    (data.has("sourceOrigin") && data.get("sourceOrigin") !== new URL(api).origin)
+  )
     throw new Error("The configured source changed. Reload before saving.");
-  return mappingSource(provider, api);
+  return { label: mappingSource(provider, api), origin: new URL(api).origin };
+}
+
+export function selectedReclaimOrigin(params: FormData | URLSearchParams, kind: string): string {
+  const origin = String(params.get("csvOrigin") ?? "");
+  if (!origin) return "";
+  if (
+    !kind.startsWith("mannequin-") ||
+    !(["github", "bitbucket-server", "gitlab"] as const).some(
+      (provider) => URL.parse(configuredGrantSource(provider))?.origin === origin,
+    )
+  )
+    throw new Error("Choose a configured reclaim source.");
+  return origin;
 }
 
 export async function saveMappingInput(data: FormData, locals: App.Locals) {
@@ -222,12 +270,12 @@ export async function saveMappingInput(data: FormData, locals: App.Locals) {
     return fail(400, { error: "Choose a configured target, organization, and identity type." });
   }
   try {
-    const submitted = await submittedMappings(data, target, organization, sourceKind);
+    const { label, origin } = reclaimSource(data, target, sourceKind);
+    const submitted = await submittedMappings(data, target, organization, sourceKind, origin);
     if (!submitted)
       return fail(400, { error: `CSV files must be ${MAX_CSV_BYTES / 1024} KiB or smaller.` });
     const { mappings, undecided } = submitted;
-    const sourceLabel = reclaimSourceLabel(data, target, sourceKind);
-    saveIdentityMappings(target.apiUrl, organization, sourceKind, mappings, sourceLabel);
+    saveIdentityMappings(target.apiUrl, organization, sourceKind, mappings, label, origin);
     recordOperatorAuditEvent(locals, {
       action: "migration.identity_mappings_saved",
       resourceType: "migration_identity",

@@ -17,7 +17,14 @@ import {
 
 const unavailable = { text: "Status unavailable right now" };
 export function readyKey(org: string, mapping: IdentityMapping, id: string) {
-  return JSON.stringify([org, mapping.sourceKind, mapping.sourceIdentity, id, mapping.targetLogin]);
+  return JSON.stringify([
+    org,
+    mapping.sourceOrigin,
+    mapping.sourceKind,
+    mapping.sourceIdentity,
+    id,
+    mapping.targetLogin,
+  ]);
 }
 
 async function statusForMatch(

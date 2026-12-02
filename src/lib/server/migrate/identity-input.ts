@@ -190,6 +190,11 @@ export function parseIdentityCsv(
   const targetHeader = csvHeader(kind).join(",");
   const rows = csvRecords(csv, targetHeader);
   const expected = csvHeader(kind);
+  if (!kind.startsWith("ghe-migrator:") && rows[0]?.[2] === "source_origin") {
+    expected.push("source_origin");
+    if (!api || rows.slice(1).some((row) => row[2] !== api))
+      throw new Error("Choose the source named in the CSV.");
+  }
   if (!kind.startsWith("ghe-migrator:") && rows[0]?.[2] === "source") expected.push("source");
   const columns =
     rows[0]?.length === expected.length && expected.every((field, i) => rows[0]?.[i] === field);
@@ -233,9 +238,11 @@ export function writeIdentityCsv(
   kind: IdentitySourceKind,
   rows: IdentityCsvRow[],
   organization = "",
+  origin = "",
 ) {
   const records = rows.map((row) => {
-    if (!kind.startsWith("ghe-migrator:")) return [row.sourceIdentity, row.targetLogin];
+    if (!kind.startsWith("ghe-migrator:"))
+      return [row.sourceIdentity, row.targetLogin, ...(origin ? [origin] : [])];
     const parts = mappingParts(row.sourceIdentity);
     if (!parts) throw new Error("Invalid stored mapping identity.");
     return [
@@ -246,5 +253,5 @@ export function writeIdentityCsv(
         : [row.targetLogin, row.targetLogin ? CSV_DECISION_WORDS[row.decision] : ""]),
     ];
   });
-  return stringify([csvHeader(kind), ...records]);
+  return stringify([[...csvHeader(kind), ...(origin ? ["source_origin"] : [])], ...records]);
 }

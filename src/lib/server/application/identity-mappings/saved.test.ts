@@ -402,7 +402,7 @@ test("a form opened before a source change cannot write to the replacement sourc
   expect(listIdentityMappings(GHES_API, "server-org")).toEqual([]);
 });
 
-test("reclaim source labels survive CSV imports and refuse a replaced source", async () => {
+test("source-backed and target-only logins remain separate when the source configuration changes", async () => {
   const common = {
     target: "ghec",
     organization: "cloud-org",
@@ -420,8 +420,14 @@ test("reclaim source labels survive CSV imports and refuse a replaced source", a
   expect(await saveMappingInput(form(common), locals)).toEqual({
     success: "Saved mapping for jsmith.",
   });
-  expect(listIdentityMappings("https://api.github.com", "cloud-org")[0]?.sourceLabel).toBe(
-    source.reclaimSource,
+  expect(listIdentityMappings("https://api.github.com", "cloud-org")).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ sourceOrigin: "", targetLogin: common.targetLogin }),
+      expect.objectContaining({
+        sourceOrigin: "https://bitbucket.example.com",
+        sourceLabel: source.reclaimSource,
+      }),
+    ]),
   );
   process.env.BITBUCKET_SOURCE_URL = "https://replacement.example";
   expect(await saveMappingInput(form({ ...common, ...source }), locals)).toMatchObject({
@@ -432,5 +438,6 @@ test("reclaim source labels survive CSV imports and refuse a replaced source", a
       form({ ...common, ...source, reclaimSource: "Bitbucket Data Center · replacement.example" }),
       locals,
     ),
-  ).toMatchObject({ status: 400 });
+  ).toMatchObject({ success: expect.any(String) });
+  expect(listIdentityMappings("https://api.github.com", "cloud-org")).toHaveLength(3);
 });

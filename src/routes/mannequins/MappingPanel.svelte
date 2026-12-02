@@ -74,7 +74,7 @@
 <form method="POST" {action} use:enhance={submit} class="overflow-hidden rounded-xl border border-gray-700 bg-gray-900 text-sm">
   <input type="hidden" name="target" value={destination.target} /><input type="hidden" name="organization" value={organization} />
   <input type="hidden" name="sourceKind" value={sourceKind} /><input type="hidden" name={reclaim ? "reclaimSource" : "source"} value={source.label} />
-  {#if reclaim}<input type="hidden" name="reclaimProvider" value={source.provider} />{/if}
+  {#if reclaim}<input type="hidden" name="reclaimProvider" value={source.provider} /><input type="hidden" name="sourceOrigin" value={source.origin} />{/if}
   <header class="flex items-center justify-between gap-3 p-4 sm:p-5">
     <div><h3 class="text-base font-semibold">New {team ? "team" : "user"} mapping</h3>
       <p class={{"desktop-scope":!team && !reclaim}}>{reclaim ? `Applies to every repository migrated into ${organization} on GitHub Enterprise Cloud.` : team ? "Applies to this group in every project migrated into the organization." : `Applies to every repository migrated to ${destination.host}.`}</p>{#if !team && !reclaim}<p class="phone-scope">Applies to this GHES instance.</p>{/if}</div>

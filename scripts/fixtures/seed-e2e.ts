@@ -219,8 +219,8 @@ db.prepare(
 // A user decision covers the whole GHES instance (empty organization); a team
 // merge belongs to its organization.
 const identity = db.prepare(`INSERT INTO migration_identity_mappings
-  (target_api_url, target_org, source_kind, source_identity, target_login, decision, status, updated_at)
-  VALUES ('https://ghes.example/api/v3',
+  (source_origin, target_api_url, target_org, source_kind, source_identity, target_login, decision, status, updated_at)
+  VALUES (?7, 'https://ghes.example/api/v3',
     CASE WHEN ?1 LIKE '%:team' THEN 'bitbucket-migration-test' ELSE '' END, ?1, ?2, ?3, ?4, ?5, ?6)`);
 for (const [kind, name, login, decision, status] of [
   ["ghe-migrator:bitbucket-server", "jsmith", null, "map", "unmapped"],
@@ -243,6 +243,7 @@ for (const [kind, name, login, decision, status] of [
     decision,
     status,
     decisionsAt,
+    "https://bitbucket.invalid",
   );
 }
 
@@ -771,6 +772,7 @@ for (const mapped of [false, true]) {
         "map",
         "approved",
         completedAt,
+        "https://gitlab.example.com",
       );
     for (const team of teams)
       identity.run(
@@ -780,6 +782,7 @@ for (const mapped of [false, true]) {
         "map",
         "approved",
         completedAt,
+        "https://gitlab.example.com",
       );
   }
 }
