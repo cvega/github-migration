@@ -77,6 +77,14 @@ export class KnownFailure extends Error {
     );
   }
 
+  static bitbucketSizePasswordRequired(): KnownFailure {
+    return new KnownFailure(
+      CONSTRUCTION_TOKEN,
+      "permission",
+      "Bitbucket Data Center repository sizes need the migration user's password in BITBUCKET_SOURCE_TOKEN; HTTP access tokens can't read sizes.",
+    );
+  }
+
   static providerStatus(provider: KnownFailureProvider, status: number): KnownFailure {
     if (!PROVIDER_LABELS.includes(provider)) throw new TypeError("Unknown provider label");
     const checked = requireInteger(status, 100, 599, "An HTTP status");

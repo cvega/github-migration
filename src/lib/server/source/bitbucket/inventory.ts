@@ -1,3 +1,4 @@
+import { KnownFailure } from "$lib/server/core/known-failure";
 import { safeErrorReason } from "$lib/server/core/safe-error";
 import type {
   NumericObservation,
@@ -318,14 +319,14 @@ function inventoryRepositoryGuard() {
 }
 
 /**
- * Size details are optional evidence: a refused or malformed answer marks the sizes
- * unavailable for this repository and lets the inventory continue.
+ * Check the first size read before continuing: repeated credential failures can trigger CAPTCHA.
  */
 async function applyRepositorySizes(
   client: BitbucketServerClient,
   projectKey: string,
   slug: string,
   project: SourceProjectInventory,
+  firstRepository: boolean,
   signal: AbortSignal | undefined,
 ): Promise<void> {
   try {
@@ -338,6 +339,13 @@ async function applyRepositorySizes(
   } catch (error) {
     signal?.throwIfAborted();
     if (!(error instanceof BitbucketServerApiError || error instanceof TypeError)) throw error;
+    if (
+      firstRepository &&
+      error instanceof BitbucketServerApiError &&
+      [401, 403, 302].includes(error.status)
+    ) {
+      throw KnownFailure.bitbucketSizePasswordRequired();
+    }
     const reason =
       error instanceof BitbucketServerApiError && [401, 403].includes(error.status)
         ? "forbidden"
@@ -379,10 +387,11 @@ async function enrichRepository(
   repository: BitbucketRepositorySummary | undefined,
   project: SourceProjectInventory,
   options: DiscoverBitbucketInventoryOptions,
+  firstRepository: boolean,
 ): Promise<void> {
   if (options.includeStorage) {
     const slug = requiredString(repository?.slug, "slug");
-    await applyRepositorySizes(client, projectKey, slug, project, options.signal);
+    await applyRepositorySizes(client, projectKey, slug, project, firstRepository, options.signal);
   }
   // A listing that omits the default branch field is completed from the default-branch endpoint.
   if (repository?.defaultBranch === undefined) {
@@ -431,7 +440,14 @@ export async function* streamBitbucketInventoryPages(
     );
     for (const [index, project] of projects.entries()) {
       admitRepository(project);
-      await enrichRepository(client, canonicalKey, repositoryPage[index], project, options);
+      await enrichRepository(
+        client,
+        canonicalKey,
+        repositoryPage[index],
+        project,
+        options,
+        discovered + index === 0,
+      );
     }
     if (options.checkLfs) {
       await applyRootLfsRules(client, canonicalKey, repositoryPage, projects, options.signal);

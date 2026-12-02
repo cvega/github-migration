@@ -111,7 +111,10 @@ describe("Bitbucket Server inventory", () => {
       },
     });
     const result = await discoverBitbucketInventory(api, "PLATFORM", { includeStorage: true });
-    expect(paths).toContain("/stash/projects/PLATFORM/repos/widget/sizes");
+    expect(paths.filter((path) => path.endsWith("/sizes"))).toEqual([
+      "/stash/projects/PLATFORM/repos/widget/sizes",
+      "/stash/projects/PLATFORM/repos/hidden/sizes",
+    ]);
     expect(result.projects[1]).toMatchObject({
       repositorySizeBytes: { kind: "exact", value: 13312 },
       uploadsSizeBytes: { kind: "exact", value: 0 },
@@ -122,6 +125,12 @@ describe("Bitbucket Server inventory", () => {
       repositorySizeBytes: { kind: "unavailable", reason: "forbidden" },
       uploadsSizeBytes: { kind: "unavailable", reason: "forbidden" },
     });
+  });
+  test("skips the size check for an empty project", async () => {
+    const api = client([response({ version: "9.0" }), response({ values: [], isLastPage: true })]);
+    const inventory = await discoverBitbucketInventory(api, "PLATFORM", { includeStorage: true });
+    expect(inventory.projectCount).toEqual({ kind: "exact", value: 0 });
+    expect(api.getApiCalls()).toBe(2);
   });
   test("normalizes paginated repositories and reports progress", async () => {
     const api = client([
