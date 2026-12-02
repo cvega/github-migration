@@ -144,7 +144,8 @@ function commitPageObservation(
   observeTip?.(timestamp(values[0]?.committerTimestamp));
   const scope = BITBUCKET_COMMITS_SCOPE;
   if (response.isLastPage) {
-    return totalCount === values.length
+    // Data Center omits totalCount on empty and single-page responses.
+    return totalCount === undefined || totalCount === values.length
       ? { kind: "exact", value: values.length, basis: "reported", scope }
       : malformedCommitCount;
   }

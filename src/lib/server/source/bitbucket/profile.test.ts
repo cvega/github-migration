@@ -136,7 +136,6 @@ describe("Bitbucket repository profile metrics", () => {
     ["missing values", { isLastPage: true, totalCount: 0 }],
     ["nonarray values", { values: {}, isLastPage: true, totalCount: 0 }],
     ["malformed array entries", { values: [null, []], isLastPage: true, totalCount: 2 }],
-    ["missing terminal total", { values: [], isLastPage: true }],
     ["zero total with a commit", { values: [{}], isLastPage: true, totalCount: 0 }],
     ["terminal total exceeds page length", { values: [{}], isLastPage: true, totalCount: 2 }],
     [
@@ -200,6 +199,19 @@ describe("Bitbucket repository profile metrics", () => {
       collectBitbucketCommitMetric(client, { path: "PC/service-api", defaultBranch: "main" }),
     ).resolves.toMatchObject({
       observation: { kind: "exact", value: 0, basis: "reported", scope: BITBUCKET_COMMITS_SCOPE },
+    });
+  });
+
+  test.each([
+    ["an empty repository", { values: [], isLastPage: true, size: 0 }, 0],
+    ["a single page", { values: [{}, {}], isLastPage: true, size: 2 }, 2],
+  ])("counts %s whose terminal page omits totalCount", async (_description, response, value) => {
+    const { client } = clientWithResponses([jsonResponse(response)]);
+
+    await expect(
+      collectBitbucketCommitMetric(client, { path: "PC/service-api", defaultBranch: "main" }),
+    ).resolves.toMatchObject({
+      observation: { kind: "exact", value, basis: "reported", scope: BITBUCKET_COMMITS_SCOPE },
     });
   });
 
