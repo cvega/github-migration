@@ -1,9 +1,12 @@
 import { expect, test } from "@playwright/test";
 
-test("reports server configuration readiness and opens profile", async ({ page }) => {
+test("reports server configuration readiness and opens profile", async ({ page }, info) => {
+	const errors: string[] = [];
+	page.on("pageerror", (error) => errors.push(error.message));
 	const hydrated = page.waitForRequest((request) => request.url().endsWith("/api/rate-limits"));
-	await page.goto("/setup");
+	await page.goto("/profile");
 	await hydrated;
+	await page.getByRole("link", { name: "Setup", exact: true }).first().click();
 
 	await expect(page.getByRole("heading", { name: "Setup", exact: true })).toBeVisible();
 	await expect(page.getByText("Sources ready", { exact: true })).toBeVisible();
@@ -20,7 +23,14 @@ test("reports server configuration readiness and opens profile", async ({ page }
 	await expect(cloud).toHaveCount(1);
 	await expect(cloud.getByText("Execution setup incomplete", { exact: true })).toBeVisible();
 	await expect(cloud.getByText("test-target-org, alternate-org, archive-org", { exact: true })).toBeVisible();
-	await expect(cloud.getByText("Blocked", { exact: true })).toHaveCount(3);
+	await expect(cloud.getByText("Blocked", { exact: true })).toHaveCount(4);
+	await expect(cloud.getByText("BITBUCKET_CLOUD_SOURCE_*", { exact: false })).toBeVisible();
+	expect(errors).toEqual([]);
+	for (const width of [1280, 390]) {
+		await page.setViewportSize({ width, height: 844 });
+		await cloud.scrollIntoViewIfNeeded();
+		await cloud.screenshot({ path: info.outputPath(`setup-connections-${width}.png`) });
+	}
 	await expect(page.getByRole("article").filter({ hasText: "bitbucket-migration-test" })).toHaveCount(1);
 
 	await page.getByRole("link", { name: "Start profile" }).click();

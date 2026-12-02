@@ -155,7 +155,7 @@ BITBUCKET_SOURCE_SSH_PRIVATE_KEY=...</pre>
 							<div><dt class="text-xs text-gray-500">Migration credential scope</dt><dd class="text-machine mt-0.5 break-all text-gray-300">{profile.organizations.length ? profile.organizations.join(", ") : "Not restricted by organization"}</dd></div>
 						</dl>
 						<div class="divide-y divide-gray-700 border-y border-gray-700">
-							{#each profile.capabilities ?? [] as capability (`${capability.sourceProvider}:${profile.id}`)}
+							{#each profile.capabilities ?? [] as capability (`${capability.sourceEdition ?? capability.sourceProvider}:${profile.id}`)}
 								<div class="py-2.5">
 									<div class="flex items-center justify-between gap-3 text-xs">
 										<span class="font-medium text-gray-300">{getSourceProviderAdapter(capability.sourceProvider).displayName}</span>
