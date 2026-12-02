@@ -1,5 +1,5 @@
 import type { SourceProvider } from "./types";
-import { parseSourceApiUrl } from "./url";
+import { parseSourceApiUrl, validateProviderSourceHost } from "./url";
 
 export const BITBUCKET_CLOUD_API_URL = "https://api.bitbucket.org/2.0";
 
@@ -160,6 +160,7 @@ export function normalizeEditionApiUrl(
   const url = parseSourceApiUrl(raw, {
     label: URL_LABELS[provider],
   });
+  validateProviderSourceHost(url, provider);
   const edition = SOURCE_EDITIONS[provider].find((candidate) => candidate.matchesApiUrl(url));
   if (!edition) throw new TypeError("Source API URL is invalid");
   return edition.normalizeApiUrl(raw, options);

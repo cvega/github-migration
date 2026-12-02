@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { getExporterSandboxPolicy } from "./exporter-sandbox";
 
 const KEYS = [
-  "EXPORTER_NETWORK",
   "EXPORTER_MEMORY",
   "EXPORTER_CPUS",
   "EXPORTER_PIDS_LIMIT",
@@ -16,7 +15,6 @@ afterEach(() => {
 describe("exporter sandbox policy", () => {
   test("uses bounded defaults", () => {
     expect(getExporterSandboxPolicy()).toEqual({
-      network: "bridge",
       memory: "2g",
       cpus: 2,
       pidsLimit: 256,
@@ -25,14 +23,12 @@ describe("exporter sandbox policy", () => {
   });
 
   test("accepts explicit bounded settings", () => {
-    process.env.EXPORTER_NETWORK = "migration-exporters";
     process.env.EXPORTER_MEMORY = "4096MiB";
     process.env.EXPORTER_CPUS = "1.5";
     process.env.EXPORTER_PIDS_LIMIT = "512";
     process.env.EXPORTER_TMPFS_SIZE = "2g";
 
     expect(getExporterSandboxPolicy()).toEqual({
-      network: "migration-exporters",
       memory: "4096mib",
       cpus: 1.5,
       pidsLimit: 512,
@@ -40,11 +36,7 @@ describe("exporter sandbox policy", () => {
     });
   });
 
-  test("rejects host networking and unbounded resource values", () => {
-    process.env.EXPORTER_NETWORK = "host";
-    expect(() => getExporterSandboxPolicy()).toThrow("EXPORTER_NETWORK");
-    delete process.env.EXPORTER_NETWORK;
-
+  test("rejects unbounded resource values", () => {
     for (const [key, value] of [
       ["EXPORTER_MEMORY", "unbounded"],
       ["EXPORTER_CPUS", "0"],

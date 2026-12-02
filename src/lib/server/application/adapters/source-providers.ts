@@ -85,7 +85,7 @@ const gitlab: ServerSourceProviderAdapter = {
   serverAuthAvailable: () => getGitLabSourceConfig().authAvailable,
   grantSourceApiUrl: () => getGitLabSourceConfig().apiUrl,
   resolveSourceApiUrl: (requested) =>
-    normalizeGitLabApiUrl(requested || getGitLabSourceConfig().apiUrl),
+    normalizeGitLabApiUrl(requested || config.sources.gitlab.apiUrl() || ""),
   configuredSourceUrlError: (effective) =>
     effective === getGitLabSourceConfig().apiUrl
       ? null
@@ -115,7 +115,7 @@ const bitbucketServer: ServerSourceProviderAdapter = {
     config.sources.bitbucket.edition() === "cloud" &&
     (!requested || requested === BITBUCKET_CLOUD_API_URL)
       ? BITBUCKET_CLOUD_API_URL
-      : normalizeBitbucketServerApiUrl(requested || getActiveBitbucketSourceConfig().apiUrl, {
+      : normalizeBitbucketServerApiUrl(requested || config.sources.bitbucket.url() || "", {
           allowInsecureHttp: config.sources.bitbucket.allowInsecureHttp(),
         }),
   configuredSourceUrlError: (effective) =>

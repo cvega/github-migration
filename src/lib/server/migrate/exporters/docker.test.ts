@@ -47,7 +47,6 @@ test.each([0, 1, null])("inspects the sandboxed exporter with exit code %s", asy
       sandbox: {
         cpus: 2,
         memory: "2g",
-        network: "none",
         pidsLimit: 128,
         tmpfsSize: "64m",
       },
@@ -84,7 +83,7 @@ test.each([0, 1, null])("inspects the sandboxed exporter with exit code %s", asy
   expect(calls[0]?.args).toContain("--user");
   expect(calls[0]?.args).toContain("100:101");
   expect(calls[0]?.args).toContain("no-new-privileges");
-  expect(calls[0]?.args).toContain("none");
+  expect(calls[0]?.args).not.toContain("--network");
   expect(calls[0]?.args).toContain("EXPORT_TOKEN");
   expect(calls[0]?.args).not.toContain("secret-value");
   expect(calls[0]?.environment).toEqual({ EXPORT_TOKEN: "secret-value" });

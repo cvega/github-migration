@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { assertMigrationSourceApiUrl } from "$lib/server/core/source-url";
+import { LoopbackSourceError } from "$lib/source/url";
 import { getSourceProviderAdapter, SOURCE_PROVIDERS } from "$lib/source-provider";
 
 const MAX_FIELD_LENGTH = 255;
@@ -61,11 +62,14 @@ function validateSourceUrl(
   if (value.sourceApiUrl === undefined) return;
   try {
     assertMigrationSourceApiUrl(value.sourceApiUrl, value.sourceProvider);
-  } catch {
+  } catch (error) {
     context.addIssue({
       code: "custom",
       path: ["sourceApiUrl"],
-      message: "must be an HTTPS URL without credentials, query, or fragment",
+      message:
+        error instanceof LoopbackSourceError
+          ? error.message
+          : "must be an HTTPS URL without credentials, query, or fragment",
     });
   }
 }

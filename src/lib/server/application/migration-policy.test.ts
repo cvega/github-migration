@@ -118,6 +118,18 @@ describe("migration admission by source provider", () => {
     process.env.BITBUCKET_CLOUD_TOKEN_EXPIRES_AT = "2000-01-01";
     expect(admit("work/repo")).not.toBeNull();
   });
+  test.each(["127.0.0.1", "localhost", "[::1]"])(
+    "reports the configured loopback source %s",
+    (host) => {
+      configureBitbucket();
+      configureGitLab();
+      process.env.BITBUCKET_SERVER_URL = process.env.GITLAB_SOURCE_API_URL = `https://${host}`;
+      for (const sourceProvider of ["bitbucket-server", "gitlab"] as const)
+        expect(validateAuthAvailable({ sourceProvider })).toBe(
+          "Use a hostname for the source URL, such as bitbucket.test mapped to 127.0.0.1 in /etc/hosts; exporters can't reach a loopback address.",
+        );
+    },
+  );
   test("rejects Bitbucket Cloud even with a fully configured Data Center connection", () => {
     configureBitbucket();
     process.env.BITBUCKET_SERVER_URL = "https://api.bitbucket.org/2.0";

@@ -17,7 +17,6 @@ const RULES = {
   "docker-size": "must be a positive Docker size such as 512m or 2g",
   cpus: "must be a number between 0.1 and 64",
   "pids-limit": "must be an integer between 16 and 4096",
-  "docker-network": "must be a Docker network name other than 'host'",
 } as const;
 
 export type ConfigRule = keyof typeof RULES;

@@ -1,5 +1,9 @@
 import type { BitbucketGhesTargetExecutionConfig } from "$lib/server/core/ghes-target";
-import { type DockerExporterDependencies, DockerExporterWorker } from "./docker";
+import {
+  type DockerExporterConfig,
+  type DockerExporterDependencies,
+  DockerExporterWorker,
+} from "./docker";
 
 function bitbucketBaseUrl(apiUrl: string): string {
   const url = new URL(apiUrl);
@@ -13,7 +17,8 @@ function bitbucketBaseUrl(apiUrl: string): string {
 
 export class BitbucketExporterWorker extends DockerExporterWorker {
   constructor(
-    config: BitbucketGhesTargetExecutionConfig,
+    config: DockerExporterConfig &
+      Pick<BitbucketGhesTargetExecutionConfig, "bitbucketUsername" | "bitbucketPassword">,
     dependencies?: DockerExporterDependencies,
   ) {
     super(

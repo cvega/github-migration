@@ -6,6 +6,7 @@ import { createSingleClient } from "$lib/server/core/github";
 import { isKnownFailure } from "$lib/server/core/known-failure";
 import { sleep } from "$lib/server/core/polling";
 import { safeErrorReason } from "$lib/server/core/safe-error";
+import { assertExporterHostname, LoopbackSourceError } from "$lib/source/url";
 import { getSourceProviderAdapter } from "$lib/source-provider";
 import { discoverIdentityMapping, listIdentityMappings } from "../database/identity-mappings";
 import {
@@ -279,6 +280,7 @@ function startImport(run: ImportRun): StartedImport {
     if (config.profile.apiUrl !== run.migration.targetApiUrl) {
       throw new ReconciliationRequiredError("Configured GHES target URL changed after submission");
     }
+    assertExporterHostname(new URL(run.migration.sourceApiUrl));
     run.source.assertSource(run.migration);
   } catch (error) {
     const saved = getGhesImportJobByMigrationId(run.migration.id);
@@ -926,7 +928,8 @@ function uncertainApplianceStep(error: unknown, current: GhesImportJob | null): 
  * it, the cause. Any other error's text stays hidden behind a generic word.
  */
 function failureReason(error: unknown, current: GhesImportJob | null, aborted: boolean): string {
-  if (error instanceof ExporterSourceResolutionError) return error.message;
+  if (error instanceof ExporterSourceResolutionError || error instanceof LoopbackSourceError)
+    return error.message;
   const phase = current?.phase ?? "initialization";
   const checkpoint = `GHES import${current?.ghesImportId ? ` ${current.ghesImportId}` : ""} reached ${phase}`;
   const detail = AFTER_IMPORT_PHASES.includes(phase)

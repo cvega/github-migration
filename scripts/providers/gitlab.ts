@@ -18,7 +18,7 @@ import {
 const ROOT = resolve(import.meta.dir, "../..");
 const STATE_DIR = resolve(ROOT, ".provider-state");
 const STATE_FILE = resolve(STATE_DIR, "gitlab.json");
-const BASE_URL = "http://127.0.0.1:8929";
+const BASE_URL = "http://gitlab.localhost:8929";
 const API_URL = `${BASE_URL}/api/v4`;
 const NAMESPACE = "provider-contract/nested";
 const PAGINATED_NAMESPACE = "provider-contract/paginated";

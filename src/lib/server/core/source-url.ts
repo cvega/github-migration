@@ -1,5 +1,9 @@
 import { matchSourceEdition, normalizeEditionApiUrl } from "$lib/source/editions";
-import { assertPersistableSourceApiUrl, parseSourceApiUrl } from "$lib/source/url";
+import {
+  assertPersistableSourceApiUrl,
+  parseSourceApiUrl,
+  validateProviderSourceHost,
+} from "$lib/source/url";
 import type { SourceProvider } from "$lib/source-provider";
 import { config } from "./config";
 
@@ -42,6 +46,7 @@ const INSECURE_HTTP_SOURCES: Partial<
 
 export function assertMigrationSourceApiUrl(value: string, provider?: SourceProvider): void {
   const url = parseSourceApiUrl(value);
+  validateProviderSourceHost(url, provider);
   const insecure =
     provider && Object.hasOwn(INSECURE_HTTP_SOURCES, provider)
       ? INSECURE_HTTP_SOURCES[provider]

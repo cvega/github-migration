@@ -1,5 +1,4 @@
 import { profileStarters } from "$lib/server/application/adapters/profile-starters";
-
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { configIssueOf } from "$lib/server/core/config-issue";
 import { validateProfileCredentialScope } from "$lib/server/core/credential-scope";
@@ -17,6 +16,7 @@ import {
 } from "$lib/server/profile/service";
 import { BitbucketServerSourceConfigurationError } from "$lib/server/source/bitbucket/config";
 import { GitLabSourceConfigurationError } from "$lib/server/source/gitlab/config";
+import { LoopbackSourceError } from "$lib/source/url";
 import { operationResult } from "../operation-result";
 
 const defaults = {
@@ -66,6 +66,8 @@ export function startProfile(locals: App.Locals, input: Record<string, unknown>)
         { status: 429, headers: { "retry-after": "30" } },
       );
     }
+    if (error instanceof LoopbackSourceError)
+      return operationResult({ error: error.message }, { status: 400 });
     const configIssue = configIssueOf(error);
     if (configIssue) {
       // Names the variable and rule only; the configured value is never included.

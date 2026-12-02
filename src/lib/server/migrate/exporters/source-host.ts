@@ -1,9 +1,10 @@
 import { lookup, resolve4, resolve6 } from "node:dns/promises";
 import { isIP } from "node:net";
+import { assertExporterHostname } from "$lib/source/url";
 
 export class ExporterSourceResolutionError extends Error {
   constructor(hostname: string) {
-    super(`Can't resolve ${hostname} from the dashboard; check the source URL`);
+    super(`Can't resolve ${hostname} from the dashboard; check the source URL.`);
   }
 }
 
@@ -12,7 +13,9 @@ export async function exporterHostOverride(
   systemAddress = async (host: string) => (await lookup(host)).address,
   dnsAddresses = (host: string, family: number) => (family === 6 ? resolve6(host) : resolve4(host)),
 ): Promise<string | null> {
-  const hostname = new URL(sourceUrl).hostname.replace(/^\[|\]$/g, "");
+  const url = new URL(sourceUrl);
+  assertExporterHostname(url);
+  const hostname = url.hostname.replace(/^\[|\]$/g, "");
   const address = await systemAddress(hostname).catch(() => {
     throw new ExporterSourceResolutionError(hostname);
   });

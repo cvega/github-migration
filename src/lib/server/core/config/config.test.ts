@@ -74,14 +74,12 @@ describe("configuration defaults", () => {
     expect(config.archive.downloadRoot()).not.toBe("");
     expect({
       runtime: config.exporter.runtime(),
-      network: config.exporter.network(),
       memory: config.exporter.memory(),
       cpus: config.exporter.cpus(),
       pidsLimit: config.exporter.pidsLimit(),
       tmpfsSize: config.exporter.tmpfsSize(),
     }).toEqual({
       runtime: "docker",
-      network: "bridge",
       memory: "2g",
       cpus: 2,
       pidsLimit: 256,
@@ -179,7 +177,6 @@ const INVALID: ReadonlyArray<[SettingName, string, (config: AppConfig) => unknow
   ["EXPORTER_CPUS", "65", (c) => c.exporter.cpus(), "cpus"],
   ["EXPORTER_CPUS", "1e1", (c) => c.exporter.cpus(), "cpus"],
   ["EXPORTER_MEMORY", "lots", (c) => c.exporter.memory(), "docker-size"],
-  ["EXPORTER_NETWORK", "host", (c) => c.exporter.network(), "docker-network"],
   ["EXPORTER_PIDS_LIMIT", "8", (c) => c.exporter.pidsLimit(), "pids-limit"],
   ["EXPORTER_RUNTIME", "docker run", (c) => c.exporter.runtime(), "exporter-runtime"],
   ["EXPORTER_TMPFS_SIZE", "0g", (c) => c.exporter.tmpfsSize(), "docker-size"],

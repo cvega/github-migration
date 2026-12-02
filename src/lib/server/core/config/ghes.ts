@@ -42,7 +42,7 @@ function dockerSize(read: SettingReader, name: "EXPORTER_MEMORY" | "EXPORTER_TMP
 
 /** The exporter container runtime, images, archive volume and sandbox limits. */
 export function exporterSettings(read: SettingReader) {
-  const valueOrDefault = (name: "EXPORTER_CPUS" | "EXPORTER_PIDS_LIMIT" | "EXPORTER_NETWORK") =>
+  const valueOrDefault = (name: "EXPORTER_CPUS" | "EXPORTER_PIDS_LIMIT") =>
     read.trimmed(name) || catalogDefault(name);
   return {
     runtime(): string {
@@ -55,17 +55,6 @@ export function exporterSettings(read: SettingReader) {
     archiveVolume: (): string => read.required("EXPORTER_ARCHIVE_VOLUME"),
     gitlabImage: (): string => read.required("GL_EXPORTER_IMAGE"),
     bitbucketImage: (): string => read.required("BBS_EXPORTER_IMAGE"),
-    network(): string {
-      const network = valueOrDefault("EXPORTER_NETWORK");
-      if (
-        network === "host" ||
-        network.length > 128 ||
-        !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(network)
-      ) {
-        throw new ConfigIssueError("EXPORTER_NETWORK", "docker-network");
-      }
-      return network;
-    },
     memory: (): string => dockerSize(read, "EXPORTER_MEMORY"),
     tmpfsSize: (): string => dockerSize(read, "EXPORTER_TMPFS_SIZE"),
     cpus(): number {

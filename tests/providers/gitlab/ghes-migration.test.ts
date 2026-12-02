@@ -617,7 +617,7 @@ for (const tier of ghesTiers) {
         "--lock-projects=true",
       ]);
       expect(create.args).toEqual(
-        expect.arrayContaining(["--read-only", "--cap-drop", "ALL", "--network"]),
+        expect.arrayContaining(["--read-only", "--cap-drop", "ALL"]),
       );
       expect(create.args.join(" ")).not.toContain(sourceToken);
       expect(create.environment).toEqual({

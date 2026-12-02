@@ -146,7 +146,6 @@ test.each(["import", "audit"] as const)(
       sandbox: {
         cpus: 1,
         memory: "1g",
-        network: "none",
         pidsLimit: 32,
         tmpfsSize: "32m",
       },

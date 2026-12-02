@@ -40,7 +40,7 @@ services:
       JDBC_URL: jdbc:postgresql://postgres:5432/bitbucket
       JDBC_USER: bitbucket
       JDBC_PASSWORD: ${BITBUCKET_PROVIDER_DB_PASSWORD:?}
-      SETUP_BASEURL: http://127.0.0.1:7990
+      SETUP_BASEURL: http://bitbucket.localhost:7990
       SETUP_DISPLAYNAME: Provider Contract
       SETUP_LICENSE: ${BITBUCKET_PROVIDER_LICENSE:?}
       SETUP_SYSADMIN_USERNAME: ${BITBUCKET_PROVIDER_ADMIN_USERNAME:?}

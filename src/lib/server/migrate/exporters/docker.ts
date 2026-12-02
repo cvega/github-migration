@@ -224,8 +224,6 @@ export class DockerExporterWorker implements ExporterWorker {
       sandbox.memory,
       "--cpus",
       String(sandbox.cpus),
-      "--network",
-      sandbox.network,
       ...(override ? ["--add-host", override] : []),
       "--mount",
       `type=volume,source=${this.config.exporterArchiveVolume},target=/workspace`,

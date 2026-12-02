@@ -876,6 +876,23 @@ describe("GHES import uncertain writes and reconciliation", () => {
     expect(job(h)?.phase).toBe("succeeded");
   });
 
+  test("a saved loopback source fails before source validation or export", async () => {
+    const h = harness("loopback-source");
+    getDb()
+      .prepare("UPDATE migrations SET source_api_url = ? WHERE id = ?")
+      .run("https://127.0.0.1/api/v4", h.record.id);
+    expect(await h.run()).toMatchObject({
+      state: "failed",
+      failureReason:
+        "Use a hostname for the source URL, such as bitbucket.test mapped to 127.0.0.1 in /etc/hosts; exporters can't reach a loopback address.",
+    });
+    expect(
+      h.calls.some(
+        (call) => call.startsWith("worker.submit") || call.startsWith("source.assertSource"),
+      ),
+    ).toBe(false);
+  });
+
   test("an unresolved exporter source reaches the operator before checking source lock state", async () => {
     const h = harness("unresolved-source");
     h.worker.resolveSourceHost = (url) =>
@@ -884,7 +901,7 @@ describe("GHES import uncertain writes and reconciliation", () => {
       });
     expect(await h.run()).toMatchObject({
       state: "failed",
-      failureReason: "Can't resolve gitlab.example from the dashboard; check the source URL",
+      failureReason: "Can't resolve gitlab.example from the dashboard; check the source URL.",
     });
     expect(
       h.calls.some(

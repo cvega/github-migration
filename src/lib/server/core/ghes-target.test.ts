@@ -22,7 +22,6 @@ const KEYS = [
   "GL_EXPORTER_IMAGE",
   "GL_EXPORTER_ARCHIVE_VOLUME",
   "BBS_EXPORTER_IMAGE",
-  "EXPORTER_NETWORK",
   "EXPORTER_MEMORY",
   "EXPORTER_CPUS",
   "EXPORTER_PIDS_LIMIT",
@@ -82,7 +81,6 @@ describe("GHES target execution configuration", () => {
       exporterArchiveVolume: "gh-migrate-archives",
       archiveDirectory: "/archives",
       sandbox: {
-        network: "bridge",
         memory: "2g",
         cpus: 2,
         pidsLimit: 256,
@@ -167,11 +165,6 @@ describe("GHES target execution configuration", () => {
       ],
       ["GHES_TARGET_REMOTE_DIR", sentinel, "GHES_TARGET_REMOTE_DIR must be an absolute path"],
       [
-        "EXPORTER_NETWORK",
-        "host",
-        "EXPORTER_NETWORK must be a Docker network name other than 'host'",
-      ],
-      [
         "EXPORTER_RUNTIME",
         `bad runtime ${sentinel}`,
         "EXPORTER_RUNTIME must be a command name or path using only A-Z, a-z, 0-9, '.', '_', '/' or '-'",
@@ -210,22 +203,17 @@ describe("GHES target execution configuration", () => {
   });
 
   test("validates configurable exporter sandbox limits", () => {
-    process.env.EXPORTER_NETWORK = "migration-exporters";
     process.env.EXPORTER_MEMORY = "4g";
     process.env.EXPORTER_CPUS = "1.5";
     process.env.EXPORTER_PIDS_LIMIT = "128";
     process.env.EXPORTER_TMPFS_SIZE = "512m";
     expect(getGhesTargetExecutionConfig().sandbox).toEqual({
-      network: "migration-exporters",
       memory: "4g",
       cpus: 1.5,
       pidsLimit: 128,
       tmpfsSize: "512m",
     });
 
-    process.env.EXPORTER_NETWORK = "host";
-    expect(() => getGhesTargetExecutionConfig()).toThrow(/EXPORTER_NETWORK/);
-    process.env.EXPORTER_NETWORK = "bridge";
     process.env.EXPORTER_MEMORY = "unbounded";
     expect(() => getGhesTargetExecutionConfig()).toThrow(/EXPORTER_MEMORY/);
     process.env.EXPORTER_MEMORY = "2g";

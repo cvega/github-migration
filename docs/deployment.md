@@ -47,16 +47,15 @@ first in `COMPOSE_FILE`. The base stack has no container runtime socket. Add an
 exporter override only for routes that use one (GitLab or Bitbucket Data Center
 to GHES):
 
-| Directory | Exporter override | Local test-network override |
-|---|---|---|
-| [deploy/bitbucket/](../deploy/bitbucket/) | [compose.bitbucket-exporter.yml](../deploy/bitbucket/compose.bitbucket-exporter.yml) | [compose.bitbucket-local.yml](../deploy/bitbucket/compose.bitbucket-local.yml) |
-| [deploy/gitlab/](../deploy/gitlab/) | [compose.gitlab-exporter.yml](../deploy/gitlab/compose.gitlab-exporter.yml) | [compose.gitlab-local.yml](../deploy/gitlab/compose.gitlab-local.yml) |
+| Directory | Exporter override |
+|---|---|
+| [deploy/bitbucket/](../deploy/bitbucket/) | [compose.bitbucket-exporter.yml](../deploy/bitbucket/compose.bitbucket-exporter.yml) |
+| [deploy/gitlab/](../deploy/gitlab/) | [compose.gitlab-exporter.yml](../deploy/gitlab/compose.gitlab-exporter.yml) |
 
 For example,
 `COMPOSE_FILE=docker-compose.yml:deploy/gitlab/compose.gitlab-exporter.yml`.
 The exporter override mounts the Docker socket in the dashboard, making dashboard
-access privileged on that host. The `-local` override only joins a test source's
-network. Build exporters with the
+access privileged on that host. Build exporters with the
 [build helper](configuration.md#build-from-a-private-release-path) and run
 `docker compose config --quiet` after changing files.
 
