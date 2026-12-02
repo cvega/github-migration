@@ -21,6 +21,7 @@
  */
 
 import type { AppAuth, AuthInput } from "$lib/migrate/types";
+import type { Hosting } from "$lib/server/core/config/hosting";
 import { config, decodeBase64Pem } from "./config";
 import {
   createProfileClient,
@@ -60,13 +61,13 @@ interface AppCredentials {
 
 // ── Config detection ────────────────────────────────────────────────────────
 
-function appCredentials(side: "source" | "target"): AppCredentials | null {
-  const { appId, privateKey, installationId } = config.auth[side].app();
+function appCredentials(side: "source" | "target", hosting?: Hosting): AppCredentials | null {
+  const { appId, privateKey, installationId } = config.auth[side].app(hosting);
   if (!appId || !privateKey || !installationId) return null;
   return { appId, privateKey: decodeBase64Pem(privateKey), installationId };
 }
 
-const getSourceAppConfig = () => appCredentials("source");
+const getSourceAppConfig = (hosting?: Hosting) => appCredentials("source", hosting);
 const getTargetAppConfig = () => appCredentials("target");
 
 function sideConfig(app: AppCredentials | null, envPat?: string): SideAuthConfig {
@@ -91,8 +92,8 @@ export function getAuthConfig(): AuthConfig {
 }
 
 /** Whether a GitHub App is configured for the source. */
-export function isSourceAppConfigured(): boolean {
-  return getSourceAppConfig() !== null;
+export function isSourceAppConfigured(hosting?: Hosting): boolean {
+  return getSourceAppConfig(hosting) !== null;
 }
 
 /** Whether a GitHub App is configured for the target. */
@@ -101,8 +102,8 @@ export function isTargetAppConfigured(): boolean {
 }
 
 /** Whether any env-level auth (App or PAT) is available for the source. */
-export function isSourceAuthAvailable(): boolean {
-  return getSourceAppConfig() !== null || !!config.auth.source.pat();
+export function isSourceAuthAvailable(hosting?: Hosting): boolean {
+  return getSourceAppConfig(hosting) !== null || !!config.auth.source.pat(hosting);
 }
 
 /** Whether any env-level auth (App or PAT) is available for the target. */
@@ -136,8 +137,6 @@ export interface GitHubSourceConfig {
   authAvailable: boolean;
 }
 
-const configuredSourceApiUrl = () => config.sources.github.apiUrlOrDefault();
-
 /** Read the env-provided form defaults (source URL + pre-configured orgs). */
 export function getFormDefaults(): FormDefaults {
   let sourceApiUrl = "";
@@ -153,11 +152,11 @@ export function getFormDefaults(): FormDefaults {
   };
 }
 
-export function getGitHubSourceConfig(): GitHubSourceConfig {
+export function getGitHubSourceConfig(hosting?: Hosting): GitHubSourceConfig {
   try {
     return {
-      apiUrl: normalizeGitHubApiUrl(configuredSourceApiUrl()),
-      authAvailable: isSourceAuthAvailable(),
+      apiUrl: normalizeGitHubApiUrl(config.sources.github.apiUrlOrDefault(hosting)),
+      authAvailable: isSourceAuthAvailable(hosting),
     };
   } catch {
     return { apiUrl: "", authAvailable: false };
@@ -220,14 +219,23 @@ export function resolveSourceAuth(requestToken?: string, requestApp?: AppAuth): 
  * endpoints GraphQL doesn't expose (e.g. rulesets). Throws when no source auth
  * is configured (callers map that to a 400).
  */
-export function getSourceClients(signal?: AbortSignal): {
+export function getSourceClients(
+  signal?: AbortSignal,
+  hosting?: Hosting,
+): {
   gql: GitHubGraphQL;
   rest: GitHubClient;
   sourceApiUrl: string;
   getApiCalls: () => number;
 } {
-  const sourceAuth = resolveSourceAuth();
-  const sourceApiUrl = normalizeGitHubApiUrl(configuredSourceApiUrl());
+  const sourceAuth = resolveAuth(
+    undefined,
+    undefined,
+    () => getSourceAppConfig(hosting),
+    config.auth.source.pat(hosting),
+    "source",
+  );
+  const sourceApiUrl = normalizeGitHubApiUrl(config.sources.github.apiUrlOrDefault(hosting));
   const transport = sourceFetch(sourceApiUrl);
   let apiCalls = 0;
   // Each retry and pagination page reaches fetch, even when request hooks run only once.

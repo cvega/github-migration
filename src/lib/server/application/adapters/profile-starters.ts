@@ -1,4 +1,6 @@
 import { config } from "$lib/server/core/config";
+import type { Hosting } from "$lib/server/core/config/hosting";
+import { validateProfileCredentialScope } from "$lib/server/core/credential-scope";
 import {
   runBitbucketInventoryProfile,
   runGitLabInventoryProfile,
@@ -26,6 +28,8 @@ import {
 } from "$lib/server/source/gitlab/inventory";
 import { collectGitLabProfileEnrichment } from "$lib/server/source/gitlab/profile";
 import type { SourceNamespaceInventory } from "$lib/source/types";
+import type { SourceProvider } from "$lib/source-provider";
+import { resolveProfileConnection } from "./profile-connection";
 
 /**
  * Discovery and metric collection for one GitLab profile run. Optional
@@ -67,12 +71,12 @@ export function gitLabProfileRunnerDeps(
 }
 
 export const profileStarters = {
-  github: startOrgProfile,
-  gitlab: (namespace: string) => {
+  github: (namespace: string, hosting?: Hosting) => startOrgProfile(namespace, undefined, hosting),
+  gitlab: (namespace: string, hosting?: Hosting) => {
     // Resolve before creating a run so an invalid setting fails the request.
-    const requestBudget = getGitLabProfileRequestBudget();
+    const requestBudget = getGitLabProfileRequestBudget(hosting);
     return startGitLabProfile(namespace, {
-      buildSourceClient: getGitLabSourceClient,
+      buildSourceClient: () => getGitLabSourceClient(hosting),
       run: (client, input, onProgress) =>
         runGitLabInventoryProfile(
           client,
@@ -83,8 +87,8 @@ export const profileStarters = {
       newId: () => Bun.randomUUIDv7(),
     });
   },
-  "bitbucket-server": (namespace: string) => {
-    if (config.sources.bitbucket.edition() === "cloud")
+  "bitbucket-server": (namespace: string, hosting?: Hosting) => {
+    if ((hosting ?? config.sources.bitbucket.edition()) === "cloud")
       return startBitbucketServerProfile(namespace, {
         buildSourceClient: () => new CloudInventoryClient(),
         run: (client, input, onProgress) =>
@@ -96,7 +100,7 @@ export const profileStarters = {
         newId: () => Bun.randomUUIDv7(),
       });
     return startBitbucketServerProfile(namespace, {
-      buildSourceClient: getBitbucketServerSourceClient,
+      buildSourceClient: () => getBitbucketServerSourceClient(hosting),
       run: (client, input, onProgress) =>
         runBitbucketInventoryProfile(client, input, onProgress, {
           discover: (client, namespace, options) =>
@@ -113,3 +117,10 @@ export const profileStarters = {
     });
   },
 };
+
+export function startQueuedProfile(provider: SourceProvider, namespace: string, url: string) {
+  const { hosting } = resolveProfileConnection(provider, url);
+  if (validateProfileCredentialScope(provider, namespace, hosting))
+    throw new Error("Profile scope no longer permits this namespace");
+  profileStarters[provider](namespace, hosting);
+}

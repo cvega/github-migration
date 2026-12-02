@@ -1,4 +1,5 @@
 import { config } from "$lib/server/core/config";
+import type { Hosting } from "$lib/server/core/config/hosting";
 import { GitLabClient, normalizeGitLabApiUrl } from "./client";
 
 export interface GitLabSourceConfig {
@@ -14,23 +15,23 @@ export class GitLabSourceConfigurationError extends Error {
 }
 
 /** Return non-secret GitLab source configuration for server-rendered UI state. */
-export function getGitLabSourceConfig(): GitLabSourceConfig {
+export function getGitLabSourceConfig(hosting?: Hosting): GitLabSourceConfig {
   let apiUrl: string;
   try {
-    apiUrl = normalizeGitLabApiUrl(config.sources.gitlab.apiUrl() ?? "");
+    apiUrl = normalizeGitLabApiUrl(config.sources.gitlab.apiUrl(hosting) ?? "");
   } catch {
     return { apiUrl: "", authAvailable: false };
   }
   return {
     apiUrl,
-    authAvailable: Boolean(config.sources.gitlab.token()),
+    authAvailable: Boolean(config.sources.gitlab.token(hosting)),
   };
 }
 
 /** Build a GitLab client exclusively from GitLab-specific server credentials. */
-export function getGitLabSourceClient(): GitLabClient {
-  const baseUrl = config.sources.gitlab.apiUrl()?.trim();
-  const token = config.sources.gitlab.token();
+export function getGitLabSourceClient(hosting?: Hosting): GitLabClient {
+  const baseUrl = config.sources.gitlab.apiUrl(hosting)?.trim();
+  const token = config.sources.gitlab.token(hosting);
   if (!baseUrl || !token) {
     throw new GitLabSourceConfigurationError();
   }
@@ -46,6 +47,6 @@ export const DEFAULT_GITLAB_PROFILE_REQUEST_BUDGET =
   config.sources.gitlab.defaultProfileRequestBudget;
 
 /** Read the per-profile metric request budget; throws a value-free config issue when invalid. */
-export function getGitLabProfileRequestBudget(): number {
-  return config.sources.gitlab.profileRequestBudget();
+export function getGitLabProfileRequestBudget(hosting?: Hosting): number {
+  return config.sources.gitlab.profileRequestBudget(hosting);
 }

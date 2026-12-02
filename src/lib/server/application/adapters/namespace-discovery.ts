@@ -1,5 +1,6 @@
 import { getSourceClients, isSourceAppConfigured } from "$lib/server/core/auth";
 import { config } from "$lib/server/core/config";
+import type { Hosting } from "$lib/server/core/config/hosting";
 import { validateProfileCredentialScope } from "$lib/server/core/credential-scope";
 import { organizationPage } from "$lib/server/core/github-organizations";
 import { cloudWorkspacePage } from "$lib/server/source/bitbucket/cloud-inventory";
@@ -15,10 +16,14 @@ interface NamespacePage {
   next: number | null;
 }
 
-async function bitbucketProjectPage(cursor: number, signal: AbortSignal): Promise<NamespacePage> {
-  if (config.sources.bitbucket.edition() === "cloud")
+async function bitbucketProjectPage(
+  cursor: number,
+  signal: AbortSignal,
+  hosting?: Hosting,
+): Promise<NamespacePage> {
+  if ((hosting ?? config.sources.bitbucket.edition()) === "cloud")
     return cloudWorkspacePage(cursor, limit, signal);
-  const client = getBitbucketServerSourceClient();
+  const client = getBitbucketServerSourceClient(hosting);
   const data = await client.get<{
     values: { key: string; name: string }[];
     isLastPage: boolean;
@@ -40,8 +45,12 @@ function gitlabNextCursor(header: string | null, received: number, page: number)
   return header === "" ? null : Number(header) - 1;
 }
 
-async function gitlabGroupPage(cursor: number, signal: AbortSignal): Promise<NamespacePage> {
-  const client = getGitLabSourceClient();
+async function gitlabGroupPage(
+  cursor: number,
+  signal: AbortSignal,
+  hosting?: Hosting,
+): Promise<NamespacePage> {
+  const client = getGitLabSourceClient(hosting);
   const page = cursor + 1;
   const { data, headers } = await client.get<{ full_path: string; name: string }[]>(
     "/groups",
@@ -58,11 +67,15 @@ async function gitlabGroupPage(cursor: number, signal: AbortSignal): Promise<Nam
   };
 }
 
-async function githubOrganizationPage(cursor: number, signal: AbortSignal): Promise<NamespacePage> {
-  const { rest, sourceApiUrl } = getSourceClients();
+async function githubOrganizationPage(
+  cursor: number,
+  signal: AbortSignal,
+  hosting?: Hosting,
+): Promise<NamespacePage> {
+  const { rest, sourceApiUrl } = getSourceClients(undefined, hosting);
   return {
     host: new URL(sourceApiUrl).host,
-    ...(await organizationPage(rest, isSourceAppConfigured(), cursor, signal)),
+    ...(await organizationPage(rest, isSourceAppConfigured(hosting), cursor, signal)),
   };
 }
 
@@ -70,9 +83,11 @@ type PageReader = (
   provider: SourceProvider,
   cursor: number,
   signal: AbortSignal,
+  hosting?: Hosting,
 ) => Promise<NamespacePage>;
 
 interface EnterpriseWalk {
+  hosting?: Hosting;
   provider: SourceProvider;
   enterprise: string;
   signal: AbortSignal;
@@ -81,11 +96,11 @@ interface EnterpriseWalk {
 }
 
 /** Page through every namespace the source credentials can see. */
-async function walkVisibleNamespaces({ provider, signal, read, add }: EnterpriseWalk) {
+async function walkVisibleNamespaces({ provider, signal, read, add, hosting }: EnterpriseWalk) {
   let cursor = 0;
   for (let page = 0; ; page++) {
     if (page >= 10000) throw new Error("Enterprise discovery page limit exceeded");
-    const result = await read(provider, cursor, signal);
+    const result = await read(provider, cursor, signal, hosting);
     for (const item of result.entries) add(item.key);
     if (result.next === null) break;
     if (!Number.isSafeInteger(result.next) || result.next <= cursor)
@@ -95,8 +110,8 @@ async function walkVisibleNamespaces({ provider, signal, read, add }: Enterprise
 }
 
 // User memberships and App installation repositories are not an enterprise inventory.
-async function walkGitHubEnterprise({ enterprise, signal, add }: EnterpriseWalk) {
-  const { gql } = getSourceClients();
+async function walkGitHubEnterprise({ enterprise, signal, add, hosting }: EnterpriseWalk) {
+  const { gql } = getSourceClients(undefined, hosting);
   const seen = new Set<string>();
   let after: string | null = null;
   do {
@@ -123,17 +138,18 @@ async function walkGitHubEnterprise({ enterprise, signal, add }: EnterpriseWalk)
 }
 
 /** A cloud-hosted GitLab has no instance to enumerate, so its profiles name an enterprise group. */
-function gitlabSourceIsCloud(): boolean {
-  return getSourceProviderAdapter("gitlab").isCloudSourceUrl(getGitLabSourceConfig().apiUrl);
+function gitlabSourceIsCloud(hosting?: Hosting): boolean {
+  return getSourceProviderAdapter("gitlab").isCloudSourceUrl(getGitLabSourceConfig(hosting).apiUrl);
 }
 
 /** A named group stands for the whole enterprise; otherwise every visible group. */
 async function walkGitLabEnterprise(walk: EnterpriseWalk) {
   if (!walk.enterprise) {
-    if (gitlabSourceIsCloud()) throw new Error("GitLab.com requires an enterprise group");
+    if (gitlabSourceIsCloud(walk.hosting))
+      throw new Error("GitLab.com requires an enterprise group");
     return walkVisibleNamespaces(walk);
   }
-  const group = await getGitLabSourceClient().get<{ full_path: string }>(
+  const group = await getGitLabSourceClient(walk.hosting).get<{ full_path: string }>(
     `/groups/${encodeURIComponent(walk.enterprise)}`,
     {},
     { signal: walk.signal },
@@ -145,18 +161,19 @@ const GITHUB_ENTERPRISE_SLUG = /^[a-z0-9][a-z0-9-]{0,99}$/i;
 
 interface NamespaceDiscovery {
   /** Setting that limits which namespaces the server credentials may profile. */
-  scopeVariable: string;
-  readPage(cursor: number, signal: AbortSignal): Promise<NamespacePage>;
+  scopeVariable(hosting?: Hosting): string;
+  readPage(cursor: number, signal: AbortSignal, hosting?: Hosting): Promise<NamespacePage>;
   walkEnterprise(walk: EnterpriseWalk): Promise<void>;
   /** A parent namespace's profile already covers its descendants. */
   profilesIncludeDescendants: boolean;
   /** Why an enterprise selector cannot be used, or null when it can. */
-  enterpriseError(enterprise: unknown): string | null;
+  enterpriseError(enterprise: unknown, hosting?: Hosting): string | null;
 }
 
 const NAMESPACE_DISCOVERY: Record<SourceProvider, NamespaceDiscovery> = {
   github: {
-    scopeVariable: "GITHUB_SOURCE_ORGS",
+    scopeVariable: (hosting) =>
+      hosting === "cloud" ? "GITHUB_CLOUD_SOURCE_ORGS" : "GITHUB_SOURCE_ORGS",
     readPage: githubOrganizationPage,
     walkEnterprise: walkGitHubEnterprise,
     profilesIncludeDescendants: false,
@@ -166,13 +183,15 @@ const NAMESPACE_DISCOVERY: Record<SourceProvider, NamespaceDiscovery> = {
         : "Enter the GitHub enterprise slug.",
   },
   gitlab: {
-    scopeVariable: "GITLAB_SOURCE_GROUPS",
+    scopeVariable: (hosting) =>
+      hosting === "cloud" ? "GITLAB_CLOUD_SOURCE_GROUPS" : "GITLAB_SOURCE_GROUPS",
     readPage: gitlabGroupPage,
     walkEnterprise: walkGitLabEnterprise,
     profilesIncludeDescendants: true,
-    enterpriseError: (enterprise) => {
+    enterpriseError: (enterprise, hosting) => {
       const absent = enterprise === undefined || enterprise === "";
-      if (absent) return gitlabSourceIsCloud() ? "Enter the GitLab.com enterprise group." : null;
+      if (absent)
+        return gitlabSourceIsCloud(hosting) ? "Enter the GitLab.com enterprise group." : null;
       return typeof enterprise === "string" &&
         getSourceProviderAdapter("gitlab").isValidNamespace(enterprise)
         ? null
@@ -180,8 +199,8 @@ const NAMESPACE_DISCOVERY: Record<SourceProvider, NamespaceDiscovery> = {
     },
   },
   "bitbucket-server": {
-    get scopeVariable() {
-      return config.sources.bitbucket.edition() === "cloud"
+    scopeVariable(hosting) {
+      return (hosting ?? config.sources.bitbucket.edition()) === "cloud"
         ? "BITBUCKET_CLOUD_SOURCE_WORKSPACE"
         : "BITBUCKET_SOURCE_PROJECTS";
     },
@@ -192,23 +211,33 @@ const NAMESPACE_DISCOVERY: Record<SourceProvider, NamespaceDiscovery> = {
   },
 };
 
-function readPage(provider: SourceProvider, cursor: number, signal: AbortSignal) {
-  return NAMESPACE_DISCOVERY[provider].readPage(cursor, signal);
+function readPage(
+  provider: SourceProvider,
+  cursor: number,
+  signal: AbortSignal,
+  hosting?: Hosting,
+) {
+  return NAMESPACE_DISCOVERY[provider].readPage(cursor, signal, hosting);
 }
 
 /** Why an enterprise-wide profile request cannot start, or null when discovery may run. */
-export function enterpriseSelectionError(provider: SourceProvider, enterprise: unknown) {
-  return NAMESPACE_DISCOVERY[provider].enterpriseError(enterprise);
+export function enterpriseSelectionError(
+  provider: SourceProvider,
+  enterprise: unknown,
+  hosting?: Hosting,
+) {
+  return NAMESPACE_DISCOVERY[provider].enterpriseError(enterprise, hosting);
 }
 
 export async function discoverNamespacePage(
   provider: SourceProvider,
   cursor: number,
   signal: AbortSignal,
+  hosting?: Hosting,
 ) {
-  const page = await readPage(provider, cursor, signal);
+  const page = await readPage(provider, cursor, signal, hosting);
   const entries = page.entries.filter(
-    (item) => !validateProfileCredentialScope(provider, item.key),
+    (item) => !validateProfileCredentialScope(provider, item.key, hosting),
   );
   return { ...page, entries, observedAt: new Date().toISOString() };
 }
@@ -238,6 +267,7 @@ export async function enterpriseNamespaces(
   signal: AbortSignal,
   enterprise: string,
   read: PageReader = readPage,
+  hosting?: Hosting,
 ): Promise<EnterpriseDiscovery> {
   const discovery = NAMESPACE_DISCOVERY[provider];
   const keys = new Set<string>();
@@ -245,17 +275,17 @@ export async function enterpriseNamespaces(
   function add(key: string) {
     found.add(key);
     // Out-of-scope entries are only counted; admission rules apply to what may be queued.
-    if (validateProfileCredentialScope(provider, key)) return;
+    if (validateProfileCredentialScope(provider, key, hosting)) return;
     if (!getSourceProviderAdapter(provider).isValidNamespace(key))
       throw new Error("Invalid namespace in discovery");
     keys.add(key);
   }
-  await discovery.walkEnterprise({ provider, enterprise, signal, read, add });
+  await discovery.walkEnterprise({ provider, enterprise, signal, read, add, hosting });
   return {
     keys: discovery.profilesIncludeDescendants ? withoutCoveredDescendants(keys) : [...keys],
     found: found.size,
     outOfScope: found.size - keys.size,
-    scopeVariable: discovery.scopeVariable,
+    scopeVariable: discovery.scopeVariable(hosting),
   };
 }
 

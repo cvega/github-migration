@@ -35,6 +35,8 @@ afterEach(() => {
 
 describe("repository analysis source authentication", () => {
   test("requests a GitHub App installation token from the GHES API", async () => {
+    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "cloud";
+    process.env.GITHUB_CLOUD_SOURCE_ORGS = "other";
     process.env.GITHUB_SOURCE_URL = "https://ghes.example.com/";
     process.env.GITHUB_SOURCE_APP_ID = "111";
     process.env.GITHUB_SOURCE_APP_PRIVATE_KEY = Buffer.from(privateKey).toString("base64");

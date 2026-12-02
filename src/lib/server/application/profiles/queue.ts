@@ -6,8 +6,12 @@ import {
   enterpriseNamespaces,
   enterpriseSelectionError,
 } from "$lib/server/application/adapters/namespace-discovery";
-
+import {
+  resolveProfileConnection,
+  selectedProfileConnection,
+} from "$lib/server/application/adapters/profile-connection";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
+import { configIssueOf } from "$lib/server/core/config-issue";
 import { enqueueProfiles, profileQueueStatus } from "$lib/server/profile/database/queue";
 import { isSourceProvider } from "$lib/source-provider";
 import { operationResult } from "../operation-result";
@@ -29,16 +33,23 @@ export async function queueEnterpriseProfiles(
   const { sourceProvider, scope, enterprise } = input;
   if (!isSourceProvider(sourceProvider) || scope !== "enterprise")
     return operationResult({ error: "Choose an enterprise source." }, { status: 400 });
-  const enterpriseError = enterpriseSelectionError(sourceProvider, enterprise);
-  if (enterpriseError) return operationResult({ error: enterpriseError }, { status: 400 });
+  let connection: ReturnType<typeof resolveProfileConnection>;
   let discovery: EnterpriseDiscovery;
   try {
+    const selected = selectedProfileConnection(sourceProvider, input.sourceApiUrl);
+    const enterpriseError = enterpriseSelectionError(sourceProvider, enterprise, selected?.hosting);
+    if (enterpriseError) return operationResult({ error: enterpriseError }, { status: 400 });
+    connection = selected ?? resolveProfileConnection(sourceProvider);
     discovery = await enterpriseNamespaces(
       sourceProvider,
       signal,
       typeof enterprise === "string" ? enterprise : "",
+      undefined,
+      connection.hosting,
     );
   } catch (error) {
+    const issue = configIssueOf(error);
+    if (issue) return operationResult({ error: issue.text }, { status: 400 });
     const failure = describeDiscoveryFailure(sourceProvider, error);
     console.warn(`[profile queue] ${sourceProvider} discovery failed (${failure.log})`);
     return operationResult({ error: failure.message, reason: failure.reason }, { status: 502 });
@@ -53,7 +64,7 @@ export async function queueEnterpriseProfiles(
       { status: 422 },
     );
   }
-  const added = enqueueProfiles(sourceProvider, keys);
+  const added = enqueueProfiles(sourceProvider, keys, connection.apiUrl);
   recordOperatorAuditEvent(locals, {
     action: "profile.queued",
     resourceType: "profile",
