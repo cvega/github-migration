@@ -23,19 +23,21 @@ function jsonResponse(data: unknown, status = 200): Response {
 
 function clientWithResponses(responses: Response[]) {
   const calls: URL[] = [];
+  const inits: RequestInit[] = [];
   const client = new BitbucketServerClient({
     baseUrl: "https://bitbucket.example.com",
     username: "migration-user",
     password: "secret-password",
     maxRetries: 0,
-    fetch: async (input) => {
+    fetch: async (input, init) => {
       calls.push(new URL(input.toString()));
+      if (init) inits.push(init);
       const response = responses.shift();
       if (!response) throw new Error("unexpected fetch");
       return response;
     },
   });
-  return { calls, client };
+  return { calls, client, inits };
 }
 
 function page(values: unknown[], extra: Record<string, unknown> = {}): Response {
@@ -104,6 +106,31 @@ describe("Bitbucket repository profile metrics", () => {
       limit: "100",
       start: "0",
     });
+  });
+
+  test("counts a terminal Data Center page with a null next-page marker", async () => {
+    const { client, calls } = clientWithResponses([
+      jsonResponse({
+        size: 14,
+        isLastPage: true,
+        totalCount: 14,
+        nextPageStart: null,
+        start: 0,
+        limit: 100,
+        values: Array.from({ length: 14 }, () => ({})),
+      }),
+    ]);
+    const result = await collectBitbucketCommitMetric(client, {
+      path: "PC/service-api",
+      defaultBranch: "main",
+    });
+    expect(result.observation).toEqual({
+      kind: "exact",
+      value: 14,
+      basis: "reported",
+      scope: BITBUCKET_COMMITS_SCOPE,
+    });
+    expect(calls).toHaveLength(1);
   });
 
   test.each([3, undefined])(
@@ -202,6 +229,107 @@ describe("Bitbucket repository profile metrics", () => {
     });
   });
 
+  test.each([
+    ["empty", { size: 0, values: [], isLastPage: true }, "exact"],
+    ["nonempty", { size: 1, values: [{}], isLastPage: true }, "unavailable"],
+    ["inconsistent", { size: 0, values: [{}], isLastPage: true }, "unavailable"],
+  ])("checks branches after a missing default commit when %s", async (_name, branches, kind) => {
+    const { client, calls, inits } = clientWithResponses([
+      jsonResponse(
+        {
+          errors: [{ exceptionName: "com.atlassian.bitbucket.commit.NoSuchCommitException" }],
+        },
+        404,
+      ),
+      jsonResponse(branches),
+    ]);
+    const result = await collectBitbucketCommitMetric(client, {
+      path: "PC/service-api",
+      defaultBranch: "main",
+    });
+    expect(result.observation).toEqual(
+      kind === "exact"
+        ? { kind: "exact", value: 0, basis: "reported", scope: BITBUCKET_COMMITS_SCOPE }
+        : { kind: "unavailable", reason: "not-found-or-hidden", scope: BITBUCKET_COMMITS_SCOPE },
+    );
+    expect(calls).toHaveLength(2);
+    expect(inits.map((init) => new Headers(init.headers).get("authorization"))).toEqual([
+      `Basic ${Buffer.from("migration-user:secret-password").toString("base64")}`,
+      `Basic ${Buffer.from("migration-user:secret-password").toString("base64")}`,
+    ]);
+    expect(calls[1]?.pathname).toBe("/rest/api/1.0/projects/PC/repos/service-api/branches");
+    expect(Object.fromEntries(calls[1]?.searchParams ?? [])).toEqual({ limit: "1" });
+  });
+
+  test("preserves branch permission denial while checking a missing commit", async () => {
+    const { client, calls } = clientWithResponses([
+      jsonResponse(
+        { errors: [{ exceptionName: "com.atlassian.bitbucket.commit.NoSuchCommitException" }] },
+        404,
+      ),
+      jsonResponse({}, 403),
+    ]);
+    const result = await collectBitbucketCommitMetric(client, {
+      path: "PC/service-api",
+      defaultBranch: "main",
+    });
+    expect(result.observation).toEqual({
+      kind: "unavailable",
+      reason: "forbidden",
+      scope: BITBUCKET_COMMITS_SCOPE,
+    });
+    expect(calls).toHaveLength(2);
+  });
+
+  test.each([
+    { errors: [{ exceptionName: "com.atlassian.bitbucket.content.NoSuchPathException" }] },
+    { errors: [{ message: "sensitive provider content" }] },
+  ])("does not probe branches for an unrelated 404", async (response) => {
+    const { client, calls } = clientWithResponses([jsonResponse(response, 404)]);
+    const result = await collectBitbucketCommitMetric(client, {
+      path: "PC/service-api",
+      defaultBranch: "main",
+    });
+    expect(result.observation).toEqual({
+      kind: "unavailable",
+      reason: "not-found-or-hidden",
+      scope: BITBUCKET_COMMITS_SCOPE,
+    });
+    expect(calls).toHaveLength(1);
+    expect(JSON.stringify(result)).not.toContain("sensitive provider content");
+  });
+
+  test("propagates cancellation while checking branches", async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    const client = new BitbucketServerClient({
+      baseUrl: "https://bitbucket.example.com",
+      username: "migration-user",
+      password: "secret-password",
+      maxRetries: 0,
+      fetch: async (_input, init) => {
+        calls++;
+        if (calls === 1) {
+          return jsonResponse(
+            {
+              errors: [{ exceptionName: "com.atlassian.bitbucket.commit.NoSuchCommitException" }],
+            },
+            404,
+          );
+        }
+        controller.abort();
+        throw init?.signal?.reason;
+      },
+    });
+    await expect(
+      collectBitbucketCommitMetric(
+        client,
+        { path: "PC/service-api", defaultBranch: "main" },
+        { signal: controller.signal },
+      ),
+    ).rejects.toMatchObject({ status: 0 });
+    expect(calls).toBe(2);
+  });
   test.each([
     ["an empty repository", { values: [], isLastPage: true, size: 0 }, 0],
     ["a single page", { values: [{}, {}], isLastPage: true, size: 2 }, 2],
