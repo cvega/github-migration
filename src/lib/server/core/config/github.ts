@@ -1,4 +1,5 @@
 import { ConfigIssueError } from "../config-issue";
+import type { ConfigVariable } from "./catalog";
 import { githubConfigured, type Hosting } from "./hosting";
 import { catalogDefault, type SettingReader } from "./read";
 
@@ -29,6 +30,8 @@ export function authSettings(read: SettingReader) {
     }),
   });
   return {
+    missingSettings: (names: readonly ConfigVariable[]) =>
+      names.filter((name) => !read.trimmed(name)),
     source: {
       pat: (hosting = githubHosting(read)) => side(sourcePrefix(hosting)).pat(),
       app: (hosting = githubHosting(read)) => side(sourcePrefix(hosting)).app(),

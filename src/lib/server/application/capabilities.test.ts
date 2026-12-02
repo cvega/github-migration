@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { getMigrationTargetProfiles } from "../core/targets";
 import { getCapabilityReport, getMigrationCapability, logCapabilityReport } from "./capabilities";
+import { setupRoutes } from "./dashboard/setup-routes";
 
 const KEYS = [
+  "GITHUB_CLOUD_SOURCE_APP_ID",
+  "GHEC_TARGET_APP_PRIVATE_KEY",
+  "GITHUB_SOURCE_URL",
+  "GITHUB_CLOUD_SOURCE_URL",
+  "BITBUCKET_CLOUD_SOURCE_USERNAME",
   "GITLAB_CLOUD_SOURCE_TOKEN",
   "GITLAB_CLOUD_SOURCE_USERNAME",
   "GITLAB_CLOUD_SOURCE_GROUPS",
@@ -67,6 +74,68 @@ function configureBitbucketGhes(): void {
 }
 
 describe("migration capability report", () => {
+  test.each([
+    ["", "GitHub.com"],
+    ["https://api.example.ghe.com", "GHE.com"],
+  ])("labels both connections for each vendor with GitHub cloud at %s", (apiUrl, githubLabel) => {
+    Object.assign(process.env, {
+      GITHUB_CLOUD_SOURCE_URL: apiUrl,
+      GITHUB_CLOUD_SOURCE_TOKEN: "fixture",
+      GITHUB_SOURCE_URL: "https://ghes.example.com",
+      GITLAB_SOURCE_URL: "https://gitlab.example.com",
+      GITLAB_CLOUD_SOURCE_TOKEN: "fixture",
+      BITBUCKET_SOURCE_URL: "https://bitbucket.example.com",
+      BITBUCKET_CLOUD_SOURCE_USERNAME: "fixture",
+    });
+    const [target] = getMigrationTargetProfiles();
+    if (!target) throw new Error("Missing default GHEC target");
+    const { routes, targetIssues } = setupRoutes(target, getCapabilityReport().migrations);
+    expect(routes.map(({ label }) => label)).toEqual([
+      githubLabel,
+      "GitHub Enterprise Server",
+      "GitLab.com",
+      "GitLab Self-Managed",
+      "Bitbucket Cloud",
+      "Bitbucket Data Center",
+    ]);
+    expect(targetIssues).toHaveLength(2);
+    expect(targetIssues).toContain("ARCHIVE_DIR is required");
+    expect(routes.flatMap(({ issues }) => issues)).not.toContain("ARCHIVE_DIR is required");
+  });
+
+  test("guides partial GitHub App setup and lists each missing source setting once", () => {
+    Object.assign(process.env, {
+      GITHUB_CLOUD_SOURCE_APP_ID: "configured-id",
+      GHEC_TARGET_APP_PRIVATE_KEY: "configured-key",
+      GITLAB_SOURCE_URL: "https://gitlab.example.com",
+      GHES_TARGET_URL: "https://ghes.example.com",
+    });
+    const targets = getMigrationTargetProfiles().map((profile) =>
+      setupRoutes(
+        profile,
+        getCapabilityReport().migrations.filter((c) => c.targetProfileId === profile.id),
+      ),
+    );
+    const [cloud, enterprise] = targets;
+    expect(cloud?.routes[0]?.issues).toEqual([
+      "GitHub.com isn't configured. Set GITHUB_CLOUD_SOURCE_TOKEN or GITHUB_CLOUD_SOURCE_APP_PRIVATE_KEY and GITHUB_CLOUD_SOURCE_APP_INSTALLATION_ID.",
+    ]);
+    expect(cloud?.targetIssues).toContain(
+      "Missing GitHub target authentication. Set GHEC_TARGET_TOKEN or GHEC_TARGET_APP_ID and GHEC_TARGET_APP_INSTALLATION_ID.",
+    );
+    expect(JSON.stringify(targets)).not.toContain("configured-key");
+    expect(enterprise?.targetIssues).toContain("EXPORTER_ARCHIVE_VOLUME is required");
+    expect(enterprise?.routes.flatMap(({ issues }) => issues)).not.toContain(
+      "EXPORTER_ARCHIVE_VOLUME is required",
+    );
+    const gitlab = enterprise?.routes.find(({ label }) => label === "GitLab Self-Managed");
+    expect(gitlab?.issues).toContain(
+      "GitLab Self-Managed isn't configured. Set GITLAB_SOURCE_TOKEN.",
+    );
+    expect(gitlab?.issues).not.toContain("GITLAB_SOURCE_TOKEN is required");
+    expect(gitlab?.issues).toContain("GITLAB_EXPORTER_IMAGE is required");
+  });
+
   test("reports stable blockers for every default-target source route", () => {
     expect(getCapabilityReport().migrations).toEqual([
       {

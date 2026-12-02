@@ -1,10 +1,8 @@
 <script lang="ts">
 	import Octicon from "$lib/components/Octicon.svelte";
-	import { getSourceProviderAdapter } from "$lib/source-provider";
 
 	let { data } = $props();
 	const setup = $derived(data.setup);
-	const targetProfiles = $derived(data.targetProfiles ?? []);
 </script>
 
 <svelte:head><title>Setup - GitHub Migration Toolkit</title></svelte:head>
@@ -14,7 +12,7 @@
 		<div>
 			<h1 class="text-xl font-semibold text-gray-50">Setup</h1>
 			<p class="mt-1 max-w-2xl text-sm text-gray-400">
-				Profile and migrate repositories from GitHub, GitLab, or Bitbucket Server/Data Center
+				Profile and migrate repositories from GitHub, GitLab, or Bitbucket
 				to configured GitHub targets.
 			</p>
 		</div>
@@ -143,28 +141,33 @@ BITBUCKET_SOURCE_SSH_PRIVATE_KEY=...</pre>
 			</p>
 		</div>
 		<div class="divide-y divide-gray-700 overflow-hidden rounded-md border border-gray-700">
-			{#each targetProfiles as profile (profile.id)}
+			{#each data.targets as profile (profile.id)}
 				<article class="bg-gray-950 px-4 py-4">
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<h3 class="flex items-center gap-2 font-medium text-gray-100"><Octicon name={profile.platform === "ghec" ? "cloud" : "server"} size={16} class="text-gray-400" />{profile.displayName}</h3>
 						<span class="inline-flex items-center gap-1.5 text-xs font-medium {profile.serverMigrationReady ? 'text-green-400' : 'text-yellow-400'}"><Octicon name={profile.serverMigrationReady ? "check-circle-fill" : "alert"} size={12} />{profile.serverMigrationReady ? "Migration ready" : "Execution setup incomplete"}</span>
 					</div>
 					<div class="mt-3 space-y-4">
+						{#if profile.targetIssues.length}
+							<ul aria-label="Target configuration issues" class="space-y-1 wrap-anywhere text-xs text-yellow-400">
+								{#each profile.targetIssues as issue (issue)}<li>{issue}</li>{/each}
+							</ul>
+						{/if}
 						<dl class="grid gap-x-8 gap-y-2 text-sm sm:grid-cols-2">
 							<div><dt class="text-xs text-gray-500">API URL</dt><dd class="text-machine mt-0.5 break-all text-gray-300">{profile.apiUrl}</dd></div>
 							<div><dt class="text-xs text-gray-500">Migration credential scope</dt><dd class="text-machine mt-0.5 break-all text-gray-300">{profile.organizations.length ? profile.organizations.join(", ") : "Not restricted by organization"}</dd></div>
 						</dl>
 						<div class="divide-y divide-gray-700 border-y border-gray-700">
-							{#each profile.capabilities ?? [] as capability (`${capability.sourceEdition ?? capability.sourceProvider}:${profile.id}`)}
+							{#each profile.routes as capability (capability.edition)}
 								<div class="py-2.5">
 									<div class="flex items-center justify-between gap-3 text-xs">
-										<span class="font-medium text-gray-300">{getSourceProviderAdapter(capability.sourceProvider).displayName}</span>
+										<span class="font-medium text-gray-300">{capability.label}</span>
 										<span class={capability.status === "ready" ? "text-green-400" : capability.status === "unsupported" ? "text-gray-500" : "text-yellow-400"}>{capability.status === "ready" ? "Ready" : capability.status === "unsupported" ? "Unsupported" : "Blocked"}</span>
 									</div>
-									{#if capability.reasons.length}
+									{#if capability.issues.length}
 										<ul class="mt-1.5 space-y-1 text-xs text-gray-500">
-											{#each capability.reasons as reason (reason.code)}
-												<li>{reason.message}{#if reason.environment.length}<span class="text-machine block text-gray-600">{reason.environment.join(", ")}</span>{/if}</li>
+											{#each capability.issues as issue (issue)}
+												<li class="wrap-anywhere">{issue}</li>
 											{/each}
 										</ul>
 									{/if}

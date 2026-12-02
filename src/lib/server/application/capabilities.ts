@@ -3,8 +3,9 @@ import {
   supportsMigrationTarget,
   type TargetPlatform,
 } from "$lib/migration-target";
+import type { ConfigVariable } from "$lib/server/core/config/catalog";
 import type { Hosting } from "$lib/server/core/config/hosting";
-import { matchSourceEdition } from "$lib/source/editions";
+import { matchSourceEdition, type SourceEdition } from "$lib/source/editions";
 import {
   getSourceProviderAdapter,
   SOURCE_PROVIDERS,
@@ -40,7 +41,7 @@ interface CapabilityReason {
 
 export interface MigrationCapability {
   sourceProvider: SourceProvider;
-  sourceEdition?: string;
+  sourceEdition?: SourceEdition["id"];
   targetProfileId: string;
   targetPlatform: TargetPlatform | null;
   status: CapabilityStatus;
@@ -61,7 +62,7 @@ interface CapabilityLogger {
   info(message: string): void;
 }
 
-const TARGET_AUTH_ENV = [
+export const TARGET_AUTH_ENV: ConfigVariable[] = [
   "GHEC_TARGET_TOKEN",
   "GHEC_TARGET_APP_ID",
   "GHEC_TARGET_APP_PRIVATE_KEY",
