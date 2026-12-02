@@ -161,8 +161,9 @@ export function profileDraft(
     scopedReports,
     directOnly,
   );
+  const origin = URL.parse(configuredGrantSource(draftProvider(kind)))?.origin;
   const mapped: string[] = [];
-  for (const saved of listIdentityMappings(target.apiUrl, org)) {
+  for (const saved of listIdentityMappings(target.apiUrl, org, origin ?? "")) {
     if (
       saved.sourceKind === kind &&
       saved.status === "approved" &&

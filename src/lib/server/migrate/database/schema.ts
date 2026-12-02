@@ -41,7 +41,7 @@ export const MIGRATE_DURABLE_TABLES = [
     name: "migration_identity_mappings",
     purpose: "Approved source-to-target identity decisions",
     notes:
-      "Scoped by target API, source kind, and source identity, and by organization for team merges and mannequins; a GHES user decision applies to the whole instance. Each decision maps a user or merges a team into an existing one, or keeps a GHES user separate under a new login. Mannequin mappings added through the panel retain the configured source label. GHEC approvals retain the last reclaim status and observation time",
+      "Scoped by source origin, target API, source kind, and source identity, and by organization for team merges and mannequins; a GHES user decision applies to the whole instance. Each decision maps a user or merges a team into an existing one, or keeps a GHES user separate under a new login. Mannequin mappings added through the panel retain the configured source label. GHEC approvals retain the last reclaim status and observation time",
   },
 ] as const satisfies readonly DurableTableContract[];
 
@@ -101,6 +101,7 @@ const MIGRATE_DDL = `
   );
 
   CREATE TABLE IF NOT EXISTS migration_identity_mappings (
+    source_origin TEXT NOT NULL DEFAULT '',
     target_api_url TEXT NOT NULL,
     target_org TEXT NOT NULL COLLATE NOCASE,
     source_kind TEXT NOT NULL,
@@ -118,7 +119,7 @@ const MIGRATE_DDL = `
     ),
     status TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    PRIMARY KEY (target_api_url, target_org, source_kind, source_identity),
+    PRIMARY KEY (source_origin, target_api_url, target_org, source_kind, source_identity),
     -- A GHES user decision applies to the whole instance and is stored with an
     -- empty organization; a team merge or mannequin mapping names its organization.
     CHECK ((target_org = '') = (source_kind IN ('ghe-migrator:bitbucket-server', 'ghe-migrator:gitlab')))
@@ -197,7 +198,7 @@ export function pruneTerminalMigrationHistory(
 /** Migrate domain store descriptor — see `$lib/server/schemas`. */
 export const migrateStore: DomainStore = {
   domain: "migrate",
-  version: 16,
+  version: 17,
   tables: MIGRATE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(MIGRATE_DDL)).immediate();

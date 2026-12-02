@@ -13,6 +13,7 @@ test("matches IDs and unique logins but blocks ambiguous or duplicate decisions"
   });
   const mapping = (sourceKind: string, sourceIdentity: string): IdentityMapping => ({
     targetApiUrl: "https://api.github.com",
+    sourceOrigin: "",
     targetOrg: "org",
     sourceKind,
     sourceIdentity,

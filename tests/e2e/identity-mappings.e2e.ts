@@ -41,6 +41,16 @@ test("saves an organization member reclaim and imports mappings", async ({ page 
     await page.screenshot({path:test.info().outputPath(`invitations-${width}.png`),fullPage:true});
   }
   await page.getByRole("button", { name: "Import CSV" }).click();
+  const origin = page.getByLabel("Source origin");
+  await expect(origin).toHaveValue("");
+  await origin.focus();
+  await origin.press("ArrowDown");
+  await expect(origin).not.toHaveValue("");
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({width,height:844});
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.screenshot({path:test.info().outputPath(`mapping-origin-${width}.png`),fullPage:true});
+  }
   await page.getByLabel("CSV file").setInputFiles({
     name: "mappings.csv",
     mimeType: "text/csv",

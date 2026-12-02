@@ -360,3 +360,29 @@ test("storage keeps GHES user decisions instance-wide and every other mapping pe
     );
   expect(listOrganizationIdentityMappings("https://ghes.example/api/v3", "")).toEqual([]);
 });
+
+test("isolates the same mannequin login by normalized source origin and target-only scope", () => {
+  const target = "https://api.github.com";
+  const kind = "mannequin-login";
+  const save = (api: string, targetLogin: string) =>
+    saveIdentityMappings(
+      target,
+      "org",
+      kind,
+      [{ sourceIdentity: "alice", targetLogin }],
+      null,
+      api,
+    );
+  save("https://ONE.example:443/api", "one");
+  save("https://one.example/other", "one");
+  save("https://one.example:8443/api", "two");
+  save("", "three");
+  const find = (origin: string) => findIdentityMapping(target, "org", kind, "alice", origin);
+  expect(listOrganizationIdentityMappings(target, "org")).toHaveLength(3);
+  expect(find("https://one.example")?.targetLogin).toBe("one");
+  expect(find("https://one.example:8443")?.targetLogin).toBe("two");
+  expect(find("")?.targetLogin).toBe("three");
+  expect(removeIdentityMapping(target, "org", kind, "alice", "https://one.example")).toBe(true);
+  expect(find("https://one.example")).toBeNull();
+  expect(find("https://one.example:8443")?.targetLogin).toBe("two");
+});

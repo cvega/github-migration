@@ -73,6 +73,14 @@
 	};
 </script>
 
+{#snippet csvSource()}
+  {#if sourceKind?.startsWith("mannequin-") && data.reclaimSources.length}
+    <label>Source origin<select name="csvOrigin"><option value="">Target-only mannequins</option>
+      {#each [...new Set(data.reclaimSources.map(s => s.origin))] as origin (origin)}<option value={origin}>{origin}</option>{/each}
+    </select></label>
+  {/if}
+{/snippet}
+
 <svelte:head><title>Mappings - GitHub Migration Toolkit</title></svelte:head>
 <div class="mx-auto max-w-5xl space-y-5" class:panel-open={editor === "manual" && scope && panelSources.length}>
 	<header><h1 class="text-2xl font-semibold text-gray-50">Mappings</h1>
@@ -116,7 +124,7 @@
 			<h3 class="font-semibold">{pending ? `Decide ${editing.sourceLabel}` : `Edit ${kind} mapping for ${editing.sourceLabel}`}</h3>
 			<p class="text-sm text-gray-400">In <span class="break-all font-mono text-gray-200">{place(editing)}</span>{#if isGhes(editing.sourceKind)}. {editing.targetOrg ? `Team decisions apply to ${editing.targetOrg}.` : "User decisions apply to this GHES instance."}{/if}</p>
 			<input type="hidden" name="target" value={editing.targetId} /><input type="hidden" name="organization" value={editing.organization} />
-			<input type="hidden" name="sourceKind" value={editing.sourceKind} /><input type="hidden" name="sourceKey" value={editing.sourceKey} />
+			<input type="hidden" name="sourceKind" value={editing.sourceKind} /><input type="hidden" name="sourceKey" value={editing.sourceKey} /><input type="hidden" name="sourceOrigin" value={editing.sourceOrigin} />
 			{#if !pending}<input type="hidden" name="previousLogin" value={editing.targetLogin} /><input type="hidden" name="previousDecision" value={editing.decision} />{/if}
 			{#key rowEditor}
 				{#if isGhes(editing.sourceKind)}
@@ -144,6 +152,7 @@
 				<label>Source identity type<select name="sourceKind" value={sourceKind} onchange={e => source = e.currentTarget.value}>
 					{#each sources as [id, label] (id)}<option value={id}>{label}</option>{/each}
 				</select></label>
+          {@render csvSource()}
 			</div>
 			<p class="text-sm text-gray-400">{isGhesUser(sourceKind) ? "User decisions apply to this GHES instance, so every organization exports the same users." : isGhes(sourceKind) ? `Team decisions apply to ${scope.organization}.` : `Mannequin mappings apply to ${scope.organization}.`}
 				{isGhes(sourceKind) ? "Names that still need a decision have an empty target. Fill them in and import the file." : ""}</p>
@@ -168,6 +177,7 @@
 				<label>Source identity type<select name="sourceKind" value={sourceKind} onchange={e => source = e.currentTarget.value}>
 					{#each sources as [id, label] (id)}<option value={id}>{label}</option>{/each}
 				</select></label>
+          {@render csvSource()}
 			</div>
 			{#if isGhesUser(sourceKind)}<p class="text-sm text-gray-400">User decisions apply to this GHES instance.</p>{/if}
 			{#if editor === "manual"}
@@ -194,8 +204,8 @@
 	{#if form?.error || form?.success}<p role="status" class="text-sm {form.error ? 'text-red-400' : 'text-green-400'}">{form.error ?? form.success}</p>{/if}
 	<div class="overflow-hidden rounded-md border border-gray-700">
 		<div class="hidden grid-cols-[1fr_1fr_5rem] gap-4 bg-gray-900 px-4 py-2 text-sm text-gray-400 sm:grid"><span>Source {teams ? "group or team" : "user"}</span><span>GitHub {kind}</span></div>
-		{#each rows as row ([row.targetId,row.targetOrg,row.sourceKind,row.sourceKey].join("\0"))}
-      {@const reclaimStatus = row.targetId === data.target.id ? data.reclaimStatuses[row.organization]?.[JSON.stringify([row.sourceKind,row.sourceKey])] : null}
+		{#each rows as row ([row.targetId,row.targetOrg,row.sourceOrigin,row.sourceKind,row.sourceKey].join("\0"))}
+      {@const reclaimStatus = row.targetId === data.target.id ? data.reclaimStatuses[row.organization]?.[JSON.stringify([row.sourceOrigin,row.sourceKind,row.sourceKey])] : null}
 			<div class="grid items-center gap-2 border-t border-gray-800 px-4 py-3 sm:grid-cols-[1fr_1fr_5rem] sm:gap-4">
 				<span class="min-w-0"><span class="block break-words font-mono text-sm">{row.sourceLabel}</span><span class="block break-all text-[13px] text-gray-400">{row.sourceDescription ?? place(row)}</span>{#if row.reservedLogin}<span class="block text-[13px] text-gray-400">Reserved login on GitHub</span>{/if}</span>
 				{#if row.targetLogin === null}
@@ -220,7 +230,7 @@
 					</span>
 				{/if}
 				<form method="POST" action={action("removeMapping")} use:enhance={submit} class="flex gap-2 sm:justify-end">
-					<input type="hidden" name="target" value={row.targetId} /><input type="hidden" name="organization" value={row.organization} /><input type="hidden" name="sourceKind" value={row.sourceKind} /><input type="hidden" name="sourceKey" value={row.sourceKey} />
+					<input type="hidden" name="target" value={row.targetId} /><input type="hidden" name="organization" value={row.organization} /><input type="hidden" name="sourceKind" value={row.sourceKind} /><input type="hidden" name="sourceKey" value={row.sourceKey} /><input type="hidden" name="sourceOrigin" value={row.sourceOrigin} />
 					<button type="button" disabled={!interactive || busy} aria-label={row.targetLogin === null ? `Decide ${row.sourceLabel} in ${place(row)}` : `Edit mapping for ${row.sourceLabel}`} title={row.targetLogin === null ? "Decide" : "Edit mapping"} class="row-action hover:text-blue-400" onclick={(event) => editor = { row, trigger: event.currentTarget }}><Octicon name="pencil" /></button>
 					<button type="submit" disabled={busy} aria-label={`Remove mapping for ${row.sourceLabel}`} title="Remove mapping" class="row-action hover:text-red-400"><Octicon name="trash" /></button>
 				</form>

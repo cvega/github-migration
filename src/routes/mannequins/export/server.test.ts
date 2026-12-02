@@ -68,11 +68,18 @@ async function download(
   return GET({ url, locals: { authEnabled: false } } as never);
 }
 
-function upload(target: string, organization: string, sourceKind: string, csv: string) {
+function upload(
+  target: string,
+  organization: string,
+  sourceKind: string,
+  csv: string,
+  origin = "",
+) {
   const body = new FormData();
   body.set("target", target);
   body.set("organization", organization);
   body.set("sourceKind", sourceKind);
+  body.set("csvOrigin", origin);
   body.set("csv", new File([csv], "mappings.csv", { type: "text/csv" }));
   const save = actions.saveMappings;
   if (!save) throw new Error("Missing save action");
@@ -667,4 +674,37 @@ describe("profile mapping drafts", () => {
     expect(await summary(kind)).toEqual({ status: "unavailable", count: null, reserved: null });
     expect(await summary(`${kind}:team`)).toEqual({ status: "exact", count: 0, reserved: 0 });
   });
+});
+
+test("downloads one origin and refuses to import its logins into target-only scope", async () => {
+  const origin = "https://gitlab.example";
+  const target = "https://api.github.com";
+  const kind = "mannequin-login";
+  for (const [api, targetLogin] of [
+    [origin, "alice"],
+    ["", "other"],
+  ] as const)
+    saveIdentityMappings(
+      target,
+      "cloud-org",
+      kind,
+      [{ sourceIdentity: "ghost", targetLogin }],
+      null,
+      api,
+    );
+  const url = new URL(
+    "http://localhost/mannequins/export?target=ghec&org=cloud-org&sourceKind=mannequin-login",
+  );
+  url.searchParams.set("csvOrigin", origin);
+  const csv = await (await GET({ url, locals: { authEnabled: false } } as never)).text();
+  expect(csv).toBe(
+    "source_identity,target_username,source_origin\nghost,alice,https://gitlab.example\n",
+  );
+  expect(await upload("ghec", "cloud-org", kind, csv)).toMatchObject({ status: 400 });
+  expect(await upload("ghec", "cloud-org", kind, csv, origin)).toMatchObject({
+    success: "Saved mapping for ghost.",
+  });
+  expect(await (await download("ghec", "cloud-org", kind)).text()).toBe(
+    "source_identity,target_username\nghost,other\n",
+  );
 });

@@ -659,7 +659,7 @@ describe("mannequin target selection", () => {
       const statuses = async () =>
         (await load({ url: new URL("http://localhost/mannequins?target=ghec") } as never))
           ?.reclaimStatuses["cloud-org"];
-      const key = JSON.stringify(["mannequin-login", "alice"]);
+      const key = JSON.stringify(["", "mannequin-login", "alice"]);
       expect(await statuses()).toEqual({});
       expect(fetchMock).toHaveBeenCalledTimes(0);
       listFails = true;
@@ -711,14 +711,15 @@ describe("mannequin target selection", () => {
         { sourceIdentity: "fresh", targetLogin: "target-e" },
       ]);
       await refresh();
-      const fresh = (await statuses())?.[JSON.stringify(["mannequin-login", "fresh"])]?.ready;
+      const fresh = (await statuses())?.[JSON.stringify(["", "mannequin-login", "fresh"])]?.ready;
       if (!fresh) throw new Error("Missing fresh ready identity");
       data.set("ready:cloud-org", fresh);
       editDuringCheck = true;
       expect(await send()).toMatchObject({ success: expect.stringContaining("mapping changed") });
       expect(mutations).toBe(2);
       editDuringCheck = false;
-      const replacement = (await statuses())?.[JSON.stringify(["mannequin-login", "fresh"])]?.ready;
+      const replacement = (await statuses())?.[JSON.stringify(["", "mannequin-login", "fresh"])]
+        ?.ready;
       if (!replacement) throw new Error("Missing replacement identity");
       data.set("ready:cloud-org", replacement);
       expect(await send()).toMatchObject({ success: "Sent 1 invitation." });
@@ -1176,23 +1177,23 @@ test("saved reclaim status requires matching claimant or confirmed invitation in
     await refresh();
     const page = await load({ url: new URL("http://localhost/mannequins?target=ghec") } as never);
     expect(page?.reclaimStatuses[org]).toMatchObject({
-      [JSON.stringify(["mannequin-login", "claimed"])]: {
+      [JSON.stringify(["", "mannequin-login", "claimed"])]: {
         text: "Claimed their history",
         tone: "success",
       },
-      [JSON.stringify(["mannequin-login", "sent"])]: {
+      [JSON.stringify(["", "mannequin-login", "sent"])]: {
         text: "Invitation sent · waiting for them to accept",
       },
-      [JSON.stringify(["mannequin-login", "edited"])]: { text: "" },
-      [JSON.stringify(["mannequin-login", "uncertain"])]: {
+      [JSON.stringify(["", "mannequin-login", "edited"])]: { text: "" },
+      [JSON.stringify(["", "mannequin-login", "uncertain"])]: {
         text: "Invitation may have been sent · check GitHub before sending again",
         tone: "warning",
       },
-      [JSON.stringify(["mannequin-login", "other-claimant"])]: {
+      [JSON.stringify(["", "mannequin-login", "other-claimant"])]: {
         text: "Claimed by @someone-else",
         tone: "danger",
       },
-      [JSON.stringify(["mannequin-login", "before-import"])]: {
+      [JSON.stringify(["", "mannequin-login", "before-import"])]: {
         text: "Mapped · ready to invite after import",
       },
     });

@@ -13,7 +13,12 @@ import {
 } from "$lib/server/migrate/identity-input";
 import { mappingParts } from "$lib/source/mapping-key";
 import { draftCsvRows, profileDraft } from "./profile-draft";
-import { configuredMappingApi, isMappingScope, type MappingTarget } from "./saved";
+import {
+  configuredMappingApi,
+  isMappingScope,
+  type MappingTarget,
+  selectedReclaimOrigin,
+} from "./saved";
 
 /**
  * The rows Mappings lists for one identity type in this scope: approved
@@ -24,10 +29,15 @@ function exportedMappings(
   target: MappingTarget,
   organization: string,
   sourceKind: IdentitySourceKind,
+  origin: string,
 ): IdentityMapping[] {
   const ghes = sourceKind.startsWith("ghe-migrator:");
   const api = configuredMappingApi(sourceKind);
-  return listIdentityMappings(target.apiUrl, organization).filter(
+  return listIdentityMappings(
+    target.apiUrl,
+    organization,
+    ghes ? (URL.parse(api)?.origin ?? "") : origin,
+  ).filter(
     (mapping) =>
       mapping.sourceKind === sourceKind &&
       (!ghes || mappingParts(mapping.sourceIdentity)?.api === api) &&
@@ -51,6 +61,12 @@ export async function exportMappingsCsv(url: URL, locals: App.Locals): Promise<R
   if (!target || !isMappingScope(target, organization, sourceKind))
     error(400, "Choose a configured target, organization, and identity type.");
   const mode = url.searchParams.get("draft");
+  let origin: string;
+  try {
+    origin = selectedReclaimOrigin(url.searchParams, sourceKind);
+  } catch {
+    error(400, "Choose a configured reclaim source.");
+  }
   let rows: IdentityCsvRow[];
   if (mode !== null) {
     const draft = profileDraft(target, organization, sourceKind);
@@ -59,11 +75,11 @@ export async function exportMappingsCsv(url: URL, locals: App.Locals): Promise<R
     if (!draft.rows.length) error(404, "No profiled identities are available to export.");
     rows = await draftCsvRows(target, organization, sourceKind, draft, mode !== "stored-csv");
   } else {
-    rows = exportedMappings(target, organization, sourceKind);
+    rows = exportedMappings(target, organization, sourceKind, origin);
   }
   if (rows.length > MAX_CSV_ROWS)
     error(413, `This export exceeds the CSV import limit of ${MAX_CSV_ROWS} mappings.`);
-  const csv = writeIdentityCsv(sourceKind, rows, organization);
+  const csv = writeIdentityCsv(sourceKind, rows, organization, origin);
   if (Buffer.byteLength(csv, "utf8") > MAX_CSV_BYTES)
     error(413, `This export exceeds the CSV import limit of ${MAX_CSV_BYTES / 1024} KiB.`);
   recordOperatorAuditEvent(locals, {
