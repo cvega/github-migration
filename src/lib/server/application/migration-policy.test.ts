@@ -18,9 +18,10 @@ const KEYS = [
   "GITLAB_SOURCE_URL",
   "GITLAB_SOURCE_TOKEN",
   "GITLAB_SOURCE_GROUPS",
-  "BITBUCKET_SOURCE_EDITION",
-  "BITBUCKET_SOURCE_WORKSPACE",
-  "BITBUCKET_SOURCE_TOKEN_EXPIRES_AT",
+  "BITBUCKET_CLOUD_SOURCE_TOKEN",
+  "BITBUCKET_CLOUD_SOURCE_USERNAME",
+  "BITBUCKET_CLOUD_SOURCE_WORKSPACE",
+  "BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT",
   "BITBUCKET_SOURCE_URL",
   "BITBUCKET_SOURCE_USERNAME",
   "BITBUCKET_SOURCE_TOKEN",
@@ -92,11 +93,11 @@ describe("migration admission by source provider", () => {
   test("Cloud admission binds one workspace, credential and GHEC target", () => {
     configureBitbucket();
     Object.assign(process.env, {
-      BITBUCKET_SOURCE_EDITION: "cloud",
-      BITBUCKET_SOURCE_WORKSPACE: "work",
-      BITBUCKET_SOURCE_USERNAME: "worker@example.invalid",
       BITBUCKET_SOURCE_TOKEN: "",
-      BITBUCKET_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
+      BITBUCKET_CLOUD_SOURCE_WORKSPACE: "work",
+      BITBUCKET_CLOUD_SOURCE_USERNAME: "worker@example.invalid",
+      BITBUCKET_CLOUD_SOURCE_TOKEN: "",
+      BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
       GHES_TARGET_URL: "https://appliance.example/api/v3",
     });
     const admit = (sourceRepo: string, sourceApiUrl?: string, targetProfileId = "ghec") =>
@@ -107,14 +108,14 @@ describe("migration admission by source provider", () => {
         targetProfileId,
       });
     expect(admit("work/repo")).not.toBeNull();
-    process.env.BITBUCKET_SOURCE_TOKEN = "local-test";
+    process.env.BITBUCKET_CLOUD_SOURCE_TOKEN = "local-test";
     expect(admit("work/repo")).toBeNull();
     expect(admit("work/Repo")).not.toBeNull();
     expect(admit("WORK/repo")).not.toBeNull();
     expect(admit("work-extra/repo")).not.toBeNull();
     expect(admit("work/repo", "https://dc.example/rest/api/1.0")).not.toBeNull();
     expect(admit("work/repo", undefined, "ghes")).not.toBeNull();
-    process.env.BITBUCKET_SOURCE_TOKEN_EXPIRES_AT = "2000-01-01";
+    process.env.BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT = "2000-01-01";
     expect(admit("work/repo")).not.toBeNull();
   });
   test.each(["127.0.0.1", "localhost", "[::1]"])(

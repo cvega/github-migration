@@ -48,6 +48,13 @@ export const CONFIG_CATALOG = {
   GH_MIGRATE_ALLOW_UNAUTHENTICATED: { section: "instance" },
   GH_MIGRATE_METRICS_TOKEN: { section: "instance", secret: true },
 
+  GITHUB_CLOUD_SOURCE_URL: { section: "sources.github", default: "https://api.github.com" },
+  GITHUB_CLOUD_SOURCE_TOKEN: { section: "auth", secret: true },
+  GITHUB_CLOUD_SOURCE_APP_ID: { section: "auth" },
+  GITHUB_CLOUD_SOURCE_APP_INSTALLATION_ID: { section: "auth" },
+  GITHUB_CLOUD_SOURCE_APP_PRIVATE_KEY: { section: "auth", secret: true },
+  GITHUB_CLOUD_SOURCE_ORGS: { section: "sources.github" },
+
   GITHUB_SOURCE_TOKEN: { section: "auth", secret: true },
   GITHUB_SOURCE_APP_ID: { section: "auth" },
   GITHUB_SOURCE_APP_PRIVATE_KEY: { section: "auth", secret: true },
@@ -58,10 +65,20 @@ export const CONFIG_CATALOG = {
   GHEC_TARGET_APP_INSTALLATION_ID: { section: "auth" },
   GITHUB_ALLOW_CREDENTIAL_OVERRIDE: { section: "auth", default: "true", example: "false" },
 
-  GITHUB_SOURCE_URL: { section: "sources.github", default: "https://api.github.com" },
+  GITHUB_SOURCE_URL: { section: "sources.github" },
   GITHUB_SOURCE_ORGS: { section: "sources.github" },
   GITHUB_SOURCE_ALLOWED_URLS: { section: "sources.github" },
   GITHUB_SOURCE_INSECURE_TLS_URLS: { section: "sources.github" },
+
+  GITLAB_CLOUD_SOURCE_USERNAME: { section: "sources.gitlab" },
+  GITLAB_CLOUD_SOURCE_TOKEN: { section: "sources.gitlab", secret: true },
+  GITLAB_CLOUD_SOURCE_GROUPS: { section: "sources.gitlab" },
+  GITLAB_CLOUD_SOURCE_MAX_ARCHIVE_BYTES: { section: "sources.gitlab", default: 40 * GIB },
+  GITLAB_CLOUD_SOURCE_ARCHIVE_DOWNLOAD_TIMEOUT_MS: {
+    section: "timeouts",
+    default: 30 * 60 * 1_000,
+  },
+  GITLAB_CLOUD_SOURCE_PROFILE_REQUEST_BUDGET: { section: "sources.gitlab", default: 100_000 },
 
   GITLAB_SOURCE_URL: { section: "sources.gitlab" },
   GITLAB_SOURCE_TOKEN: { section: "sources.gitlab", secret: true },
@@ -70,9 +87,11 @@ export const CONFIG_CATALOG = {
   GITLAB_SOURCE_MAX_ARCHIVE_BYTES: { section: "sources.gitlab", default: 40 * GIB },
   GITLAB_SOURCE_PROFILE_REQUEST_BUDGET: { section: "sources.gitlab", default: 100_000 },
 
-  BITBUCKET_SOURCE_EDITION: { section: "sources.bitbucket" },
-  BITBUCKET_SOURCE_WORKSPACE: { section: "sources.bitbucket" },
-  BITBUCKET_SOURCE_TOKEN_EXPIRES_AT: { section: "sources.bitbucket" },
+  BITBUCKET_CLOUD_SOURCE_USERNAME: { section: "sources.bitbucket" },
+  BITBUCKET_CLOUD_SOURCE_TOKEN: { section: "sources.bitbucket", secret: true },
+  BITBUCKET_CLOUD_SOURCE_WORKSPACE: { section: "sources.bitbucket" },
+  BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT: { section: "sources.bitbucket" },
+
   BITBUCKET_SOURCE_URL: { section: "sources.bitbucket" },
   BITBUCKET_SOURCE_USERNAME: { section: "sources.bitbucket" },
   BITBUCKET_SOURCE_TOKEN: { section: "sources.bitbucket", secret: true },

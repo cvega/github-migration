@@ -80,7 +80,7 @@ Operators start analysis from a completed **GitHub** profile. The analyzer
 mirrors each selected non-empty repository and records Git and Git LFS evidence
 without downloading LFS payloads. It never runs in the dashboard.
 
-- **Credentials.** The source App installation, or `GITHUB_SOURCE_TOKEN` without one;
+- **Credentials.** The source edition’s App installation or token (`GITHUB_SOURCE_TOKEN` for GHES, `GITHUB_CLOUD_SOURCE_TOKEN` for GitHub.com and GHE.com);
   give it the dashboard's source settings. Request-scoped credentials are never
   used. A job fails if the repository left the configured source or scope.
 - **One repository at a time**, with a six-hour limit per Git command.

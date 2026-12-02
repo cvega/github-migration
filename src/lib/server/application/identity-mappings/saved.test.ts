@@ -23,7 +23,7 @@ const keys = [
   "GHES_TARGET_URL",
   "GHES_TARGET_ORGS",
   "GHES_TARGET_TOKEN",
-  "BITBUCKET_SOURCE_EDITION",
+  "BITBUCKET_CLOUD_SOURCE_TOKEN",
   "BITBUCKET_SOURCE_URL",
 ] as const;
 const original = new Map(keys.map((key) => [key, process.env[key]]));
@@ -107,7 +107,7 @@ describe("saving identity mappings", () => {
   });
 
   test("only an Atlassian account ID can be saved as an unprofiled Cloud person", async () => {
-    process.env.BITBUCKET_SOURCE_EDITION = "cloud";
+    process.env.BITBUCKET_CLOUD_SOURCE_TOKEN = "cloud";
     const fields = { ...ghes, sourceKind: "ghe-migrator:bitbucket-server", targetLogin: "maria" };
     for (const sourceIdentity of [
       "maria",

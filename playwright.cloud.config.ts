@@ -9,7 +9,11 @@ export default defineConfig({
   testMatch: "**/*.cloud.ts",
   webServer: {
     ...server,
-    env: { ...server.env, BITBUCKET_SOURCE_EDITION: "cloud", BITBUCKET_SOURCE_WORKSPACE: "" },
+    env: {
+      ...server.env,
+      BITBUCKET_CLOUD_SOURCE_TOKEN: "cloud",
+      BITBUCKET_CLOUD_SOURCE_WORKSPACE: "",
+    },
   },
   projects: base.projects?.filter((project) => project.name !== "scoped-dashboard"),
 });

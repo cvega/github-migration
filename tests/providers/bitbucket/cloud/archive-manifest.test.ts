@@ -37,11 +37,11 @@ const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8",
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "cloud-manifest-"));
   const env = {
-    BITBUCKET_SOURCE_EDITION: "cloud",
-    BITBUCKET_SOURCE_WORKSPACE: "example",
-    BITBUCKET_SOURCE_USERNAME: "fixture@example.invalid",
-    BITBUCKET_SOURCE_TOKEN: "fixture",
-    BITBUCKET_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
+
+    BITBUCKET_CLOUD_SOURCE_WORKSPACE: "example",
+    BITBUCKET_CLOUD_SOURCE_USERNAME: "fixture@example.invalid",
+    BITBUCKET_CLOUD_SOURCE_TOKEN: "fixture",
+    BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
     ARCHIVE_DIR: join(dir, "archives"),
   };
   saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
@@ -304,9 +304,9 @@ describe("Bitbucket Cloud archive refusals", () => {
     };
     const aborted = AbortSignal.abort(new Error("stopped"));
     await expect(buildCloudArchive("example", "widget", aborted, io)).rejects.toThrow("stopped");
-    process.env.BITBUCKET_SOURCE_EDITION = "data-center";
+    delete process.env.BITBUCKET_CLOUD_SOURCE_TOKEN;
     await expect(buildCloudArchive("example", "widget", undefined, io)).rejects.toThrow(
-      "Invalid Bitbucket Cloud repository",
+      "Invalid Bitbucket Cloud discovery configuration",
     );
     expect(calls).toBe(0);
   });

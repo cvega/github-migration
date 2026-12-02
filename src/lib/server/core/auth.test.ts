@@ -26,6 +26,8 @@ import type { GitHubClient, RateLimitInfo } from "./github";
 
 const AUTH_ENV_KEYS = [
   "GITHUB_SOURCE_TOKEN",
+  "GITHUB_CLOUD_SOURCE_TOKEN",
+  "GITHUB_CLOUD_SOURCE_URL",
   "GHEC_TARGET_TOKEN",
   "GITHUB_SOURCE_APP_ID",
   "GITHUB_SOURCE_APP_PRIVATE_KEY",
@@ -165,8 +167,8 @@ describe("getGitHubSourceConfig", () => {
   });
 
   test("uses the cloud API for a whitespace-only configured URL", () => {
-    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
-    process.env.GITHUB_SOURCE_URL = "   ";
+    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "source-pat";
+    process.env.GITHUB_CLOUD_SOURCE_URL = "   ";
     expect(getGitHubSourceConfig()).toEqual({
       apiUrl: "https://api.github.com",
       authAvailable: true,
@@ -176,7 +178,7 @@ describe("getGitHubSourceConfig", () => {
 
 describe("getSourceClients", () => {
   test("constructs production clients with the default dependency set", () => {
-    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
+    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "source-pat";
 
     const clients = getSourceClients();
 
@@ -273,7 +275,7 @@ describe("getSourceClients", () => {
   );
 
   test("uses cloud defaults and restores a previous client dependency", () => {
-    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
+    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "source-pat";
     const selected: string[] = [];
     const fakeClient = {
       graphql: () => {},
@@ -459,7 +461,7 @@ describe("fetchLiveRateLimits", () => {
   });
 
   test("fetches only the configured side", async () => {
-    process.env.GITHUB_SOURCE_TOKEN = "source-pat";
+    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "source-pat";
     const clients: string[] = [];
     restoreRateLimitDependencies = __setRateLimitDependenciesForTests({
       createSingleClient: (_auth, baseUrl) => {

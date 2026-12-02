@@ -114,7 +114,7 @@ describe("profile credential scope per provider", () => {
 });
 
 describe("characterization: migration credential scope rules", () => {
-  const CLOUD_KEYS = ["BITBUCKET_SOURCE_EDITION", "BITBUCKET_SOURCE_WORKSPACE"];
+  const CLOUD_KEYS = ["BITBUCKET_CLOUD_SOURCE_TOKEN", "BITBUCKET_CLOUD_SOURCE_WORKSPACE"];
   let cloudSaved: Record<string, string | undefined>;
   beforeEach(() => {
     cloudSaved = Object.fromEntries(CLOUD_KEYS.map((key) => [key, process.env[key]]));
@@ -127,8 +127,8 @@ describe("characterization: migration credential scope rules", () => {
   });
 
   function useBitbucketCloud() {
-    process.env.BITBUCKET_SOURCE_EDITION = "cloud";
-    process.env.BITBUCKET_SOURCE_WORKSPACE = "acme-ws";
+    process.env.BITBUCKET_CLOUD_SOURCE_TOKEN = "cloud";
+    process.env.BITBUCKET_CLOUD_SOURCE_WORKSPACE = "acme-ws";
   }
 
   test("checks every repository from sourceRepo, repos and items and reports the first outside scope", () => {
@@ -205,7 +205,7 @@ describe("characterization: migration credential scope rules", () => {
 
   test("an empty Cloud workspace admits reachable workspaces for profiles and migrations", () => {
     useBitbucketCloud();
-    delete process.env.BITBUCKET_SOURCE_WORKSPACE;
+    delete process.env.BITBUCKET_CLOUD_SOURCE_WORKSPACE;
     for (const namespace of ["first", "second"]) {
       expect(validateProfileCredentialScope("bitbucket-server", namespace)).toBeNull();
       expect(

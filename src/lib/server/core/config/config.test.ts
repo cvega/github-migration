@@ -53,7 +53,7 @@ describe("configuration catalog", () => {
     // GitHub credentials are read per side through a `${prefix}_<suffix>` template.
     const unread = Object.keys(CONFIG_CATALOG).filter((name) => {
       const side = name.match(
-        /^(?:GITHUB_SOURCE|GHEC_TARGET)_(TOKEN|APP_ID|APP_PRIVATE_KEY|APP_INSTALLATION_ID)$/,
+        /^(?:GITHUB_(?:CLOUD_)?SOURCE|GHEC_TARGET)_(TOKEN|APP_ID|APP_PRIVATE_KEY|APP_INSTALLATION_ID)$/,
       );
       return side ? !text.includes(`\${prefix}_${side[1]}`) : !text.includes(`"${name}"`);
     });
@@ -79,7 +79,7 @@ describe("renamed settings", () => {
       GITHUB_SOURCE_TOKEN: SENTINEL,
     });
     expect(message).toContain("GH_SOURCE_PAT -> GITHUB_SOURCE_TOKEN");
-    expect(message).toContain("BITBUCKET_CLOUD_EMAIL -> BITBUCKET_SOURCE_USERNAME");
+    expect(message).toContain("BITBUCKET_CLOUD_EMAIL -> BITBUCKET_CLOUD_SOURCE_USERNAME");
     expect(message).toContain("GHES_SSH_COMMAND_TIMEOUT_MS -> GHES_TARGET_SSH_TIMEOUT_MS");
     expect(message).not.toContain(SENTINEL);
   });
@@ -295,6 +295,31 @@ const INVALID: ReadonlyArray<[SettingName, string, (config: AppConfig) => unknow
     "positive-integer",
   ],
   ["GITLAB_SOURCE_USERNAME", "", (c) => c.sources.gitlab.requiredUsername(), "required"],
+  [
+    "GITLAB_CLOUD_SOURCE_ARCHIVE_DOWNLOAD_TIMEOUT_MS",
+    "0",
+    (c) => c.timeouts.gitlabArchiveDownloadMs("cloud"),
+    "positive-integer",
+  ],
+  [
+    "GITLAB_CLOUD_SOURCE_MAX_ARCHIVE_BYTES",
+    "0",
+    (c) => c.sources.gitlab.maxArchiveBytes("cloud"),
+    "positive-integer",
+  ],
+  [
+    "GITLAB_CLOUD_SOURCE_PROFILE_REQUEST_BUDGET",
+    "0",
+    (c) => c.sources.gitlab.profileRequestBudget("cloud"),
+    "positive-integer",
+  ],
+  ["GITLAB_CLOUD_SOURCE_TOKEN", " ", (c) => c.sources.gitlab.requiredToken("cloud"), "required"],
+  [
+    "GITLAB_CLOUD_SOURCE_USERNAME",
+    " ",
+    (c) => c.sources.gitlab.requiredUsername("cloud"),
+    "required",
+  ],
   ["SOURCE_CA_BUNDLE", "/missing/source-ca.pem", (c) => c.sources.caBundle(), "pem-bundle"],
   ["GITLAB_EXPORTER_IMAGE", " ", (c) => c.exporter.gitlabImage(), "required"],
 ];
@@ -449,5 +474,96 @@ describe("child process environment", () => {
     expect(child.CONFIG_CHILD_FIXTURE).toBe("override");
     expect(child.PATH).toBe(process.env.PATH);
     expect(process.env.CONFIG_CHILD_FIXTURE).toBeUndefined();
+  });
+});
+
+describe("source hosting", () => {
+  test.each([
+    [
+      { GITHUB_SOURCE_URL: `https://${SENTINEL}@api.github.com` },
+      "GITHUB_SOURCE_URL must identify GHES. GitHub.com now uses GITHUB_CLOUD_SOURCE_*",
+    ],
+    [
+      { GITHUB_SOURCE_TOKEN: SENTINEL },
+      "GITHUB_SOURCE_URL must identify GHES. GitHub.com now uses GITHUB_CLOUD_SOURCE_*",
+    ],
+    [
+      {
+        GITHUB_SOURCE_APP_ID: "1",
+        GITHUB_SOURCE_APP_INSTALLATION_ID: "2",
+        GITHUB_SOURCE_APP_PRIVATE_KEY: SENTINEL,
+      },
+      "GITHUB_SOURCE_URL must identify GHES. GitHub.com now uses GITHUB_CLOUD_SOURCE_*",
+    ],
+    [
+      { GITHUB_SOURCE_URL: "https://api.github.com" },
+      "GITHUB_SOURCE_URL must identify GHES. GitHub.com now uses GITHUB_CLOUD_SOURCE_*",
+    ],
+    [
+      { GITHUB_SOURCE_URL: "https://api.acme.ghe.com" },
+      "GITHUB_SOURCE_URL must identify GHES. GitHub.com now uses GITHUB_CLOUD_SOURCE_*",
+    ],
+    [
+      { GITHUB_CLOUD_SOURCE_URL: "https://appliance.example" },
+      "GITHUB_CLOUD_SOURCE_URL must be blank for GitHub.com or https://api.<subdomain>.ghe.com for GHE.com. GHES uses GITHUB_SOURCE_URL",
+    ],
+    [
+      { GITLAB_SOURCE_URL: "https://gitlab.com/api/v4" },
+      "GITLAB_SOURCE_URL must identify a self-hosted instance. For cloud use GITLAB_CLOUD_SOURCE_*",
+    ],
+    [
+      { BITBUCKET_SOURCE_URL: "https://api.bitbucket.org/2.0" },
+      "BITBUCKET_SOURCE_URL must identify a self-hosted instance. For cloud use BITBUCKET_CLOUD_SOURCE_*",
+    ],
+  ] as const)("rejects a source hosting mismatch", (values, message) => {
+    expect(configWith(values).sources.assertHosting).toThrow(new Error(message));
+  });
+
+  test("refuses the removed Bitbucket edition selector", () => {
+    expect(() => assertNoRenamedSettings(() => ({ BITBUCKET_SOURCE_EDITION: SENTINEL }))).toThrow(
+      new Error(
+        "Remove BITBUCKET_SOURCE_EDITION and configure the Bitbucket edition's source settings",
+      ),
+    );
+  });
+
+  test("reads credentials and scopes independently even with both blocks configured", () => {
+    const c = configWith({
+      GITHUB_SOURCE_URL: "https://ghes.example/api/v3",
+      GITHUB_SOURCE_TOKEN: "local",
+      GITHUB_SOURCE_ORGS: "local-org",
+      GITHUB_CLOUD_SOURCE_URL: "https://api.example.ghe.com",
+      GITHUB_CLOUD_SOURCE_APP_ID: "1",
+      GITHUB_CLOUD_SOURCE_APP_INSTALLATION_ID: "2",
+      GITHUB_CLOUD_SOURCE_APP_PRIVATE_KEY: SENTINEL,
+      GITHUB_CLOUD_SOURCE_ORGS: "hosted-org",
+      GITLAB_CLOUD_SOURCE_GROUPS: "group",
+      GITLAB_CLOUD_SOURCE_TOKEN: "hosted",
+      GITLAB_SOURCE_TOKEN: "local",
+      BITBUCKET_CLOUD_SOURCE_TOKEN: "cloud",
+      BITBUCKET_SOURCE_TOKEN: "dc",
+      BITBUCKET_CLOUD_SOURCE_WORKSPACE: "workspace",
+      BITBUCKET_SOURCE_PROJECTS: "DC",
+    });
+    c.sources.assertHosting();
+    expect(c.auth.source.app("cloud").installationId).toBe("2");
+    expect(c.auth.source.pat("self-hosted")).toBe("local");
+    expect(c.sources.github.apiUrl()).toBe("https://api.example.ghe.com");
+    expect(c.sources.github.organizations("cloud")).toEqual(["hosted-org"]);
+    expect(c.sources.github.organizations("self-hosted")).toEqual(["local-org"]);
+    expect(c.sources.gitlab.apiUrl("cloud")).toBe("https://gitlab.com/api/v4");
+    expect(c.sources.gitlab.namespaces("cloud")).toEqual(["group"]);
+    expect(c.sources.gitlab.token("self-hosted")).toBe("local");
+    expect(c.sources.bitbucket.password("self-hosted")).toBe("dc");
+    expect(c.sources.bitbucket.password("cloud")).toBe("cloud");
+    expect(c.sources.bitbucket.projectKeys("self-hosted")).toEqual(["DC"]);
+    expect(c.sources.bitbucket.projectKeys("cloud")).toEqual(["workspace"]);
+    expect(configWith({}).sources.github.apiUrlOrDefault("self-hosted")).toBe("");
+    expect(
+      configWith({
+        GITHUB_CLOUD_SOURCE_APP_ID: "1",
+        GITHUB_SOURCE_TOKEN: "local",
+      }).auth.source.pat(),
+    ).toBe("local");
   });
 });

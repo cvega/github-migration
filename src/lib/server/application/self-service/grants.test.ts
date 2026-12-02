@@ -37,8 +37,8 @@ const server: Grant = {
   canMigrate: true,
 };
 const settings = {
-  BITBUCKET_SOURCE_EDITION: "data-center",
-  BITBUCKET_SOURCE_WORKSPACE: "team",
+  BITBUCKET_CLOUD_SOURCE_TOKEN: "",
+  BITBUCKET_CLOUD_SOURCE_WORKSPACE: "team",
   GHEC_TARGET_ORGS: "landing,other",
   GHES_TARGET_URL: "https://ghes.example/api/v3",
   GHES_TARGET_ID: "enterprise",
@@ -67,7 +67,7 @@ afterEach(() => {
 describe("exact operator grants", () => {
   test("switching edition invalidates grants even for identical namespace strings", () => {
     assignGrant("admin", "alice", bitbucket);
-    process.env.BITBUCKET_SOURCE_EDITION = "cloud";
+    process.env.BITBUCKET_CLOUD_SOURCE_TOKEN = "cloud";
     const hosted = {
       ...bitbucket,
       sourceApiUrl: "https://api.bitbucket.org/2.0",
@@ -84,7 +84,7 @@ describe("exact operator grants", () => {
     assignGrant("admin", "alice", appliance);
     expect(grants()).toHaveLength(2);
     expect(grants()).toEqual(expect.arrayContaining([expect.objectContaining(appliance)]));
-    process.env.BITBUCKET_SOURCE_WORKSPACE = "moved";
+    process.env.BITBUCKET_CLOUD_SOURCE_WORKSPACE = "moved";
     expect(listGrants("alice")).toEqual([]);
   });
   test("listed targets are independent of environment defaults, connection-specific, and never imply grants or credential scope", () => {

@@ -182,7 +182,7 @@ const NAMESPACE_DISCOVERY: Record<SourceProvider, NamespaceDiscovery> = {
   "bitbucket-server": {
     get scopeVariable() {
       return config.sources.bitbucket.edition() === "cloud"
-        ? "BITBUCKET_SOURCE_WORKSPACE"
+        ? "BITBUCKET_CLOUD_SOURCE_WORKSPACE"
         : "BITBUCKET_SOURCE_PROJECTS";
     },
     readPage: bitbucketProjectPage,
