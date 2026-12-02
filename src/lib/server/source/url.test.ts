@@ -10,6 +10,17 @@ import { assertPersistableSourceApiUrl, parseSourceApiUrl } from "$lib/source/ur
 import type { SourceProvider } from "$lib/source-provider";
 
 describe("source API URL safety", () => {
+  test.each(["127.0.0.1", "[::1]", "localhost"])("rejects loopback source %s", (host) => {
+    const url = `http://${host}:8080`;
+    const error = new TypeError(
+      "Use a hostname for the source URL, such as bitbucket.test mapped to 127.0.0.1 in /etc/hosts; exporters can't reach a loopback address.",
+    );
+    expect(() => normalizeGitLabApiUrl(url)).toThrow(error);
+    expect(() => normalizeBitbucketServerApiUrl(url)).toThrow(error);
+    for (const provider of ["gitlab", "bitbucket-server"] as const)
+      expect(() => assertMigrationSourceApiUrl(url, provider)).toThrow(error);
+  });
+
   test("accepts credential-free HTTPS URLs and rejects insecure persistence", () => {
     expect(parseSourceApiUrl("https://code.example.com/api/v4").href).toBe(
       "https://code.example.com/api/v4",

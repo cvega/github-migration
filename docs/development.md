@@ -4,7 +4,7 @@
 
 Install the Bun version pinned in `package.json` and run `bun install --frozen-lockfile`. Server code and the separate repository analyzer use `bun:sqlite`.
 
-`bun run dev` listens on all interfaces at port 5173. Use `bun run dev -- --host 127.0.0.1` for loopback. Before enabling LAN access, disable unauthenticated access and set a unique bootstrap password. See [configuration](configuration.md#run-bun-run-dev-against-local-source-containers).
+`bun run dev` listens on all interfaces at port 5173. Use `bun run dev -- --host 127.0.0.1` for loopback. Before enabling LAN access, disable unauthenticated access and set a unique bootstrap password. See [configuration](configuration.md).
 
 The development server explicitly reads the optional root `.env`. Shell settings take precedence. Restart after editing the file because Vite does not watch dotenv files. During an in-process Vite restart the old instance detaches migrations, drains profiles and releases the directory lock. Startup recovery uses saved checkpoints. If detaching times out after five seconds, restart the process. Production shutdown drains profiles and classifies interrupted migrations.
 

@@ -6,6 +6,7 @@ import { createSingleClient } from "$lib/server/core/github";
 import { isKnownFailure } from "$lib/server/core/known-failure";
 import { sleep } from "$lib/server/core/polling";
 import { safeErrorReason } from "$lib/server/core/safe-error";
+import { assertExporterHostname, LoopbackSourceError } from "$lib/source/url";
 import { getSourceProviderAdapter } from "$lib/source-provider";
 import { discoverIdentityMapping, listIdentityMappings } from "../database/identity-mappings";
 import {
@@ -14,6 +15,7 @@ import {
   updateGhesImportJobCheckpoint,
 } from "../database/import-jobs";
 import { getMigration, updateCheckpoint } from "../database/migrations";
+import { ExporterSourceResolutionError } from "../exporters/source-host";
 import {
   ExporterOwnershipError,
   type ExporterSourceProvider,
@@ -278,6 +280,7 @@ function startImport(run: ImportRun): StartedImport {
     if (config.profile.apiUrl !== run.migration.targetApiUrl) {
       throw new ReconciliationRequiredError("Configured GHES target URL changed after submission");
     }
+    assertExporterHostname(new URL(run.migration.sourceApiUrl));
     run.source.assertSource(run.migration);
   } catch (error) {
     const saved = getGhesImportJobByMigrationId(run.migration.id);
@@ -324,6 +327,7 @@ async function exportSource(
   priorSourceWasLocked: boolean | null,
 ): Promise<GhesImportJob> {
   updateCheckpoint(run.migration.id, "source_export", { authMode: "env-pat" });
+  const sourceHostOverride = await run.worker.resolveSourceHost?.(run.migration.sourceApiUrl);
   const sourceWasLocked =
     priorSourceWasLocked ?? (await run.source.sourceWasLocked?.(run.migration, run.signal)) ?? null;
   run.sourceUnlockRequired = Boolean(run.source.unlockSource && sourceWasLocked === false);
@@ -333,7 +337,13 @@ async function exportSource(
     `Starting ${run.source.displayName} export${sourceWasLocked === false ? " with source lock" : ""}`,
     "EXPORTING",
   );
-  return submitExporterArchive(run.migration, run.worker, run.signal, sourceWasLocked);
+  return submitExporterArchive(
+    run.migration,
+    run.worker,
+    run.signal,
+    sourceWasLocked,
+    sourceHostOverride,
+  );
 }
 
 /** Refuses checkpoints whose remote outcome is unknown; an explicit restart may redo mapping. */
@@ -918,6 +928,8 @@ function uncertainApplianceStep(error: unknown, current: GhesImportJob | null): 
  * it, the cause. Any other error's text stays hidden behind a generic word.
  */
 function failureReason(error: unknown, current: GhesImportJob | null, aborted: boolean): string {
+  if (error instanceof ExporterSourceResolutionError || error instanceof LoopbackSourceError)
+    return error.message;
   const phase = current?.phase ?? "initialization";
   const checkpoint = `GHES import${current?.ghesImportId ? ` ${current.ghesImportId}` : ""} reached ${phase}`;
   const detail = AFTER_IMPORT_PHASES.includes(phase)

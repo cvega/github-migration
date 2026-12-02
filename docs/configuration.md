@@ -155,7 +155,6 @@ credentials are never passed to exporters.
 | `EXPORTER_ARCHIVE_VOLUME` | Named volume mounted in exporters at `/workspace`; same storage as `ARCHIVE_DIR`. Compose sets `gh-migrate-archives`; required outside Compose |
 | `GL_EXPORTER_IMAGE` | GitLab exporter image. The GitLab override sets `gh-migrate/gitlab-exporter:1.7.17`; no code default |
 | `BBS_EXPORTER_IMAGE` | Bitbucket exporter image. Compose sets `gh-migrate/bitbucket-exporter:1.13.0`; required outside Compose |
-| `EXPORTER_NETWORK` | Exporter network mode or name; `host` is rejected. Default `bridge` |
 | `EXPORTER_MEMORY` | Exporter memory limit. Default `2g` |
 | `EXPORTER_CPUS` | Exporter CPU limit. Default `2` |
 | `EXPORTER_PIDS_LIMIT` | Exporter process limit. Default `256` |
@@ -182,30 +181,6 @@ python3 scripts/packaging/build-exporter.py gitlab /private/gl-exporter-1.7.17.t
 
 Then add the override as in [Compose file layout](deployment.md#compose-file-layout).
 
-### Run `bun run dev` against local source containers
+### Source connectivity
 
-`bun run dev` reads the root `.env` and the shell, not Compose files (see
-[Development](development.md#setup)).
-
-- **Sign-in.** `.env.example` is unauthenticated, so run
-  `bun run dev -- --host 127.0.0.1`, or set `GH_MIGRATE_ALLOW_UNAUTHENTICATED=false`
-  and the bootstrap values before the first start.
-- **Archives.** For GHES routes, set an absolute `ARCHIVE_DIR`,
-  `EXPORTER_ARCHIVE_VOLUME` and the exporter image. Back the volume with that
-  directory:
-
-  ```sh
-  export ARCHIVE_DIR=/absolute/path/to/dev-archives
-  mkdir -p "$ARCHIVE_DIR" && test -w "$ARCHIVE_DIR"
-  docker volume create --driver local --opt type=none --opt o=bind \
-    --opt device="$ARCHIVE_DIR" gh-migrate-archives-dev
-  ```
-
-- **Network.** Set `EXPORTER_NETWORK` to the source stack's network, such as
-  `bitbucket-local_default`. Use the source's service hostname mapped to
-  `127.0.0.1` in `/etc/hosts`, published on the same port as inside the network.
-- **TLS.** Trust a private CA on the host, start with
-  `NODE_EXTRA_CA_CERTS=/path/to/ca.crt bun run dev`, and give exporters the same
-  CA. Do not disable verification.
-- **Compose.** To run a local source with Compose instead, append its `-local`
-  override from [Compose file layout](deployment.md#compose-file-layout).
+Configure the source URL once for profiling and export. Its port must be reachable from Docker containers on the machine running the exporters.

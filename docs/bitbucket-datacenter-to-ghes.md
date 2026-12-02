@@ -54,8 +54,7 @@ EXPORTER_ARCHIVE_VOLUME=pilot-migration-archives
 
 The dashboard login, GHES site admin and GHES shell account are separate; base64
 is not encryption. The exporter override gives the dashboard the Docker socket.
-For a local test source, see
-[local source containers](configuration.md#run-bun-run-dev-against-local-source-containers).
+Configure the source URL once. Its port must be reachable from Docker containers on the machine.
 
 ## 2. Build and verify the exporter
 
@@ -116,7 +115,7 @@ Approve a larger batch only after these checks pass.
 
 | Symptom | Safe next action |
 |---|---|
-| The profile works but the exporter cannot start or reach Bitbucket | Check the image on the same Docker daemon, the exporter override, archive volume and `EXPORTER_NETWORK` DNS. The dashboard's API access does not prove exporter connectivity |
+| The profile works but the exporter cannot start or reach Bitbucket | Check the image on the same Docker daemon, the exporter override, archive volume and source port reachability from Docker containers. The dashboard's API access does not prove exporter connectivity |
 | Destination missing or **View only** | Check the organization and project allowlists and the user's exact grant. Do not widen credentials to work around a grant |
 | SSH authentication or host verification fails | Check the host, port, authorized key and trusted fingerprint. Never disable verification |
 | Name or identity conflict | Use an unused name for a new pilot instead of deleting a repository. Map or approve the identity, then retry |

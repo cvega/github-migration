@@ -110,7 +110,6 @@ export const CONFIG_CATALOG = {
   EXPORTER_ARCHIVE_VOLUME: { section: "exporter" },
   GL_EXPORTER_IMAGE: { section: "exporter" },
   BBS_EXPORTER_IMAGE: { section: "exporter" },
-  EXPORTER_NETWORK: { section: "exporter", default: "bridge" },
   EXPORTER_MEMORY: { section: "exporter", default: "2g" },
   EXPORTER_CPUS: { section: "exporter", default: "2" },
   EXPORTER_PIDS_LIMIT: { section: "exporter", default: "256" },

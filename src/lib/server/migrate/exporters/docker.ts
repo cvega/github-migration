@@ -4,6 +4,7 @@ import { lstat, rm, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { childProcessEnvironment } from "$lib/server/core/config";
 import type { ExporterSandboxPolicy } from "$lib/server/core/exporter-sandbox";
+import { exporterHostOverride } from "./source-host";
 import type {
   ExporterArchiveRequest,
   ExporterJobStatus,
@@ -25,6 +26,7 @@ interface CommandResult {
   stderr: string;
 }
 export interface DockerExporterDependencies {
+  resolveSourceHost(url: string): Promise<string | null>;
   run(
     args: string[],
     signal?: AbortSignal,
@@ -113,6 +115,7 @@ async function hash(path: string, signal?: AbortSignal): Promise<string> {
 }
 function defaults(): DockerExporterDependencies {
   return {
+    resolveSourceHost: exporterHostOverride,
     run,
     hash,
     stat: lstat,
@@ -143,6 +146,9 @@ export class DockerExporterWorker implements ExporterWorker {
     readonly definition: DockerExporterDefinition,
     readonly dependencies: DockerExporterDependencies = defaults(),
   ) {}
+  resolveSourceHost(url: string) {
+    return this.dependencies.resolveSourceHost(url);
+  }
   identify(request: ExporterArchiveRequest): string {
     const normalized = request.migrationId
       .toLowerCase()
@@ -162,7 +168,18 @@ export class DockerExporterWorker implements ExporterWorker {
     const archiveDirectory = await this.dependencies.statDirectory(this.config.archiveDirectory);
     if (!archiveDirectory.isDirectory())
       throw new TypeError("Exporter archive path is not a directory");
-    const createArgs = this.createArguments(request, jobId, archiveDirectory, environment, command);
+    const override =
+      request.sourceHostOverride === undefined
+        ? await this.resolveSourceHost(request.sourceApiUrl)
+        : request.sourceHostOverride;
+    const createArgs = this.createArguments(
+      override,
+      request,
+      jobId,
+      archiveDirectory,
+      environment,
+      command,
+    );
     try {
       await this.createAndStart(createArgs, archiveName, environment, signal);
     } catch (error) {
@@ -177,6 +194,7 @@ export class DockerExporterWorker implements ExporterWorker {
    * are named, never valued, on the command line.
    */
   private createArguments(
+    override: string | null,
     request: ExporterArchiveRequest,
     jobId: string,
     archiveDirectory: { uid: number; gid: number },
@@ -206,8 +224,7 @@ export class DockerExporterWorker implements ExporterWorker {
       sandbox.memory,
       "--cpus",
       String(sandbox.cpus),
-      "--network",
-      sandbox.network,
+      ...(override ? ["--add-host", override] : []),
       "--mount",
       `type=volume,source=${this.config.exporterArchiveVolume},target=/workspace`,
       ...Object.keys(environment).flatMap((name) => ["-e", name]),

@@ -8,6 +8,7 @@ import {
 import { normalizeGitHubApiUrl, sourceTlsPolicyError } from "$lib/server/core/github";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import { resolveEffectiveSourceApiUrl } from "$lib/server/migrate/ports/source-runtime";
+import { LoopbackSourceError } from "$lib/source/url";
 import {
   getSourceProviderAdapter,
   type SourceProvider,
@@ -243,8 +244,11 @@ function resolvedRejection(request: AdmissionRequest): Rejection | null {
   let sourceApiUrl: string;
   try {
     sourceApiUrl = resolveEffectiveSourceApiUrl(request.input);
-  } catch {
-    return { cause: "source-url-invalid", message: "Source API URL is invalid" };
+  } catch (error) {
+    return {
+      cause: "source-url-invalid",
+      message: error instanceof LoopbackSourceError ? error.message : "Source API URL is invalid",
+    };
   }
   return firstRejection(RESOLVED_REQUEST_RULES, { ...request, sourceApiUrl });
 }

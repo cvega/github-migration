@@ -1,7 +1,6 @@
 import { config } from "./config";
 
 export interface ExporterSandboxPolicy {
-  network: string;
   memory: string;
   cpus: number;
   pidsLimit: number;
@@ -10,7 +9,6 @@ export interface ExporterSandboxPolicy {
 
 const { exporter } = config;
 const settings = {
-  network: exporter.network,
   memory: exporter.memory,
   cpus: exporter.cpus,
   pidsLimit: exporter.pidsLimit,
@@ -22,7 +20,6 @@ export const exporterSandboxChecks: ReadonlyArray<() => unknown> = Object.values
 
 export function getExporterSandboxPolicy(): ExporterSandboxPolicy {
   return {
-    network: settings.network(),
     memory: settings.memory(),
     cpus: settings.cpus(),
     pidsLimit: settings.pidsLimit(),

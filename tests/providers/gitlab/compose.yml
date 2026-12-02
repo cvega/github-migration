@@ -5,7 +5,7 @@ services:
     environment:
       GITLAB_ROOT_PASSWORD: ${GITLAB_PROVIDER_ROOT_PASSWORD:?}
       GITLAB_OMNIBUS_CONFIG: |
-        external_url 'http://127.0.0.1:8929'
+        external_url 'http://gitlab.localhost:8929'
     ports:
       - "127.0.0.1:8929:8929"
     volumes:

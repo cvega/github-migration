@@ -18,6 +18,7 @@ import {
 } from "../database/import-jobs";
 import { insertMigration } from "../database/migrations";
 import { migrateStore } from "../database/schema";
+import { exporterHostOverride } from "../exporters/source-host";
 import { ExporterOwnershipError, type ExporterWorker } from "../exporters/worker";
 import { MigrationRetired } from "../runs/retirement";
 import {
@@ -873,6 +874,40 @@ describe("GHES import uncertain writes and reconciliation", () => {
     };
     expect((await h.run()).state).toBe("succeeded");
     expect(job(h)?.phase).toBe("succeeded");
+  });
+
+  test("a saved loopback source fails before source validation or export", async () => {
+    const h = harness("loopback-source");
+    getDb()
+      .prepare("UPDATE migrations SET source_api_url = ? WHERE id = ?")
+      .run("https://127.0.0.1/api/v4", h.record.id);
+    expect(await h.run()).toMatchObject({
+      state: "failed",
+      failureReason:
+        "Use a hostname for the source URL, such as bitbucket.test mapped to 127.0.0.1 in /etc/hosts; exporters can't reach a loopback address.",
+    });
+    expect(
+      h.calls.some(
+        (call) => call.startsWith("worker.submit") || call.startsWith("source.assertSource"),
+      ),
+    ).toBe(false);
+  });
+
+  test("an unresolved exporter source reaches the operator before checking source lock state", async () => {
+    const h = harness("unresolved-source");
+    h.worker.resolveSourceHost = (url) =>
+      exporterHostOverride(url, async () => {
+        throw new Error("ENOTFOUND");
+      });
+    expect(await h.run()).toMatchObject({
+      state: "failed",
+      failureReason: "Can't resolve gitlab.example from the dashboard; check the source URL.",
+    });
+    expect(
+      h.calls.some(
+        (call) => call.startsWith("source.sourceWasLocked") || call.startsWith("worker.submit"),
+      ),
+    ).toBe(false);
   });
 
   test("an exporter ownership failure at submission requires reconciliation", async () => {

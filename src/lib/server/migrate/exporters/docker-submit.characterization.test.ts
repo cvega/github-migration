@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
+import { BitbucketExporterWorker } from "./bitbucket";
 import { type DockerExporterDependencies, DockerExporterWorker } from "./docker";
+import { GitLabExporterWorker } from "./gitlab";
+import { exporterHostOverride } from "./source-host";
 import { type ExporterArchiveRequest, ExporterOwnershipError } from "./worker";
 
 // Characterization of DockerExporterWorker.submit: the exact sandboxed create
@@ -20,6 +23,7 @@ function harness(
   options: {
     environment?: string[];
     directory?: boolean;
+    resolveSourceHost?: DockerExporterDependencies["resolveSourceHost"];
     create?: { exitCode: number; stdout: string; stderr?: string };
     start?: { exitCode: number; stdout?: string; stderr?: string };
     validate?: () => void;
@@ -28,6 +32,7 @@ function harness(
   const operations: string[] = [];
   const calls: Array<{ args: string[]; environment?: Record<string, string> }> = [];
   const dependencies: DockerExporterDependencies = {
+    resolveSourceHost: options.resolveSourceHost ?? (async () => null),
     run: async (args, _signal, environment) => {
       calls.push({ args, environment });
       operations.push(args[1]!);
@@ -69,7 +74,6 @@ function harness(
       sandbox: {
         cpus: 1.5,
         memory: "1g",
-        network: "exporter-net",
         pidsLimit: 64,
         tmpfsSize: "32m",
       },
@@ -121,8 +125,6 @@ test("submit creates the sandboxed container, clears a stale archive, then start
       "1g",
       "--cpus",
       "1.5",
-      "--network",
-      "exporter-net",
       "--mount",
       "type=volume,source=archives-volume,target=/workspace",
       "-e",
@@ -200,3 +202,64 @@ test.each([
   await expect(worker.submit(request)).rejects.toThrow(error);
   expect(operations).toEqual(["stat:/srv/archives", ...writes, "inspect", "rm"]);
 });
+
+for (const provider of ["gitlab", "bitbucket-server"] as const) {
+  test.each([
+    ["source.test", "127.0.0.1", [], "source.test:host-gateway"],
+    ["source.internal", "192.0.2.4", [], "source.internal:192.0.2.4"],
+    ["source.example", "192.0.2.4", ["192.0.2.4"], null],
+    ["127.0.0.1", null, [], null],
+    ["[::1]", null, [], null],
+    ["localhost", null, [], null],
+    ["missing.example", null, [], null],
+  ] as const)(
+    `${provider} resolves %s before container creation`,
+    async (host, address, dns, override) => {
+      const { worker, calls } = harness({
+        resolveSourceHost: (url) =>
+          exporterHostOverride(
+            url,
+            async () => {
+              if (!address) throw new Error("ENOTFOUND");
+              return address;
+            },
+            async () => [...dns],
+          ),
+      });
+      const base = `https://${host}:8080/scm`;
+      const gitlab = provider === "gitlab";
+      const sourceApiUrl = base + (gitlab ? "/api/v4" : "/rest/api/1.0");
+      const exporter = gitlab
+        ? new GitLabExporterWorker(
+            { ...worker.config, gitlabUsername: "", gitlabToken: "" },
+            worker.dependencies,
+          )
+        : new BitbucketExporterWorker(
+            { ...worker.config, bitbucketUsername: "", bitbucketPassword: "" },
+            worker.dependencies,
+          );
+      const submission = exporter.submit({ ...request, sourceProvider: provider, sourceApiUrl });
+      if (!address) {
+        const message =
+          host === "missing.example"
+            ? "Can't resolve missing.example from the dashboard; check the source URL."
+            : "Use a hostname for the source URL, such as bitbucket.test mapped to 127.0.0.1 in /etc/hosts; exporters can't reach a loopback address.";
+        await expect(submission).rejects.toMatchObject({ message });
+        expect(calls).toEqual([]);
+        return;
+      }
+      await submission;
+      const { args, environment } = calls[0]!;
+      expect(args).not.toContain("--network");
+      expect(environment?.[gitlab ? "GITLAB_API_ENDPOINT" : "BITBUCKET_SERVER_URL"]).toBe(
+        gitlab ? sourceApiUrl : base,
+      );
+      if (override)
+        expect(args.slice(args.indexOf("--add-host"), args.indexOf("--add-host") + 2)).toEqual([
+          "--add-host",
+          override,
+        ]);
+      else expect(args).not.toContain("--add-host");
+    },
+  );
+}
