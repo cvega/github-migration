@@ -1,15 +1,16 @@
 import { expect, test } from "@playwright/test";
 
-test("searches profiled Cloud people and saves a previously unseen account ID", async ({ page }, info) => {
+test("searches profiled Cloud people without a configured workspace and saves a previously unseen account ID", async ({ page }, info) => {
   const accountId = "557058:c0b72ad0-1cb5-4018-9cdc-0cde8492c443";
   await page.route("**/mannequins/lookup?**", async route => {
     const query = new URL(route.request().url()).searchParams;
     if (query.get("side") === "to")
       return route.fulfill({ json: { name: "Maria Lopez", detail: "Exists on GHES" } });
+    if (query.get("name") === "unavailable") return route.fulfill({ status: 502 });
     if (query.get("name") !== "maria") return route.continue();
     return route.fulfill({ json: [
-      {name:"Maria Lopez", detail:"maria-l · seen in 12 repositories", identity:"5b10ac8d82e05b22cc7d4ef5"},
-      {name:"Maria Chen", detail:"mchen · seen in 3 repositories", identity:"5b10ac8d82e05b22cc7d4ef6"},
+      {name:"Maria Lopez", detail:"maria-l · enterprise-migration-platform-engineering · seen in 12 repositories", identity:"5b10ac8d82e05b22cc7d4ef5"},
+      {name:"Maria Chen", detail:"mchen · acme · seen in 3 repositories", identity:"5b10ac8d82e05b22cc7d4ef6"},
     ] });
   });
   await page.goto("/mannequins?target=enterprise");
@@ -27,6 +28,9 @@ test("searches profiled Cloud people and saves a previously unseen account ID", 
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.locator("form").filter({has:input}).screenshot({path:info.outputPath(`cloud-${width}.png`)});
   }
+  await input.fill("unavailable");
+  await expect(page.getByText("Could not check this name.", { exact: true })).toBeVisible();
+  await expect(save).toBeDisabled();
   await input.fill("712020:maria");
   await expect(save).toBeDisabled();
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);

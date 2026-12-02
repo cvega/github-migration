@@ -1,6 +1,7 @@
 import { error } from "@sveltejs/kit";
 import { lookupTargetMember } from "$lib/server/application/mannequins";
 import { configuredGrantSource } from "$lib/server/application/self-service/grants";
+import { config } from "$lib/server/core/config";
 import { getMigrationTargetClient, getMigrationTargetProfile } from "$lib/server/core/targets";
 import {
   type IdentitySourceKind,
@@ -106,9 +107,7 @@ function profileMatch(
   const { records, status } = profileRecords(target, org, kind, provider);
   const match = records.get(key);
   if (!match) return null;
-  const projects = [
-    ...new Set(Array.from(match.repositories, (path) => path.slice(0, path.lastIndexOf("/")))),
-  ];
+  const projects = profileNamespaces(match.repositories);
   const count = match.repositories.size;
   const detail = kind.endsWith(":team")
     ? `in ${projects[0]}${projects.length > 1 ? ` and ${projects.length - 1} more projects` : ""}`
@@ -116,10 +115,15 @@ function profileMatch(
   return { name: match.displayName, detail: `Found in profile · ${detail}` };
 }
 
+function profileNamespaces(repositories: Set<string>) {
+  return [...new Set(Array.from(repositories, (path) => path.slice(0, path.lastIndexOf("/"))))];
+}
+
 function cloudPeople(target: MappingTarget, org: string, name: string) {
   const query = name.trim().toLowerCase();
   if (!query) return [];
   const { records, status } = profileRecords(target, org, "ghe-migrator:bitbucket-server");
+  const showWorkspaces = !config.sources.bitbucket.cloudWorkspace();
   const people = [];
   for (const [key, record] of records) {
     const matches = isAtlassianAccountId(name)
@@ -131,7 +135,13 @@ function cloudPeople(target: MappingTarget, org: string, name: string) {
     people.push({
       identity: mappingParts(key)!.name,
       name: record.displayName,
-      detail: [record.nickname, seen].filter(Boolean).join(" · "),
+      detail: [
+        record.nickname,
+        showWorkspaces && profileNamespaces(record.repositories).join(", "),
+        seen,
+      ]
+        .filter(Boolean)
+        .join(" · "),
     });
   }
   return people;

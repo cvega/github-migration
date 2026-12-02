@@ -348,6 +348,14 @@ describe("profile mapping drafts", () => {
       expect(await checkName(query, "people", cloudKind)).toEqual([
         { identity: row.accountId, name: "Maria Lopez", detail: "mlo · seen in 2 repositories" },
       ]);
+    delete process.env.BITBUCKET_SOURCE_WORKSPACE;
+    expect(await checkName("mlo", "people", cloudKind)).toEqual([
+      {
+        identity: row.accountId,
+        name: "Maria Lopez",
+        detail: "mlo · platform · seen in 2 repositories",
+      },
+    ]);
     process.env.BITBUCKET_SOURCE_WORKSPACE = "other";
     expect(await checkName("mlo", "people", cloudKind)).toEqual([]);
   });

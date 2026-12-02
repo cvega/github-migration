@@ -189,7 +189,9 @@ export async function identityMappingSummary(url: URL) {
     mappingSources: (["bitbucket-server", "gitlab"] as const).flatMap((provider) => {
       const api = configuredGrantSource(provider);
       const workspace =
-        api === BITBUCKET_CLOUD_API_URL ? config.sources.bitbucket.cloudWorkspace() : undefined;
+        api === BITBUCKET_CLOUD_API_URL
+          ? (config.sources.bitbucket.cloudWorkspace() ?? "")
+          : undefined;
       return api ? [{ provider, label: mappingSource(provider, api), workspace }] : [];
     }),
     targetAuthReady,
