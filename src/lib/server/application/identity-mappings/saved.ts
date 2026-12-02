@@ -177,7 +177,10 @@ async function submittedMappings(
   sourceKind: IdentitySourceKind,
 ): Promise<ParsedIdentityCsv | null> {
   const api = configuredMappingApi(sourceKind);
-  if (data.has("workspace") && data.get("workspace") !== config.sources.bitbucket.cloudWorkspace())
+  if (
+    data.has("workspace") &&
+    data.get("workspace") !== (config.sources.bitbucket.cloudWorkspace() ?? "")
+  )
     throw new Error("The configured workspace changed. Reload before saving.");
   if (data.has("source") && (!api || data.get("source") !== mappingSource(sourceKind, api)))
     throw new Error("The configured source changed. Reload before saving.");

@@ -19,8 +19,8 @@
   const reclaim = $derived(destination.platform === "ghec");
   const sourceKind = $derived(reclaim ? "mannequin-login" : `ghe-migrator:${source.provider}${team ? ":team" : ""}`);
   type Card = { name: string; detail: string };
-  const cloud = $derived(!reclaim && !team && !!source.workspace);
-  const chip = $derived(cloud ? `Bitbucket Cloud · ${source.workspace}` : source.label);
+  const cloud = $derived(!reclaim && !team && source.workspace !== undefined);
+  const chip = $derived(cloud && source.workspace ? `Bitbucket Cloud · ${source.workspace}` : source.label);
   const sourceLabel = $derived(chip.split(" · "));
   let query = $state("");
   let personId = $state("");
