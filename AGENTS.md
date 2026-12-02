@@ -156,6 +156,7 @@ migration, identity invitation, deployment, or production data reset.
 
 ## Commits, PRs, and Beads issues
 
+- Never merge a PR whose hosted "Required checks" is not green, whatever local verification says.
 - At dispatch, the coordinator records the builder and applies
   `built-by: <codex|claude|copilot|qwen>` as soon as the draft PR exists.
   After review, apply `reviewed-by: <codex|claude>`. Use `gh pr edit --add-label`
