@@ -176,7 +176,7 @@ export function deriveCutoverChecks(
   if (bitbucket) addBitbucketChecks(result, summary, complete, bitbucket.lfsHref);
   else addPolicyChecks(result, summary);
   const kind = complete ? "exact" : "at-least";
-  const archived = { kind, value: summary.archivedProjects };
+  const archived = { kind, value: summary.archivedProjects } as const;
   const item = bitbucket ? "repositories" : "projects";
   const single = bitbucket && kind === "exact" && archived.value === 1;
   review(
@@ -189,7 +189,7 @@ export function deriveCutoverChecks(
       : "Decide whether to migrate them. They arrive archived on GitHub.",
     `archived ${item}`,
   );
-  const branchless = { kind, value: summary.projectsWithoutDefaultBranch };
+  const branchless = { kind, value: summary.projectsWithoutDefaultBranch } as const;
   const branch = `${item} without a default branch`;
   review(
     result,
