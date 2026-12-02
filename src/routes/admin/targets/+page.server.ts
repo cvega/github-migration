@@ -5,10 +5,9 @@ import {
   TargetCatalogError,
   targetConnections,
 } from "$lib/server/application/self-service/target-catalog";
-import { isTargetAppConfigured } from "$lib/server/core/auth";
 import { requireAdmin } from "$lib/server/core/auth/authorization";
-import { organizationPage } from "$lib/server/core/github-organizations";
-import { getMigrationTargetClient, requireMigrationTargetProfile } from "$lib/server/core/targets";
+import { targetOrganizationPage } from "$lib/server/core/target-organizations";
+import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import type { Actions, PageServerLoad, RequestEvent } from "./$types";
 
 export const load: PageServerLoad = ({ locals }) => {
@@ -41,7 +40,7 @@ export const actions = {
     requireAdmin(locals);
     const fields = await request.formData();
     const cursor = Number(fields.get("cursor") ?? 0);
-    if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > 10000)
+    if (!Number.isSafeInteger(cursor) || cursor < 0)
       return fail(400, { error: "Invalid organization page." });
     let target: ReturnType<typeof requireMigrationTargetProfile>;
     try {
@@ -52,17 +51,11 @@ export const actions = {
       throw cause;
     }
     try {
-      const result = await organizationPage(
-        getMigrationTargetClient(target),
-        target.platform === "ghec" && isTargetAppConfigured(),
-        cursor,
-        AbortSignal.timeout(12000),
-      );
+      const result = await targetOrganizationPage(target, cursor, AbortSignal.timeout(12000));
       return {
         discovery: {
           key: JSON.stringify([target.id, target.apiUrl]),
-          organizations: result.entries.map((e) => e.key),
-          next: result.next,
+          ...result,
         },
       };
     } catch {

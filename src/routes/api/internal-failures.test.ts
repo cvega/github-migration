@@ -46,16 +46,27 @@ function failWrites() {
   }
 }
 
+let targetRead: ReturnType<typeof spyOn>;
 let errors: ReturnType<typeof spyOn>;
 let savedCredentialOverride: string | undefined;
 
 beforeEach(() => {
   savedCredentialOverride = process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE;
   process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = "true";
+  targetRead = spyOn(globalThis, "fetch").mockImplementation((async (_url) =>
+    Response.json(
+      {
+        state: "active",
+        role: "admin",
+        organization: { login: "target" },
+      },
+      { headers: { "x-oauth-scopes": "admin:org" } },
+    )) as typeof fetch);
   errors = spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => {
   errors.mockRestore();
+  targetRead.mockRestore();
   if (savedCredentialOverride === undefined) delete process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE;
   else process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = savedCredentialOverride;
   closeStore();

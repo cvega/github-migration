@@ -2,6 +2,7 @@ import type { parsePaginationParams } from "$lib/migrate/types";
 import { parseAuthenticatedBody } from "$lib/server/application/migration-policy";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
+import { targetAdministrationError } from "$lib/server/core/target-organizations";
 import {
   listMigrationsPaginated,
   searchMigrationsPaginated,
@@ -15,6 +16,8 @@ export async function submitMigration(locals: App.Locals, request: Request) {
     validateBody(createMigrationSchema, data),
   );
   if ("failure" in parsed) return parsed.failure;
+  const targetError = await targetAdministrationError(parsed.body);
+  if (targetError) return operationResult({ error: targetError }, { status: 403 });
   try {
     const migration = start(parsed.body, undefined, locals?.user?.id ?? null);
     recordOperatorAuditEvent(locals, {

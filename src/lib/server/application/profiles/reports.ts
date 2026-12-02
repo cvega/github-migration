@@ -6,6 +6,7 @@ import {
   getScopedProfileStatus,
   resolveOwnProfile,
 } from "$lib/server/application/self-service/profiles";
+import { targetAdministrationError } from "$lib/server/core/target-organizations";
 import {
   getBitbucketActivityPage,
   getBitbucketLfsReportRows,
@@ -137,6 +138,8 @@ export async function submitProfileSelection(id: string, request: Request, local
     repos.map((name) => `${own.run.org}/${name}`),
   );
   if (selectionError) return operationResult({ error: selectionError }, { status: 400 });
+  const targetError = await targetAdministrationError(grant);
+  if (targetError) return operationResult({ error: targetError }, { status: 403 });
   try {
     const batch = submitOwnBatch(locals.user.id, {
       grantId: grant.id,

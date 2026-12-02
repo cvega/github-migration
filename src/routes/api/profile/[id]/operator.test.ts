@@ -21,7 +21,11 @@ const grant = {
   targetOrg: "landing",
   canMigrate: true,
 };
-const config = { GHEC_TARGET_ORGS: "landing", GITLAB_SOURCE_URL: "https://gitlab.example" };
+const config = {
+  GHEC_TARGET_TOKEN: "unit-test-only",
+  GHEC_TARGET_ORGS: "landing",
+  GITLAB_SOURCE_URL: "https://gitlab.example",
+};
 let saved: NodeJS.ProcessEnv;
 beforeEach(() => {
   saved = { ...process.env };
@@ -182,6 +186,12 @@ test("mixed subgroup inventory is scoped before aggregation, planning limits, an
 
 test("profile submission rejects destination overrides, missing paths, read-only and revoked grants", async () => {
   snapshot("mine", [`${grant.namespace}/direct`]);
+  const targetRead = spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json(
+      { state: "active", role: "admin", organization: { login: grant.targetOrg } },
+      { headers: { "x-oauth-scopes": "admin:org" } },
+    ),
+  );
   const submit = spyOn(jobs, "submitOwnBatch").mockReturnValue({
     batchId: "batch",
     jobIds: ["job"],
@@ -197,6 +207,7 @@ test("profile submission rejects destination overrides, missing paths, read-only
     });
   } finally {
     submit.mockRestore();
+    targetRead.mockRestore();
   }
   for (const body of [
     { repos: ["direct"], targetOrg: "other" },
