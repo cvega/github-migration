@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import type { render as renderType } from "svelte/server";
 import { createServer, type ViteDevServer } from "vite";
-import type PeopleToMap from "./PeopleToMap.svelte";
+import type PeopleToMap from "../../src/lib/components/profile/PeopleToMap.svelte";
 
 let server: ViteDevServer;
 let Card: typeof PeopleToMap;
@@ -12,8 +12,9 @@ let render: typeof renderType;
 beforeAll(async () => {
   server = await createServer({
     configFile: false,
+    cacheDir: "node_modules/.vite-people-to-map-test",
     plugins: [svelte()],
-    resolve: { alias: { $lib: fileURLToPath(new URL("../..", import.meta.url)) } },
+    resolve: { alias: { $lib: fileURLToPath(new URL("../../src/lib", import.meta.url)) } },
     server: { middlewareMode: true, ws: false },
     optimizeDeps: { noDiscovery: true, include: [] },
     ssr: { noExternal: ["svelte"] },
