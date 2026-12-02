@@ -65,6 +65,8 @@ test("a private HTTPS Git mirror requires the configured source CA", async () =>
       "-out",
       "server.pem",
     );
+    // OpenSSL and Git can observe adjacent seconds at the certificate validity boundary.
+    await Bun.sleep(1_100);
     setup("git", "init", "--bare", "widgets.git");
     setup("git", "--git-dir=widgets.git", "update-server-info");
     server = Bun.serve({
