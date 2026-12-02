@@ -258,7 +258,7 @@ test("source trust adds a PEM certificate to the runtime roots and rejects a mal
   try {
     const roots = getCACertificates("default");
     writeFileSync(file, roots[0]!);
-    expect(configured()?.ca).toEqual([...roots, roots[0]]);
+    expect(configured()?.ca).toEqual([...roots, roots[0]!]);
     writeFileSync(file, `-----BEGIN CERTIFICATE-----\n${SENTINEL}\n-----END CERTIFICATE-----`);
     expect(issueOf(configured)).toEqual({
       variable: "SOURCE_CA_BUNDLE",
