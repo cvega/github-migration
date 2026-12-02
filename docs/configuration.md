@@ -112,8 +112,8 @@ and archive. Coverage and limits are in the
 | Variable | Purpose |
 |---|---|
 | `BITBUCKET_SOURCE_URL` | Bitbucket Server/Data Center base URL |
-| `BITBUCKET_SOURCE_USERNAME` | API username |
-| `BITBUCKET_SOURCE_TOKEN` | API password or token |
+| `BITBUCKET_SOURCE_USERNAME` | Dedicated system-admin migration username. A dedicated account isolates CAPTCHA lockouts |
+| `BITBUCKET_SOURCE_TOKEN` | Migration user’s password. Data Center HTTP access tokens cannot read repository sizes |
 | `BITBUCKET_SOURCE_PROJECTS` | Project-key allowlist for server-owned credentials |
 | `BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP` | Allow plain HTTP for a trusted source. Default `false` |
 | `BITBUCKET_SOURCE_SSH_HOST` | Source SSH host for native archive retrieval (GHEC route) |

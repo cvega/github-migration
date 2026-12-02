@@ -1,4 +1,4 @@
-import { safeErrorReason } from "$lib/server/core/safe-error";
+import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
 import type {
   BitbucketProfileEnrichment,
   GitLabProfileEnrichment,
@@ -140,7 +140,7 @@ async function runInventoryProfile<Client extends InventoryProfileClient>(
       ? safeErrorReason(error, `${name} inventory request failed`)
       : error instanceof TypeError || (error instanceof Error && error.name === "ZodError")
         ? `${name} inventory response was invalid`
-        : `${name} inventory profiling failed`;
+        : publicFailureMessage(error, `${name} inventory profiling failed`);
     failProfileInventoryRun(input.id, reason, client.getApiCalls() - initialCalls);
   }
   return result(input.id);
