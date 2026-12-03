@@ -25,7 +25,7 @@ type ProfileIdentity = {
   accountId?: string;
 };
 
-function draftProvider(kind: IdentitySourceKind) {
+function draftProvider(kind: IdentitySourceKind): SourceProvider {
   if (kind.startsWith("ghe-migrator:gitlab")) return "gitlab";
   if (kind.startsWith("ghe-migrator:bitbucket-server")) return "bitbucket-server";
   error(400, "Choose a GHES identity type.");
@@ -42,6 +42,7 @@ function authorizedRepositories(
     !validateCredentialScope({
       sourceProvider: provider,
       sourceRepo: path,
+      sourceApiUrl: run.sourceApiUrl,
       targetProfileId: target.id,
       targetOrg: org,
     });
@@ -64,17 +65,22 @@ type ProfileRecord = {
   accountId?: string;
 };
 
+function defaultDraftSource(kind: IdentitySourceKind) {
+  const provider = draftProvider(kind);
+  return { provider, apiUrl: configuredGrantSource(provider) };
+}
+
 export function profileRecords(
   target: Target,
   org: string,
   kind: IdentitySourceKind,
-  provider: SourceProvider = draftProvider(kind),
+  source: { provider: SourceProvider; apiUrl: string } = defaultDraftSource(kind),
   scopedReports?: ReturnType<typeof latestSourceReports>,
   directOnly = scopedReports !== undefined,
 ) {
+  const { provider, apiUrl: api } = source;
   const teams = kind.endsWith(":team");
   const records = new Map<string, ProfileRecord>();
-  const api = configuredGrantSource(provider);
   let complete = true;
   let applicable = false;
   let observed = false;

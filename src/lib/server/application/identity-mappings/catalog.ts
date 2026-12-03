@@ -20,6 +20,7 @@ import { savedReclaimStatuses } from "$lib/server/migrate/database/reclaim-obser
 import { isIdentitySourceKind } from "$lib/server/migrate/identity-input";
 import { BITBUCKET_CLOUD_API_URL, sourceEditionLabel } from "$lib/source/editions";
 import { mappingParts, mappingSource } from "$lib/source/mapping-key";
+import { configuredReclaimSources } from "./reclaim-sources";
 
 function selectedOrganization(url: URL, organizations: string[]): string | null {
   const requested = url.searchParams.get("org");
@@ -215,7 +216,11 @@ export async function identityMappingSummary(url: URL) {
     scopes,
     targetOrganizations,
     organization,
-    reclaimSources: configuredSources(["github", "bitbucket-server", "gitlab"]),
+    reclaimSources: configuredReclaimSources().map(({ provider, origin, label }) => ({
+      provider,
+      origin,
+      label,
+    })),
     mappingSources: configuredSources(["bitbucket-server", "gitlab"]),
     targetAuthReady,
     error: credentialError,

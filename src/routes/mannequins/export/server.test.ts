@@ -27,6 +27,7 @@ const keys = [
   "BITBUCKET_SOURCE_URL",
   "GITLAB_SOURCE_URL",
   "GITLAB_SOURCE_GROUPS",
+  "GITLAB_CLOUD_SOURCE_TOKEN",
   "GHEC_TARGET_TOKEN",
   "GHEC_TARGET_ORGS",
   "GHES_TARGET_ID",
@@ -717,7 +718,7 @@ test.each([
     "https://gitlab.example",
     "GitLab Self-Managed",
   ],
-  ["GITLAB_SOURCE_URL", "https://gitlab.com/api/v4", "https://gitlab.com", "GitLab.com"],
+  ["GITLAB_CLOUD_SOURCE_TOKEN", "cloud", "https://gitlab.com", "GitLab.com"],
   [
     "BITBUCKET_SOURCE_URL",
     "https://bitbucket.example",
