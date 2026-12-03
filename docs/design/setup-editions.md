@@ -28,3 +28,13 @@ Approved design for the Setup page after "One source connection per edition". Re
 Use the app's existing brand icons unchanged: Octicon mark-github; the simple-icons GitLab and Bitbucket glyphs Setup already uses, in their own colours. The dashed boxes in the mockup are only placement.
 
 ![Setup by edition](mockups/setup/setup-editions.png)
+
+## Revision 2: target organizations live in Setup
+
+`/admin/targets` is removed; its job moves onto each target card, and Migrations, Mappings and self-service all read the same list.
+
+- Facts row: "Token reach" replaces "Organizations" ("All organizations it can administer", or "Limited by GHEC_TARGET_ORGS" / "GHES_TARGET_ORGS" when that setting lists orgs).
+- An "Organizations" section under the facts, with the caption "Used by migrations, mappings and self-service".
+  - Setting empty: chips with a remove (×) button, and "Add an organization" (input with suggestions from the organizations the token can administer, plus an Add button). Adding or removing takes effect immediately, without a restart. An organization the token can't administer is refused with a message naming it.
+  - Setting lists organizations: those organizations are the list, shown as read-only chips (no ×, no Add form), with "Set by <SETTING>. Clear it to manage this list here."
+- The "Manage target organizations" link is removed.
