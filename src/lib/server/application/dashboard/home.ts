@@ -3,7 +3,7 @@ import type { MigrationTargetProfile } from "$lib/migration-target";
 import { profileDraft } from "$lib/server/application/identity-mappings/profile-draft";
 import { type Grant, listGrants } from "$lib/server/application/self-service/grants";
 import { listVisibleJobs } from "$lib/server/application/self-service/visible-jobs";
-import { getMigrationTargetProfiles } from "$lib/server/core/targets";
+import { getListedTargets } from "$lib/server/core/target-list";
 import { listOrganizationIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
 import { savedReclaimStatuses } from "$lib/server/migrate/database/reclaim-observations";
 import { getActiveMigrationCount } from "$lib/server/migrate/database/stats";
@@ -128,7 +128,7 @@ export function homeSummary(locals: App.Locals) {
   const operator = locals.user?.role === "operator" ? locals.user : null;
   const grants = operator ? listGrants(operator.id) : null;
   const canExport = !operator && (!locals.authEnabled || locals.user?.role === "admin");
-  const targets = getMigrationTargetProfiles();
+  const targets = getListedTargets();
   const enterprise = targets.filter((target) => target.platform === "ghes");
   return {
     canExport,
@@ -156,7 +156,7 @@ export function profileMapping(
     counts.teams.kind !== "exact"
   )
     return null;
-  const targets = getMigrationTargetProfiles().filter((target) => target.platform === "ghes");
+  const targets = getListedTargets().filter((target) => target.platform === "ghes");
   const [target] = targets;
   const org = target?.organizations[0];
   if (!org || targets.length !== 1 || target.organizations.length !== 1) return null;

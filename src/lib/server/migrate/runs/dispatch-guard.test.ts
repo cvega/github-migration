@@ -29,6 +29,9 @@ beforeEach(() => {
     process.env[key] = value;
   }
   initStore(":memory:", [migrateStore, authStore]);
+  getDb().run(
+    "INSERT INTO target_organizations VALUES ('ghec','https://api.github.com','landing')",
+  );
 });
 afterEach(() => {
   closeStore();
@@ -304,3 +307,51 @@ test.each(["archive_upload", "ghec_starting"])(
     expect(imports.starts).toBe(1);
   },
 );
+
+test("removing a queued destination prevents a fresh dispatch", () => {
+  const queued = run("queued-org", "queued", null);
+  queued.requestOptions = JSON.stringify({
+    targetRepo: "widget",
+    targetOrg: "landing",
+    targetProfileId: "ghec",
+    sourceApiUrl: queued.sourceApiUrl,
+  });
+  insertMigration(queued);
+  expect(guardDispatch(queued, "queue").refusal).toBeNull();
+  getDb().run("DELETE FROM target_organizations");
+  expect(guardDispatch(queued, "queue")).toMatchObject({
+    executor: null,
+    state: "failed",
+    refusal: expect.stringContaining("landing"),
+  });
+});
+
+test("removing a destination before GHEC recovery stops an export before import and permits monitoring a saved import", () => {
+  const exporting = {
+    ...run("exported", "running", null),
+    sourceProvider: "bitbucket-server" as const,
+    sourceApiUrl: "https://bitbucket.example/rest/api/1.0",
+  };
+  exporting.requestOptions = JSON.stringify({
+    targetProfileId: "ghec",
+    targetOrg: "landing",
+    targetRepo: "widget",
+  });
+  insertMigration(exporting);
+  getDb().run(
+    "UPDATE migrations SET pipeline_step='source_export_ready',source_export_id='saved-export' WHERE id='exported'",
+  );
+  const monitoring = { ...exporting, id: "monitor", githubMigrationId: "RM_saved" };
+  insertMigration(monitoring);
+  getDb().run("DELETE FROM target_organizations");
+  expect(guardDispatch(exporting, "recovery")).toMatchObject({
+    state: "reconciliation_required",
+    executor: null,
+    refusal: expect.stringContaining("landing"),
+  });
+  expect(row("exported").source_export_id).toBe("saved-export");
+  expect(guardDispatch(monitoring, "recovery")).toMatchObject({
+    refusal: null,
+    migration: { githubMigrationId: "RM_saved" },
+  });
+});

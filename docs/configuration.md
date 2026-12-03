@@ -6,7 +6,7 @@ when its feature runs, and a rejected value is reported by name and rule, never
 by value. Compose and the images set `DATA_DIR=/data`, `ARCHIVE_DIR=/archives`
 and `ANALYSIS_DIR=/analysis`. Installation is in [Deployment](deployment.md).
 
-Cloud and self-hosted sources have separate credential and scope settings. Current workflows use one edition per vendor. A configured cloud token (or complete GitHub Cloud App) selects the cloud block, including when both blocks are configured. Otherwise workflows read the self-hosted block. Targets use edition names (GHEC, GHES). Each connection uses a URL and a token or supported App credentials. Plural scope settings (ORGS, GROUPS, PROJECTS) accept lists. Empty source scope settings allow profiling and migration across the namespaces the credential can reach. Operator grants still apply to exact source and destination pairs.
+Cloud and self-hosted sources have separate credential and scope settings. Current workflows use one edition per vendor. A configured cloud token (or complete GitHub Cloud App) selects the cloud block, including when both blocks are configured. Otherwise workflows read the self-hosted block. Targets use edition names (GHEC, GHES). Each connection uses a URL and a token or supported App credentials. For scope lists (ORGS, GROUPS, PROJECTS), `VAR=` means everything the token can reach and `VAR=a,b` limits it to those names. Each target has one destination list for migrations, Mappings and self-service. A nonempty target setting fixes the list. With an empty setting, admins manage the list in Setup within the credential’s reach. Operator grants still apply to exact source and destination pairs.
 
 Configure Cloud credentials, workspace and token expiry in the Cloud block.
 Configure GitHub.com and GitLab.com source settings in their Cloud blocks.
@@ -71,7 +71,7 @@ Migration sources always use their configured credentials. Destinations use only
 | Variable | Purpose |
 |---|---|
 | `GHEC_TARGET_URL` | GHEC API origin. Default `https://api.github.com`; for data residency use `https://api.<subdomain>.ghe.com` |
-| `GHEC_TARGET_ORGS` | Allowed target organizations. When empty, discover active owner memberships for a PAT with `admin:org` or the App installation’s organization with administration write permission |
+| `GHEC_TARGET_ORGS` | Target organization scope |
 | `GHEC_TARGET_TOKEN` | GHEC target personal access token |
 | `GHEC_TARGET_APP_ID` | GHEC target App ID |
 | `GHEC_TARGET_APP_PRIVATE_KEY` | GHEC target App private key |
@@ -163,7 +163,7 @@ route uses HTTPS credentials in the exporter and SSH on the GHES side; see
 | `GHES_TARGET_ID` | Stable target profile ID. Default `ghes` |
 | `GHES_TARGET_NAME` | Operator-facing target name |
 | `GHES_TARGET_URL` | GHES API URL |
-| `GHES_TARGET_ORGS` | Allowed target organizations. When empty, discover organizations on the appliance with the GHES site administrator credential |
+| `GHES_TARGET_ORGS` | Target organization scope |
 | `GHES_TARGET_USERNAME` | Site-admin login for `ghe-migrator import` (not the SSH account) |
 | `GHES_TARGET_TOKEN` | That site admin's PAT, issued by the appliance; also used for API reads |
 | `GHES_TARGET_SSH_HOST` | Administrative SSH host |

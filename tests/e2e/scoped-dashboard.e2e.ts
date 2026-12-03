@@ -85,7 +85,7 @@ test("admin and operator use the same report and migration pages, with disjoint 
       await expect(page.locator("main")).toContainText(`private-${tag}`);
       await expect(page.locator("main")).not.toContainText(`private-${tag === "a" ? "b" : "a"}`);
       expect((await page.goto(`/migrate/${own}`))?.status()).toBe(200);
-      for (const path of [`/profile/${other}`, `/migrate/${other}`, `/admin/users`, `/admin/targets`, `/api/migrate/events`])
+      for (const path of [`/profile/${other}`, `/migrate/${other}`, `/admin/users`, `/setup`, `/api/migrate/events`])
         expect((await context.request.get(path)).status(), path).toBe(404);
     } finally { await context.close(); }
   }
@@ -203,71 +203,19 @@ test("admin can assign and remove routes without JavaScript, even after the oper
   } finally { await context.close(); }
 });
 
-test("admin maintains a target list independently, then maps a filtered provider source", async ({ page }) => {
+test("user access links to the target cards and native forms enforce credential reach", async ({browser,page:admin}) => {
   const {suffix} = seedOperators();
-  const user = `portal-a-${suffix}`, source = `PORTALA${suffix}`, org = `landing-${suffix.toLowerCase()}`;
-  await page.goto(`/admin/users?q=${user}`);
-  await page.getByRole("link",{name:`Manage ${user}`}).click();
-  const userPage = page.url();
-  await page.getByRole("link",{name:"Manage targets"}).click();
-  const cloud = page.getByRole("region",{name:"Cloud target organizations"});
-  const editor = page.getByRole("region",{name:"Add target"});
-  await expect(editor).toHaveCount(0);
-  await page.getByRole("link",{name:"Add target",exact:true}).click();
-  await editor.getByRole("button",{name:"Find organizations"}).click();
-  await expect(editor.getByRole("listitem")).toHaveText([
-    /test-target-org\s*Already listed/,
-    /alternate-org\s*Already listed/,
-    /archive-org\s*Already listed/,
-  ]);
-  await editor.getByLabel("Organization login").fill(org);
-  await editor.getByRole("button",{name:"Add target"}).click();
-  await expect(page.getByRole("status")).toContainText("No user access was granted");
-  await editor.getByRole("link",{name:"Close"}).click();
-  await page.reload();
-  const target = cloud.getByRole("listitem").filter({hasText:org});
-  await expect(target).toContainText("Added by an admin");
-  await expect(target).toContainText("View only");
-  await page.goto(userPage);
-  const access = page.getByRole("region",{name:"Migration access"});
-  await access.getByLabel(/^Choose a source:/).click();
-  await access.getByRole("searchbox",{name:"Filter profiled sources"}).fill(source);
-  const nav = access.getByRole("navigation",{name:"Choose a source"});
-  await expect(nav.getByRole("link")).toHaveCount(1);
-  await nav.getByRole("link",{name:`${source} (Bitbucket Data Center)`}).click();
-  const option = access.getByRole("checkbox",{name:`Cloud ${org}`});
-  await expect(option).not.toBeChecked();
-  await access.getByLabel("Permission for new destinations").selectOption("migrate");
-  await option.check();
-  const permission = access.getByLabel("Permission for new destinations");
-  await expect(permission).toHaveValue("view");
-  await expect(permission.getByRole("option",{name:"View and migrate"})).toBeDisabled();
-  await access.getByRole("button",{name:"Assign destinations"}).click();
-  await expect(page.getByRole("status")).toHaveText("Assigned 1 destination.");
-  await access.getByRole("link",{name:"Manage targets"}).click();
-  await cloud.getByRole("button",{name:`Remove ${org} from Cloud`}).click();
-  await expect(page.getByRole("alert")).toContainText("Remove user mappings");
-});
-
-test("target directory works with native links and forms", async ({ browser, page: admin }) => {
-  const org = `native-${crypto.randomUUID().slice(0,8)}`;
   const context = await browser.newContext({javaScriptEnabled:false,storageState:await admin.context().storageState()});
   try {
-    const page = await context.newPage();
-    await page.goto("/admin/targets");
-    await page.getByText("Connection details",{exact:true}).focus();
-    await page.keyboard.press("Enter");
-    await expect(page.getByText("GHEC_TARGET_ORGS",{exact:true})).toBeVisible();
-    await page.getByRole("link",{name:"Add target",exact:true}).click();
-    const editor = page.getByRole("region",{name:"Add target"});
-    await expect(editor.getByRole("link",{name:"Cloud"})).toHaveAttribute("aria-current","page");
-    await editor.getByLabel("Organization login").fill(org);
-    await editor.getByRole("button",{name:"Add target"}).click();
-    await expect(page.getByRole("status")).toContainText("Target listed");
-    await editor.getByRole("link",{name:"Close"}).click();
-    const cloud = page.getByRole("region",{name:"Cloud target organizations"});
-    await cloud.getByRole("button",{name:`Remove ${org} from Cloud`}).click();
-    await expect(page.getByRole("status")).toContainText("Target removed");
-    await expect(cloud.getByText(org,{exact:true})).toHaveCount(0);
+    const page=await context.newPage();
+    await page.goto(`/admin/users?q=portal-a-${suffix}`);
+    await page.getByRole("link",{name:`Manage portal-a-${suffix}`}).click();
+    await page.getByRole("link",{name:"Manage targets"}).click();
+    const enterprise = page.getByRole("article",{name:"GitHub Enterprise Server"});
+    const org = "organization-with-a-long-setup-login";
+    await enterprise.getByLabel("Add an organization").fill(org);
+    await enterprise.getByRole("button",{name:"Add",exact:true}).press("Enter");
+    await expect(enterprise.getByRole("alert")).toContainText(org);
+    await expect(enterprise.getByRole("button",{name:`Remove ${org}`})).toHaveCount(0);
   } finally { await context.close(); }
 });

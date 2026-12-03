@@ -35,7 +35,9 @@ test("groups editions and lists only connected, supported migration routes", asy
 
 	const cloud = page.getByRole("article", { name: "GitHub Enterprise Cloud" });
 	await expect(cloud.getByText("Execution setup incomplete", { exact: true })).toBeVisible();
-	await expect(cloud.getByText("test-target-org, alternate-org, archive-org", { exact: true })).toBeVisible();
+	await expect(cloud.getByRole("region",{name:"GitHub Enterprise Cloud organizations"}).getByRole("listitem")).toHaveCount(3);
+	await expect(cloud.getByText(/Clear it to manage this list here/)).toBeVisible();
+	await expect(cloud.getByRole("button",{name:"Add"})).toHaveCount(0);
 	const cloudRoutes = cloud.getByRole("table", { name: "From each connected source" });
 	await expect(cloudRoutes.getByRole("rowheader")).toHaveText(["GitHub Enterprise Server", "Bitbucket Data Center"]);
 	await expect(cloudRoutes.getByText("Blocked", { exact: true })).toHaveCount(2);
@@ -53,7 +55,7 @@ test("groups editions and lists only connected, supported migration routes", asy
 
 	for (const width of [1280, 390]) {
 		await page.setViewportSize({ width, height: 844 });
-		const manage = page.getByRole("link", { name: "Manage target organizations" });
+		const manage = enterprise.getByLabel("Add an organization");
 		await manage.focus();
 		await expect(manage).toBeFocused();
 		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);

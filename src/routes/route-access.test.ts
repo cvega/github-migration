@@ -13,12 +13,6 @@ const routes: Record<string, Record<string, Access>> = {
   "+page.server.ts": { load: "operator" },
   "account/password/+page.server.ts": { load: "session", "actions.default": "session" },
   "admin/audit/+page.server.ts": { load: "admin" },
-  "admin/targets/+page.server.ts": {
-    load: "admin",
-    "actions.add": "admin",
-    "actions.remove": "admin",
-    "actions.discover": "admin",
-  },
   "admin/users/+page.server.ts": { load: "admin", "actions.create": "admin" },
   "admin/users/[id]/+page.server.ts": {
     load: "admin",
@@ -75,7 +69,7 @@ const routes: Record<string, Record<string, Access>> = {
     "actions.cancelAnalysis": "admin",
     "actions.retryAnalysisJob": "admin",
   },
-  "setup/+page.server.ts": { load: "admin" },
+  "setup/+page.server.ts": { load: "admin", "actions.add": "admin", "actions.remove": "admin" },
 };
 
 type HookInput = Parameters<Handle>[0];

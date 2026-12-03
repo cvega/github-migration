@@ -94,6 +94,7 @@ describe("migration collection endpoint", () => {
 });
 
 test("single and batch requests stop before enqueuing any export when the target PAT is a member", async () => {
+  getDb().run("INSERT INTO target_organizations VALUES ('ghec','https://api.github.com','dest')");
   const remote = spyOn(globalThis, "fetch").mockImplementation((async (_url) =>
     Response.json(
       {

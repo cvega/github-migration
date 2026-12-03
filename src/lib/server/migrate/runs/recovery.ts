@@ -4,6 +4,7 @@ import { getMigrationExecutor } from "$lib/source-provider";
 import {
   getQueuedEnvMigrations,
   getRecoverableMigrations,
+  undispatchedState,
   updateMigrationState,
 } from "../database/migrations";
 import {
@@ -77,7 +78,7 @@ function resumeMigration(migration: Migration, dependencies: MigrationRecoveryDe
 
 function restoreQueuedMigration(migration: Migration, dependencies: MigrationRecoveryDependencies) {
   if (!dependencies.hasExecutor(migration)) {
-    updateMigrationState(migration.id, "failed", {
+    updateMigrationState(migration.id, undispatchedState(migration.id), {
       failureReason: `${migration.sourceProvider} migration execution is not supported`,
       completedAt: new Date().toISOString(),
     });
@@ -85,7 +86,7 @@ function restoreQueuedMigration(migration: Migration, dependencies: MigrationRec
   }
   const options = safeParsePersistedRequestOptions(migration.requestOptions);
   if (!options) {
-    updateMigrationState(migration.id, "failed", {
+    updateMigrationState(migration.id, undispatchedState(migration.id), {
       failureReason: "Queued migration request options lost (internal error)",
       completedAt: new Date().toISOString(),
     });
@@ -94,7 +95,7 @@ function restoreQueuedMigration(migration: Migration, dependencies: MigrationRec
   const request = requestForMigration(migration, options);
   const scopeError = recoveryError(migration, request, dependencies);
   if (scopeError) {
-    updateMigrationState(migration.id, "failed", {
+    updateMigrationState(migration.id, undispatchedState(migration.id), {
       failureReason: scopeError,
       completedAt: new Date().toISOString(),
     });

@@ -11,7 +11,7 @@ import {
 } from "$lib/server/application/mannequins";
 import type { GitHubClient } from "$lib/server/core/github";
 import { safeErrorReason } from "$lib/server/core/safe-error";
-import { getMigrationTargetProfile } from "$lib/server/core/targets";
+import { getListedTarget } from "$lib/server/core/target-list";
 import {
   type IdentityMapping,
   listIdentityMappings,
@@ -22,7 +22,7 @@ import { readyKey, refreshOrganizationStatuses } from "./reclaim-status";
 
 function mappingTarget(data: FormData) {
   const targetId = String(data.get("target") ?? "").trim();
-  const target = targetId ? getMigrationTargetProfile(targetId) : null;
+  const target = targetId ? getListedTarget(targetId) : null;
   const organization = String(data.get("organization") ?? "").trim();
   if (!target?.organizations.includes(organization)) {
     return { failure: fail(400, { error: "Choose a configured target organization." }) } as const;

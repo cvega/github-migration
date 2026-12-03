@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import {
+  credentialAdministrationError,
   pickerTarget,
   targetAdministrationError,
   targetOrganizationPage,
@@ -94,15 +95,21 @@ test("checks the configured installation account, suspension and write permissio
     expect((await pickerTarget(requireMigrationTargetProfile())).organizations).toEqual([
       "installed",
     ]);
-    expect(await targetAdministrationError({ targetOrg: "INSTALLED" })).toBeNull();
-    expect(await targetAdministrationError({ targetOrg: "different" })).toContain("different");
+    expect(
+      await credentialAdministrationError(requireMigrationTargetProfile(), "INSTALLED"),
+    ).toBeNull();
+    expect(
+      await credentialAdministrationError(requireMigrationTargetProfile(), "different"),
+    ).toContain("different");
     suspendedAt = "2026-01-01T00:00:00Z";
-    expect(await targetAdministrationError({ targetOrg: "installed" })).toContain("installed");
+    expect(
+      await credentialAdministrationError(requireMigrationTargetProfile(), "installed"),
+    ).toContain("installed");
     suspendedAt = null;
     permission = undefined;
-    expect(await targetAdministrationError({ targetOrg: "installed" })).toContain(
-      "write permission",
-    );
+    expect(
+      await credentialAdministrationError(requireMigrationTargetProfile(), "installed"),
+    ).toContain("write permission");
   } finally {
     remote.mockRestore();
   }
@@ -119,10 +126,20 @@ test("GHES requires a site administrator and looks up the exact organization on 
   }) as typeof fetch);
   try {
     const dest = { targetProfileId: "server", targetOrg: "team" };
-    expect(await targetAdministrationError(dest)).toContain("site administrator");
+    expect(
+      await credentialAdministrationError(
+        requireMigrationTargetProfile(dest.targetProfileId),
+        dest.targetOrg,
+      ),
+    ).toContain("site administrator");
     expect(remote).toHaveBeenCalledTimes(1);
     siteAdmin = true;
-    expect(await targetAdministrationError(dest)).toBeNull();
+    expect(
+      await credentialAdministrationError(
+        requireMigrationTargetProfile(dest.targetProfileId),
+        dest.targetOrg,
+      ),
+    ).toBeNull();
   } finally {
     remote.mockRestore();
   }

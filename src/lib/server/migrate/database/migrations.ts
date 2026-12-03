@@ -756,6 +756,11 @@ export function hasSavedRemoteWork(id: string): boolean {
   );
 }
 
+/** A local dispatch refusal cannot settle work already accepted by a provider. */
+export function undispatchedState(id: string) {
+  return hasSavedRemoteWork(id) ? "reconciliation_required" : "failed";
+}
+
 /** Whether a migration's saved options or checkpoints contradict its admitted route. */
 export function hasContradictoryRouteEvidence(id: string): boolean {
   return (

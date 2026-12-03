@@ -6,7 +6,7 @@ import {
   mannequinTargetCredentialError,
 } from "$lib/server/application/mannequins";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
-import { getMigrationTargetProfile } from "$lib/server/core/targets";
+import { getListedTarget } from "$lib/server/core/target-list";
 import {
   approvePendingIdentityMapping,
   findIdentityMapping,
@@ -25,7 +25,7 @@ function statusOf(error: unknown): number | null {
     : null;
 }
 
-type InvitationTarget = NonNullable<ReturnType<typeof getMigrationTargetProfile>>;
+type InvitationTarget = NonNullable<ReturnType<typeof getListedTarget>>;
 
 /** Reject input and target credentials that cannot send an invitation, before any request. */
 function invitationInputFailure(
@@ -71,7 +71,7 @@ export async function inviteIdentity(locals: App.Locals, formData: FormData) {
   const mannequinId = String(formData.get("mannequinId") ?? "");
   const targetLogin = String(formData.get("targetLogin") ?? "");
   const targetId = String(formData.get("target") ?? "").trim();
-  const target = targetId ? getMigrationTargetProfile(targetId) : null;
+  const target = targetId ? getListedTarget(targetId) : null;
   if (!target?.organizations.includes(organization)) {
     return fail(400, { mannequinId, error: "Choose a configured target organization." });
   }
@@ -133,7 +133,7 @@ export async function approveMapping(locals: App.Locals, formData: FormData) {
   const sourceKind = String(formData.get("sourceKind") ?? "").trim();
   const sourceKey = String(formData.get("sourceKey") ?? "");
   const targetLogin = String(formData.get("targetLogin") ?? "");
-  const target = targetId ? getMigrationTargetProfile(targetId) : null;
+  const target = targetId ? getListedTarget(targetId) : null;
   if (
     target?.platform !== "ghes" ||
     !target.organizations.includes(organization) ||

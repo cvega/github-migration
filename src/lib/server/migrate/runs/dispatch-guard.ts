@@ -1,5 +1,11 @@
 import type { Migration } from "$lib/migrate/types";
-import { hasSavedRemoteWork, hasUnexpectedDispatchCheckpoint } from "../database/migrations";
+import { targetListError } from "$lib/server/core/target-list";
+import { requireMigrationTargetProfile } from "$lib/server/core/targets";
+import {
+  hasSavedRemoteWork,
+  hasUnexpectedDispatchCheckpoint,
+  undispatchedState,
+} from "../database/migrations";
 import { getExecutorForMigration, type RegisteredMigrationExecutor } from "../executors/registry";
 import { resolveSavedDestination } from "../saved-destination";
 
@@ -14,6 +20,10 @@ type GuardedDispatch =
       refusal: string;
       state: "failed" | "reconciliation_required";
     };
+
+function refusedDispatch(id: string, refusal: string): GuardedDispatch {
+  return { migration: null, executor: null, refusal, state: undispatchedState(id) };
+}
 
 /**
  * The only entry that selects an executor for a queued, recovered or restarted run
@@ -35,15 +45,22 @@ export function guardDispatch(stored: Migration, entry: DispatchEntry): GuardedD
     };
   if (resolution.cause === null) {
     const migration = { ...stored, ...resolution.destination };
+    // A saved exporter can still submit an import. Once GHEC has assigned an
+    // import ID, recovery only needs to monitor the admitted destination.
+    if (
+      entry === "queue" ||
+      migration.targetPlatform === "ghes" ||
+      (entry === "recovery" && !migration.githubMigrationId)
+    ) {
+      const refusal = targetListError(
+        requireMigrationTargetProfile(migration.targetProfileId),
+        migration.targetOrg,
+      );
+      if (refusal) return refusedDispatch(stored.id, refusal);
+    }
     return { migration, executor: getExecutorForMigration(migration), refusal: null };
   }
-  const savedWork = hasSavedRemoteWork(stored.id);
-  if (entry === "restart" && stored.requestOptions === null && !savedWork)
+  if (entry === "restart" && stored.requestOptions === null && !hasSavedRemoteWork(stored.id))
     return { migration: stored, executor: getExecutorForMigration(stored), refusal: null };
-  return {
-    migration: null,
-    executor: null,
-    refusal: resolution.cause,
-    state: savedWork ? "reconciliation_required" : "failed",
-  };
+  return refusedDispatch(stored.id, resolution.cause);
 }

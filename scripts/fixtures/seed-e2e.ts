@@ -21,6 +21,10 @@ mkdirSync(dataDir, { recursive: true });
 
 const db = new Database(`${dataDir}/gh-migrate.db`, { create: true });
 initializeSchema(db, DOMAIN_STORES);
+db.run(
+  "INSERT INTO target_organizations (target_profile_id,target_api_url,organization) VALUES (?,?,?)",
+  ["enterprise", "https://ghes.example/api/v3", "bitbucket-migration-test"],
+);
 
 const insert = db.prepare(`
   INSERT INTO migrations (

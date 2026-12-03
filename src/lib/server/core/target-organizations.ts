@@ -2,6 +2,7 @@ import type { CreateMigrationRequest } from "$lib/migrate/types";
 import type { MigrationTargetProfile } from "$lib/migration-target";
 import { createSingleClient } from "./github";
 import { siteOrganizationPage } from "./github-organizations";
+import { targetListError } from "./target-list";
 import { migrationTargetAuth, requireMigrationTargetProfile } from "./targets";
 
 type Destination = Pick<CreateMigrationRequest, "targetOrg" | "targetProfileId">;
@@ -87,12 +88,16 @@ export async function pickerTarget<T extends MigrationTargetProfile>(target: T):
 export async function targetAdministrationError(destination: Destination) {
   const target = requireMigrationTargetProfile(destination.targetProfileId);
   const org = destination.targetOrg;
+  return targetListError(target, org) ?? credentialAdministrationError(target, org);
+}
+
+export async function credentialAdministrationError(target: MigrationTargetProfile, org: string) {
   const matches = (login: string) => login.toLowerCase() === org.toLowerCase();
-  if (target.organizations.length && !target.organizations.some(matches))
-    return `Target organization '${org}' is not configured for this target.`;
   try {
     const signal = AbortSignal.timeout(12000);
-    const { organizations } = await administeredOrganizations(target, 0, signal, destination);
+    const { organizations } = await administeredOrganizations(target, 0, signal, {
+      targetOrg: org,
+    });
     if (organizations.some(matches)) return null;
   } catch {
     // Failed reads cannot authorize an export. Never expose raw provider errors.

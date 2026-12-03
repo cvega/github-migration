@@ -1,7 +1,7 @@
 import { fail } from "@sveltejs/kit";
 import { getGhesTargetConnectionConfig } from "$lib/server/core/ghes-target";
 import { safeErrorReason } from "$lib/server/core/safe-error";
-import { getMigrationTargetProfile } from "$lib/server/core/targets";
+import { getListedTarget } from "$lib/server/core/target-list";
 import { discoverIdentityMapping } from "$lib/server/migrate/database/identity-mappings";
 import { getGhesImportJobByMigrationId } from "$lib/server/migrate/database/import-jobs";
 import { getMigration } from "$lib/server/migrate/database/migrations";
@@ -69,7 +69,7 @@ export async function discoverConflicts(formData: FormData) {
   const targetId = String(formData.get("target") ?? "").trim();
   const organization = String(formData.get("organization") ?? "").trim();
   const migrationId = String(formData.get("migrationId") ?? "").trim();
-  const target = targetId ? getMigrationTargetProfile(targetId) : null;
+  const target = targetId ? getListedTarget(targetId) : null;
   const migration = getMigration(migrationId);
   const job = migration ? getGhesImportJobByMigrationId(migration.id) : null;
   if (

@@ -1,8 +1,10 @@
 <script lang="ts">
+	import {enhance} from "$app/forms";
 	import Octicon from "$lib/components/Octicon.svelte";
 	import type { SourceEdition } from "$lib/source/editions";
 
-	let { data } = $props();
+	let { data, form } = $props();
+	const canManageOrganizations = $derived(!data.authEnabled || data.currentUser?.role === "admin");
 	const readyTargets = $derived(data.targets.filter((target) => target.ready).length);
 	const enterprise = $derived(data.targets.find((target) => !target.cloud));
 	let helpOpen = $state(false);
@@ -109,7 +111,6 @@
 				<h2 id="migration-target-heading" class="text-lg font-semibold">Targets</h2>
 				<p class="mt-1 text-sm text-gray-400">Where migrations land, and which connected sources can reach each one.</p>
 			</div>
-			{#if data.currentUser?.role === "admin"}<a href="/admin/targets" class="text-sm text-blue-400 hover:underline">Manage target organizations</a>{/if}
 		</div>
 		{#each data.targets as target (target.id)}
 			<article class="overflow-hidden rounded-lg border border-gray-700" aria-label={target.title}>
@@ -123,13 +124,52 @@
 						</h3>
 						<span class="ml-auto text-sm {target.ready ? 'text-green-400' : 'text-yellow-400'}">{target.ready ? "Ready" : "Execution setup incomplete"}</span>
 					</div>
-					{@render facts(target.host, "Organizations", target.organizations.join(", ") || "All organizations this token can administer", "Credential", target.credential)}
+					{@render facts(target.host, "Token reach", target.pinned ? `Limited by ${target.setting}` : "All organizations it can administer", "Credential", target.credential)}
 					{#if target.targetIssues.length}
 						<ul aria-label="Target configuration issues" class="mt-3 space-y-1 wrap-anywhere text-sm text-yellow-400">
 							{#each target.targetIssues as issue (issue)}<li>{issue}</li>{/each}
 						</ul>
 					{/if}
 				</div>
+				<section class="space-y-2 border-t border-gray-700 px-4 py-3 text-sm" aria-label={`${target.title} organizations`}>
+					<div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+						<h4 class="font-semibold">Organizations</h4>
+						<p class="text-xs text-gray-400">Used by migrations, mappings and self-service</p>
+					</div>
+					<ul class="flex flex-wrap gap-2">
+						{#each target.organizations as org (org)}
+							<li class="inline-flex max-w-full items-center gap-1 rounded-full border border-gray-600 px-2 py-0.5">
+								<span class="font-mono text-xs wrap-anywhere">{org}</span>
+								{#if !target.pinned && canManageOrganizations}
+									<form method="POST" action="?/remove" use:enhance>
+										<input type="hidden" name="connection" value={target.key} />
+										<input type="hidden" name="org" value={org} />
+										<button type="submit" class="px-1 text-gray-400 hover:text-gray-100" aria-label={`Remove ${org}`}>×</button>
+									</form>
+								{/if}
+							</li>
+						{:else}
+							<li class="text-gray-400">No organizations listed.</li>
+						{/each}
+					</ul>
+					{#if target.pinned}
+						<p class="text-xs text-gray-400">Set by <code>{target.setting}</code>. Clear it to manage this list here.</p>
+					{:else if canManageOrganizations}
+						<form method="POST" action="?/add" use:enhance>
+							<input type="hidden" name="connection" value={target.key} />
+							<label for={`org-${target.id}`} class="text-gray-400">Add an organization</label>
+							<div class="mt-1 flex flex-wrap items-center gap-2">
+								<input id={`org-${target.id}`} list={`options-${target.id}`} name="org" required placeholder="Choose or type a login" class="h-8 min-w-0 rounded-md border border-gray-600 bg-gray-950 px-2" />
+								<datalist id={`options-${target.id}`}>{#each target.suggestions as org (org)}<option value={org}></option>{/each}</datalist>
+								<button type="submit" class="setup-button setup-button-default">Add</button>
+								<span class="text-xs text-gray-400">Suggestions come from the organizations this token can administer.</span>
+							</div>
+						</form>
+					{/if}
+					{#if form?.key === target.key}
+						{#if form.error}<p role="alert" class="text-red-400">{form.error}</p>{:else}<p role="status" class="text-green-400">{form.success}</p>{/if}
+					{/if}
+				</section>
 				<table class="w-full table-fixed text-left text-sm">
 					<caption class="border-y border-gray-700 bg-gray-900 px-4 py-2 text-left text-gray-400">From each connected source</caption>
 					<tbody>

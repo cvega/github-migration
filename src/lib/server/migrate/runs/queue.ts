@@ -12,6 +12,7 @@ import {
   hasUnreconciledGhesImport,
   isBatchAdmissionBlocked,
   isGhesSlotHeld,
+  undispatchedState,
   updateMigrationState,
 } from "../database/migrations";
 import { getActiveMigrationCount } from "../database/stats";
@@ -82,6 +83,7 @@ export function launchClaimedMigration(
   console.error(`[manager] Could not launch claimed migration ${id}`);
   // A refused registration can mean an existing run still owns the row.
   if (!activeMigrationRuns.isActive(id)) {
+    const state = undispatchedState(id);
     const failureReason = "Migration could not be launched";
     const event: MigrationEvent = {
       migrationId: id,
@@ -91,14 +93,14 @@ export function launchClaimedMigration(
       createdAt: new Date().toISOString(),
     };
     const recorded = getDb().transaction(() => {
-      if (!updateMigrationState(id, "failed", { failureReason, completedAt: event.createdAt }))
+      if (!updateMigrationState(id, state, { failureReason, completedAt: event.createdAt }))
         return false;
       event.id = insertEvent(event);
       return true;
     })();
     if (recorded) {
       broadcastMigrationEvent(id, event);
-      closeMigrationEventStream(id, "failed");
+      closeMigrationEventStream(id, state);
     }
   }
   return false;
@@ -134,8 +136,8 @@ export function drainMigrationQueue(launchPipeline: PipelineLauncher): void {
       continue;
     }
     if (!request) {
-      console.error(`[manager] No queued request for migration ${claimed.id} - marking failed`);
-      updateMigrationState(claimed.id, "failed", {
+      console.error(`[manager] No queued request for migration ${claimed.id}`);
+      updateMigrationState(claimed.id, undispatchedState(claimed.id), {
         failureReason: "Queued migration request lost (internal error)",
         completedAt: new Date().toISOString(),
       });

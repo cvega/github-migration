@@ -50,7 +50,12 @@ function migration(id: string, state: Migration["state"]): Migration {
   };
 }
 
-beforeEach(() => initStore(":memory:", [authStore, migrateStore]));
+beforeEach(() => {
+  initStore(":memory:", [authStore, migrateStore]);
+  getDb().run(
+    "INSERT INTO target_organizations VALUES ('ghec','https://api.github.com','dest'), ('enterprise','https://enterprise.example/api/v3','dest')",
+  );
+});
 afterEach(closeStore);
 
 describe("migration manager", () => {

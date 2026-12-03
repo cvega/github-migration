@@ -20,6 +20,7 @@ import { drainMigrationQueue } from "./queue";
 // Offline: every provider boundary below is instrumented and must stay unused.
 
 const ENV = {
+  GHEC_TARGET_ORGS: "landing",
   BITBUCKET_SOURCE_URL: "https://bitbucket.example.invalid",
   BITBUCKET_SOURCE_USERNAME: "synthetic-user",
   BITBUCKET_SOURCE_TOKEN: "synthetic-source-auth",

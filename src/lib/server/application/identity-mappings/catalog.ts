@@ -10,7 +10,7 @@ import {
 } from "$lib/server/application/mannequins";
 import { configuredGrantSource } from "$lib/server/application/self-service/grants";
 import { config } from "$lib/server/core/config";
-import { getMigrationTargetProfile, getMigrationTargetProfiles } from "$lib/server/core/targets";
+import { getListedTarget, getListedTargets } from "$lib/server/core/target-list";
 import {
   type IdentityMapping,
   listInstanceIdentityMappings,
@@ -27,7 +27,7 @@ function selectedOrganization(url: URL, organizations: string[]): string | null 
   return organizations[0] ?? null;
 }
 
-type TargetProfile = ReturnType<typeof getMigrationTargetProfiles>[number];
+type TargetProfile = ReturnType<typeof getListedTargets>[number];
 
 /**
  * What the editor may suggest for a GHES user, from its recognized source
@@ -174,13 +174,13 @@ function configuredSources(providers: readonly ("github" | "bitbucket-server" | 
 }
 
 export async function identityMappingSummary(url: URL) {
-  const targets = getMigrationTargetProfiles();
-  const cloud = getMigrationTargetProfile("ghec");
+  const targets = getListedTargets();
+  const cloud = getListedTarget("ghec");
   const defaultTarget =
     cloud && mannequinTargetCredentialError(cloud)
       ? targets.find((profile) => profile.platform === "ghes")?.id
       : undefined;
-  const target = getMigrationTargetProfile(url.searchParams.get("target") ?? defaultTarget);
+  const target = getListedTarget(url.searchParams.get("target") ?? defaultTarget);
   if (!target) error(400, "The selected target is not configured.");
   const targetOrganizations = target.organizations;
   const organization = selectedOrganization(url, targetOrganizations);

@@ -130,6 +130,7 @@ test("a reload hands an active Bitbucket-to-GHES exporter to recovery without st
       runChild(
         `
         process.env.GHES_TARGET_URL = "https://ghes.example";
+        process.env.GHES_TARGET_ORGS = "target";
         const { __setBitbucketToGhesDependenciesForTests } = await import("./src/lib/server/migrate/executors/bitbucket-to-ghes.ts");
         __setBitbucketToGhesDependenciesForTests({
           getConfig: () => ({ profile: { apiUrl: "https://ghes.example/api/v3", webUrl: "https://ghes.example" } }),
