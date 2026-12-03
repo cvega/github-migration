@@ -15,6 +15,7 @@ test("searches profiled Cloud people without a configured workspace and saves a 
   });
   await page.goto("/mannequins?target=enterprise");
   await page.getByRole("button", {name:"Add user mapping"}).click();
+  await page.getByLabel("Configured source").selectOption({ label: "Bitbucket Cloud · api.bitbucket.org" });
   const input = page.getByLabel("Person", {exact:true});
   await input.fill("maria");
   await page.getByLabel("Existing GHES username", {exact:true}).fill("mlopez");
@@ -58,5 +59,22 @@ test("selects each configured GitHub reclaim connection by keyboard", async ({ p
     await expect(panel.locator('[name="reclaimSource"]')).toHaveValue(`${edition} · ${new URL(origin).host}`);
     await expect(panel.locator('[name="sourceOrigin"]')).toHaveValue(origin);
     await panel.screenshot({path:info.outputPath(`github-reclaim-${width}.png`)});
+  }
+});
+
+test("selects both GitLab connections for GHES user mappings", async ({page}, info) => {
+  await page.goto("/mannequins?target=enterprise");
+  await page.getByRole("button", {name:"Add user mapping"}).click();
+  const picker = page.getByLabel("Configured source");
+  const panel = page.locator("form").filter({has:picker});
+  await picker.focus();
+  await picker.press("End");
+  for (const [host, width] of [["gitlab.com",1280],["gitlab.example.com",390]] as const) {
+    await page.setViewportSize({width,height:900});
+    if (width === 390) await picker.press("ArrowUp");
+    await expect(panel.locator('[name="sourceOrigin"]')).toHaveValue("https://" + host);
+    await expect(panel.locator('[name="sourceKind"]')).toHaveValue("ghe-migrator:gitlab");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await panel.screenshot({path:info.outputPath(`ghes-gitlab-${width}.png`)});
   }
 });

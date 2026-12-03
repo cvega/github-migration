@@ -12,9 +12,9 @@ import { isAtlassianAccountId } from "$lib/source/bitbucket-cloud-account";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { mappingKey, mappingParts } from "$lib/source/mapping-key";
 import type { SourceProvider } from "$lib/source-provider";
+import { configuredMappingSources, selectedGhesSource } from "./mapping-sources";
 import { profileRecords } from "./profile-draft";
-import { configuredReclaimSources } from "./reclaim-sources";
-import { configuredMappingApi, isMappingScope, type MappingTarget } from "./saved";
+import { isMappingScope, type MappingTarget } from "./saved";
 
 async function destination(target: MappingTarget, org: string, team: boolean, name: string) {
   try {
@@ -41,7 +41,7 @@ async function destination(target: MappingTarget, org: string, team: boolean, na
 
 async function reclaimLookup(params: URLSearchParams, target: MappingTarget, org: string) {
   const provider = params.get("provider");
-  const source = configuredReclaimSources().find(
+  const source = configuredMappingSources().find(
     (source) => source.provider === provider && source.origin === params.get("sourceOrigin"),
   );
   if (!source) error(400, "Choose a configured source.");
@@ -70,11 +70,12 @@ export async function lookupMapping(params: URLSearchParams) {
     return reclaimLookup(params, target, org);
   if (!kind.startsWith("ghe-migrator:")) error(400, "Choose a configured GHES mapping scope.");
   const name = params.get("name") ?? "";
+  const source = selectedGhesSource(kind, params.get("sourceOrigin"));
   const team = kind.endsWith(":team");
   if (params.get("side") === "to") {
     try {
       validateIdentityInput(kind, {
-        sourceIdentity: mappingKey(configuredMappingApi(kind), "lookup"),
+        sourceIdentity: mappingKey(source.apiUrl, "lookup"),
         targetLogin: name,
         decision: params.get("decision") === "separate" ? "separate" : "map",
       });
@@ -84,14 +85,11 @@ export async function lookupMapping(params: URLSearchParams) {
     return destination(target, org, team, name);
   }
   if (params.get("side") === "people") {
-    if (
-      kind !== "ghe-migrator:bitbucket-server" ||
-      configuredMappingApi(kind) !== BITBUCKET_CLOUD_API_URL
-    )
+    if (kind !== "ghe-migrator:bitbucket-server" || source.apiUrl !== BITBUCKET_CLOUD_API_URL)
       error(400, "Choose the configured Bitbucket Cloud workspace.");
-    return cloudPeople(target, org, name);
+    return cloudPeople(target, org, name, source);
   }
-  return profileMatch(target, org, kind, name);
+  return profileMatch(target, org, kind, name, source);
 }
 
 function profileMatch(
@@ -99,11 +97,11 @@ function profileMatch(
   org: string,
   kind: IdentitySourceKind,
   name: string,
-  source?: { provider: SourceProvider; apiUrl: string },
+  source: { provider: SourceProvider; apiUrl: string },
 ) {
   let key: string;
   try {
-    key = mappingKey(source?.apiUrl ?? configuredMappingApi(kind), name);
+    key = mappingKey(source.apiUrl, name);
   } catch {
     return null;
   }
@@ -122,10 +120,15 @@ function profileNamespaces(repositories: Set<string>) {
   return [...new Set(Array.from(repositories, (path) => path.slice(0, path.lastIndexOf("/"))))];
 }
 
-function cloudPeople(target: MappingTarget, org: string, name: string) {
+function cloudPeople(
+  target: MappingTarget,
+  org: string,
+  name: string,
+  source: ReturnType<typeof selectedGhesSource>,
+) {
   const query = name.trim().toLowerCase();
   if (!query) return [];
-  const { records, status } = profileRecords(target, org, "ghe-migrator:bitbucket-server");
+  const { records, status } = profileRecords(target, org, "ghe-migrator:bitbucket-server", source);
   const showWorkspaces = !config.sources.bitbucket.cloudWorkspace();
   const people = [];
   for (const [key, record] of records) {

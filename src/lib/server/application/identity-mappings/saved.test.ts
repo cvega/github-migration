@@ -19,6 +19,7 @@ import { saveMappingInput } from "./saved";
 
 const keys = [
   "GITLAB_SOURCE_URL",
+  "GITLAB_CLOUD_SOURCE_TOKEN",
   "GITHUB_CLOUD_SOURCE_TOKEN",
   "GITHUB_SOURCE_URL",
   "GHEC_TARGET_TOKEN",
@@ -111,7 +112,12 @@ describe("saving identity mappings", () => {
 
   test("only an Atlassian account ID can be saved as an unprofiled Cloud person", async () => {
     process.env.BITBUCKET_CLOUD_SOURCE_TOKEN = "cloud";
-    const fields = { ...ghes, sourceKind: "ghe-migrator:bitbucket-server", targetLogin: "maria" };
+    const fields = {
+      ...ghes,
+      sourceKind: "ghe-migrator:bitbucket-server",
+      sourceOrigin: "https://api.bitbucket.org",
+      targetLogin: "maria",
+    };
     for (const sourceIdentity of [
       "maria",
       "712020:maria",
@@ -477,4 +483,41 @@ test("both configured GitHub editions save reclaims under their own origin and l
       { sourceIdentity, sourceOrigin: origin, sourceLabel: label },
     ]);
   }
+});
+
+test("manual GHES mappings keep the same login distinct across GitLab connections", async () => {
+  process.env.GITLAB_SOURCE_URL = "https://gitlab.example";
+  process.env.GITLAB_CLOUD_SOURCE_TOKEN = "cloud";
+  const fields = { ...ghes, sourceKind: "ghe-migrator:gitlab", sourceIdentity: "jsmith" };
+  for (const [host, targetLogin] of [
+    ["gitlab.com", "cloud-user"],
+    ["gitlab.example", "self-user"],
+  ] as const) {
+    const origin = `https://${host}`;
+    const source = `GitLab · ${host}`;
+    expect(
+      await saveMappingInput(
+        form({ ...fields, source, sourceOrigin: origin, targetLogin }),
+        locals,
+      ),
+    ).toHaveProperty("success");
+    expect(listIdentityMappings(GHES_API, "server-org", origin)).toMatchObject([
+      {
+        sourceIdentity: mappingKey(`${origin}/api/v4`, "jsmith"),
+        sourceOrigin: origin,
+        targetLogin,
+      },
+    ]);
+  }
+  expect(
+    await saveMappingInput(
+      form({
+        ...fields,
+        source: "GitLab · gitlab.example",
+        sourceOrigin: "https://gitlab.com",
+        targetLogin: "wrong",
+      }),
+      locals,
+    ),
+  ).toMatchObject({ status: 400 });
 });

@@ -8,7 +8,6 @@ import {
   isMannequinTargetAuthAvailable,
   mannequinTargetCredentialError,
 } from "$lib/server/application/mannequins";
-import { configuredGrantSource } from "$lib/server/application/self-service/grants";
 import { config } from "$lib/server/core/config";
 import { getListedTarget, getListedTargets } from "$lib/server/core/target-list";
 import {
@@ -20,7 +19,7 @@ import { savedReclaimStatuses } from "$lib/server/migrate/database/reclaim-obser
 import { isIdentitySourceKind } from "$lib/server/migrate/identity-input";
 import { BITBUCKET_CLOUD_API_URL, sourceEditionLabel } from "$lib/source/editions";
 import { mappingParts, mappingSource } from "$lib/source/mapping-key";
-import { configuredReclaimSources } from "./reclaim-sources";
+import { configuredMappingSources, ghesSources } from "./mapping-sources";
 
 function selectedOrganization(url: URL, organizations: string[]): string | null {
   const requested = url.searchParams.get("org");
@@ -160,20 +159,6 @@ function listedMappings(
   return { identityMappings, pendingElsewhere };
 }
 
-function configuredSources(providers: readonly ("github" | "bitbucket-server" | "gitlab")[]) {
-  return providers.flatMap((provider) => {
-    const api = configuredGrantSource(provider);
-    if (!api) return [];
-    const workspace =
-      api === BITBUCKET_CLOUD_API_URL
-        ? (config.sources.bitbucket.cloudWorkspace() ?? "")
-        : undefined;
-    return [
-      { provider, label: mappingSource(provider, api), origin: new URL(api).origin, workspace },
-    ];
-  });
-}
-
 export async function identityMappingSummary(url: URL) {
   const targets = getListedTargets();
   const cloud = getListedTarget("ghec");
@@ -216,12 +201,20 @@ export async function identityMappingSummary(url: URL) {
     scopes,
     targetOrganizations,
     organization,
-    reclaimSources: configuredReclaimSources().map(({ provider, origin, label }) => ({
+    reclaimSources: configuredMappingSources().map(({ provider, origin, label }) => ({
       provider,
       origin,
       label,
     })),
-    mappingSources: configuredSources(["bitbucket-server", "gitlab"]),
+    mappingSources: ghesSources().map(({ provider, apiUrl, origin }) => ({
+      provider,
+      origin,
+      label: mappingSource(provider, apiUrl),
+      workspace:
+        apiUrl === BITBUCKET_CLOUD_API_URL
+          ? (config.sources.bitbucket.cloudWorkspace() ?? "")
+          : undefined,
+    })),
     targetAuthReady,
     error: credentialError,
   };

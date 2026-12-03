@@ -27,10 +27,11 @@
 	const scope = $derived(options.find(s => key(s) === selection) ?? options.find(s => s.target === data.target.id && s.organization === data.organization) ?? options[0]);
 	const panelSources = $derived(scope?.platform === "ghec" ? data.reclaimSources : data.mappingSources);
 	const sources = $derived([
-		...(scope?.platform === "ghes" ? data.mappingSources.map(s => [`ghe-migrator:${s.provider}${teams ? ":team" : ""}`,s.label]) : []),
-		...(!teams ? [["mannequin-login", "Mannequin login"], ["mannequin-id", "Mannequin node ID"]] : []),
+		...(scope?.platform === "ghes" ? data.mappingSources.map(s => ({kind: `ghe-migrator:${s.provider}${teams ? ":team" : ""}`, label: s.label, origin: s.origin})) : []),
+		...(!teams ? [{kind: "mannequin-login", label: "Mannequin login", origin: ""}, {kind: "mannequin-id", label: "Mannequin node ID", origin: ""}] : []),
 	]);
-	const sourceKind = $derived(sources.some(([id]) => id === source) ? source : sources[0]?.[0]);
+	const selected = $derived(sources.find(s => s.label === source) ?? sources[0]);
+	const sourceKind = $derived(selected?.kind);
 	/** An action URL that keeps the selected target and organization, which pending rows are listed for. */
 	const action = (name: string) => {
 		const query = [...page.url.searchParams].filter(([param]) => !param.startsWith("/"));
@@ -62,7 +63,7 @@
 	const rows = $derived(activeOrigin ? tabRows.filter(row => row.sourceOrigin === activeOrigin) : tabRows);
 	const ready = $derived(Object.entries(data.reclaimStatuses).flatMap(([org, statuses]) => Object.values(statuses).flatMap(s => s.ready ? [{org, key:s.ready}] : [])));
 	async function openDraft() {
-		source = sources[0]?.[0] ?? "";
+		source = "";
 		editor = "export";
 		await tick();
 		draftSection?.focus();
@@ -84,6 +85,14 @@
 		};
 	};
 </script>
+
+{#snippet sourcePicker()}
+  <label>Source identity type<select value={selected?.label} onchange={e => source = e.currentTarget.value}>
+    {#each sources as s (s.label)}<option value={s.label}>{s.label}</option>{/each}
+  </select></label>
+  <input type="hidden" name="sourceKind" value={sourceKind} />
+  {#if selected?.origin}<input type="hidden" name="sourceOrigin" value={selected.origin} />{/if}
+{/snippet}
 
 {#snippet csvSource()}
   {#if sourceKind?.startsWith("mannequin-") && data.reclaimSources.length}
@@ -171,17 +180,15 @@
 						{#each options as s (key(s))}<option value={key(s)}>{s.host}/{s.organization}</option>{/each}
 					</select>
 				</label>
-				<label>Source identity type<select name="sourceKind" value={sourceKind} onchange={e => source = e.currentTarget.value}>
-					{#each sources as [id, label] (id)}<option value={id}>{label}</option>{/each}
-				</select></label>
+				{@render sourcePicker()}
           {@render csvSource()}
 			</div>
 			<p class="text-sm text-gray-400">{isGhesUser(sourceKind) ? "User decisions apply to this GHES instance, so every organization exports the same users." : isGhes(sourceKind) ? `Team decisions apply to ${scope.organization}.` : `Mannequin mappings apply to ${scope.organization}.`}
 				{isGhes(sourceKind) ? "Names that still need a decision have an empty target. Fill them in and import the file." : ""}</p>
 			<div class="flex justify-end gap-2"><button type="button" class="secondary" onclick={() => editor = null}>Cancel</button>
 				<button type="submit" class="primary">Download CSV</button></div>
-			{#if sourceKind && isGhes(sourceKind)}
-				<div bind:this={draftSection} tabindex="-1"><DraftExport target={scope.target} org={scope.organization} {sourceKind} /></div>
+			{#if sourceKind && selected?.origin}
+				<div bind:this={draftSection} tabindex="-1"><DraftExport target={scope.target} org={scope.organization} {sourceKind} sourceOrigin={selected.origin} /></div>
 			{/if}
 		</form>
 	{:else if editor === "manual" && scope && panelSources.length}
@@ -196,14 +203,12 @@
 						{#each options as s (key(s))}<option value={key(s)}>{s.host}/{s.organization}</option>{/each}
 					</select>
 				</label>
-				<label>Source identity type<select name="sourceKind" value={sourceKind} onchange={e => source = e.currentTarget.value}>
-					{#each sources as [id, label] (id)}<option value={id}>{label}</option>{/each}
-				</select></label>
+				{@render sourcePicker()}
           {@render csvSource()}
 			</div>
 			{#if isGhesUser(sourceKind)}<p class="text-sm text-gray-400">User decisions apply to this GHES instance.</p>{/if}
 			{#if editor === "manual"}
-				{#if isGhes(sourceKind)}<input type="hidden" name="source" value={sources.find(([id]) => id === sourceKind)?.[1]} />{/if}
+				{#if isGhes(sourceKind)}<input type="hidden" name="source" value={selected?.label} />{/if}
 				<div class="grid gap-3 sm:grid-cols-2">
 					<label>{teams ? "Source group" : isGhes(sourceKind) ? "Source username" : "Source identity"}<input name="sourceIdentity" required maxlength="2048" /></label>
 					{#if !isGhes(sourceKind)}<label>{teams ? "Target team slug" : "Target username"}<input name="targetLogin" required maxlength={teams ? 100 : 39} /></label>{/if}</div>
