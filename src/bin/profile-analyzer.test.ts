@@ -28,12 +28,15 @@ test("starts with current setting names", () => {
   expect(result.output).toContain("[profile-analyzer] No queued jobs");
 });
 
-test("refuses to start while a renamed setting is set, naming it without its value", () => {
-  const result = startAnalyzer({ BITBUCKET_SERVER_PASSWORD: "renamed-setting-sentinel" });
-  expect(result.exitCode).not.toBe(0);
-  expect(result.output).toContain("BITBUCKET_SERVER_PASSWORD -> BITBUCKET_SOURCE_TOKEN");
-  expect(result.output).not.toContain("renamed-setting-sentinel");
-  expect(result.output).not.toContain("Watching for repository analysis jobs");
+test("ignores removed settings at startup", () => {
+  const result = startAnalyzer({
+    BITBUCKET_SERVER_PASSWORD: "removed-setting-sentinel",
+    GITHUB_ALLOW_CREDENTIAL_OVERRIDE: "removed-setting-sentinel",
+    BITBUCKET_SOURCE_EDITION: "removed-setting-sentinel",
+  });
+  expect(result.exitCode, result.output).toBe(0);
+  expect(result.output).toContain("[profile-analyzer] No queued jobs");
+  expect(result.output).not.toContain("removed-setting-sentinel");
 });
 
 test("rejects a hosted source in the self-hosted block before opening the queue", () => {

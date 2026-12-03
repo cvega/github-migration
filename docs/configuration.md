@@ -8,11 +8,8 @@ and `ANALYSIS_DIR=/analysis`. Installation is in [Deployment](deployment.md).
 
 Cloud and self-hosted sources have separate credential and scope settings. Current workflows use one edition per vendor. A configured cloud token (or complete GitHub Cloud App) selects the cloud block, including when both blocks are configured. Otherwise workflows read the self-hosted block. Targets use edition names (GHEC, GHES). Each connection uses a URL and a token or supported App credentials. Plural scope settings (ORGS, GROUPS, PROJECTS) accept lists. Empty source scope settings allow profiling and migration across the namespaces the credential can reach. Operator grants still apply to exact source and destination pairs.
 
-The dashboard and analyzer refuse to start while a setting from before the
-uniform names (such as `GH_SOURCE_PAT` or `BITBUCKET_SERVER_URL`) has a value,
-and name each old setting with its replacement. Remove `BITBUCKET_SOURCE_EDITION`
-and move Cloud credentials, workspace and token expiry to the Cloud block. Move
-GitHub.com and GitLab.com source settings to their Cloud blocks before startup.
+Configure Cloud credentials, workspace and token expiry in the Cloud block.
+Configure GitHub.com and GitLab.com source settings in their Cloud blocks.
 
 ## Core
 
@@ -67,7 +64,7 @@ every request passes through that proxy; throttling uses the resolved address.
 | `GITHUB_SOURCE_ORGS` | GitHub source organization scope |
 | `GITHUB_SOURCE_INSECURE_TLS_URLS` | Comma-separated normalized GitHub source API URLs (including port and path) that may use `noSslVerify`. Empty by default |
 
-Migration sources always use their configured credentials. Remove `GITHUB_ALLOW_CREDENTIAL_OVERRIDE` and `GITHUB_SOURCE_ALLOWED_URLS` from existing configuration before startup. Destinations use only the credentials configured for the selected GHEC or GHES target. The migration store now requires schema version 19. Upgrading an older pre-1.0 installation requires a fresh data directory.
+Migration sources always use their configured credentials. Destinations use only the credentials configured for the selected GHEC or GHES target. The migration store now requires schema version 19.
 
 ## GHEC Target
 

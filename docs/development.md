@@ -17,7 +17,7 @@ bunx --bun svelte-kit sync
 bun test --no-env-file src/lib/server/migrate/runs/recovery.test.ts
 ```
 
-Package test, coverage and mutation commands disable automatic dotenv loading. Exported shell variables still apply. Use isolated fixtures, real in-memory SQLite, and existing dependency hooks for I/O and time. Restore test overrides. See the [schema policy](../AGENTS.md#pre-10-policy) before writing database upgrade tests.
+Package test, coverage and mutation commands disable automatic dotenv loading. Exported shell variables still apply. Use isolated fixtures, real in-memory SQLite, and existing dependency hooks for I/O and time. Restore test overrides. See the [development policy](../AGENTS.md#development-policy) for schema changes.
 
 | Change | Focused verification |
 |---|---|

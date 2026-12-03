@@ -43,28 +43,6 @@ function runHookScript(script: string, env: Record<string, string>) {
   return Bun.spawnSync([process.execPath, "--no-env-file", "-e", script], { env, timeout: 10_000 });
 }
 
-test("refuses to start while a renamed setting is set, naming it without its value", () => {
-  const dataDirectory = mkdtempSync(join(tmpdir(), "gh-migrate-hook-renamed-"));
-  try {
-    const result = Bun.spawnSync(
-      [process.execPath, "--no-env-file", "./node_modules/vite/bin/vite.js", "dev", "--port", "0"],
-      {
-        env: {
-          DATA_DIR: dataDirectory,
-          GITHUB_ALLOW_CREDENTIAL_OVERRIDE: "renamed-setting-sentinel",
-        },
-        timeout: 10000,
-      },
-    );
-    const stderr = result.stderr.toString();
-    expect(result.exitCode).toBe(1);
-    expect(stderr).toContain("GITHUB_ALLOW_CREDENTIAL_OVERRIDE was removed; delete it from .env.");
-    expect(stderr).not.toContain("renamed-setting-sentinel");
-  } finally {
-    rmSync(dataDirectory, { recursive: true, force: true });
-  }
-});
-
 test("outside a development reload a second evaluation never retires the first", () => {
   const dataDirectory = mkdtempSync(join(tmpdir(), "gh-migrate-hook-production-"));
   try {

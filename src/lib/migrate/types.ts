@@ -245,7 +245,7 @@ export interface ActivityItem {
 }
 
 export interface Migration {
-  /** Absent for administrator, legacy and seeded migrations. */
+  /** Absent for administrator and seeded migrations. */
   ownerUserId?: string;
   id: string;
   batchId: string | null;

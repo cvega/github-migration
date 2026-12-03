@@ -24,7 +24,6 @@ import { sourceCaSetting } from "./source-ca";
 
 export { childProcessEnvironment } from "./environment";
 export { decodeBase64Pem } from "./read";
-export { assertNoRenamedSettings } from "./renamed";
 
 function sections(read: SettingReader) {
   return {

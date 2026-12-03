@@ -89,8 +89,7 @@ bun run dev
 bun run verify
 ```
 
-This project is pre-1.0. An upgrade can require a fresh data directory; the
-release notes say when.
+Schema changes require a fresh data directory.
 
 ## License
 
