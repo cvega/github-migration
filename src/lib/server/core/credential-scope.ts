@@ -17,8 +17,6 @@ import { getMigrationTargetProfile } from "./targets";
 
 export interface SourceUrlInput {
   sourceProvider?: unknown;
-  sourceToken?: unknown;
-  sourceApp?: unknown;
   sourceApiUrl?: unknown;
 }
 
@@ -151,7 +149,6 @@ function repositoryScopeError(
 
 /** Server source credentials may reach only repositories in the configured namespaces. */
 function sourceScopeError(provider: SourceProvider, input: CredentialScopeInput): string | null {
-  if (input.sourceToken || input.sourceApp) return null;
   const hosting =
     typeof input.sourceApiUrl === "string"
       ? matchSourceEdition(provider, input.sourceApiUrl)?.hosting

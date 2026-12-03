@@ -102,9 +102,6 @@ function createMigration(options: GitLabToGhecOptions, apiUrl: string): Migratio
 }
 
 function assertSupportedOptions(options: GitLabToGhecOptions): void {
-  if (options.sourceToken || options.sourceApp) {
-    throw new TypeError("GitLab source credentials must be configured on the server");
-  }
   if (
     options.noSslVerify ||
     options.lockSource ||

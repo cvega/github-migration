@@ -66,14 +66,10 @@ describe("migration credential scope per provider", () => {
     ).toBe("GitLab namespace 'platformer' is not configured for server credentials");
   });
 
-  test("request source credentials skip the source namespace scope", () => {
-    expect(
-      validateCredentialScope({
-        sourceProvider: "github",
-        sourceRepo: "other/a",
-        sourceToken: "t",
-      }),
-    ).toBeNull();
+  test("target request credentials retain server source scope", () => {
+    expect(validateCredentialScope({ sourceRepo: "other/a", targetToken: "fixture" })).toContain(
+      "not configured",
+    );
   });
 
   test("an invalid path is rejected in the provider's own syntax", () => {
@@ -145,10 +141,6 @@ describe("characterization: migration credential scope rules", () => {
       }),
     ).toBe("Source organization 'second' is not configured for server credentials");
     expect(validateCredentialScope({ repos: "other/not-a-list" })).toBeNull();
-  });
-
-  test("a request source app also skips the source namespace scope", () => {
-    expect(validateCredentialScope({ sourceRepo: "other/a", sourceApp: { id: 1 } })).toBeNull();
   });
 
   test("an unconfigured source scope allows any repository", () => {

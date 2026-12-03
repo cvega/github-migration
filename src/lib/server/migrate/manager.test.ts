@@ -195,7 +195,6 @@ describe("migration manager", () => {
           sourceApiUrl: scenario === "explicit GHES" ? host : undefined,
           skipReleases: true,
           targetRepoVisibility: "private",
-          sourceToken: scenario === "explicit GHES" ? "fixture" : undefined,
           targetToken: "fixture",
         });
         await Bun.sleep(0);
@@ -204,7 +203,7 @@ describe("migration manager", () => {
           skipReleases: true,
           targetRepoVisibility: "private",
         });
-        restart(job.id, { sourceToken: "fresh-fixture", targetToken: "fresh-fixture" });
+        restart(job.id, { targetToken: "fresh-fixture" });
         await Bun.sleep(0);
         expect(run).toHaveBeenCalledTimes(2);
         for (const [request] of run.mock.calls)
@@ -327,7 +326,6 @@ describe("migration manager", () => {
       sourceApiUrl: "https://api.github.com",
       sourceRepo: "source/queued",
       targetOrg: "target",
-      sourceToken: "source-token",
       targetToken: "target-token",
     });
     expect(queued.state).toBe("queued");

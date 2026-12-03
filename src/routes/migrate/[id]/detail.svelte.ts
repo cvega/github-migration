@@ -213,10 +213,6 @@ export class MigrationDetailController {
     return envAuthFlags(this.credentials);
   }
 
-  get allowCredentialOverride(): boolean {
-    return this.credentials.allowCredentialOverride ?? true;
-  }
-
   get savedInsecureSourceTls(): boolean {
     return tryParsePersistedRequestOptions(this.migration.requestOptions)?.noSslVerify === true;
   }

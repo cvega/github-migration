@@ -54,7 +54,6 @@ export interface CapabilityReport {
 
 export interface CapabilityContext {
   sourceApiUrl?: string;
-  sourceAuthProvided?: boolean;
   targetAuthProvided?: boolean;
 }
 
@@ -117,9 +116,6 @@ function sourceAuthReason(
 ): CapabilityReason | null {
   const adapter = getSourceProviderAdapter(sourceProvider);
   const server = getServerSourceProviderAdapter(sourceProvider);
-  const requestAuth =
-    adapter.capabilities.requestSourceCredentials && context.sourceAuthProvided === true;
-  if (requestAuth) return null;
   const error = context.sourceApiUrl
     ? migrationConnectionError(sourceProvider, context.sourceApiUrl)
     : null;

@@ -9,7 +9,7 @@ for (const width of [1280, 390]) {
 		await hydrated;
 		await page.getByRole("button", { name: "New profile" }).click();
 		const dialog = page.getByRole("dialog");
-		await expect(dialog.getByLabel("Source connection")).toHaveValue("bitbucket-server");
+		await dialog.getByLabel("Source connection").selectOption("bitbucket-server");
 		await expect(dialog.getByRole("option", { name: "Bitbucket Data Center", exact: true })).toBeAttached();
 		const oneProject = dialog.getByLabel("One project");
 		await oneProject.focus();
@@ -28,6 +28,7 @@ test("starts enterprise profiling without selecting or loading individual namesp
 	await page.goto("/profile");
 	await hydrated;
 	await page.getByRole("button",{name:"New profile"}).click();
+	await page.getByRole("dialog").getByLabel("Source connection").selectOption("bitbucket-server");
 	const submitted=page.waitForRequest(request=>request.url().endsWith("/api/profile/queue") && request.method()==="POST");
 	await page.getByRole("button",{name:"Start profile"}).click();
 	expect((await submitted).postDataJSON()).toEqual({sourceProvider:"bitbucket-server",scope:"enterprise",enterprise:""});
@@ -42,6 +43,7 @@ test("explains an enterprise discovery that is entirely outside the configured s
 	await page.goto("/profile");
 	await hydrated;
 	await page.getByRole("button",{name:"New profile"}).click();
+	await page.getByRole("dialog").getByLabel("Source connection").selectOption("bitbucket-server");
 	await page.getByRole("button",{name:"Start profile"}).click();
 	await expect(page.getByRole("dialog").getByRole("alert")).toHaveText(error);
 });
@@ -60,6 +62,7 @@ for (const width of [1280, 390]) {
 		await hydrated;
 		await page.getByRole("button", { name: "New profile" }).click();
 		const dialog = page.getByRole("dialog");
+		await dialog.getByLabel("Source connection").selectOption("bitbucket-server");
 		await dialog.getByRole("radio", { name: "One project" }).check();
 		const project = dialog.getByRole("combobox", { name: "project key" });
 		const projectKey = "LONG_PROJECT_KEY_FOR_REPOSITORY_INVENTORY_2026";

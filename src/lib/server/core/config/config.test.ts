@@ -92,6 +92,17 @@ describe("renamed settings", () => {
     ).toBeNull();
   });
 
+  test.each([
+    "GITHUB_ALLOW_CREDENTIAL_OVERRIDE",
+    "GH_ALLOW_CREDENTIAL_OVERRIDE",
+    "GITHUB_SOURCE_ALLOWED_URLS",
+    "GH_ALLOWED_SOURCE_API_URLS",
+  ])("refuses removed %s without exposing its value", (key) => {
+    expect(refusalOf({ [key]: SENTINEL })).toBe(
+      `Remove ${key} and configure the GitHub source connection`,
+    );
+    expect(refusalOf({ [key]: " " })).toBeNull();
+  });
   test("every old setting is refused and every replacement is a current name", () => {
     const old = Object.keys(RENAMED_SETTINGS);
     const message = refusalOf(Object.fromEntries(old.map((name) => [name, SENTINEL])));
@@ -115,7 +126,6 @@ describe("configuration defaults", () => {
     });
     expect(settings.sources.github.organizations()).toEqual([]);
     expect(settings.auth.target.pat()).toBeUndefined();
-    expect(settings.auth.credentialOverrideAllowed()).toBe(true);
     expect(settings.sources.bitbucket.password()).toBeUndefined();
     expect(settings.sources.bitbucket.cloudCredentials().email).toBe("");
     expect(settings.sources.gitlab.namespaces()).toEqual([]);
@@ -141,7 +151,6 @@ describe("configuration defaults", () => {
     expect(config.analyzer.workspaceLimitBytes()).toBeUndefined();
     expect(config.analyzer.runOnce()).toBe(false);
     expect(config.analyzer.healthPort()).toBeUndefined();
-    expect(config.auth.credentialOverrideAllowed()).toBe(true);
     expect(config.sources.github.apiUrlOrDefault()).toBe("https://api.github.com");
     expect(config.sources.github.insecureTlsApiUrls()).toEqual([""]);
     expect(config.sources.bitbucket.allowInsecureHttp()).toBe(false);
@@ -406,7 +415,6 @@ describe("read-once configuration instances", () => {
     expect(reads()).toBe(0);
     instance.timeouts.ghesSshCommandMs();
     instance.sources.gitlab.token();
-    instance.auth.credentialOverrideAllowed();
     expect(reads()).toBe(1);
   });
 

@@ -1,11 +1,9 @@
-import { getGitHubSourceConfig, isCredentialOverrideAllowed } from "$lib/server/core/auth";
-import { config } from "$lib/server/core/config";
 import {
   type CredentialScopeInput,
   getInputSourceProvider,
   validateCredentialScope,
 } from "$lib/server/core/credential-scope";
-import { normalizeGitHubApiUrl, sourceTlsPolicyError } from "$lib/server/core/github";
+import { sourceTlsPolicyError } from "$lib/server/core/github";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import { resolveEffectiveSourceApiUrl } from "$lib/server/migrate/ports/source-runtime";
 import { LoopbackSourceError } from "$lib/source/url";
@@ -17,24 +15,6 @@ import {
 import { getMigrationCapability } from "./capabilities";
 import { type OperationResult, operationResult } from "./operation-result";
 import { parseJsonBody } from "./request-body";
-
-function allowedRequestSourceApiUrls(): Set<string> {
-  const candidates = [
-    "https://api.github.com",
-    getGitHubSourceConfig("cloud").apiUrl,
-    getGitHubSourceConfig("self-hosted").apiUrl,
-    ...config.sources.github.allowedApiUrls(),
-  ];
-  const allowed = new Set<string>();
-  for (const candidate of candidates) {
-    try {
-      allowed.add(normalizeGitHubApiUrl(candidate));
-    } catch {
-      // Invalid administrator entries do not widen outbound access.
-    }
-  }
-  return allowed;
-}
 
 type AuthCredentials = CredentialScopeInput;
 
@@ -72,15 +52,12 @@ export async function parseAuthenticatedBody<T extends AuthCredentials>(
 
 /** Why a migration or batch was not admitted; each cause is one named rule below. */
 type AdmissionCause =
-  | "credential-override-disabled"
-  | "source-credentials-server-only"
   | "source-option-unsupported"
   | "target-credentials-server-only"
   | "source-url-invalid"
   | "source-tls-not-allowed"
   | "route-not-ready"
-  | "credential-scope"
-  | "source-url-not-allowed";
+  | "credential-scope";
 
 type MigrationAdmission =
   | { admitted: true }
@@ -94,7 +71,6 @@ interface AdmissionRequest {
   adapter: SourceProviderAdapter;
   targetProfileId: string | undefined;
   targetsGhes: boolean;
-  hasRequestSourceCredentials: boolean;
   hasRequestTargetCredentials: boolean;
 }
 
@@ -104,26 +80,6 @@ interface ResolvedAdmissionRequest extends AdmissionRequest {
 
 function rejection(cause: AdmissionCause, message: string | null): Rejection | null {
   return message === null ? null : { cause, message };
-}
-
-function credentialOverride(request: AdmissionRequest): Rejection | null {
-  if (isCredentialOverrideAllowed()) return null;
-  if (!request.hasRequestSourceCredentials && !request.hasRequestTargetCredentials) return null;
-  return rejection(
-    "credential-override-disabled",
-    "Credential override is disabled — use the server-configured credentials",
-  );
-}
-
-function serverOnlySourceCredentials({
-  adapter,
-  hasRequestSourceCredentials,
-}: AdmissionRequest): Rejection | null {
-  if (adapter.capabilities.requestSourceCredentials || !hasRequestSourceCredentials) return null;
-  return rejection(
-    "source-credentials-server-only",
-    `${adapter.presentation.shortName} source credentials must be configured on the server`,
-  );
 }
 
 type SourceOptionSupport = (adapter: SourceProviderAdapter) => boolean;
@@ -166,8 +122,6 @@ function sourceTlsOverride({ input, sourceApiUrl }: ResolvedAdmissionRequest): R
 function routeReadiness(request: ResolvedAdmissionRequest): Rejection | null {
   const capability = getMigrationCapability(request.provider, request.targetProfileId ?? "ghec", {
     sourceApiUrl: request.sourceApiUrl,
-    sourceAuthProvided:
-      request.adapter.capabilities.requestSourceCredentials && request.hasRequestSourceCredentials,
     targetAuthProvided: !request.targetsGhes && request.hasRequestTargetCredentials,
   });
   if (capability.status === "ready") return null;
@@ -181,38 +135,11 @@ function credentialScope({ input, sourceApiUrl }: ResolvedAdmissionRequest): Rej
   return rejection("credential-scope", validateCredentialScope({ ...input, sourceApiUrl }));
 }
 
-/**
- * Request credentials may reach only administrator-approved sources; server
- * credentials only the source they were configured for.
- */
-function allowedSourceUrl(request: ResolvedAdmissionRequest): Rejection | null {
-  const { adapter, sourceApiUrl } = request;
-  if (adapter.capabilities.requestSourceCredentials && request.hasRequestSourceCredentials) {
-    return allowedRequestSourceApiUrls().has(sourceApiUrl)
-      ? null
-      : rejection(
-          "source-url-not-allowed",
-          "Source API URL is not in the administrator-approved source allowlist",
-        );
-  }
-  return null;
-}
-
 /** Rules that hold before the source URL is resolved, in the order they are reported. */
-const REQUEST_RULES = [
-  credentialOverride,
-  serverOnlySourceCredentials,
-  unsupportedSourceOption,
-  serverOnlyGhesTargetCredentials,
-];
+const REQUEST_RULES = [unsupportedSourceOption, serverOnlyGhesTargetCredentials];
 
 /** Rules that need the resolved source URL, in the order they are reported. */
-const RESOLVED_REQUEST_RULES = [
-  sourceTlsOverride,
-  routeReadiness,
-  credentialScope,
-  allowedSourceUrl,
-];
+const RESOLVED_REQUEST_RULES = [sourceTlsOverride, routeReadiness, credentialScope];
 
 function admissionRequest(input: CredentialScopeInput): AdmissionRequest {
   const provider = getInputSourceProvider(input);
@@ -224,7 +151,6 @@ function admissionRequest(input: CredentialScopeInput): AdmissionRequest {
     adapter: getSourceProviderAdapter(provider),
     targetProfileId,
     targetsGhes: getMigrationTargetProfile(targetProfileId)?.platform === "ghes",
-    hasRequestSourceCredentials: Boolean(input.sourceToken || input.sourceApp),
     hasRequestTargetCredentials: Boolean(input.targetToken || input.targetApp),
   };
 }

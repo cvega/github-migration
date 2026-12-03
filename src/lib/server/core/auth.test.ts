@@ -14,7 +14,6 @@ import {
   getFormDefaults,
   getGitHubSourceConfig,
   getSourceClients,
-  isCredentialOverrideAllowed,
   isSourceAppConfigured,
   isSourceAuthAvailable,
   isTargetAppConfigured,
@@ -35,7 +34,6 @@ const AUTH_ENV_KEYS = [
   "GHEC_TARGET_APP_ID",
   "GHEC_TARGET_APP_PRIVATE_KEY",
   "GHEC_TARGET_APP_INSTALLATION_ID",
-  "GITHUB_ALLOW_CREDENTIAL_OVERRIDE",
   "GITHUB_SOURCE_URL",
   "GITHUB_SOURCE_ORGS",
   "GHEC_TARGET_URL",
@@ -527,50 +525,12 @@ describe("fetchLiveRateLimits", () => {
 });
 
 describe("resolveSourceAuth priority", () => {
-  test("request token wins over everything", () => {
-    setSourceApp();
-    process.env.GITHUB_SOURCE_TOKEN = "env-pat";
-    expect(resolveSourceAuth("req-token")).toEqual({ token: "req-token" });
-  });
-
-  test("request app wins over env when no request token", () => {
-    setSourceApp();
-    process.env.GITHUB_SOURCE_TOKEN = "env-pat";
-    const result = resolveSourceAuth(undefined, {
-      appId: "9",
-      privateKey: PEM,
-      installationId: "8",
-    });
-    expect(result).toEqual({ appId: "9", privateKey: PEM, installationId: 8 });
-  });
-
-  test("decodes a base64 request App private key", () => {
-    expect(
-      resolveSourceAuth(undefined, {
-        appId: "9",
-        privateKey: Buffer.from(PEM).toString("base64"),
-        installationId: "8",
-      }),
-    ).toEqual({ appId: "9", privateKey: PEM, installationId: 8 });
-  });
-
   test("decodes a base64 environment App private key", () => {
     process.env.GITHUB_SOURCE_APP_ID = "111";
     process.env.GITHUB_SOURCE_APP_PRIVATE_KEY = Buffer.from(PEM).toString("base64");
     process.env.GITHUB_SOURCE_APP_INSTALLATION_ID = "222";
 
     expect(resolveSourceAuth()).toEqual({ appId: "111", privateKey: PEM, installationId: 222 });
-  });
-
-  test("preserves a malformed base64 private key for downstream validation", () => {
-    const malformed = "not-base64!!!";
-    expect(
-      resolveSourceAuth(undefined, {
-        appId: "9",
-        privateKey: malformed,
-        installationId: "8",
-      }),
-    ).toEqual({ appId: "9", privateKey: malformed, installationId: 8 });
   });
 
   test("env app is used when no request creds", () => {
@@ -589,6 +549,27 @@ describe("resolveSourceAuth priority", () => {
 });
 
 describe("resolveTargetAuth", () => {
+  test("preserves a malformed base64 private key for downstream validation", () => {
+    const malformed = "not-base64!!!";
+    expect(
+      resolveTargetAuth(undefined, {
+        appId: "9",
+        privateKey: malformed,
+        installationId: "8",
+      }),
+    ).toEqual({ appId: "9", privateKey: malformed, installationId: 8 });
+  });
+
+  test("decodes a base64 request App private key", () => {
+    expect(
+      resolveTargetAuth(undefined, {
+        appId: "9",
+        privateKey: Buffer.from(PEM).toString("base64"),
+        installationId: "8",
+      }),
+    ).toEqual({ appId: "9", privateKey: PEM, installationId: 8 });
+  });
+
   test("throws a target-specific error when nothing is available", () => {
     expect(() => resolveTargetAuth()).toThrow(/no target/i);
   });
@@ -610,30 +591,6 @@ describe("resolveTargetAuth", () => {
       installationId: 8,
     });
     expect(resolveTargetAuth()).toEqual({ appId: "333", privateKey: PEM, installationId: 444 });
-  });
-});
-
-describe("isCredentialOverrideAllowed", () => {
-  test("defaults to allowed when unset or empty", () => {
-    expect(isCredentialOverrideAllowed()).toBe(true);
-    process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = "";
-    expect(isCredentialOverrideAllowed()).toBe(true);
-    process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = "   ";
-    expect(isCredentialOverrideAllowed()).toBe(true);
-  });
-
-  test("treats false/0/no/off (any case, padded) as locked", () => {
-    for (const v of ["false", "0", "no", "off", "FALSE", " Off "]) {
-      process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = v;
-      expect(isCredentialOverrideAllowed()).toBe(false);
-    }
-  });
-
-  test("keeps override allowed for true/1/other values", () => {
-    for (const v of ["true", "1", "yes", "anything"]) {
-      process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = v;
-      expect(isCredentialOverrideAllowed()).toBe(true);
-    }
   });
 });
 

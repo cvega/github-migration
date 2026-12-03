@@ -47,7 +47,6 @@ function baseData(overrides: Data = {}): Data {
   return {
     sourceAuth: { mode: "pat", hasEnvPat: true },
     targetAuth: { mode: "pat", hasEnvPat: true },
-    allowCredentialOverride: true,
     formDefaults: { sourceOrgs: ["platform"], sourceApiUrl: "https://api.github.com" },
     targetProfiles: [ghecProfile()],
     activeMigrations: 0,
@@ -108,12 +107,9 @@ describe("new migration controller: route stage", () => {
       stage: "route",
       configurationStep: "repositories",
     });
-    expect(controller.form.state.sourceAuthMode).toBe("env-app");
     expect(controller.form.state.targetAuthMode).toBe("env-pat");
-    expect(controller.sourceEnvApp).toBe(true);
     expect(controller.targetEnvPat).toBe(true);
     expect(controller.targetEnvApp).toBe(false);
-    expect(controller.sourceEnvPat).toBe(false);
   });
 
   test("blocks the route stage until a source and an available destination are chosen", () => {
@@ -134,12 +130,10 @@ describe("new migration controller: route stage", () => {
   test("selecting a source resets namespace, URL and override state", () => {
     const { controller } = controllerFixture();
     controller.overrideSourceOrg = true;
-    controller.overrideSourceUrl = true;
     controller.selectSourceProvider("gitlab");
     expect(controller.sourceApiUrl).toBe("https://gitlab.example/api/v4");
     expect(controller.sourceOrg).toBe("group/sub");
     expect(controller.overrideSourceOrg).toBe(false);
-    expect(controller.overrideSourceUrl).toBe(false);
     expect(controller.sourceOrgs).toEqual(["group/sub"]);
     expect(controller.gitlabNamespaces).toEqual(["group/sub"]);
     expect(controller.bitbucketProjectKeys).toEqual(["PROJ"]);
@@ -356,28 +350,16 @@ describe("new migration controller: configuration stage", () => {
     const { controller } = routedController(
       baseData({ sourceAuth: { mode: "pat" }, targetAuth: { mode: "pat" } }),
     );
-    expect(controller.form.state.sourceAuthMode).toBe("pat");
     controller.sourceApiUrl = "ftp://example";
     expect(controller.validateStep("source-access").map((issue) => issue.message)).toEqual([
       "Enter a valid HTTP or HTTPS source API URL.",
-      "Provide valid source credentials.",
+      "Configure credentials for this source on the server.",
     ]);
     controller.sourceApiUrl = "not a url";
     expect(controller.validateStep("source-access")[0]?.message).toBe(
       "Enter a valid HTTP or HTTPS source API URL.",
     );
     controller.sourceApiUrl = "https://ghe.example/api/v3";
-    controller.form.state.sourceToken = "  ";
-    expect(controller.sourceReadyForSubmission).toBe(false);
-    controller.form.state.sourceToken = "request-token";
-    expect(controller.validateStep("source-access")).toEqual([]);
-    controller.form.state.sourceAuthMode = "app";
-    controller.form.state.sourceAppId = "1";
-    controller.form.state.sourceAppInstallationId = "2";
-    expect(controller.sourceReadyForSubmission).toBe(false);
-    controller.form.state.sourceAppKey = "key";
-    expect(controller.sourceReadyForSubmission).toBe(true);
-    controller.form.state.sourceAuthMode = "env-pat";
     expect(controller.sourceReadyForSubmission).toBe(false);
   });
 
@@ -388,7 +370,6 @@ describe("new migration controller: configuration stage", () => {
     expect(controller.validateStep("source-access")).toEqual([
       { step: "source-access", field: "sourceApiUrl", message: "Enter the source API URL." },
     ]);
-    expect(controller.acceptsRequestSourceCredentials).toBe(false);
     expect(controller.sourceServerAuthed).toBe(true);
   });
 
@@ -414,8 +395,6 @@ describe("new migration controller: configuration stage", () => {
   test("reports source server auth before a source is chosen from GitHub's rules", () => {
     const { controller } = controllerFixture(baseData({ sourceAuth: { hasEnvPat: true } }));
     expect(controller.sourceServerAuthed).toBe(true);
-    controller.form.state.sourceAuthMode = "pat";
-    expect(controller.sourceServerAuthed).toBe(false);
   });
 
   test("validates the destination organization and credentials", () => {
@@ -435,11 +414,8 @@ describe("new migration controller: configuration stage", () => {
     expect(controller.validateStep("options")).toEqual([]);
   });
 
-  test("locks namespaces and organizations when overrides are not allowed", () => {
-    const { controller } = routedController(baseData({ allowCredentialOverride: false }));
-    expect(controller.allowOverride).toBe(false);
-    expect(controller.sourceOrgLocked).toBe(true);
-    expect(controller.targetOrgLocked).toBe(true);
+  test("reads the configured namespaces and organizations", () => {
+    const { controller } = routedController(baseData());
     expect(controller.singleSourceOrg).toBe(true);
     expect(controller.defaultSourceOrg).toBe("platform");
     expect(controller.targetOrgs).toEqual(["engineering", "archive"]);
@@ -448,9 +424,8 @@ describe("new migration controller: configuration stage", () => {
     expect(controller.defaultTargetOrg).toBe("engineering");
   });
 
-  test("defaults capacity and override settings when page data omits them", () => {
+  test("defaults capacity when page data omits it", () => {
     const { controller } = controllerFixture({});
-    expect(controller.allowOverride).toBe(true);
     expect(controller.activeMigrations).toBe(0);
     expect(controller.maxConcurrent).toBe(10);
     expect(controller.atCapacity).toBe(false);

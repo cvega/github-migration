@@ -20,9 +20,8 @@ describe("migration request validation", () => {
     const serialized = serializeRequestOptions({
       sourceRepo: "acme/widget",
       targetOrg: "acme-cloud",
-      sourceToken: "source-secret",
       targetToken: "target-secret",
-      sourceApp: { appId: "1", installationId: "2", privateKey: "private-secret" },
+      targetApp: { appId: "1", installationId: "2", privateKey: "private-secret" },
       skipReleases: true,
     });
     expect(serialized).not.toContain("secret");
@@ -101,15 +100,11 @@ describe("provider rules in migration validation", () => {
     },
   );
 
-  test("GitHub needs server credentials on both sides", () => {
+  test("GitHub records whether the target credentials are recoverable", () => {
     const request = { sourceRepo: "a/b", targetOrg: "t" };
     process.env.GHEC_TARGET_TOKEN = "target";
-    expect(determineAuthModeFromRequest(request)).toBe("request-pat");
-    expect(determineAuthModeFromRequest({ ...request, sourceProvider: "github" })).toBe(
-      "request-pat",
-    );
-    process.env.GITHUB_SOURCE_TOKEN = "source";
+
     expect(determineAuthModeFromRequest(request)).toBe("env-pat");
-    expect(determineAuthModeFromRequest({ ...request, sourceToken: "s" })).toBe("request-pat");
+    expect(determineAuthModeFromRequest({ ...request, targetToken: "s" })).toBe("request-pat");
   });
 });

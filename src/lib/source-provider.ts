@@ -35,7 +35,6 @@ interface SourceProviderCapabilities {
   migrationExecution: boolean;
   restart: boolean;
   export: boolean;
-  requestSourceCredentials: boolean;
   migrationMode: boolean;
   skipReleases: boolean;
   directPassthrough: boolean;
@@ -227,7 +226,6 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
       migrationExecution: true,
       restart: true,
       export: true,
-      requestSourceCredentials: true,
       migrationMode: true,
       skipReleases: true,
       directPassthrough: true,
@@ -292,7 +290,6 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
       migrationExecution: true,
       restart: true,
       export: true,
-      requestSourceCredentials: false,
       migrationMode: false,
       skipReleases: false,
       directPassthrough: false,
@@ -365,7 +362,6 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
       migrationExecution: true,
       restart: true,
       export: true,
-      requestSourceCredentials: false,
       migrationMode: false,
       skipReleases: true,
       directPassthrough: false,

@@ -2,12 +2,7 @@ import { isActiveMigrationState } from "$lib/migration-state";
 import { countOwnProfileRuns } from "$lib/server/application/self-service/profiles";
 import { listVisibleJobs } from "$lib/server/application/self-service/visible-jobs";
 import { getSetupReadiness } from "$lib/server/application/setup";
-import {
-  getAuthConfig,
-  getCachedLiveRateLimits,
-  getFormDefaults,
-  isCredentialOverrideAllowed,
-} from "$lib/server/core/auth";
+import { getAuthConfig, getCachedLiveRateLimits, getFormDefaults } from "$lib/server/core/auth";
 import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
 import { config } from "$lib/server/core/config";
 import { getCachedGitHubStatus } from "$lib/server/core/github-status";
@@ -49,7 +44,6 @@ export function dashboardSummary(locals: App.Locals) {
   return {
     sourceAuth: auth.source,
     targetAuth: auth.target,
-    allowCredentialOverride: isCredentialOverrideAllowed(),
     formDefaults: getFormDefaults(),
     targetProfiles: dashboardTargets(setup),
     activeMigrations: getActiveMigrationCount(),

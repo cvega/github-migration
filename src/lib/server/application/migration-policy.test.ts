@@ -15,8 +15,6 @@ const KEYS = [
   "GHEC_TARGET_APP_ID",
   "GHEC_TARGET_APP_PRIVATE_KEY",
   "GHEC_TARGET_APP_INSTALLATION_ID",
-  "GITHUB_ALLOW_CREDENTIAL_OVERRIDE",
-  "GITHUB_SOURCE_ALLOWED_URLS",
   "GITHUB_SOURCE_URL",
   "GITHUB_SOURCE_ORGS",
   "GHEC_TARGET_ORGS",
@@ -199,10 +197,6 @@ describe("migration admission by source provider", () => {
       expect(admit({ sourceApiUrl: otherEditionUrl })).toContain(
         otherEditionUrl === "https://gitlab.com" ? "GITLAB_CLOUD_SOURCE_*" : "GITLAB_SOURCE_*",
       );
-      expect(admit({ sourceToken: "request" })).toBe(
-        "GitLab source credentials must be configured on the server",
-      );
-      process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = "true";
       expect(admit({ targetToken: "request" })).toBe(
         "GHES target credentials must be configured on the server",
       );
@@ -221,18 +215,6 @@ describe("migration admission by source provider", () => {
       // The GHEC route is unaffected by the GHES exporter settings.
       expect(admit({ targetProfileId: undefined })).toBeNull();
     });
-  });
-
-  test.each([
-    ["gitlab", "GitLab"],
-    ["bitbucket-server", "Bitbucket"],
-  ])("%s rejects request source credentials", (sourceProvider, label) => {
-    expect(validateAuthAvailable({ sourceProvider, sourceToken: "request" })).toBe(
-      `${label} source credentials must be configured on the server`,
-    );
-    expect(validateAuthAvailable({ sourceProvider, sourceApp: { appId: "1" } })).toBe(
-      `${label} source credentials must be configured on the server`,
-    );
   });
 
   test.each([

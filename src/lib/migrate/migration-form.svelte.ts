@@ -2,31 +2,25 @@
  * Shared rune-based state for the migration credential + options form.
  *
  * Used by the new-migration form and both restart modals (single + batch),
- * which all collect the same source/target authentication and run options and
+ * which all collect the same target authentication and run options and
  * serialise them into the same request payload shape.
  */
 import type { AppAuth, AuthFieldMode, RestartMigrationRequest } from "$lib/migrate/types";
 
-/** Which env-provided auth methods are available, per side. */
+/** Which configured target auth methods are available. */
 export interface EnvAuthFlags {
-  sourceEnvApp: boolean;
-  sourceEnvPat: boolean;
   targetEnvApp: boolean;
   targetEnvPat: boolean;
 }
 
 /** Server credential settings from the layout data, which decide the env auth flags. */
 export interface CredentialSettings {
-  sourceAuth?: { mode?: string; hasEnvPat?: boolean } | null;
   targetAuth?: { mode?: string; hasEnvPat?: boolean } | null;
-  allowCredentialOverride?: boolean;
 }
 
 /** Which env-provided auth methods the server's credential settings offer. */
 export function envAuthFlags(settings: CredentialSettings): EnvAuthFlags {
   return {
-    sourceEnvApp: settings.sourceAuth?.mode === "github-app",
-    sourceEnvPat: !!settings.sourceAuth?.hasEnvPat,
     targetEnvApp: settings.targetAuth?.mode === "github-app",
     targetEnvPat: !!settings.targetAuth?.hasEnvPat,
   };
@@ -41,13 +35,8 @@ function defaultAuthMode(envApp: boolean, envPat: boolean): AuthFieldMode {
 }
 
 interface MigrationFormState {
-  sourceAuthMode: AuthFieldMode;
   targetAuthMode: AuthFieldMode;
-  sourceToken: string;
   targetToken: string;
-  sourceAppId: string;
-  sourceAppKey: string;
-  sourceAppInstallationId: string;
   targetAppId: string;
   targetAppKey: string;
   targetAppInstallationId: string;
@@ -60,13 +49,9 @@ interface MigrationFormState {
 }
 
 /** Inputs a reopened modal clears; auth modes follow the environment instead. */
-function clearedInputs(): Omit<MigrationFormState, "sourceAuthMode" | "targetAuthMode"> {
+function clearedInputs(): Omit<MigrationFormState, "targetAuthMode"> {
   return {
-    sourceToken: "",
     targetToken: "",
-    sourceAppId: "",
-    sourceAppKey: "",
-    sourceAppInstallationId: "",
     targetAppId: "",
     targetAppKey: "",
     targetAppInstallationId: "",
@@ -79,26 +64,24 @@ function clearedInputs(): Omit<MigrationFormState, "sourceAuthMode" | "targetAut
   };
 }
 
-function requestApp(state: MigrationFormState, side: "source" | "target"): AppAuth | undefined {
-  if (state[`${side}AuthMode`] !== "app") return undefined;
+function requestApp(state: MigrationFormState): AppAuth | undefined {
+  if (state.targetAuthMode !== "app") return undefined;
   return {
-    appId: state[`${side}AppId`],
-    privateKey: state[`${side}AppKey`],
-    installationId: state[`${side}AppInstallationId`],
+    appId: state.targetAppId,
+    privateKey: state.targetAppKey,
+    installationId: state.targetAppInstallationId,
   };
 }
 
-function requestToken(state: MigrationFormState, side: "source" | "target"): string | undefined {
-  return state[`${side}AuthMode`] === "pat" ? state[`${side}Token`] || undefined : undefined;
+function requestToken(state: MigrationFormState): string | undefined {
+  return state.targetAuthMode === "pat" ? state.targetToken || undefined : undefined;
 }
 
 /** Serialise the auth + options into a request payload; saved options send credentials only. */
 function buildMigrationPayload(state: MigrationFormState): RestartMigrationRequest {
   const credentials = {
-    sourceToken: requestToken(state, "source"),
-    targetToken: requestToken(state, "target"),
-    sourceApp: requestApp(state, "source"),
-    targetApp: requestApp(state, "target"),
+    targetToken: requestToken(state),
+    targetApp: requestApp(state),
   };
   if (state.useSavedOptions) return credentials;
   const production = state.migrationMode === "production";
@@ -115,15 +98,13 @@ function buildMigrationPayload(state: MigrationFormState): RestartMigrationReque
 
 export function createMigrationForm(getEnv: () => EnvAuthFlags) {
   const state = $state<MigrationFormState>({
-    sourceAuthMode: "pat",
     targetAuthMode: "pat",
     ...clearedInputs(),
   });
 
-  /** Set source/target auth modes from the currently available env auth. */
+  /** Select the available target authentication method. */
   function initAuthModes() {
     const env = getEnv();
-    state.sourceAuthMode = defaultAuthMode(env.sourceEnvApp, env.sourceEnvPat);
     state.targetAuthMode = defaultAuthMode(env.targetEnvApp, env.targetEnvPat);
   }
 

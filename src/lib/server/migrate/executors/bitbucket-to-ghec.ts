@@ -61,9 +61,6 @@ function createMigration(options: BitbucketToGhecOptions, apiUrl: string): Migra
   if (options.sourceProvider !== "bitbucket-server") {
     throw new TypeError("Bitbucket executor requires sourceProvider 'bitbucket-server'");
   }
-  if (options.sourceToken || options.sourceApp) {
-    throw new TypeError("Bitbucket source credentials must be configured on the server");
-  }
   const profile = dependencies.requireTargetProfile(options.targetProfileId);
   if (profile.platform !== "ghec") {
     throw new TypeError("Bitbucket-to-GHEC requires a GHEC target");

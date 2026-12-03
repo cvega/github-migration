@@ -15,7 +15,7 @@ test("reports server configuration readiness and opens profile", async ({ page }
 	await expect(page.getByRole("heading", { name: "GitHub", exact: true })).toBeVisible();
 	await expect(page.getByRole("heading", { name: "GitLab", exact: true })).toBeVisible();
 	await expect(page.getByRole("heading", { name: "Bitbucket Server", exact: true })).toBeVisible();
-	await expect(page.getByText("Missing credentials", { exact: true })).toHaveCount(2);
+	await expect(page.getByText("Missing credentials", { exact: true })).toHaveCount(1);
 	await expect(page.getByText("Profile ready", { exact: true })).toBeVisible();
 
 	// The e2e server also configures a credential-less GHES target, which has its own card.
@@ -24,7 +24,7 @@ test("reports server configuration readiness and opens profile", async ({ page }
 	await expect(cloud.getByText("Execution setup incomplete", { exact: true })).toBeVisible();
 	await expect(cloud.getByText("test-target-org, alternate-org, archive-org", { exact: true })).toBeVisible();
 	await expect(cloud.getByText("Blocked", { exact: true })).toHaveCount(4);
-	for (const label of ["GitHub.com", "GitLab Self-Managed", "Bitbucket Cloud", "Bitbucket Data Center"]) {
+	for (const label of ["GitHub Enterprise Server", "GitLab Self-Managed", "Bitbucket Cloud", "Bitbucket Data Center"]) {
 		await expect(cloud.getByText(label, { exact: true })).toHaveCount(1);
 	}
 	await expect(cloud.getByText("Bitbucket Cloud isn't configured. Set BITBUCKET_CLOUD_SOURCE_TOKEN, BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT.", { exact: true })).toBeVisible();

@@ -170,9 +170,9 @@ source provider, instance and namespace with one target profile, instance and
 organization. Several grants remain distinct. Inventory visibility and
 permission to migrate are separate, and job mutations also check ownership.
 
-GitHub migration requests can use configured credentials or permitted request
-overrides. Source and destination credentials resolve independently. GitLab,
-Bitbucket, profile collection, analysis and Mappings use server credentials.
+Migration sources use credentials configured for the selected connection. GHEC
+destinations accept a request PAT or GitHub App in addition to configured
+credentials. Profile collection, analysis and Mappings use server credentials.
 Recovery retains approved nonsecret options. Request credentials exist only in
 the running process. Administrative actions and migration commands leave audit
 events. See [configuration](configuration.md) for credential settings.

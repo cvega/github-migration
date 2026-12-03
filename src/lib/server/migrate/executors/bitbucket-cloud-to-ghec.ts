@@ -33,8 +33,6 @@ function assertRoute(request: BitbucketToGhecOptions) {
     profile.platform !== "ghec" ||
     request.sourceApiUrl !== BITBUCKET_CLOUD_API_URL ||
     request.sourceProvider !== "bitbucket-server" ||
-    request.sourceToken ||
-    request.sourceApp ||
     validatePersistedServerCredentialScope(request)
   )
     throw new Error("Bitbucket Cloud migration is outside the configured route");

@@ -16,7 +16,7 @@
  * auto-generate and auto-refresh installation tokens. Users don't
  * need to provide PATs for that side.
  *
- * PAT fields remain available as overrides — if a PAT is provided in the
+ * Target PAT fields remain available as overrides — if a PAT is provided in the
  * request it takes precedence over the GitHub App token.
  */
 
@@ -113,17 +113,6 @@ export function isTargetAuthAvailable(): boolean {
   return getTargetAppConfig() !== null || !!config.auth.target.pat();
 }
 
-/**
- * Whether the UI may let a user override the server's env-configured
- * credentials with their own PAT or GitHub App. Defaults to allowed; set
- * `GITHUB_ALLOW_CREDENTIAL_OVERRIDE=false` (or `0`/`no`/`off`) to lock migrations
- * to the server's configured credentials. Only affects sides that actually
- * have env credentials — a side with none always requires user-supplied auth.
- */
-export function isCredentialOverrideAllowed(): boolean {
-  return config.auth.credentialOverrideAllowed();
-}
-
 /** Pre-configured defaults that pre-fill (and optionally lock) the new-migration form. */
 export interface FormDefaults {
   /** Default source API URL (GITHUB_SOURCE_URL), or "" when unset. */
@@ -167,28 +156,11 @@ export function getGitHubSourceConfig(hosting?: Hosting): GitHubSourceConfig {
 
 // ── Auth input resolution (for auto-refreshing Octokit clients) ─────────
 
-/**
- * Resolve auth input for one side. Priority: request PAT → request App →
- * env App → env PAT → error. Returns credentials (not a resolved token) so
- * that `createClients` can set up auto-refreshing auth. Shared by the source
- * and target resolvers, which differ only in env source and error label.
- */
-function resolveAuth(
-  requestToken: string | undefined,
-  requestApp: AppAuth | undefined,
-  getEnvApp: () => AppCredentials | null,
+function configuredAuth(
+  envApp: AppCredentials | null,
   envPat: string | undefined,
   side: "source" | "target",
 ): AuthInput {
-  if (requestToken) return { token: requestToken };
-  if (requestApp) {
-    return {
-      appId: requestApp.appId,
-      privateKey: decodeBase64Pem(requestApp.privateKey),
-      installationId: Number(requestApp.installationId),
-    };
-  }
-  const envApp = getEnvApp();
   if (envApp) {
     return {
       appId: envApp.appId,
@@ -200,28 +172,14 @@ function resolveAuth(
   throw new Error(`No ${side} token provided and no ${side} GitHub App configured`);
 }
 
-/**
- * Resolve source auth input.
- * Priority: request PAT → request App → env App → env PAT → error.
- */
-export function resolveSourceAuth(
-  requestToken?: string,
-  requestApp?: AppAuth,
-  sourceApiUrl?: string,
-): AuthInput {
+export function resolveSourceAuth(sourceApiUrl?: string): AuthInput {
   const hosting = sourceApiUrl ? matchSourceEdition("github", sourceApiUrl)?.hosting : undefined;
-  if (sourceApiUrl && !requestToken && !requestApp) {
+  if (sourceApiUrl) {
     const connection = getGitHubSourceConfig(hosting);
     if (!hosting || connection.apiUrl !== sourceApiUrl || !connection.authAvailable)
       throw missingSourceConnection("github", hosting ?? "self-hosted", "migration");
   }
-  return resolveAuth(
-    requestToken,
-    requestApp,
-    () => getSourceAppConfig(hosting),
-    config.auth.source.pat(hosting),
-    "source",
-  );
+  return configuredAuth(getSourceAppConfig(hosting), config.auth.source.pat(hosting), "source");
 }
 
 /**
@@ -240,10 +198,8 @@ export function getSourceClients(
   sourceApiUrl: string;
   getApiCalls: () => number;
 } {
-  const sourceAuth = resolveAuth(
-    undefined,
-    undefined,
-    () => getSourceAppConfig(hosting),
+  const sourceAuth = configuredAuth(
+    getSourceAppConfig(hosting),
     config.auth.source.pat(hosting),
     "source",
   );
@@ -272,13 +228,15 @@ export function getSourceClients(
  * Priority: request PAT → request App → env App → env PAT → error.
  */
 export function resolveTargetAuth(requestToken?: string, requestApp?: AppAuth): AuthInput {
-  return resolveAuth(
-    requestToken,
-    requestApp,
-    getTargetAppConfig,
-    config.auth.target.pat(),
-    "target",
-  );
+  if (requestToken) return { token: requestToken };
+  if (requestApp) {
+    return {
+      appId: requestApp.appId,
+      privateKey: decodeBase64Pem(requestApp.privateKey),
+      installationId: Number(requestApp.installationId),
+    };
+  }
+  return configuredAuth(getTargetAppConfig(), config.auth.target.pat(), "target");
 }
 
 /**

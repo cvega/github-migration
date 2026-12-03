@@ -111,7 +111,6 @@ export class NewMigrationController {
   repoInput = $state("");
   dragOver = $state(false);
   sourceApiUrl = $state("");
-  overrideSourceUrl = $state(false);
   targetOrg = $state("");
   overrideTargetOrg = $state(false);
   submitting = $state(false);
@@ -124,8 +123,6 @@ export class NewMigrationController {
   constructor(private readonly options: NewMigrationControllerOptions) {
     this.#fetch = options.fetch ?? fetch;
     this.form = createMigrationForm(() => ({
-      sourceEnvApp: this.sourceEnvApp,
-      sourceEnvPat: this.sourceEnvPat,
       targetEnvApp: this.targetEnvApp,
       targetEnvPat: this.targetEnvPat,
     }));
@@ -268,32 +265,12 @@ export class NewMigrationController {
     return this.targetOrgs.length === 1;
   }
 
-  get sourceEnvApp(): boolean {
-    return this.data.sourceAuth?.mode === "github-app";
-  }
-
   get targetEnvApp(): boolean {
     return this.data.targetAuth?.mode === "github-app";
   }
 
-  get sourceEnvPat(): boolean {
-    return !!this.data.sourceAuth?.hasEnvPat;
-  }
-
   get targetEnvPat(): boolean {
     return !!this.data.targetAuth?.hasEnvPat;
-  }
-
-  get allowOverride(): boolean {
-    return this.data.allowCredentialOverride ?? true;
-  }
-
-  get sourceOrgLocked(): boolean {
-    return !this.allowOverride && this.hasSourceOrgs;
-  }
-
-  get targetOrgLocked(): boolean {
-    return !this.allowOverride && this.hasTargetOrgs;
   }
 
   get activeMigrations(): number {
@@ -308,21 +285,10 @@ export class NewMigrationController {
     return this.activeMigrations >= this.maxConcurrent;
   }
 
-  /** Whether the selected source accepts credentials supplied with the request. */
-  get acceptsRequestSourceCredentials(): boolean {
-    return this.sourceAdapter?.capabilities.requestSourceCredentials ?? false;
-  }
-
   get sourceServerAuthed(): boolean {
     const provider = this.sourceProvider || "github";
-    if (!getSourceProviderAdapter(provider).capabilities.requestSourceCredentials) {
-      const source = this.configuredSources[provider];
-      return this.selectedTargetIsGhes ? source.ghesReady : source.ghecReady;
-    }
-    return (
-      (this.sourceEnvApp || this.sourceEnvPat) &&
-      (this.form.state.sourceAuthMode === "env-app" || this.form.state.sourceAuthMode === "env-pat")
-    );
+    const source = this.configuredSources[provider];
+    return this.selectedTargetIsGhes ? source.ghesReady : source.ghecReady;
   }
 
   get targetServerAuthed(): boolean {
@@ -334,13 +300,12 @@ export class NewMigrationController {
   }
 
   get sourceReadyForSubmission(): boolean {
-    if (!this.acceptsRequestSourceCredentials) return this.sourceServerAuthed;
-    return this.sourceServerAuthed || requestAuthReady(this.form.state, "source");
+    return this.sourceServerAuthed;
   }
 
   get targetReadyForSubmission(): boolean {
     if (this.selectedTargetIsGhes) return this.selectedTargetReady;
-    return this.targetServerAuthed || requestAuthReady(this.form.state, "target");
+    return this.targetServerAuthed || requestAuthReady(this.form.state);
   }
 
   get readyForSubmission(): boolean {
@@ -523,7 +488,6 @@ export class NewMigrationController {
     this.sourceApiUrl = this.defaultSourceApiUrl;
     this.sourceOrg = this.sourceOrgs[0] ?? "";
     this.overrideSourceOrg = false;
-    this.overrideSourceUrl = false;
     this.issues = [];
   }
 

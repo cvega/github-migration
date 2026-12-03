@@ -49,11 +49,11 @@ function isHttpUrl(value: string): boolean {
 type MigrationFormState = ReturnType<typeof createMigrationForm>["state"];
 
 /** Whether credentials typed into the form for one side are complete. */
-export function requestAuthReady(state: MigrationFormState, side: "source" | "target"): boolean {
-  const mode = state[`${side}AuthMode`];
-  if (mode === "pat") return state[`${side}Token`].trim().length > 0;
+export function requestAuthReady(state: MigrationFormState): boolean {
+  const mode = state.targetAuthMode;
+  if (mode === "pat") return state.targetToken.trim().length > 0;
   if (mode !== "app") return false;
-  return [state[`${side}AppId`], state[`${side}AppInstallationId`], state[`${side}AppKey`]].every(
+  return [state.targetAppId, state.targetAppInstallationId, state.targetAppKey].every(
     (value) => value.trim().length > 0,
   );
 }
@@ -126,7 +126,13 @@ export function validateSourceAccessStep(state: MigrationValidationState): Migra
     );
   }
   if (!state.sourceAuthReady) {
-    issues.push(formIssue("source-access", "sourceAuth", "Provide valid source credentials."));
+    issues.push(
+      formIssue(
+        "source-access",
+        "sourceAuth",
+        "Configure credentials for this source on the server.",
+      ),
+    );
   }
   return issues;
 }

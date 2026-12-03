@@ -13,8 +13,6 @@ function sourcePrefix(hosting: Hosting) {
 
 type Side = "GITHUB_CLOUD_SOURCE" | "GITHUB_SOURCE" | "GHEC_TARGET";
 
-const OVERRIDE_DISABLED = new Set(["false", "0", "no", "off"]);
-
 /**
  * Server-owned GitHub credentials. Values are returned as configured; the
  * consumers decide whether a blank value counts as configured, because that
@@ -37,11 +35,6 @@ export function authSettings(read: SettingReader) {
       app: (hosting = githubHosting(read)) => side(sourcePrefix(hosting)).app(),
     },
     target: side("GHEC_TARGET"),
-    /** Allowed unless explicitly disabled with false, 0, no or off (any case). */
-    credentialOverrideAllowed(): boolean {
-      const value = read.raw("GITHUB_ALLOW_CREDENTIAL_OVERRIDE")?.trim().toLowerCase();
-      return value === undefined || !OVERRIDE_DISABLED.has(value);
-    },
   };
 }
 
@@ -59,7 +52,6 @@ export function githubSourceSettings(read: SettingReader) {
     organizations: (hosting = githubHosting(read)): string[] =>
       read.uniqueTokens(hosting === "cloud" ? "GITHUB_CLOUD_SOURCE_ORGS" : "GITHUB_SOURCE_ORGS"),
     /** Entries are validated by the caller; an invalid entry grants nothing. */
-    allowedApiUrls: (): string[] => read.commaEntries("GITHUB_SOURCE_ALLOWED_URLS"),
     insecureTlsApiUrls: (): string[] =>
       read.commaEntries("GITHUB_SOURCE_INSECURE_TLS_URLS").map((entry) => entry.trim()),
   };

@@ -16,7 +16,6 @@ const TOKEN_SHAPED = "ghp_inertFixture0123456789abcdefghijkl";
 const GITHUB_REQUEST = {
   sourceRepo: "acme/widget",
   targetOrg: "target",
-  sourceToken: "source-token",
   targetToken: "target-token",
 };
 
@@ -48,11 +47,11 @@ function failWrites() {
 
 let targetRead: ReturnType<typeof spyOn>;
 let errors: ReturnType<typeof spyOn>;
-let savedCredentialOverride: string | undefined;
+let savedSourceToken: string | undefined;
 
 beforeEach(() => {
-  savedCredentialOverride = process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE;
-  process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = "true";
+  savedSourceToken = process.env.GITHUB_CLOUD_SOURCE_TOKEN;
+  process.env.GITHUB_CLOUD_SOURCE_TOKEN = "fixture-source";
   targetRead = spyOn(globalThis, "fetch").mockImplementation((async (_url) =>
     Response.json(
       {
@@ -67,8 +66,8 @@ beforeEach(() => {
 afterEach(() => {
   errors.mockRestore();
   targetRead.mockRestore();
-  if (savedCredentialOverride === undefined) delete process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE;
-  else process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = savedCredentialOverride;
+  if (savedSourceToken === undefined) delete process.env.GITHUB_CLOUD_SOURCE_TOKEN;
+  else process.env.GITHUB_CLOUD_SOURCE_TOKEN = savedSourceToken;
   closeStore();
 });
 
@@ -107,7 +106,6 @@ describe("unexpected failures in API routes", () => {
           repos: ["acme/widget"],
           targetProfileId: "ghec",
           targetOrg: "target",
-          sourceToken: "source-token",
           targetToken: "target-token",
         }),
       } as never),
@@ -115,7 +113,6 @@ describe("unexpected failures in API routes", () => {
         locals: {},
         params: { id: "failed-one" },
         request: jsonRequest("http://local/api/migrate/failed-one/restart", {
-          sourceToken: "source-token",
           targetToken: "target-token",
           targetRepoVisibility: "private",
         }),
@@ -196,7 +193,6 @@ describe("known failures in API routes", () => {
             repos: ["acme/widget"],
             targetProfileId: "ghec",
             targetOrg: "target",
-            sourceToken: "source-token",
             targetToken: "target-token",
           }),
         } as never),
@@ -204,7 +200,6 @@ describe("known failures in API routes", () => {
           locals: {},
           params: { id: "failed-one" },
           request: jsonRequest("http://local/api/migrate/failed-one/restart", {
-            sourceToken: "source-token",
             targetToken: "target-token",
             targetRepoVisibility: "private",
           }),
