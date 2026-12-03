@@ -1,19 +1,9 @@
 import type { MigrationTargetProfile } from "$lib/migration-target";
 import { config } from "$lib/server/core/config";
 import { getGhesArchiveConfigIssues } from "$lib/server/core/ghes-target";
-import { SOURCE_EDITIONS, type SourceEdition } from "$lib/source/editions";
+import { SOURCE_EDITION_LABELS, SOURCE_EDITIONS } from "$lib/source/editions";
 import { getServerSourceProviderAdapter } from "../adapters/source-providers";
 import { type MigrationCapability, TARGET_AUTH_ENV } from "../capabilities";
-
-const editionLabels: Record<SourceEdition["id"], string> = {
-  "github-com": "GitHub.com",
-  "ghe-com": "GHE.com",
-  ghes: "GitHub Enterprise Server",
-  "gitlab-com": "GitLab.com",
-  "gitlab-self-managed": "GitLab Self-Managed",
-  "bitbucket-cloud": "Bitbucket Cloud",
-  "bitbucket-dc": "Bitbucket Data Center",
-};
 
 const fallbackEdition = {
   github: "github-com",
@@ -30,7 +20,7 @@ function credentialChoices(missing: string[]) {
 function setupRoute(capability: MigrationCapability, targetIssues: Set<string>) {
   const provider = capability.sourceProvider;
   const edition = capability.sourceEdition ?? fallbackEdition[provider];
-  const label = editionLabels[edition];
+  const label = SOURCE_EDITION_LABELS[edition];
   const issues = new Set<string>();
   const sourceAuth = capability.reasons.find((reason) => reason.code === "source-auth-missing");
   const covered = new Set<string>();

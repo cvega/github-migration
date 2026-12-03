@@ -21,6 +21,7 @@
 	} from "$lib/migrate/types";
 	import { isActiveMigrationState } from "$lib/migration-state";
 	import { getTargetPlatformPresentation } from "$lib/migration-target";
+	import { sourceEditionLabel } from "$lib/source/editions";
 	import { getSourceProviderAdapter } from "$lib/source-provider";
 
 	let { data } = $props();
@@ -149,7 +150,8 @@
 	function batchRoute(batch: BatchListItem) {
 		if (batch.mixedRoute) return null;
 		return {
-			source: getSourceProviderAdapter(batch.sourceProvider).sourcePlatform(batch.sourceApiUrl),
+			source: sourceEditionLabel(batch.sourceProvider, batch.sourceApiUrl),
+			sourceIcon: getSourceProviderAdapter(batch.sourceProvider).sourcePlatform(batch.sourceApiUrl).icon,
 			target: getTargetPlatformPresentation(batch.targetPlatform),
 		};
 	}
@@ -292,10 +294,13 @@
 						{#if route}
 							<div
 								class="flex min-w-0 items-center gap-2 text-sm text-gray-400"
-								title={`${route.source.displayName} to ${route.target.displayName}`}
+								title={`${route.source.label} to ${route.target.displayName}`}
 							>
-								<Octicon name={route.source.icon} size={16} class="shrink-0" />
-								<span class="truncate font-medium text-gray-300">{route.source.label}</span>
+								<Octicon name={route.sourceIcon} size={16} class="shrink-0" />
+								<span class="min-w-0">
+									<span class="block truncate font-medium text-gray-300">{route.source.label}</span>
+									<span class="block truncate font-mono text-[13px]" title={route.source.host}>{route.source.host}</span>
+								</span>
 								<Octicon name="arrow-right" size={16} class="shrink-0 text-gray-600" />
 								<Octicon name={route.target.icon} size={16} class="shrink-0" />
 								<span class="truncate font-medium text-gray-300">{route.target.label}</span>

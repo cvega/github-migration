@@ -2,7 +2,7 @@
 	import { readApiErrorReason } from "$lib/api-error";
 	import type { SourceProvider } from "$lib/source-provider";
 
-	let {provider, onselect}: {provider: SourceProvider; onselect: (key:string)=>void} = $props();
+	let {provider, sourceApiUrl, onselect}: {provider: SourceProvider; sourceApiUrl: string; onselect: (key:string)=>void} = $props();
 	let entries = $state<{key:string; name:string}[]>([]);
 	let next = $state<number|null>(null);
 	let busy = $state(false);
@@ -16,7 +16,8 @@
 		busy=true;
 		message="";
 		try {
-			const response=await fetch(`/api/profile/discover?provider=${provider}&cursor=${cursor}`);
+			const query = new URLSearchParams({ provider, cursor: String(cursor), sourceApiUrl });
+			const response = await fetch(`/api/profile/discover?${query}`);
 			if (!response.ok) {
 				message = await readApiErrorReason(
 					response,

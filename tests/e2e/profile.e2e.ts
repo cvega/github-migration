@@ -9,8 +9,23 @@ for (const width of [1280, 390]) {
 		await hydrated;
 		await page.getByRole("button", { name: "New profile" }).click();
 		const dialog = page.getByRole("dialog");
-		await dialog.getByLabel("Source connection").selectOption("bitbucket-server");
-		await expect(dialog.getByRole("option", { name: "Bitbucket Data Center", exact: true })).toBeAttached();
+		await dialog.getByRole("radio", { name: /Bitbucket Data Center/ }).check();
+		const sources = dialog.getByRole("group", { name: "Source", exact: true });
+		await expect(sources.getByRole("radio")).toHaveCount(2);
+		await expect(sources.getByRole("radio", { name: /GitHub Enterprise Server/ })).toBeVisible();
+		await expect(sources.getByText("Setup required")).toHaveCount(0);
+		const bitbucket = sources.getByRole("radio", { name: /Bitbucket Data Center/ });
+		await bitbucket.focus();
+		await bitbucket.press("ArrowLeft");
+		await expect(sources.getByRole("radio", { name: /GitHub Enterprise Server/ })).toBeChecked();
+		await bitbucket.press("Space");
+		await expect(dialog.getByRole("radio", { name: "Every project" })).toBeChecked();
+		await expect(dialog.getByText("Profiles every project this source's credentials can reach. No migrations are started.")).toBeVisible();
+		if (width === 390) {
+			expect(await dialog.boundingBox()).toMatchObject({ width: 390, height: 844 });
+			expect((await dialog.getByRole("button", { name: "Start profile" }).boundingBox())?.height).toBe(44);
+		}
+		await dialog.screenshot({ path: testInfo.outputPath(`source-picker-${width}.png`) });
 		const oneProject = dialog.getByLabel("One project");
 		await oneProject.focus();
 		await oneProject.press("Space");
@@ -28,10 +43,10 @@ test("starts enterprise profiling without selecting or loading individual namesp
 	await page.goto("/profile");
 	await hydrated;
 	await page.getByRole("button",{name:"New profile"}).click();
-	await page.getByRole("dialog").getByLabel("Source connection").selectOption("bitbucket-server");
+	await page.getByRole("dialog").getByRole("radio", { name: /Bitbucket Data Center/ }).check();
 	const submitted=page.waitForRequest(request=>request.url().endsWith("/api/profile/queue") && request.method()==="POST");
 	await page.getByRole("button",{name:"Start profile"}).click();
-	expect((await submitted).postDataJSON()).toEqual({sourceProvider:"bitbucket-server",scope:"enterprise",enterprise:""});
+	expect((await submitted).postDataJSON()).toEqual({sourceProvider:"bitbucket-server",sourceApiUrl:"https://bitbucket.invalid/rest/api/1.0",scope:"enterprise",enterprise:""});
 	await expect(page.getByRole("status").filter({hasText:"12 queued from 12 eligible namespaces. 2 of 14 Bitbucket Server projects found are outside the configured scope (BITBUCKET_SOURCE_PROJECTS)."})).toBeVisible();
 });
 
@@ -43,7 +58,7 @@ test("explains an enterprise discovery that is entirely outside the configured s
 	await page.goto("/profile");
 	await hydrated;
 	await page.getByRole("button",{name:"New profile"}).click();
-	await page.getByRole("dialog").getByLabel("Source connection").selectOption("bitbucket-server");
+	await page.getByRole("dialog").getByRole("radio", { name: /Bitbucket Data Center/ }).check();
 	await page.getByRole("button",{name:"Start profile"}).click();
 	await expect(page.getByRole("dialog").getByRole("alert")).toHaveText(error);
 });
@@ -54,7 +69,7 @@ for (const width of [1280, 390]) {
 		const hydrated = page.waitForRequest(request => request.url().endsWith("/api/rate-limits"));
 		await page.route("**/api/profile/queue?provider=bitbucket-server", route =>
 			route.fulfill({ json: { pending: 0, failed: 0 } }));
-		const discovery = "**/api/profile/discover?provider=bitbucket-server&cursor=0";
+		const discovery = "**/api/profile/discover?provider=bitbucket-server&cursor=0&sourceApiUrl=**";
 		const error = "The Bitbucket Server TLS certificate is not trusted by the dashboard. Check the certificate chain or trusted CA bundle.";
 		await page.route(discovery, route =>
 			route.fulfill({ status: 502, json: { error, reason: "tls_untrusted" } }));
@@ -62,7 +77,7 @@ for (const width of [1280, 390]) {
 		await hydrated;
 		await page.getByRole("button", { name: "New profile" }).click();
 		const dialog = page.getByRole("dialog");
-		await dialog.getByLabel("Source connection").selectOption("bitbucket-server");
+		await dialog.getByRole("radio", { name: /Bitbucket Data Center/ }).check();
 		await dialog.getByRole("radio", { name: "One project" }).check();
 		const project = dialog.getByRole("combobox", { name: "project key" });
 		const projectKey = "LONG_PROJECT_KEY_FOR_REPOSITORY_INVENTORY_2026";

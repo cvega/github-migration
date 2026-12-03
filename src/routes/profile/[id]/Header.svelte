@@ -2,12 +2,10 @@
 	import Octicon from "$lib/components/Octicon.svelte";
 	import { timeAgo } from "$lib/format";
 	import type { ProfileRun } from "$lib/profile/types";
-	import { getSourceProviderAdapter } from "$lib/source-provider";
+	import { sourceEditionLabel } from "$lib/source/editions";
 	import type { PageData } from "./$types";
 
-	type Provider = ReturnType<typeof getSourceProviderAdapter>;
-
-	let { run, provider, sources }: { run: ProfileRun; provider: Provider; sources: PageData["sourceChoices"] } = $props();
+	let { run, sources }: { run: ProfileRun; sources: PageData["sourceChoices"] } = $props();
 
 	const stateBadge = {
 		running: { label: "Running", className: "border-blue-500/40 text-blue-300", icon: "sync" },
@@ -18,6 +16,7 @@
 		},
 		failed: { label: "Failed", className: "border-red-500/40 text-red-300", icon: "x-circle-fill" },
 	} as const;
+	const sourceLabel = $derived(sourceEditionLabel(run.sourceProvider, run.sourceApiUrl));
 	const badge = $derived(stateBadge[run.state]);
 </script>
 
@@ -39,7 +38,7 @@
 				</span>
 			</h1>
 			<p class="text-machine mt-1 break-all text-gray-500">
-				{provider.displayName} · {run.sourceApiUrl} · started {timeAgo(run.startedAt)}
+				{sourceLabel.label} · {sourceLabel.host} · started {timeAgo(run.startedAt)}
 				{#if run.apiCalls > 0}
 					· {run.apiCalls.toLocaleString()} API calls
 				{/if}
@@ -53,7 +52,7 @@
 						{@const current = source.namespace === run.org && source.sourceProvider === run.sourceProvider && source.sourceApiUrl === run.sourceApiUrl}
 						<a href={`/profile/${encodeURIComponent(current ? run.id : source.id)}`} aria-current={current ? "page" : undefined}
 							class="block rounded-md px-3 py-2 break-words text-gray-300 hover:bg-gray-800 aria-current:text-blue-300">
-							{source.namespace} · {getSourceProviderAdapter(source.sourceProvider).displayName}
+							{source.namespace} · {sourceEditionLabel(source.sourceProvider, source.sourceApiUrl).label}
 						</a>
 					{/each}
 				</nav>

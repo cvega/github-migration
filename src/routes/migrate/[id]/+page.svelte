@@ -13,6 +13,7 @@
 	import { describeLogEvent } from "$lib/migrate/event-summary";
 	import { isGitHubCloud, STATE_ICONS } from "$lib/migrate/migration-display";
 	import { pollScopedPage } from "$lib/migrate/scoped-poll";
+	import { sourceEditionLabel } from "$lib/source/editions";
 	import { MigrationDetailController } from "./detail.svelte";
 	import IdentityDecisionsAlert from "./IdentityDecisionsAlert.svelte";
 
@@ -26,6 +27,7 @@
 	});
 	const migration = $derived(detail.migration);
 	const stateMeta = $derived(detail.stateMeta);
+	const source = $derived(sourceEditionLabel(migration.sourceProvider, migration.sourceApiUrl));
 	const sourcePlatform = $derived(detail.sourcePlatform);
 	const targetPlatform = $derived(detail.targetPlatform);
 
@@ -72,11 +74,12 @@
 					</span>
 					<span class="inline-flex items-center gap-1"><Octicon name="clock" size={12} />Started {formatDateTime(migration.startedAt)}</span>
 					<span class="inline-flex items-center gap-1"><Octicon name="stopwatch" size={12} />{formatElapsed(migration.elapsedSeconds)}</span>
-					<span class="inline-flex items-center gap-1" title="{sourcePlatform.displayName} to {targetPlatform.displayName}">
-						<Octicon name={sourcePlatform.icon} size={16} />{sourcePlatform.label}
+					<span class="inline-flex items-center gap-1" title="{source.label} to {targetPlatform.displayName}">
+						<Octicon name={sourcePlatform.icon} size={16} />{source.label}
 						<Octicon name="arrow-right" size={12} class="text-gray-600" />
 						<Octicon name={targetPlatform.icon} size={16} />{targetPlatform.label}
 					</span>
+					<span class="break-all font-mono">{source.host}</span>
 					{#if migration.sourceSizeKb != null}<span>{formatRepoSize(migration.sourceSizeKb)}</span>{/if}
 					{#if migration.warningsCount > 0}<span class="text-yellow-400">{migration.warningsCount} warnings</span>{/if}
 					{#if migration.batchId}<a href="/migrate/batches/{migration.batchId}" class="text-blue-400 hover:underline">View batch</a>{/if}

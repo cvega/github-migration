@@ -3,7 +3,7 @@ import {
   countOwnProfileRuns,
   listOwnProfileRuns,
 } from "$lib/server/application/self-service/profiles";
-import { getFormDefaults, isSourceAuthAvailable } from "$lib/server/core/auth";
+import { getGitHubSourceConfig } from "$lib/server/core/auth";
 import { config } from "$lib/server/core/config";
 import {
   countProfileRuns,
@@ -11,6 +11,27 @@ import {
 } from "$lib/server/profile/database/runs";
 import { getActiveBitbucketSourceConfig } from "$lib/server/source/bitbucket/config";
 import { getGitLabSourceConfig } from "$lib/server/source/gitlab/config";
+import type { ProfileSourceConnection } from "$lib/source/editions";
+
+function profileSources(): ProfileSourceConnection[] {
+  return (["self-hosted", "cloud"] as const).flatMap((hosting) => {
+    const github = getGitHubSourceConfig(hosting);
+    const gitlab = getGitLabSourceConfig(hosting);
+    const bitbucket = getActiveBitbucketSourceConfig(hosting);
+    const sources = [
+      { provider: "github", ...github, suggestions: config.sources.github.organizations(hosting) },
+      { provider: "gitlab", ...gitlab, suggestions: [] },
+      {
+        provider: "bitbucket-server",
+        ...bitbucket,
+        suggestions: config.sources.bitbucket.projectKeys(hosting),
+      },
+    ] as const;
+    return sources
+      .filter(({ authAvailable }) => authAvailable)
+      .map(({ provider, apiUrl, suggestions }) => ({ provider, apiUrl, suggestions }));
+  });
+}
 
 const RUNS_PER_PAGE = 10;
 
@@ -34,14 +55,6 @@ export function profileCatalog(url: URL, locals: App.Locals) {
     runs: listProfileRunsWithInventoryCounts(RUNS_PER_PAGE, (page - 1) * RUNS_PER_PAGE, q),
     pagination,
     q,
-    profileSetup: {
-      sourceOrgs: getFormDefaults().sourceOrgs,
-      providerAuthAvailable: {
-        github: isSourceAuthAvailable(),
-        gitlab: getGitLabSourceConfig().authAvailable,
-        "bitbucket-server": getActiveBitbucketSourceConfig().authAvailable,
-      },
-      bitbucketProjectKeys: config.sources.bitbucket.projectKeys(),
-    },
+    profileSetup: { connections: profileSources() },
   };
 }

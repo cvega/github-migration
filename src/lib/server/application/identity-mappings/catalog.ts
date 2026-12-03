@@ -18,7 +18,7 @@ import {
 } from "$lib/server/migrate/database/identity-mappings";
 import { savedReclaimStatuses } from "$lib/server/migrate/database/reclaim-observations";
 import { isIdentitySourceKind } from "$lib/server/migrate/identity-input";
-import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
+import { BITBUCKET_CLOUD_API_URL, sourceEditionLabel } from "$lib/source/editions";
 import { mappingParts, mappingSource } from "$lib/source/mapping-key";
 
 function selectedOrganization(url: URL, organizations: string[]): string | null {
@@ -46,6 +46,21 @@ function ghesSuggestion(mapping: IdentityMapping) {
   };
 }
 
+function sourceOriginLabel(mapping: IdentityMapping) {
+  if (!mapping.sourceOrigin) return null;
+  // GHES stores the provider in the source kind. GHEC origin-aware reclaims
+  // save the source's display label alongside their mannequin kind.
+  const kind = mapping.sourceKind;
+  const provider =
+    kind.includes("gitlab") || mapping.sourceLabel?.startsWith("GitLab · ")
+      ? "gitlab"
+      : kind.includes("bitbucket") || mapping.sourceLabel?.startsWith("Bitbucket ")
+        ? "bitbucket-server"
+        : "github";
+  const { label, host } = sourceEditionLabel(provider, mapping.sourceOrigin);
+  return `${label} · ${host}`;
+}
+
 function mappingRow(profile: TargetProfile, organization: string, mapping: IdentityMapping) {
   const parts = mappingParts(mapping.sourceIdentity);
   return {
@@ -54,6 +69,7 @@ function mappingRow(profile: TargetProfile, organization: string, mapping: Ident
     targetOrg: mapping.targetOrg,
     organization,
     sourceOrigin: mapping.sourceOrigin,
+    sourceOriginLabel: sourceOriginLabel(mapping),
     sourceKind: mapping.sourceKind,
     sourceKey: mapping.sourceIdentity,
     sourceLabel: parts?.name ?? mapping.sourceIdentity,

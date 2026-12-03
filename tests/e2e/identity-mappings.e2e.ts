@@ -4,7 +4,8 @@ test("saves an organization member reclaim and imports mappings", async ({ page 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/mannequins?target=ghec");
   await expect(page.getByRole("heading", { name: "Mappings", exact: true })).toBeVisible();
-  await expect(page.getByRole("combobox")).toHaveCount(0);
+  await expect(page.getByRole("combobox")).toHaveCount(1);
+  await expect(page.getByRole("combobox", { name: "Source", exact: true })).toHaveValue("");
   await page.getByRole("button", { name: "Add user mapping" }).click();
   await page.route("**/mannequins/lookup?**", route => {
     const params = new URL(route.request().url()).searchParams;
@@ -260,4 +261,34 @@ test("mapping lookup feedback follows the current name and decision", async ({ p
   await page.getByLabel("Existing team",{exact:true}).fill("absent");
   await expect(page.getByText("No GHES team named absent")).toBeVisible();
   await expect(save).toBeDisabled();
+});
+
+test("filters both mapping tabs by stored source origin", async ({ page }, info) => {
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto("/mannequins?target=enterprise&org=bitbucket-migration-test");
+    const source = page.getByRole("combobox", { name: "Source", exact: true });
+    await expect(source).toBeEnabled();
+    const bitbucket = source.getByRole("option", { name: /^Bitbucket Data Center · bitbucket\.invalid/ });
+    await expect(bitbucket).toBeAttached();
+    await expect(page.getByText("mapped-contributor", { exact: true })).toBeVisible();
+    await source.focus();
+    await source.press("Home");
+    const index = await bitbucket.evaluate((option: HTMLOptionElement) => option.index);
+    for (let i = 0; i < index; i++) await source.press("ArrowDown");
+    await expect(source).toHaveValue("https://bitbucket.invalid");
+    await expect(page.getByText("jsmith", { exact: true })).toBeVisible();
+    await expect(page.getByText("mapped-contributor", { exact: true })).toHaveCount(0);
+    const userCount = await bitbucket.textContent();
+    await page.screenshot({ path: info.outputPath(`mappings-source-users-${width}.png`) });
+
+    await page.getByRole("button", { name: /^Teams/ }).press("Enter");
+    await expect(source).toHaveValue("https://bitbucket.invalid");
+    await expect(bitbucket).not.toHaveText(userCount ?? "");
+    await expect(source.getByRole("option", { name: /^All sources \(/ })).toBeAttached();
+    await expect(page.getByText("project_admin_access", { exact: true })).toBeVisible();
+    await expect(page.getByText("jsmith", { exact: true })).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath(`mappings-source-teams-${width}.png`) });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  }
 });
