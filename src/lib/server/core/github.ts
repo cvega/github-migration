@@ -12,6 +12,7 @@ import type { AuthInput, Counts } from "$lib/migrate/types";
 import { normalizeEditionApiUrl } from "$lib/source/editions";
 import { getGitHubSourcePlatform } from "$lib/source-provider";
 import { config } from "./config";
+import { profileProbes } from "./github-profile-probes";
 import { parseLinkRelations } from "./http/link-header";
 import { MAX_TIMER_DELAY_MS } from "./http/options";
 import { sleep } from "./polling";
@@ -293,6 +294,7 @@ export function createProfileClient(
     deadline?: () => AbortSignal;
     fetch?: GitHubFetch;
     wait?: typeof sleep;
+    now?: () => number;
   } = {},
 ): GitHubClient & { drainProfileRequests(): Promise<void> } {
   const active = new AsyncLocalStorage<AbortSignal>();
@@ -306,6 +308,9 @@ export function createProfileClient(
     false,
   ).client;
 
+  const probes = profileProbes(normalizeGitHubApiUrl(baseUrl), !isGhecSource(baseUrl), options.now);
+  // Octokit's default request log includes paths and query strings. Log safe metadata at the probe.
+  client.log.warn = client.log.error = () => {};
   client.hook.wrap("request", async (request, params) => {
     const signal = AbortSignal.any([
       runSignal,
@@ -317,7 +322,9 @@ export function createProfileClient(
     const operation = active.run(signal, () =>
       sendWithProfileRetries(
         async (attemptSignal) =>
-          request({ ...params, request: { ...params.request, signal: attemptSignal } }),
+          probes.request(params.url, async () =>
+            request({ ...params, request: { ...params.request, signal: attemptSignal } }),
+          ),
         signal,
         options.wait ?? sleep,
       ),
@@ -334,6 +341,7 @@ export function createProfileClient(
   return Object.assign(client, {
     async drainProfileRequests() {
       while (pending.size > 0) await Promise.allSettled(pending);
+      probes.report();
     },
   });
 }
@@ -348,7 +356,10 @@ function profileRetryDelay(error: unknown, attempt: number): number | null {
   const reset = Number(headers?.["x-ratelimit-reset"]);
   if (headers?.["x-ratelimit-remaining"] === "0" || error.message === "GraphQL Rate Limit Exceeded")
     return reset > 0 ? Math.max(0, reset * 1000 - Date.now() + 1000) : 60_000;
-  if (status === 429 || (status === 403 && /secondary rate/i.test(error.message)))
+  if (
+    status === 429 ||
+    (status === 403 && (headers?.["retry-after"] || /secondary rate/i.test(error.message)))
+  )
     return (Number(headers?.["retry-after"]) || 60) * 1000;
   return status !== undefined && status >= 500 ? attempt ** 2 * 1000 : null;
 }

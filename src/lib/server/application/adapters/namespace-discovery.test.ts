@@ -447,9 +447,16 @@ test.each([true, false])(
           calls.push(url.pathname + url.search);
           if (url.pathname.endsWith("/user")) return Response.json({ site_admin: siteAdmin });
           return calls.length === 2
-            ? Response.json([{ login: "first", id: 71 }], {
-                headers: { link: '<https://ghes.invalid/next>; rel="next"' },
-              })
+            ? Response.json(
+                [
+                  { login: "actions", id: 3 },
+                  { login: "github", id: 5 },
+                  { login: "first", id: 71 },
+                ],
+                {
+                  headers: { link: '<https://ghes.invalid/next>; rel="next"' },
+                },
+              )
             : Response.json([{ login: "second", id: 93 }]);
         }) as typeof fetch);
         try {
@@ -463,6 +470,7 @@ test.each([true, false])(
           );
           expect(result).toEqual({
             keys: ["second"],
+            systemNotice: "Skipped GitHub Enterprise Server system organizations: actions, github",
             found: 2,
             outOfScope: 1,
             scopeVariable: "GITHUB_SOURCE_ORGS",

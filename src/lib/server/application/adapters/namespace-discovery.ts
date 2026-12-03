@@ -93,6 +93,7 @@ interface EnterpriseWalk {
   signal: AbortSignal;
   read: PageReader;
   add(key: string): void;
+  skipped: Set<string>;
 }
 
 /** Page through every namespace the source credentials can see. */
@@ -109,8 +110,18 @@ async function walkVisibleNamespaces({ provider, signal, read, add, hosting }: E
   }
 }
 
-async function walkGitHubSite(walk: EnterpriseWalk) {
-  const { rest, sourceApiUrl } = getSourceClients(undefined, walk.hosting);
+const GHES_SYSTEM_ORGS = new Set(["actions", "github"]);
+
+async function walkGitHubSite(input: EnterpriseWalk) {
+  const { rest, sourceApiUrl } = getSourceClients(undefined, input.hosting);
+  const walk: EnterpriseWalk = {
+    ...input,
+    add(key) {
+      const login = key.toLowerCase();
+      if (GHES_SYSTEM_ORGS.has(login)) input.skipped.add(login);
+      else input.add(key);
+    },
+  };
   if (isSourceAppConfigured(walk.hosting)) return walkVisibleNamespaces(walk);
   const user = await rest.users.getAuthenticated({ request: { signal: walk.signal } });
   if (!user.data.site_admin) return walkVisibleNamespaces(walk);
@@ -289,6 +300,7 @@ export interface EnterpriseDiscovery {
   found: number;
   outOfScope: number;
   scopeVariable: string;
+  systemNotice?: string;
 }
 
 /** Drop namespaces whose ancestor is also queued, since its profile covers them. */
@@ -321,9 +333,13 @@ export async function enterpriseNamespaces(
       throw new Error("Invalid namespace in discovery");
     keys.add(key);
   }
-  await discovery.walkEnterprise({ provider, enterprise, signal, read, add, hosting });
+  const skipped = new Set<string>();
+  await discovery.walkEnterprise({ provider, enterprise, signal, read, add, hosting, skipped });
   return {
     keys: discovery.profilesIncludeDescendants ? withoutCoveredDescendants(keys) : [...keys],
+    ...(skipped.size && {
+      systemNotice: `Skipped GitHub Enterprise Server system organizations: ${[...skipped].sort().join(", ")}`,
+    }),
     found: found.size,
     outOfScope: found.size - keys.size,
     scopeVariable: discovery.scopeVariable(hosting),
@@ -332,15 +348,23 @@ export async function enterpriseNamespaces(
 
 export function describeEmptyDiscovery(provider: SourceProvider, result: EnterpriseDiscovery) {
   const noun = getSourceProviderAdapter(provider).presentation.discoveredNamespaces;
-  return result.found > 0 && result.outOfScope === result.found
-    ? `Discovery found ${result.found} ${noun}, but all are outside the configured scope (${result.scopeVariable}). No profiles queued.`
-    : `Discovery found no ${noun} visible to the source credentials. No profiles queued.`;
+  if (result.systemNotice && !result.found) return `${result.systemNotice}. No profiles queued.`;
+  const message =
+    result.found > 0 && result.outOfScope === result.found
+      ? `Discovery found ${result.found} ${noun}, but all are outside the configured scope (${result.scopeVariable}). No profiles queued.`
+      : `Discovery found no ${noun} visible to the source credentials. No profiles queued.`;
+  return [result.systemNotice, message].filter(Boolean).join(" ");
 }
 
 export function describeScopeNotice(provider: SourceProvider, result: EnterpriseDiscovery) {
-  if (result.outOfScope === 0) return undefined;
+  if (result.outOfScope === 0) return result.systemNotice;
   const noun = getSourceProviderAdapter(provider).presentation.discoveredNamespaces;
-  return `${result.outOfScope} of ${result.found} ${noun} found are outside the configured scope (${result.scopeVariable}).`;
+  return [
+    result.systemNotice,
+    `${result.outOfScope} of ${result.found} ${noun} found are outside the configured scope (${result.scopeVariable}).`,
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 export type DiscoveryFailureReason =
