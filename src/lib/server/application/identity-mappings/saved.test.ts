@@ -14,10 +14,13 @@ import { DOMAIN_STORES } from "$lib/server/schemas";
 import { GitLabClient } from "$lib/server/source/gitlab/client";
 import { collectGitLabIdentities } from "$lib/server/source/gitlab/identities";
 import { mappingKey } from "$lib/source/mapping-key";
+import { identityMappingSummary } from "./catalog";
 import { saveMappingInput } from "./saved";
 
 const keys = [
   "GITLAB_SOURCE_URL",
+  "GITHUB_CLOUD_SOURCE_TOKEN",
+  "GITHUB_SOURCE_URL",
   "GHEC_TARGET_TOKEN",
   "GHEC_TARGET_ORGS",
   "GHES_TARGET_URL",
@@ -412,6 +415,7 @@ test("a target-only or replacement source cannot claim an approved mannequin log
   };
   const source = {
     reclaimProvider: "bitbucket-server",
+    sourceOrigin: "https://bitbucket.example.com",
     reclaimSource: "Bitbucket Data Center · bitbucket.example.com",
   };
   expect(await saveMappingInput(form({ ...common, ...source }), locals)).toEqual({
@@ -427,7 +431,12 @@ test("a target-only or replacement source cannot claim an approved mannequin log
   });
   expect(
     await saveMappingInput(
-      form({ ...common, ...source, reclaimSource: "Bitbucket Data Center · replacement.example" }),
+      form({
+        ...common,
+        ...source,
+        sourceOrigin: "https://replacement.example",
+        reclaimSource: "Bitbucket Data Center · replacement.example",
+      }),
       locals,
     ),
   ).toMatchObject({ status: 400, data: { error: expect.stringContaining("already approved") } });
@@ -438,4 +447,34 @@ test("a target-only or replacement source cannot claim an approved mannequin log
       targetLogin: common.targetLogin,
     },
   ]);
+});
+
+test("both configured GitHub editions save reclaims under their own origin and label", async () => {
+  process.env.GITHUB_CLOUD_SOURCE_TOKEN = "cloud-source";
+  process.env.GITHUB_SOURCE_URL = "https://enterprise.example";
+  const { reclaimSources } = await identityMappingSummary(
+    new URL("http://localhost/mannequins?target=ghec"),
+  );
+  const github = reclaimSources.filter((source) => source.provider === "github");
+  expect(github.map(({ origin, label }) => [origin, label]).sort()).toEqual([
+    ["https://api.github.com", "GitHub.com · api.github.com"],
+    ["https://enterprise.example", "GitHub Enterprise Server · enterprise.example"],
+  ]);
+  for (const [i, { origin, label }] of github.entries()) {
+    const sourceIdentity = `person-${i}`;
+    const fields = {
+      target: "ghec",
+      organization: "cloud-org",
+      sourceKind: "mannequin-login",
+      sourceIdentity,
+      targetLogin: "chosen",
+      reclaimProvider: "github",
+      reclaimSource: label,
+      sourceOrigin: origin,
+    };
+    expect(await saveMappingInput(form(fields), locals)).toHaveProperty("success");
+    expect(listIdentityMappings("https://api.github.com", "cloud-org", origin)).toMatchObject([
+      { sourceIdentity, sourceOrigin: origin, sourceLabel: label },
+    ]);
+  }
 });

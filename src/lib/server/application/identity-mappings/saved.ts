@@ -19,13 +19,13 @@ import {
   validateIdentityInput,
 } from "$lib/server/migrate/identity-input";
 import { isAtlassianAccountId } from "$lib/source/bitbucket-cloud-account";
-import { BITBUCKET_CLOUD_API_URL, sourceEditionLabel } from "$lib/source/editions";
+import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { mappingKey, mappingParts, mappingSource } from "$lib/source/mapping-key";
 import { isSourceProvider } from "$lib/source-provider";
 import { profileRecords } from "./profile-draft";
+import { configuredReclaimSources } from "./reclaim-sources";
 
 const STALE_ROW = "The mapping changed or was removed. Reload before editing.";
-const RECLAIM_PROVIDERS = ["github", "bitbucket-server", "gitlab"] as const;
 
 /**
  * The decision a form names in `field`. A form without one maps, which is all
@@ -233,41 +233,36 @@ async function submittedMappings(
 }
 
 function reclaimSource(data: FormData, target: MappingTarget, kind: IdentitySourceKind) {
-  const csvOrigin = selectedReclaimOrigin(data, kind);
+  const csvSource = selectedCsvSource(data, kind);
   if (!data.has("reclaimProvider")) {
-    if (!csvOrigin) return { label: null, origin: csvOrigin };
-    const provider = RECLAIM_PROVIDERS.find(
-      (candidate) => URL.parse(configuredGrantSource(candidate))?.origin === csvOrigin,
-    );
-    if (!provider) throw new Error("Choose a configured reclaim source.");
-    const { label, host } = sourceEditionLabel(provider, csvOrigin);
-    return { label: `${label} · ${host}`, origin: csvOrigin };
+    return { label: csvSource?.label ?? null, origin: csvSource?.origin ?? "" };
   }
   const provider = data.get("reclaimProvider");
   if (kind !== "mannequin-login" || target.platform !== "ghec" || !isSourceProvider(provider))
     throw new Error("Choose a configured reclaim source.");
-  const api = configuredGrantSource(provider);
+  const source = configuredReclaimSources().find(
+    (source) => source.provider === provider && source.origin === data.get("sourceOrigin"),
+  );
   if (
-    !api ||
-    (csvOrigin && new URL(api).origin !== csvOrigin) ||
-    mappingSource(provider, api) !== data.get("reclaimSource") ||
-    (data.has("sourceOrigin") && data.get("sourceOrigin") !== new URL(api).origin)
+    !source ||
+    (csvSource && csvSource.origin !== source.origin) ||
+    source.label !== data.get("reclaimSource")
   )
     throw new Error("The configured source changed. Reload before saving.");
-  return { label: mappingSource(provider, api), origin: new URL(api).origin };
+  return { label: source.label, origin: source.origin };
 }
 
 export function selectedReclaimOrigin(params: FormData | URLSearchParams, kind: string): string {
-  const origin = String(params.get("csvOrigin") ?? "");
-  if (!origin) return "";
-  if (
-    !kind.startsWith("mannequin-") ||
-    !RECLAIM_PROVIDERS.some(
-      (provider) => URL.parse(configuredGrantSource(provider))?.origin === origin,
-    )
-  )
+  return selectedCsvSource(params, kind)?.origin ?? "";
+}
+
+function selectedCsvSource(params: FormData | URLSearchParams, kind: string) {
+  const origin = params.get("csvOrigin");
+  if (!origin) return null;
+  const source = configuredReclaimSources().find((source) => source.origin === origin);
+  if (!kind.startsWith("mannequin-") || !source)
     throw new Error("Choose a configured reclaim source.");
-  return origin;
+  return source;
 }
 
 export async function saveMappingInput(data: FormData, locals: App.Locals) {

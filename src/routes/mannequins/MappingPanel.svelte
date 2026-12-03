@@ -9,12 +9,12 @@
     destination: PageData["scopes"][number]; scopes: PageData["scopes"]; sources: (PageData["reclaimSources"][number] & { workspace?: string })[];
     team: boolean; action: string; submit: NonNullable<Parameters<typeof enhance>[1]>; close: () => void; busy: boolean;
   } = $props();
-  let provider = $state("");
+  let selectedSource = $state("");
   let selectedOrg = $state("");
   let sourceName = $state("");
   let login = $state("");
   let decision = $state("map");
-  const source = $derived(sources.find(s => s.provider === provider) ?? sources[0]!);
+  const source = $derived(sources.find(s => s.label === selectedSource) ?? sources[0]!);
   const organization = $derived(selectedOrg || destination.organization);
   const reclaim = $derived(destination.platform === "ghec");
   const sourceKind = $derived(reclaim ? "mannequin-login" : `ghe-migrator:${source.provider}${team ? ":team" : ""}`);
@@ -34,7 +34,7 @@
     $effect(() => {
       const name = getName();
       const params = new URLSearchParams({ side, name, sourceKind, target: destination.target, org: organization });
-      if (reclaim) params.set("provider", source.provider);
+      if (reclaim) { params.set("provider", source.provider); params.set("sourceOrigin", source.origin); }
       if (side === "to") params.set("decision", decision);
       result = null;
       if (!name) return;
@@ -100,8 +100,8 @@
         <div class="endpoint" title={chip}>
           <Octicon name={getSourceProviderAdapter(source.provider).presentation.icon} size={16} />
           <span>{sourceLabel[0]}</span><small>{sourceLabel[1]}</small><Octicon name="chevron-down" />
-          <select aria-label="Configured source" value={source.provider} onchange={e => { provider = e.currentTarget.value; sourceName = ""; query = ""; personId = ""; }}>
-            {#each sources as s (s.provider)}<option value={s.provider}>{!team && s.workspace ? `Bitbucket Cloud · ${s.workspace}` : s.label}</option>{/each}
+          <select aria-label="Configured source" value={source.label} onchange={e => { selectedSource = e.currentTarget.value; sourceName = ""; query = ""; personId = ""; }}>
+            {#each sources as s (s.label)}<option value={s.label}>{!team && s.workspace ? `Bitbucket Cloud · ${s.workspace}` : s.label}</option>{/each}
           </select>
         </div>
         {#if cloud}

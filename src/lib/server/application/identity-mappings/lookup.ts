@@ -1,6 +1,5 @@
 import { error } from "@sveltejs/kit";
 import { lookupTargetMember } from "$lib/server/application/mannequins";
-import { configuredGrantSource } from "$lib/server/application/self-service/grants";
 import { config } from "$lib/server/core/config";
 import { getListedTarget } from "$lib/server/core/target-list";
 import { getMigrationTargetClient } from "$lib/server/core/targets";
@@ -12,8 +11,9 @@ import {
 import { isAtlassianAccountId } from "$lib/source/bitbucket-cloud-account";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { mappingKey, mappingParts } from "$lib/source/mapping-key";
-import { isSourceProvider, type SourceProvider } from "$lib/source-provider";
+import type { SourceProvider } from "$lib/source-provider";
 import { profileRecords } from "./profile-draft";
+import { configuredReclaimSources } from "./reclaim-sources";
 import { configuredMappingApi, isMappingScope, type MappingTarget } from "./saved";
 
 async function destination(target: MappingTarget, org: string, team: boolean, name: string) {
@@ -41,11 +41,13 @@ async function destination(target: MappingTarget, org: string, team: boolean, na
 
 async function reclaimLookup(params: URLSearchParams, target: MappingTarget, org: string) {
   const provider = params.get("provider");
-  if (!isSourceProvider(provider) || !configuredGrantSource(provider))
-    error(400, "Choose a configured source.");
+  const source = configuredReclaimSources().find(
+    (source) => source.provider === provider && source.origin === params.get("sourceOrigin"),
+  );
+  if (!source) error(400, "Choose a configured source.");
   const name = params.get("name") ?? "";
   if (params.get("side") !== "to") {
-    return profileMatch(target, org, "mannequin-login", name, provider);
+    return profileMatch(target, org, "mannequin-login", name, source);
   }
   if (!isReclaimLogin(name)) error(400, "Enter a valid destination name.");
   try {
@@ -97,15 +99,15 @@ function profileMatch(
   org: string,
   kind: IdentitySourceKind,
   name: string,
-  provider?: SourceProvider,
+  source?: { provider: SourceProvider; apiUrl: string },
 ) {
   let key: string;
   try {
-    key = mappingKey(provider ? configuredGrantSource(provider) : configuredMappingApi(kind), name);
+    key = mappingKey(source?.apiUrl ?? configuredMappingApi(kind), name);
   } catch {
     return null;
   }
-  const { records, status } = profileRecords(target, org, kind, provider);
+  const { records, status } = profileRecords(target, org, kind, source);
   const match = records.get(key);
   if (!match) return null;
   const projects = profileNamespaces(match.repositories);

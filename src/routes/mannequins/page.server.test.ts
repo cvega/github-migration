@@ -1098,7 +1098,7 @@ describe("organization-scoped Mappings", () => {
 test("GHEC lookup confirms an active organization member and omits unobserved SSO", async () => {
   const { GET } = await import("./lookup/+server");
   const url = new URL(
-    "http://localhost/mannequins/lookup?target=ghec&org=cloud-org&provider=gitlab&sourceKind=mannequin-login&side=to&name=jordan_acme",
+    "http://localhost/mannequins/lookup?target=ghec&org=cloud-org&provider=gitlab&sourceOrigin=https://gitlab.example&sourceKind=mannequin-login&side=to&name=jordan_acme",
   );
   let active = false;
   const fake = spyOn(globalThis, "fetch").mockImplementation(

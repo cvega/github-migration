@@ -41,3 +41,22 @@ test("searches profiled Cloud people without a configured workspace and saves a 
   await save.click();
   await expect(page.getByText(accountId, {exact:true})).toBeVisible();
 });
+
+test("selects each configured GitHub reclaim connection by keyboard", async ({ page }, info) => {
+  await page.goto("/mannequins?target=ghec");
+  await page.getByRole("button", {name:"Add user mapping"}).click();
+  const picker = page.getByLabel("Configured source");
+  const panel = page.locator("form").filter({has: picker});
+  await picker.focus();
+  await picker.press("Home");
+  for (const [edition, origin, width] of [
+    ["GitHub Enterprise Server", "https://ghes.example", 1280],
+    ["GitHub.com", "https://api.github.com", 390],
+  ] as const) {
+    await page.setViewportSize({width, height: 900});
+    if (width === 390) await picker.press("ArrowDown");
+    await expect(panel.locator('[name="reclaimSource"]')).toHaveValue(`${edition} · ${new URL(origin).host}`);
+    await expect(panel.locator('[name="sourceOrigin"]')).toHaveValue(origin);
+    await panel.screenshot({path:info.outputPath(`github-reclaim-${width}.png`)});
+  }
+});
