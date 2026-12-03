@@ -19,12 +19,13 @@ import {
   validateIdentityInput,
 } from "$lib/server/migrate/identity-input";
 import { isAtlassianAccountId } from "$lib/source/bitbucket-cloud-account";
-import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
+import { BITBUCKET_CLOUD_API_URL, sourceEditionLabel } from "$lib/source/editions";
 import { mappingKey, mappingParts, mappingSource } from "$lib/source/mapping-key";
 import { isSourceProvider } from "$lib/source-provider";
 import { profileRecords } from "./profile-draft";
 
 const STALE_ROW = "The mapping changed or was removed. Reload before editing.";
+const RECLAIM_PROVIDERS = ["github", "bitbucket-server", "gitlab"] as const;
 
 /**
  * The decision a form names in `field`. A form without one maps, which is all
@@ -233,7 +234,15 @@ async function submittedMappings(
 
 function reclaimSource(data: FormData, target: MappingTarget, kind: IdentitySourceKind) {
   const csvOrigin = selectedReclaimOrigin(data, kind);
-  if (!data.has("reclaimProvider")) return { label: null, origin: csvOrigin };
+  if (!data.has("reclaimProvider")) {
+    if (!csvOrigin) return { label: null, origin: csvOrigin };
+    const provider = RECLAIM_PROVIDERS.find(
+      (candidate) => URL.parse(configuredGrantSource(candidate))?.origin === csvOrigin,
+    );
+    if (!provider) throw new Error("Choose a configured reclaim source.");
+    const { label, host } = sourceEditionLabel(provider, csvOrigin);
+    return { label: `${label} · ${host}`, origin: csvOrigin };
+  }
   const provider = data.get("reclaimProvider");
   if (kind !== "mannequin-login" || target.platform !== "ghec" || !isSourceProvider(provider))
     throw new Error("Choose a configured reclaim source.");
@@ -253,7 +262,7 @@ export function selectedReclaimOrigin(params: FormData | URLSearchParams, kind: 
   if (!origin) return "";
   if (
     !kind.startsWith("mannequin-") ||
-    !(["github", "bitbucket-server", "gitlab"] as const).some(
+    !RECLAIM_PROVIDERS.some(
       (provider) => URL.parse(configuredGrantSource(provider))?.origin === origin,
     )
   )

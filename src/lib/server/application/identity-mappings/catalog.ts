@@ -52,7 +52,7 @@ function sourceOriginLabel(mapping: IdentityMapping) {
   // save the source's display label alongside their mannequin kind.
   const kind = mapping.sourceKind;
   const provider =
-    kind.includes("gitlab") || mapping.sourceLabel?.startsWith("GitLab · ")
+    kind.includes("gitlab") || mapping.sourceLabel?.startsWith("GitLab")
       ? "gitlab"
       : kind.includes("bitbucket") || mapping.sourceLabel?.startsWith("Bitbucket ")
         ? "bitbucket-server"
