@@ -259,7 +259,8 @@ export function saveIdentityMappings(
      ON CONFLICT (source_origin, target_api_url, target_org, source_kind, source_identity)
      DO UPDATE SET source_label = coalesce(source_label, excluded.source_label),
        target_login = excluded.target_login, decision = excluded.decision,
-       status = 'approved', updated_at = excluded.updated_at`,
+       status = 'approved', updated_at = excluded.updated_at
+     ON CONFLICT DO NOTHING`,
   );
   const sourceOrigin = sourceApi ? new URL(sourceApi).origin : "";
   const scope = storedScope(sourceKind, targetOrg);
@@ -276,7 +277,7 @@ export function saveIdentityMappings(
         mapping.sourceIdentity,
       );
       checkSavedDecision(current, mapping, sourceKind);
-      save.run(
+      const result = save.run(
         origin,
         targetApiUrl,
         scope,
@@ -287,6 +288,10 @@ export function saveIdentityMappings(
         mapping.decision ?? "map",
         new Date().toISOString(),
       );
+      if (!result.changes)
+        throw new Error(
+          `Mannequin ${mapping.sourceIdentity} is already approved in this organization. Edit the saved mapping to change it.`,
+        );
     }
   })();
 }

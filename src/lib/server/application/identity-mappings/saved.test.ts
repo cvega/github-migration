@@ -402,7 +402,7 @@ test("a form opened before a source change cannot write to the replacement sourc
   expect(listIdentityMappings(GHES_API, "server-org")).toEqual([]);
 });
 
-test("source-backed and target-only logins remain separate when the source configuration changes", async () => {
+test("a target-only or replacement source cannot claim an approved mannequin login", async () => {
   const common = {
     target: "ghec",
     organization: "cloud-org",
@@ -417,18 +417,10 @@ test("source-backed and target-only logins remain separate when the source confi
   expect(await saveMappingInput(form({ ...common, ...source }), locals)).toEqual({
     success: "Saved mapping for jsmith.",
   });
-  expect(await saveMappingInput(form(common), locals)).toEqual({
-    success: "Saved mapping for jsmith.",
+  expect(await saveMappingInput(form(common), locals)).toMatchObject({
+    status: 400,
+    data: { error: expect.stringContaining("already approved") },
   });
-  expect(listIdentityMappings("https://api.github.com", "cloud-org")).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ sourceOrigin: "", targetLogin: common.targetLogin }),
-      expect.objectContaining({
-        sourceOrigin: "https://bitbucket.example.com",
-        sourceLabel: source.reclaimSource,
-      }),
-    ]),
-  );
   process.env.BITBUCKET_SOURCE_URL = "https://replacement.example";
   expect(await saveMappingInput(form({ ...common, ...source }), locals)).toMatchObject({
     status: 400,
@@ -438,6 +430,12 @@ test("source-backed and target-only logins remain separate when the source confi
       form({ ...common, ...source, reclaimSource: "Bitbucket Data Center · replacement.example" }),
       locals,
     ),
-  ).toMatchObject({ success: expect.any(String) });
-  expect(listIdentityMappings("https://api.github.com", "cloud-org")).toHaveLength(3);
+  ).toMatchObject({ status: 400, data: { error: expect.stringContaining("already approved") } });
+  expect(listIdentityMappings("https://api.github.com", "cloud-org")).toMatchObject([
+    {
+      sourceOrigin: "https://bitbucket.example.com",
+      sourceLabel: source.reclaimSource,
+      targetLogin: common.targetLogin,
+    },
+  ]);
 });
