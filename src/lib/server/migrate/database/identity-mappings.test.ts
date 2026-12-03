@@ -361,28 +361,41 @@ test("storage keeps GHES user decisions instance-wide and every other mapping pe
   expect(listOrganizationIdentityMappings("https://ghes.example/api/v3", "")).toEqual([]);
 });
 
-test("isolates the same mannequin login by normalized source origin and target-only scope", () => {
-  const target = "https://api.github.com";
-  const kind = "mannequin-login";
-  const save = (api: string, targetLogin: string) =>
-    saveIdentityMappings(
-      target,
-      "org",
-      kind,
-      [{ sourceIdentity: "alice", targetLogin }],
-      null,
-      api,
+test.each(["mannequin-login", "mannequin-id"] as const)(
+  "keeps one approved %s across source origins and target-only scope",
+  (kind) => {
+    const target = "https://api.github.com";
+    const identity = kind === "mannequin-login" ? "ghost" : "MDQ6VXNlcjE=";
+    const save = (org: string, api: string, key: string = identity, targetLogin = "one") =>
+      saveIdentityMappings(target, org, kind, [{ sourceIdentity: key, targetLogin }], null, api);
+    save("org", "https://first.example/api");
+    save("org", "https://first.example/other");
+    expect(() => save("org", "https://second.example")).toThrow("already approved");
+    const key = kind === "mannequin-login" ? identity.toUpperCase() : identity;
+    expect(() => save("ORG", "", key, "other")).toThrow("already approved");
+    save("other-org", "");
+    expect(listOrganizationIdentityMappings(target, "org")).toMatchObject([
+      { sourceIdentity: identity, sourceOrigin: "https://first.example", targetLogin: "one" },
+    ]);
+    expect(removeIdentityMapping(target, "org", kind, identity, "https://second.example")).toBe(
+      false,
     );
-  save("https://ONE.example:443/api", "one");
-  save("https://one.example/other", "one");
-  save("https://one.example:8443/api", "two");
-  save("", "three");
-  const find = (origin: string) => findIdentityMapping(target, "org", kind, "alice", origin);
-  expect(listOrganizationIdentityMappings(target, "org")).toHaveLength(3);
-  expect(find("https://one.example")?.targetLogin).toBe("one");
-  expect(find("https://one.example:8443")?.targetLogin).toBe("two");
-  expect(find("")?.targetLogin).toBe("three");
-  expect(removeIdentityMapping(target, "org", kind, "alice", "https://one.example")).toBe(true);
-  expect(find("https://one.example")).toBeNull();
-  expect(find("https://one.example:8443")?.targetLogin).toBe("two");
+    expect(findIdentityMapping(target, "org", kind, identity, "")).toBeNull();
+  },
+);
+
+test("the same source username on two GHES migration sources keeps independent decisions", () => {
+  const target = "https://ghes.example/api/v3";
+  const kind = "ghe-migrator:gitlab";
+  const first = mappingKey("https://first.example/api/v4", "alice");
+  const second = mappingKey("https://second.example/api/v4", "alice");
+  saveIdentityMappings(target, "org", kind, [
+    { sourceIdentity: first, targetLogin: "one" },
+    { sourceIdentity: second, targetLogin: "two" },
+  ]);
+  expect(removeIdentityMapping(target, "org", kind, first)).toBe(true);
+  expect(findIdentityMapping(target, "org", kind, second)).toMatchObject({
+    sourceOrigin: "https://second.example",
+    targetLogin: "two",
+  });
 });

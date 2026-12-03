@@ -688,7 +688,7 @@ test("downloads one origin and refuses to import its logins into target-only sco
       target,
       "cloud-org",
       kind,
-      [{ sourceIdentity: "ghost", targetLogin }],
+      [{ sourceIdentity: api ? "ghost" : "other-ghost", targetLogin }],
       null,
       api,
     );
@@ -705,6 +705,6 @@ test("downloads one origin and refuses to import its logins into target-only sco
     success: "Saved mapping for ghost.",
   });
   expect(await (await download("ghec", "cloud-org", kind)).text()).toBe(
-    "source_identity,target_username\nghost,other\n",
+    "source_identity,target_username\nother-ghost,other\n",
   );
 });
