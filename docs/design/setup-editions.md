@@ -38,3 +38,12 @@ Use the app's existing brand icons unchanged: Octicon mark-github; the simple-ic
   - Setting empty: chips with a remove (×) button, and "Add an organization" (input with suggestions from the organizations the token can administer, plus an Add button). Adding or removing takes effect immediately, without a restart. An organization the token can't administer is refused with a message naming it.
   - Setting lists organizations: those organizations are the list, shown as read-only chips (no ×, no Add form), with "Set by <SETTING>. Clear it to manage this list here."
 - The "Manage target organizations" link is removed.
+
+## Revision 3: only what is connected
+
+Supersedes the "Not connected" rows, the GHES "can also be a source" hint, and the "How to connect a source" block above.
+
+- Sources lists only connected editions. A vendor header appears only when at least one of its editions is connected.
+- No "Not connected" rows, no "How to connect a source" or "Connect another source" block, and no settings names anywhere on the page. Connection settings are documented in docs/configuration.md only.
+- Header: "N sources connected · N targets ready" (no "of 6").
+- The GHES source keeps "Same appliance as your GitHub Enterprise Server target." when the hosts match.
