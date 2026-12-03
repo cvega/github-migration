@@ -45,8 +45,10 @@ test("saves an organization member reclaim and imports mappings", async ({ page 
   const origin = page.getByLabel("Source origin");
   await expect(origin).toHaveValue("");
   await origin.focus();
-  await origin.press("ArrowDown");
-  await expect(origin).not.toHaveValue("");
+  await origin.press("Home");
+  const gitlabIndex = await origin.locator('option[value="https://gitlab.example.com"]').evaluate((option: HTMLOptionElement) => option.index);
+  for (let i = 0; i < gitlabIndex; i++) await origin.press("ArrowDown");
+  await expect(origin).toHaveValue("https://gitlab.example.com");
   for (const width of [1280, 390]) {
     await page.setViewportSize({width,height:844});
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -59,6 +61,21 @@ test("saves an organization member reclaim and imports mappings", async ({ page 
   });
   await page.getByRole("button", { name: "Import mappings" }).click();
   await expect(page.getByText("identity-e2e-bob", { exact: true })).toBeVisible();
+  const source = page.getByRole("combobox", { name: "Source", exact: true });
+  const gitlab = source.getByRole("option", { name: /^GitLab Self-Managed · gitlab\.example\.com \(\d+\)$/ });
+  await expect(gitlab).toBeAttached();
+  await source.focus();
+  await source.press("Home");
+  const sourceIndex = await gitlab.evaluate((option: HTMLOptionElement) => option.index);
+  for (let i = 0; i < sourceIndex; i++) await source.press("ArrowDown");
+  await expect(source).toHaveValue("https://gitlab.example.com");
+  await expect(page.getByText("identity-e2e-alice", { exact: true })).toHaveCount(0);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.screenshot({path:test.info().outputPath(`imported-gitlab-source-${width}.png`),fullPage:true});
+  }
+  await source.selectOption("");
   const edit = page.getByRole("button", { name: "Edit mapping for identity-e2e-alice" });
   const remove = page.getByRole("button", { name: "Remove mapping for identity-e2e-alice" });
 

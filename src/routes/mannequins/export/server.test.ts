@@ -16,7 +16,7 @@ import { createProfileRun } from "$lib/server/profile/database/runs";
 import { DOMAIN_STORES } from "$lib/server/schemas";
 import { mappingKey } from "$lib/source/mapping-key";
 import type { SourceNamespaceInventory } from "$lib/source/types";
-import { actions } from "../+page.server";
+import { actions, load } from "../+page.server";
 import { GET as lookup } from "../lookup/+server";
 import { GET } from "./+server";
 
@@ -24,6 +24,7 @@ const keys = [
   "BITBUCKET_CLOUD_SOURCE_TOKEN",
   "BITBUCKET_CLOUD_SOURCE_WORKSPACE",
   "BITBUCKET_SOURCE_PROJECTS",
+  "BITBUCKET_SOURCE_URL",
   "GITLAB_SOURCE_URL",
   "GITLAB_SOURCE_GROUPS",
   "GHEC_TARGET_TOKEN",
@@ -707,4 +708,57 @@ test("downloads one origin and refuses to import its logins into target-only sco
   expect(await (await download("ghec", "cloud-org", kind)).text()).toBe(
     "source_identity,target_username\nother-ghost,other\n",
   );
+});
+
+test.each([
+  [
+    "GITLAB_SOURCE_URL",
+    "https://gitlab.example/api/v4",
+    "https://gitlab.example",
+    "GitLab Self-Managed",
+  ],
+  ["GITLAB_SOURCE_URL", "https://gitlab.com/api/v4", "https://gitlab.com", "GitLab.com"],
+  [
+    "BITBUCKET_SOURCE_URL",
+    "https://bitbucket.example",
+    "https://bitbucket.example",
+    "Bitbucket Data Center",
+  ],
+  ["BITBUCKET_CLOUD_SOURCE_TOKEN", "cloud", "https://api.bitbucket.org", "Bitbucket Cloud"],
+] as const)("labels CSV imports from %s at %s", async (setting, api, origin, edition) => {
+  process.env[setting] = api;
+  const csv = `source_identity,target_username,source_origin\nghost,alice,${origin}\n`;
+  expect(await upload("ghec", "cloud-org", "mannequin-login", csv, origin)).toEqual({
+    success: "Saved mapping for ghost.",
+  });
+  expect(listIdentityMappings("https://api.github.com", "cloud-org")).toMatchObject([
+    { sourceOrigin: origin, sourceLabel: `${edition} · ${new URL(origin).host}` },
+  ]);
+  const summary = await load({
+    url: new URL("http://localhost/mannequins?target=ghec"),
+    locals: { authEnabled: false },
+  } as never);
+  expect(summary).toMatchObject({
+    identityMappings: [
+      { sourceOrigin: origin, sourceOriginLabel: `${edition} · ${new URL(origin).host}` },
+    ],
+  });
+  expect(await upload("ghec", "cloud-org", "mannequin-login", csv)).toMatchObject({ status: 400 });
+});
+
+test("target-only CSV mappings remain unlabelled", async () => {
+  const csv = "source_identity,target_username\nM_1,alice\n";
+  expect(await upload("ghec", "cloud-org", "mannequin-id", csv)).toEqual({
+    success: "Saved mapping for M_1.",
+  });
+  const [mapping] = listIdentityMappings("https://api.github.com", "cloud-org");
+  expect(mapping).toMatchObject({ sourceOrigin: "", sourceIdentity: "M_1" });
+  expect(mapping?.sourceLabel).toBeUndefined();
+  const summary = await load({
+    url: new URL("http://localhost/mannequins?target=ghec"),
+    locals: { authEnabled: false },
+  } as never);
+  expect(summary).toMatchObject({
+    identityMappings: [{ sourceOrigin: "", sourceOriginLabel: null }],
+  });
 });
