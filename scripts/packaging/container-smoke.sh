@@ -21,6 +21,8 @@ container="$(docker run --detach --rm \
 	--env GH_MIGRATE_ALLOW_UNAUTHENTICATED=false \
 	--env GH_MIGRATE_USER=smoke-admin \
 	--env GH_MIGRATE_PASS=smoke-test-password-not-for-deployment \
+	--env GITHUB_ALLOW_CREDENTIAL_OVERRIDE=inert-stale-setting \
+	--env BITBUCKET_SERVER_PASSWORD=inert-stale-setting \
 	"$image")"
 
 attempt=0
@@ -48,15 +50,6 @@ fi
 
 docker exec -i "$container" bun - <<'HTTP_SMOKE'
 import assert from "node:assert/strict";
-
-const stale = Bun.spawnSync([process.execPath, "--no-env-file", "build/index.js"], {
-  env: { ...process.env, PORT: "0", DATA_DIR: "/tmp/stale-settings-smoke", GITHUB_ALLOW_CREDENTIAL_OVERRIDE: "inert-stale-setting" },
-  timeout: 5000,
-});
-assert.equal(stale.exitCode, 1);
-assert.ok(stale.stderr.toString().includes("GITHUB_ALLOW_CREDENTIAL_OVERRIDE was removed; delete it from .env."));
-assert.ok(!stale.stderr.toString().includes("inert-stale-setting"));
-assert.ok(!stale.stdout.toString().includes("Listening"));
 
 const origin = process.env.ORIGIN;
 assert.ok(origin, "The dashboard image must configure a default public origin");

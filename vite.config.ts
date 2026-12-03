@@ -5,16 +5,8 @@ import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 
-import { assertNoRenamedSettings } from "./src/lib/server/core/config/renamed.ts";
-
 export default defineConfig(({ command, isPreview }) => ({
   plugins: [
-    {
-      name: "validate-startup-settings",
-      configureServer() {
-        assertNoRenamedSettings();
-      },
-    },
     tailwindcss(),
     sveltekit({
       preprocess: vitePreprocess(),

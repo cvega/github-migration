@@ -66,17 +66,15 @@ input a provider could theoretically send.
 
 Use the [code map](docs/code-map.md) for owners and the [development guide](docs/development.md#architecture-rules) for import, provider, configuration and SQLite rules.
 
-## Pre-1.0 policy
+## Development policy
 
-- Until 1.0 there are no supported deployments. Do not add compatibility for
-  older databases, stored events, message strings, checkpoints, or environment
-  variables. Change the current schema directly; a release may require a fresh
-  data directory, stated in its release notes.
+There are no releases. No legacy, alias, migration or compatibility code of
+any kind, for settings, schemas, stored data or messages. Schema changes require
+a fresh data directory.
+
 - Any DDL change bumps that domain’s `version` in its DomainStore, so older
   databases are rejected with the fresh-directory message instead of failing
   later on a missing column.
-- This policy takes precedence over the history-preserving upgrade and legacy
-  compatibility requirements elsewhere in the guidance.
 
 ## Contracts that matter
 
@@ -100,9 +98,6 @@ Use the [code map](docs/code-map.md) for owners and the [development guide](docs
 - Preserve exact, lower-bound, and unavailable observations. Missing provider
   data must not silently become a measured zero.
 - Prefer real in-memory SQLite tests.
-- From 1.0 on, keep schema upgrades idempotent and history-preserving, and use
-  file-backed fixtures to test reopening an upgraded store. Before 1.0, see
-  Pre-1.0 policy.
 
 ## Task-specific guidance
 

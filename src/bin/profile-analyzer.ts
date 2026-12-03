@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 
-import { assertNoRenamedSettings, config } from "$lib/server/core/config";
+import { config } from "$lib/server/core/config";
 import { closeStore, initStore } from "$lib/server/core/db";
 import {
   processNextRepositoryAnalysisJob,
@@ -9,7 +9,6 @@ import {
 import { createAnalyzerHealth } from "$lib/server/profile/repository-analysis/health";
 import { DOMAIN_STORES } from "$lib/server/schemas";
 
-assertNoRenamedSettings();
 config.sources.assertHosting();
 const settings = config.analyzer;
 const dataDirectory = settings.dataDirectory();
