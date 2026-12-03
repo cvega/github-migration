@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { saveMappingInput } from "$lib/server/application/identity-mappings/saved";
+import { submitMigration } from "$lib/server/application/migrations/submission";
 import { findUserById } from "$lib/server/core/auth/users";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { targetAdministrationError } from "$lib/server/core/target-organizations";
+import { getMigration } from "$lib/server/migrate/database/migrations";
+import { getRegisteredMigrationExecutor } from "$lib/server/migrate/executors/registry";
 import { DOMAIN_STORES } from "$lib/server/schemas";
 import { actions, load } from "./+page.server";
 
@@ -111,5 +114,60 @@ test("only admins manage targets; stale connections and malformed values never c
     expect(remote).not.toHaveBeenCalled();
   } finally {
     remote.mockRestore();
+  }
+});
+
+test("quickstart can list an organization, admit a fresh migration and then remove it", async () => {
+  const fields = { connection: JSON.stringify(["ghec", "https://api.github.com"]), org: "landing" };
+  const quickstart = () => {
+    const e = event("", fields);
+    e.locals.authEnabled = false;
+    return e;
+  };
+  const prior = { ...process.env };
+  Object.assign(process.env, {
+    GHEC_TARGET_ORGS: "",
+    GHEC_TARGET_TOKEN: "fixture",
+    GITHUB_CLOUD_SOURCE_TOKEN: "fixture",
+  });
+  using remote = spyOn(globalThis, "fetch").mockImplementation((async (_url) =>
+    Response.json(
+      { state: "active", role: "admin", organization: { login: "landing" } },
+      { headers: { "x-oauth-scopes": "admin:org" } },
+    )) as typeof fetch);
+  const executor = getRegisteredMigrationExecutor({
+    sourceProvider: "github",
+    targetPlatform: "ghec",
+  });
+  using run = spyOn(executor, "run").mockImplementation(async ({ id }) => ({
+    ...getMigration(id!)!,
+    state: "succeeded",
+  }));
+  const submit = () =>
+    submitMigration(
+      quickstart().locals,
+      new Request("http://localhost/api/migrate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sourceRepo: "org/repo", targetOrg: "landing" }),
+      }),
+    );
+  try {
+    expect((await submit()).init?.status).toBe(403);
+    expect(await actions.add(quickstart())).toHaveProperty("success");
+    expect((await submit()).init?.status).toBe(201);
+    await Bun.sleep(0);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(remote).toHaveBeenCalledTimes(2);
+    expect(await actions.remove(quickstart())).toHaveProperty("success");
+    expect((await submit()).init?.status).toBe(403);
+    expect(
+      getDb().query("SELECT actor_user_id FROM audit_events WHERE resource_type='target'").all(),
+    ).toEqual([{ actor_user_id: null }, { actor_user_id: null }]);
+  } finally {
+    for (const key of ["GHEC_TARGET_ORGS", "GHEC_TARGET_TOKEN", "GITHUB_CLOUD_SOURCE_TOKEN"]) {
+      if (prior[key] === undefined) delete process.env[key];
+      else process.env[key] = prior[key];
+    }
   }
 });

@@ -380,7 +380,11 @@ function requireRestartableMigration(migrationId: string) {
   // Before any request is rebuilt or the attempt reset: saved remote work resumes or is refused.
   const guarded = guardDispatch(existing, "restart");
   if (guarded.refusal !== null) {
-    if (hasUnexpectedDispatchCheckpoint(migrationId, "restart"))
+    if (
+      guarded.state === "reconciliation_required" &&
+      (existing.targetPlatform === "ghes" ||
+        hasUnexpectedDispatchCheckpoint(migrationId, "restart"))
+    )
       updateMigrationState(migrationId, "reconciliation_required", {
         failureReason: guarded.refusal,
       });

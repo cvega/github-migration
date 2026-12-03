@@ -6,7 +6,7 @@ import {
   requireTargetConnection,
   TargetCatalogError,
 } from "$lib/server/application/self-service/target-catalog";
-import { requireAdmin, requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
+import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
 import { config } from "$lib/server/core/config";
 import { listedOrganizations } from "$lib/server/core/target-list";
 import { credentialAdministrationError, pickerTarget } from "$lib/server/core/target-organizations";
@@ -49,10 +49,9 @@ export const load: PageServerLoad = async ({ locals, parent }) => {
           pinned: profile.organizations.length > 0,
           setting: cloud ? "GHEC_TARGET_ORGS" : "GHES_TARGET_ORGS",
           organizations: listedOrganizations(profile),
-          suggestions:
-            !profile.organizations.length && locals.user?.role === "admin"
-              ? (await pickerTarget(profile)).organizations
-              : [],
+          suggestions: !profile.organizations.length
+            ? (await pickerTarget(profile)).organizations
+            : [],
           cloud,
           credential,
           ready: profile.serverMigrationReady,
@@ -67,7 +66,7 @@ export const load: PageServerLoad = async ({ locals, parent }) => {
 };
 
 async function edit({ request, locals }: RequestEvent, add: boolean) {
-  const actor = requireAdmin(locals);
+  requireAdminIfAuthEnabled(locals);
   const fields = await request.formData();
   const key = String(fields.get("connection") ?? "");
   const org = String(fields.get("org") ?? "").trim();
@@ -84,7 +83,7 @@ async function edit({ request, locals }: RequestEvent, add: boolean) {
       );
       if (message) return fail(400, { key, error: message });
     }
-    changeCatalogTarget(actor.id, key, org, add);
+    changeCatalogTarget(locals.user?.id ?? null, key, org, add);
     return { key, success: add ? "Organization added." : "Organization removed." };
   } catch (cause) {
     if (cause instanceof TargetCatalogError) return fail(400, { key, error: cause.message });

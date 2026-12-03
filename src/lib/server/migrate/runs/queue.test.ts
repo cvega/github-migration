@@ -27,6 +27,7 @@ import {
   recordExistingGhesQueueHold,
   shouldQueueMigration,
 } from "./queue";
+import { recoverMigrationRuns } from "./recovery";
 import { recoverInterruptedMigrations } from "./startup-recovery";
 
 const savedTarget = { id: process.env.GHES_TARGET_ID, url: process.env.GHES_TARGET_URL };
@@ -687,4 +688,72 @@ test("selects queued work in order across an occupied appliance and a held batch
   expect(getMigration("02")?.state).toBe("queued");
   updateMigrationState("01", "succeeded");
   expect(drainEligible()).toEqual(["02"]);
+});
+
+test.each(["immediate", "queued"] as const)(
+  "a removed organization quarantines the %s GHES restart with a saved GUID",
+  (timing) => {
+    const saved = enterprise("01", null, "failed");
+    insertMigration(saved);
+    seedJob(saved, "auditing", "saved-guid");
+    const remove = () => getDb().run("DELETE FROM target_organizations");
+    const executor = getRegisteredMigrationExecutor(saved);
+    using run = spyOn(executor, "run").mockRejectedValue(new Error("unexpected launch"));
+    if (timing === "queued") {
+      insertMigration(enterprise("02", null, "running"));
+      expect(restart("01", {}).state).toBe("queued");
+      remove();
+      updateMigrationState("02", "succeeded");
+      drainMigrationQueue(() => {
+        throw new Error("unexpected launch");
+      });
+    } else {
+      remove();
+      expect(() => restart("01", {})).toThrow();
+    }
+    expect(getMigration("01")).toMatchObject({
+      state: "reconciliation_required",
+      failureReason: expect.stringContaining("acme-cloud"),
+    });
+    expect(getGhesImportJobByMigrationId("01")).toMatchObject({
+      phase: "auditing",
+      ghesImportId: "saved-guid",
+    });
+    expect(run).not.toHaveBeenCalled();
+  },
+);
+
+test("restoring queued GHES runs after scope removal distinguishes fresh work from an appliance checkpoint", () => {
+  const prior = process.env.GHES_TARGET_ORGS;
+  try {
+    process.env.GHES_TARGET_ORGS = "other";
+    for (const id of ["fresh", "checkpoint"]) {
+      const record = {
+        ...enterprise(id, null, "queued"),
+        sourceProvider: "gitlab" as const,
+        sourceApiUrl: "https://gitlab.example/api/v4",
+        authMode: "env-pat" as const,
+      };
+      insertMigration(record);
+      if (id === "checkpoint") seedJob(record, "auditing", "saved-guid");
+    }
+    recoverMigrationRuns({
+      launchRecoveredPipeline: () => {
+        throw new Error("unexpected launch");
+      },
+      drainQueue() {},
+    });
+    expect(getMigration("fresh")).toMatchObject({
+      state: "failed",
+      failureReason: expect.stringContaining("acme-cloud"),
+    });
+    expect(getMigration("checkpoint")).toMatchObject({
+      state: "reconciliation_required",
+      failureReason: expect.stringContaining("acme-cloud"),
+    });
+    expect(getGhesImportJobByMigrationId("checkpoint")?.ghesImportId).toBe("saved-guid");
+  } finally {
+    if (prior === undefined) delete process.env.GHES_TARGET_ORGS;
+    else process.env.GHES_TARGET_ORGS = prior;
+  }
 });

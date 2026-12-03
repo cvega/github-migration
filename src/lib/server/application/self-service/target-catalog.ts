@@ -29,7 +29,12 @@ export function requireTargetConnection(key: string) {
   return connection;
 }
 
-export function changeCatalogTarget(actorId: string, key: string, input: string, add: boolean) {
+export function changeCatalogTarget(
+  actorId: string | null,
+  key: string,
+  input: string,
+  add: boolean,
+) {
   const org = input.trim();
   if (!getSourceProviderAdapter("github").isValidNamespace(org))
     throw new TargetCatalogError(

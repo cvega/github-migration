@@ -4,6 +4,7 @@
 	import type { SourceEdition } from "$lib/source/editions";
 
 	let { data, form } = $props();
+	const canManageOrganizations = $derived(!data.authEnabled || data.currentUser?.role === "admin");
 	const readyTargets = $derived(data.targets.filter((target) => target.ready).length);
 	const enterprise = $derived(data.targets.find((target) => !target.cloud));
 	let helpOpen = $state(false);
@@ -139,7 +140,7 @@
 						{#each target.organizations as org (org)}
 							<li class="inline-flex max-w-full items-center gap-1 rounded-full border border-gray-600 px-2 py-0.5">
 								<span class="font-mono text-xs wrap-anywhere">{org}</span>
-								{#if !target.pinned && data.currentUser?.role === "admin"}
+								{#if !target.pinned && canManageOrganizations}
 									<form method="POST" action="?/remove" use:enhance>
 										<input type="hidden" name="connection" value={target.key} />
 										<input type="hidden" name="org" value={org} />
@@ -153,7 +154,7 @@
 					</ul>
 					{#if target.pinned}
 						<p class="text-xs text-gray-400">Set by <code>{target.setting}</code>. Clear it to manage this list here.</p>
-					{:else if data.currentUser?.role === "admin"}
+					{:else if canManageOrganizations}
 						<form method="POST" action="?/add" use:enhance>
 							<input type="hidden" name="connection" value={target.key} />
 							<label for={`org-${target.id}`} class="text-gray-400">Add an organization</label>
