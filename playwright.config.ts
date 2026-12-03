@@ -45,7 +45,7 @@ export default defineConfig({
       GH_MIGRATE_USER: "e2e-admin",
       GH_MIGRATE_PASS: "e2e-bootstrap-password",
       GH_MIGRATE_ALLOW_UNAUTHENTICATED: "false",
-      GITHUB_SOURCE_URL: "https://github.example.invalid/api/v3",
+      GITHUB_SOURCE_URL: "https://ghes.example/api/v3",
       GITHUB_SOURCE_TOKEN: "fixture-source",
       GHEC_TARGET_TOKEN: "",
       GITHUB_SOURCE_ORGS: "test-source-org",
@@ -53,13 +53,13 @@ export default defineConfig({
       GITLAB_SOURCE_URL: "https://gitlab.example.com/api/v4",
       GITLAB_SOURCE_TOKEN: "",
       GITLAB_SOURCE_GROUPS: "",
-      // A second edition with incomplete credentials exercises Setup’s per-connection blockers.
+      // Incomplete Cloud credentials exercise Setup’s unconnected row.
       BITBUCKET_CLOUD_SOURCE_USERNAME: "fixture@example.invalid",
       BITBUCKET_SOURCE_URL: "https://bitbucket.invalid",
       BITBUCKET_SOURCE_USERNAME: "fixture",
       BITBUCKET_SOURCE_TOKEN: "fixture",
       BITBUCKET_SOURCE_PROJECTS: "",
-      // A GHES target with no credentials, so Mappings can list GHES decisions offline.
+      // Keep the target credentialless for offline Mappings and on the same appliance as the source for Setup.
       GHES_TARGET_ID: "enterprise",
       GHES_TARGET_URL: "https://ghes.example/api/v3",
       GHES_TARGET_ORGS: "bitbucket-migration-test",
