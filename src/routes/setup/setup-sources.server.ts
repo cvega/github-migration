@@ -3,18 +3,6 @@ import { isSourceAppConfigured } from "$lib/server/core/auth";
 import { config } from "$lib/server/core/config";
 import type { Hosting } from "$lib/server/core/config/hosting";
 import { SOURCE_EDITION_LABELS, SOURCE_EDITIONS, sourceEditionLabel } from "$lib/source/editions";
-import type { SourceProvider } from "$lib/source-provider";
-
-const vendors = [
-  { provider: "github", name: "GitHub", icon: "mark-github", settings: "GITHUB" },
-  { provider: "gitlab", name: "GitLab", icon: "gitlab-logo", settings: "GITLAB" },
-  {
-    provider: "bitbucket-server",
-    name: "Bitbucket",
-    icon: "bitbucket-logo",
-    settings: "BITBUCKET",
-  },
-] as const;
 
 interface SourceFacts {
   scope: string;
@@ -38,21 +26,17 @@ function githubFacts(hosting: Hosting): SourceFacts {
   };
 }
 
-function sourceFacts(
-  provider: SourceProvider,
-  hosting: Hosting,
-  transferReady: boolean,
-): SourceFacts {
-  if (provider === "github") return githubFacts(hosting);
+function gitlabFacts(hosting: Hosting, transferReady: boolean): SourceFacts {
+  return {
+    scope:
+      config.sources.gitlab.namespaces(hosting).join(", ") ||
+      (hosting === "cloud" ? "Select a group when profiling" : "All groups this token can reach"),
+    fact: ["Archive storage", transferReady ? "Configured" : "Required for migration"],
+  };
+}
+
+function bitbucketFacts(hosting: Hosting, transferReady: boolean): SourceFacts {
   const cloud = hosting === "cloud";
-  if (provider === "gitlab") {
-    return {
-      scope:
-        config.sources.gitlab.namespaces(hosting).join(", ") ||
-        (cloud ? "Select a group when profiling" : "All groups this token can reach"),
-      fact: ["Archive storage", transferReady ? "Configured" : "Required for migration"],
-    };
-  }
   return {
     scope:
       config.sources.bitbucket.projectKeys(hosting).join(", ") ||
@@ -63,7 +47,32 @@ function sourceFacts(
   };
 }
 
-function sourceRow(provider: SourceProvider, hosting: Hosting) {
+const vendors = [
+  {
+    provider: "github",
+    name: "GitHub",
+    icon: "mark-github",
+    settings: "GITHUB",
+    facts: githubFacts,
+  },
+  {
+    provider: "gitlab",
+    name: "GitLab",
+    icon: "gitlab-logo",
+    settings: "GITLAB",
+    facts: gitlabFacts,
+  },
+  {
+    provider: "bitbucket-server",
+    name: "Bitbucket",
+    icon: "bitbucket-logo",
+    settings: "BITBUCKET",
+    facts: bitbucketFacts,
+  },
+] as const;
+
+function sourceRow(vendor: (typeof vendors)[number], hosting: Hosting) {
+  const { provider } = vendor;
   const adapter = getServerSourceProviderAdapter(provider);
   const { apiUrl, authAvailable } = adapter.connection(hosting);
   const edition = sourceEditionLabel(provider, apiUrl);
@@ -78,13 +87,19 @@ function sourceRow(provider: SourceProvider, hosting: Hosting) {
     connected,
     host: connected ? edition.host : "",
     transferReady,
-    facts: connected ? sourceFacts(provider, hosting, transferReady) : null,
+    facts: connected ? vendor.facts(hosting, transferReady) : null,
   };
 }
 
 export function setupSourceGroups() {
-  return vendors.map((vendor) => ({
-    ...vendor,
-    sources: [sourceRow(vendor.provider, "cloud"), sourceRow(vendor.provider, "self-hosted")],
-  }));
+  return vendors.map((vendor) => {
+    const { provider, name, icon, settings } = vendor;
+    return {
+      provider,
+      name,
+      icon,
+      settings,
+      sources: [sourceRow(vendor, "cloud"), sourceRow(vendor, "self-hosted")],
+    };
+  });
 }
