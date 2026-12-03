@@ -27,14 +27,14 @@ input a provider could theoretically send.
 - Use `package.json`, `scripts/gates.ts`, production contracts, and nearby tests
   for current commands and behavior. Design documents can describe future work.
   They describe what operators see and do, not implementation detail such as
-  character tables or byte-level parsing rules;
-  an executor file or environment setting alone does not establish support.
+  character tables or byte-level parsing rules. An executor file or environment
+  setting alone does not establish support.
 - Use Bun at the version in `package.json` (currently 1.4.5). Server code depends
   on `bun:sqlite`; do not substitute Node, npm, or a different test runner.
 - For direct tests in a fresh checkout, first run `bunx --bun svelte-kit sync`
   to generate aliases/types.
-- Keep changes within the requested behavior. Preserve existing public payloads
-  and durable schemas unless the task includes their migration or cutover.
+- Keep changes within the requested behavior. Change payloads and durable schemas
+  only when the task needs it.
 
 ## Code quality
 
@@ -62,34 +62,29 @@ input a provider could theoretically send.
   (not tests, generated files or the styleguide). The only exceptions are the
   temporary ones listed in `scripts/checks/function-limits.ts`.
 
-## Ownership
-
-Use the [code map](docs/code-map.md) for owners and the [development guide](docs/development.md#architecture-rules) for import, provider, configuration and SQLite rules.
-
 ## Development policy
 
-There are no releases. No legacy, alias, migration or compatibility code of
-any kind, for settings, schemas, stored data or messages. Schema changes require
-a fresh data directory.
-
-- Any DDL change bumps that domain’s `version` in its DomainStore, so older
-  databases are rejected with the fresh-directory message instead of failing
-  later on a missing column.
+There are no releases. Do not write legacy, alias, migration, or compatibility
+code for settings, schemas, stored data, events, checkpoints, or messages.
+Change the current schema directly and bump that domain's DomainStore version,
+so an older data directory is refused with the fresh-directory message. A
+schema change requires a fresh data directory.
 
 ## Contracts that matter
 
 - Determine supported routes from `src/lib/source-provider.ts`,
   `src/lib/migration-target.ts`, application capabilities, and executor registry.
-  Currently GitHub, GitLab, Bitbucket Server and Bitbucket Cloud target GHEC;
-  GitLab, Bitbucket Server and Bitbucket Cloud target GHES. `docs/route-matrix.md` records each
-  route's support level.
+  Routes are per source edition: GitHub.com, GHE.com and GitHub Enterprise Server,
+  GitLab.com and GitLab Self-Managed, Bitbucket Cloud and Bitbucket Data Center
+  target GHEC; GitLab and Bitbucket editions also target GHES.
+  `docs/route-matrix.md` records each route's support level.
 - A timeout, abort, or lost response does not prove a remote write failed.
   Preserve checkpoints and `reconciliation_required` when the outcome is unknown.
   A saved GHEC import ID resumes monitoring, not submission. Keep approved
   nonsecret request options and admitted source/target identity on restart.
 - Keep batches and restarts on the shared queue. Preserve run-token ownership,
   settling capacity, transactional claims, and GHES serialization.
-- Request-scoped credentials are not durable recovery credentials. Never put
+- Credentials come only from configured settings. Never put
   tokens, private keys, signed URLs, or raw provider error objects in persisted
   request options, user-visible failures, events, page data, fixtures, or logs.
 - Use request locals for authenticated identity. Enforce exact source-to-target
@@ -229,10 +224,8 @@ For each Compass worker:
    policy may set its model. Record the models Copilot reports and select a
    reviewer according to the reviewer selection rules. Pass `--model` only if
    the installed Orca supports overriding the selected agent's model.
-4. Use Qwen only when the user asks, for one bounded, non-sensitive P3 task at
-   a time. Give it an isolated child worktree and a narrow spec. Keep the model
-   and Ollama endpoint in Qwen's local configuration. Give the worker no
-   credentials or production data.
+4. Use Qwen only when the user asks, for one bounded, non-sensitive P3 task in an
+   isolated worktree with no credentials.
 
 Run at most three Codex builders and three Claude Code builders concurrently.
 Prioritize reviews over starting Codex or Claude Code builders. Run at most
@@ -324,3 +317,70 @@ blocking review findings.
   its own issue at the same priority; never leave them only as PR notes.
 - For behavior findings, start with a test that fails on main and make it pass.
 - In the PR description, list the sibling paths you checked.
+
+## Beads
+
+Issues live in Beads (bd), backed by a local Dolt server; run bd prime when
+context is missing.
+
+- Use bd for all task tracking; no markdown TODO lists or ad hoc memory files.
+- Only the coordinator claims, closes, comments on dispatch/merge, and syncs
+  issues.
+- Workers read issues with `BEADS_DIR=<main checkout>/.beads bd show <id>`,
+  commit and push only their own branch, and open a draft PR as described in
+  Branch rules. Workers never push main, rebase main, or run bd dolt push.
+
+<!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:1105d646 -->
+## Beads Issue Tracker
+
+This project uses **bd (beads)** for issue tracking. Run `bd prime` to see full workflow context and commands.
+
+### Quick Reference
+
+```bash
+bd ready              # Find available work
+bd show <id>          # View issue details
+bd update <id> --claim  # Claim work
+bd close <id>         # Complete work
+```
+
+### Rules
+
+- Use `bd` for ALL task tracking — do NOT use TodoWrite, TaskCreate, or markdown TODO lists
+- Run `bd prime` for detailed command reference and session close protocol
+- Use `bd remember` for persistent knowledge — do NOT use MEMORY.md files
+
+**Architecture in one line:** issues live in a local Dolt DB; sync uses `refs/dolt/data` on your git remote; `.beads/issues.jsonl` is a passive export. See https://github.com/gastownhall/beads/blob/main/docs/core-concepts/sync-concepts.md for details and anti-patterns.
+
+## Agent Context Profiles
+
+The managed Beads block is task-tracking guidance, not permission to override repository, user, or orchestrator instructions.
+
+- **Conservative (default)**: Use `bd` for task tracking. Do not run git commits, git pushes, or Dolt remote sync unless explicitly asked. At handoff, report changed files, validation, and suggested next commands.
+- **Minimal**: Keep tool instruction files as pointers to `bd prime`; use the same conservative git policy unless active instructions say otherwise.
+- **Team-maintainer**: Only when the repository explicitly opts in, agents may close beads, run quality gates, commit, and push as part of session close. A current "do not commit" or "do not push" instruction still wins.
+
+## Session Completion
+
+This protocol applies when ending a Beads implementation workflow. It is subordinate to explicit user, repository, and orchestrator instructions.
+
+1. **File issues for remaining work** - Create beads for anything that needs follow-up
+2. **Run quality gates** (if code changed) - Tests, linters, builds
+3. **Update issue status** - Close finished work, update in-progress items
+4. **Handle git/sync by active profile**:
+   ```bash
+   # Conservative/minimal/default: report status and proposed commands; wait for approval.
+   git status
+
+   # Team-maintainer opt-in only, unless current instructions forbid it:
+   git pull --rebase
+   git push
+   git status
+   ```
+5. **Hand off** - Summarize changes, validation, issue status, and any blocked sync/commit/push step
+
+**Critical rules:**
+- Explicit user or orchestrator instructions override this Beads block.
+- Do not commit or push without clear authority from the active profile or the current user request.
+- If a required sync or push is blocked, stop and report the exact command and error.
+<!-- END BEADS INTEGRATION -->
