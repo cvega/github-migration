@@ -62,7 +62,7 @@ export default defineConfig({
       // Keep the target credentialless for offline Mappings and on the same appliance as the source for Setup.
       GHES_TARGET_ID: "enterprise",
       GHES_TARGET_URL: "https://ghes.example/api/v3",
-      GHES_TARGET_ORGS: "bitbucket-migration-test",
+      GHES_TARGET_ORGS: "",
       PLAYWRIGHT_TEST: "1",
     },
     url: `http://${host}:${port}`,

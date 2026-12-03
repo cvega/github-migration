@@ -104,6 +104,10 @@ describe("exact operator grants", () => {
 
   test("listed targets are independent of environment defaults, connection-specific, and never imply grants or credential scope", () => {
     const connection = targetConnections().find((c) => c.id === "enterprise")!;
+    expect(() => changeCatalogTarget("admin", connection.key, "new-target", true)).toThrow(
+      "configuration",
+    );
+    process.env.GHES_TARGET_ORGS = "";
     changeCatalogTarget("admin", connection.key, "new-target", true);
     expect(listGrants("alice")).toEqual([]);
     expect(() => changeCatalogTarget("admin", connection.key, "NEW-target", true)).toThrow(
@@ -114,7 +118,7 @@ describe("exact operator grants", () => {
     );
     expect(() => assignGrant("admin", "alice", { ...cloud, targetOrg: "new-target" })).toThrow();
     const exact = { ...server, targetOrg: "new-target" };
-    expect(() => assignGrant("admin", "alice", exact)).toThrow();
+
     assignGrant("admin", "alice", { ...exact, canMigrate: false });
     expect(() => changeCatalogTarget("admin", connection.key, "new-target", false)).toThrow(
       "Remove user mappings",

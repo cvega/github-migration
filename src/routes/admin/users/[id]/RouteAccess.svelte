@@ -74,7 +74,7 @@
 	{#if !data.user.isActive || data.user.role !== "operator"}
 		<p>Only active operators can receive route assignments.</p>
 	{:else if !data.profiles.length}
-		<p>No completed source profiles yet. <a href="/profile" class="text-blue-400 hover:underline">Profile a source</a> to start a mapping, or <a href="/admin/targets" class="text-blue-400 hover:underline">manage targets</a>.</p>
+		<p>No completed source profiles yet. <a href="/profile" class="text-blue-400 hover:underline">Profile a source</a> to start a mapping, or <a href="/setup#targets" class="text-blue-400 hover:underline">manage targets</a>.</p>
 	{:else}
 		<div>
 			<p class="mb-1 font-medium text-gray-300">Source <span class="ml-1 font-normal text-gray-400">({data.profiles.length} profiled)</span></p>
@@ -120,7 +120,7 @@
 		{#if source}
 			<div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
 				<h3 class="font-semibold text-gray-100">GitHub destinations</h3>
-				<a href="/admin/targets" class="text-blue-400 hover:underline">Manage targets</a>
+				<a href="/setup#targets" class="text-blue-400 hover:underline">Manage targets</a>
 			</div>
 			{#if data.restriction}
 				<p class="text-gray-400">{data.restriction}</p>

@@ -1,4 +1,6 @@
 import type { Migration } from "$lib/migrate/types";
+import { targetListError } from "$lib/server/core/target-list";
+import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { hasSavedRemoteWork, hasUnexpectedDispatchCheckpoint } from "../database/migrations";
 import { getExecutorForMigration, type RegisteredMigrationExecutor } from "../executors/registry";
 import { resolveSavedDestination } from "../saved-destination";
@@ -35,6 +37,14 @@ export function guardDispatch(stored: Migration, entry: DispatchEntry): GuardedD
     };
   if (resolution.cause === null) {
     const migration = { ...stored, ...resolution.destination };
+    // The list may have changed while a fresh run was queued.
+    if (entry === "queue") {
+      const refusal = targetListError(
+        requireMigrationTargetProfile(migration.targetProfileId),
+        migration.targetOrg,
+      );
+      if (refusal) return { migration: null, executor: null, refusal, state: "failed" };
+    }
     return { migration, executor: getExecutorForMigration(migration), refusal: null };
   }
   const savedWork = hasSavedRemoteWork(stored.id);

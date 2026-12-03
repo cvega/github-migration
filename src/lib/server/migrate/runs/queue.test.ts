@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { CreateMigrationRequest, Migration, MigrationState } from "$lib/migrate/types";
+import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { getRestartableBatchCount } from "../database/batches";
 import { getEvents, insertEvent } from "../database/events";
@@ -32,7 +33,10 @@ const savedTarget = { id: process.env.GHES_TARGET_ID, url: process.env.GHES_TARG
 beforeEach(() => {
   process.env.GHES_TARGET_ID = "enterprise";
   process.env.GHES_TARGET_URL = "https://enterprise.example/api/v3";
-  initStore(":memory:", [migrateStore]);
+  initStore(":memory:", [authStore, migrateStore]);
+  getDb().run(
+    "INSERT INTO target_organizations VALUES ('ghec','https://api.github.com','acme-cloud'), ('enterprise','https://enterprise.example/api/v3','acme-cloud')",
+  );
 });
 afterEach(() => {
   if (savedTarget.id === undefined) delete process.env.GHES_TARGET_ID;

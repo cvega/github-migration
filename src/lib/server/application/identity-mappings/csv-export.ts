@@ -1,7 +1,7 @@
 import { error, json } from "@sveltejs/kit";
 import { MAX_CSV_BYTES, MAX_CSV_ROWS } from "$lib/migrate/csv-limits";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
-import { getMigrationTargetProfile } from "$lib/server/core/targets";
+import { getListedTarget } from "$lib/server/core/target-list";
 import {
   type IdentityMapping,
   listIdentityMappings,
@@ -55,7 +55,7 @@ function exportFileName(target: MappingTarget, organization: string, sourceKind:
 
 export async function exportMappingsCsv(url: URL, locals: App.Locals): Promise<Response> {
   const targetId = url.searchParams.get("target") ?? "";
-  const target = targetId ? getMigrationTargetProfile(targetId) : null;
+  const target = targetId ? getListedTarget(targetId) : null;
   const organization = url.searchParams.get("org") ?? "";
   const sourceKind = url.searchParams.get("sourceKind") ?? "";
   if (!target || !isMappingScope(target, organization, sourceKind))

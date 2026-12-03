@@ -4,7 +4,7 @@ import { type GhesDecision, isGhesDecision } from "$lib/migrate/ghes-decisions";
 import { configuredGrantSource } from "$lib/server/application/self-service/grants";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { config } from "$lib/server/core/config";
-import { getMigrationTargetProfile } from "$lib/server/core/targets";
+import { getListedTarget } from "$lib/server/core/target-list";
 import {
   editIdentityMapping,
   findIdentityMapping,
@@ -58,7 +58,7 @@ function referencedIdentity(
 
 export function editSavedMapping(data: FormData, locals: App.Locals) {
   const targetId = String(data.get("target") ?? "");
-  const target = targetId ? getMigrationTargetProfile(targetId) : null;
+  const target = targetId ? getListedTarget(targetId) : null;
   const organization = String(data.get("organization") ?? "");
   const sourceKind = String(data.get("sourceKind") ?? "");
   if (!target?.organizations.includes(organization) || !isIdentitySourceKind(sourceKind))
@@ -110,7 +110,7 @@ export function editSavedMapping(data: FormData, locals: App.Locals) {
 
 export function removeSavedMapping(data: FormData, locals: App.Locals) {
   const targetId = String(data.get("target") ?? "").trim();
-  const target = targetId ? getMigrationTargetProfile(targetId) : null;
+  const target = targetId ? getListedTarget(targetId) : null;
   const organization = String(data.get("organization") ?? "").trim();
   const sourceKind = String(data.get("sourceKind") ?? "");
   if (!target?.organizations.includes(organization) || !isIdentitySourceKind(sourceKind)) {
@@ -138,7 +138,7 @@ export function removeSavedMapping(data: FormData, locals: App.Locals) {
   return { success: "Mapping removed. Existing GitHub invitations are unchanged." };
 }
 
-export type MappingTarget = NonNullable<ReturnType<typeof getMigrationTargetProfile>>;
+export type MappingTarget = NonNullable<ReturnType<typeof getListedTarget>>;
 
 /** Whether mappings of this identity type may be saved or exported for this target organization. */
 export function isMappingScope(
@@ -272,7 +272,7 @@ export function selectedReclaimOrigin(params: FormData | URLSearchParams, kind: 
 
 export async function saveMappingInput(data: FormData, locals: App.Locals) {
   const targetId = String(data.get("target") ?? "").trim();
-  const target = targetId ? getMigrationTargetProfile(targetId) : null;
+  const target = targetId ? getListedTarget(targetId) : null;
   const organization = String(data.get("organization") ?? "").trim();
   const sourceKind = String(data.get("sourceKind") ?? "");
   if (!target || !isMappingScope(target, organization, sourceKind)) {

@@ -96,6 +96,9 @@ describe("unexpected failures in API routes", () => {
 
   test("migration, batch and restart routes report a fixed message when the store fails", async () => {
     initStore(":memory:", [migrateStore, authStore]);
+    getDb().run(
+      "INSERT INTO target_organizations VALUES ('ghec','https://api.github.com','target')",
+    );
     seedMigration("failed-one", "failed");
     failWrites();
 
@@ -129,6 +132,9 @@ describe("unexpected failures in API routes", () => {
 
   test("restart confirmation names the operation, not the cause", async () => {
     initStore(":memory:", [migrateStore, authStore]);
+    getDb().run(
+      "INSERT INTO target_organizations VALUES ('ghec','https://api.github.com','target')",
+    );
     seedMigration("uncertain", "reconciliation_required");
     failWrites();
     const response = await confirmRestart({
@@ -165,6 +171,9 @@ describe("known failures in API routes", () => {
 
   test("restart confirmation, restart, start and batch routes name a known cause", async () => {
     initStore(":memory:", [migrateStore, authStore]);
+    getDb().run(
+      "INSERT INTO target_organizations VALUES ('ghec','https://api.github.com','target')",
+    );
     seedMigration("failed-one", "failed");
     seedMigration("uncertain", "reconciliation_required");
     const known = KnownFailure.filesystemMissing("ARCHIVE_DIR");

@@ -1,42 +1,25 @@
 import { recordAuditEvent } from "$lib/server/core/auth/audit";
 import { getDb } from "$lib/server/core/db";
+import { listedOrganizations } from "$lib/server/core/target-list";
 import { getMigrationTargetProfiles } from "$lib/server/core/targets";
 import { getSourceProviderAdapter } from "$lib/source-provider";
 
 export class TargetCatalogError extends Error {}
 
 export function targetConnections() {
-  const listed = getDb()
-    .query<{ id: string; apiUrl: string; organization: string }, []>(
-      `SELECT target_profile_id AS id, target_api_url AS apiUrl, organization
-       FROM target_organizations ORDER BY organization`,
-    )
-    .all();
-  return getMigrationTargetProfiles().map(
-    ({ id, platform, displayName, apiUrl, organizations }) => {
-      const entries = new Map<string, { org: string; configured: boolean }>();
-      for (const org of organizations) {
-        if (
-          getSourceProviderAdapter("github").isValidNamespace(org) &&
-          !entries.has(org.toLowerCase())
-        )
-          entries.set(org.toLowerCase(), { org, configured: true });
-      }
-      for (const row of listed) {
-        if (row.id === id && row.apiUrl === apiUrl && !entries.has(row.organization.toLowerCase()))
-          entries.set(row.organization.toLowerCase(), { org: row.organization, configured: false });
-      }
-      return {
-        id,
-        platform,
-        displayName,
-        apiUrl,
-        scopePinned: organizations.length > 0,
-        key: JSON.stringify([id, apiUrl]),
-        entries: [...entries.values()],
-      };
-    },
-  );
+  return getMigrationTargetProfiles().map((target) => {
+    const { id, platform, displayName, apiUrl } = target;
+    const scopePinned = target.organizations.length > 0;
+    return {
+      id,
+      platform,
+      displayName,
+      apiUrl,
+      scopePinned,
+      key: JSON.stringify([id, apiUrl]),
+      entries: listedOrganizations(target).map((org) => ({ org, configured: scopePinned })),
+    };
+  });
 }
 
 export function requireTargetConnection(key: string) {
@@ -56,6 +39,8 @@ export function changeCatalogTarget(actorId: string, key: string, input: string,
   return db
     .transaction(() => {
       const connection = requireTargetConnection(key);
+      if (connection.scopePinned)
+        throw new TargetCatalogError("This organization list is set by configuration.");
       const existing = connection.entries.find((e) => e.org.toLowerCase() === org.toLowerCase());
       if (add && existing)
         throw new TargetCatalogError("That organization is already listed on this connection.");

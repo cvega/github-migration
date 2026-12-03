@@ -29,6 +29,9 @@ beforeEach(() => {
     process.env[key] = value;
   }
   initStore(":memory:", [migrateStore, authStore]);
+  getDb().run(
+    "INSERT INTO target_organizations VALUES ('ghec','https://api.github.com','landing')",
+  );
 });
 afterEach(() => {
   closeStore();
@@ -304,3 +307,21 @@ test.each(["archive_upload", "ghec_starting"])(
     expect(imports.starts).toBe(1);
   },
 );
+
+test("removing a queued destination prevents a fresh dispatch", () => {
+  const queued = run("queued-org", "queued", null);
+  queued.requestOptions = JSON.stringify({
+    targetRepo: "widget",
+    targetOrg: "landing",
+    targetProfileId: "ghec",
+    sourceApiUrl: queued.sourceApiUrl,
+  });
+  insertMigration(queued);
+  expect(guardDispatch(queued, "queue").refusal).toBeNull();
+  getDb().run("DELETE FROM target_organizations");
+  expect(guardDispatch(queued, "queue")).toMatchObject({
+    executor: null,
+    state: "failed",
+    refusal: expect.stringContaining("landing"),
+  });
+});

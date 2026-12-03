@@ -3,7 +3,7 @@ import type { AuthUser } from "$lib/auth-user";
 import type { Migration } from "$lib/migrate/types";
 import * as auth from "$lib/server/core/auth";
 import { initStore } from "$lib/server/core/db";
-import * as organizations from "$lib/server/core/target-organizations";
+import * as organizations from "$lib/server/core/target-list";
 import { insertEvent } from "$lib/server/migrate/database/events";
 import { insertMigration } from "$lib/server/migrate/database/migrations";
 import { DOMAIN_STORES } from "$lib/server/schemas";
@@ -168,7 +168,7 @@ describe("root layout authentication boundary", () => {
 });
 
 test("only the new migration picker loads target organizations", async () => {
-  const picker = spyOn(organizations, "pickerTarget");
+  const picker = spyOn(organizations, "listedTarget");
   try {
     const profile = await loadLayout(false, undefined, "/profile/[id]");
     expect(profile.targetProfiles?.length).toBeGreaterThan(0);

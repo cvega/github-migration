@@ -2,7 +2,8 @@ import { error } from "@sveltejs/kit";
 import { lookupTargetMember } from "$lib/server/application/mannequins";
 import { configuredGrantSource } from "$lib/server/application/self-service/grants";
 import { config } from "$lib/server/core/config";
-import { getMigrationTargetClient, getMigrationTargetProfile } from "$lib/server/core/targets";
+import { getListedTarget } from "$lib/server/core/target-list";
+import { getMigrationTargetClient } from "$lib/server/core/targets";
 import {
   type IdentitySourceKind,
   isReclaimLogin,
@@ -58,7 +59,7 @@ async function reclaimLookup(params: URLSearchParams, target: MappingTarget, org
 }
 
 export async function lookupMapping(params: URLSearchParams) {
-  const target = getMigrationTargetProfile(params.get("target") ?? "");
+  const target = getListedTarget(params.get("target") ?? "");
   const org = params.get("org") ?? "";
   const kind = params.get("sourceKind") ?? "";
   if (!target || !isMappingScope(target, org, kind))
