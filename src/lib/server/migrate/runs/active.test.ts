@@ -7,7 +7,6 @@ function request(sourceRepo: string): CreateMigrationRequest {
   return {
     sourceRepo,
     targetOrg: "acme-cloud",
-    targetToken: "target-token",
   };
 }
 

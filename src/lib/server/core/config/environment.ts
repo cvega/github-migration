@@ -3,7 +3,7 @@
  * startup, so each setting keeps the validation timing of the code that uses
  * it: an optional integration is only validated when that integration is used.
  */
-import { CONFIG_CATALOG } from "./catalog";
+import { CONFIG_CATALOG } from "./catalog.ts";
 
 export type Environment = Readonly<Record<string, string | undefined>>;
 export type EnvironmentSource = () => Environment;

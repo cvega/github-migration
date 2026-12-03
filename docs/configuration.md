@@ -67,7 +67,7 @@ every request passes through that proxy; throttling uses the resolved address.
 | `GITHUB_SOURCE_ORGS` | GitHub source organization scope |
 | `GITHUB_SOURCE_INSECURE_TLS_URLS` | Comma-separated normalized GitHub source API URLs (including port and path) that may use `noSslVerify`. Empty by default |
 
-Migration sources always use their configured credentials. Remove `GITHUB_ALLOW_CREDENTIAL_OVERRIDE` and `GITHUB_SOURCE_ALLOWED_URLS` from existing configuration before startup. GHEC destinations also accept request-scoped target credentials.
+Migration sources always use their configured credentials. Remove `GITHUB_ALLOW_CREDENTIAL_OVERRIDE` and `GITHUB_SOURCE_ALLOWED_URLS` from existing configuration before startup. Destinations use only the credentials configured for the selected GHEC or GHES target. The migration store now requires schema version 19. Upgrading an older pre-1.0 installation requires a fresh data directory.
 
 ## GHEC Target
 

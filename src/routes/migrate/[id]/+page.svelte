@@ -2,7 +2,6 @@
 	import { onMount } from "svelte";
 	import { enhance } from "$app/forms";
 	import { invalidateAll } from "$app/navigation";
-	import { page } from "$app/state";
 	import CompactButton from "$lib/components/CompactButton.svelte";
 	import ConfirmDialog from "$lib/components/ConfirmDialog.svelte";
 	import ErrorDetail from "$lib/components/ErrorDetail.svelte";
@@ -21,7 +20,6 @@
 	const detail = new MigrationDetailController({
 		getData: () => data,
 		getForm: () => form,
-		getCredentialSettings: () => page.data,
 		invalidateAll,
 		watchScopedPage: pollScopedPage,
 	});
@@ -264,8 +262,6 @@
 	submitLabel={detail.decisionsNeeded ? "Restart from mapping" : "Restart Migration"}
 	sourceProvider={migration.sourceProvider}
 	productionLockText="Source repository will be locked during migration and archived after success."
-	targetEnvApp={detail.envAuth.targetEnvApp}
-	targetEnvPat={detail.envAuth.targetEnvPat}
 	onsubmit={(event) => detail.submitRestart(event)}
 >
 	{#snippet info()}

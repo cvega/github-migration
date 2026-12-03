@@ -8,9 +8,9 @@ import {
 } from "./schemas";
 
 describe("migration request schemas", () => {
-  test("refuses request source credentials for single, batch and restart without exposing values", () => {
+  test("refuses request credentials for single, batch and restart without exposing values", () => {
     for (const schema of [createMigrationSchema, batchMigrationSchema, restartMigrationSchema]) {
-      for (const key of ["sourceToken", "sourceApp"]) {
+      for (const key of ["sourceToken", "sourceApp", "targetToken", "targetApp"]) {
         expect(
           validateBody(schema, {
             sourceRepo: "a/b",
@@ -21,7 +21,7 @@ describe("migration request schemas", () => {
           }),
         ).toEqual({
           ok: false,
-          error: `${key}: source credentials must be configured on the server`,
+          error: `${key}: ${key.startsWith("source") ? "source" : "target"} credentials must be configured on the server`,
         });
       }
     }
@@ -30,12 +30,11 @@ describe("migration request schemas", () => {
     const result = validateBody(createMigrationSchema, {
       sourceRepo: "acme/widget",
       targetOrg: "acme-cloud",
-      targetToken: "secret",
       ignored: "value",
     });
     expect(result).toEqual({
       ok: true,
-      value: { sourceRepo: "acme/widget", targetOrg: "acme-cloud", targetToken: "secret" },
+      value: { sourceRepo: "acme/widget", targetOrg: "acme-cloud" },
     });
   });
 
@@ -50,9 +49,11 @@ describe("migration request schemas", () => {
       ok: false,
       error: "sourceApiUrl: must be an HTTPS URL without credentials, query, or fragment",
     });
-    expect(validateBody(restartMigrationSchema, { targetToken: "x".repeat(256) })).toMatchObject({
+    expect(
+      validateBody(createMigrationSchema, { sourceRepo: "a/b", targetOrg: "x".repeat(256) }),
+    ).toMatchObject({
       ok: false,
-      error: "targetToken: must be at most 255 characters",
+      error: "targetOrg: must be at most 255 characters",
     });
   });
 

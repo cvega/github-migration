@@ -116,7 +116,7 @@ describe("startup recovery of unsupported source connections", () => {
 
   test("stops runs whose persisted source URL matches no edition", () => {
     insert("invalid-queued", { source_api_url: "not a url", state: "queued" });
-    insert("invalid-running", { source_api_url: "not a url", auth_mode: "request-pat" });
+    insert("invalid-running", { source_api_url: "not a url", auth_mode: null });
     insert("other-target", { source_api_url: "not a url", target_platform: "ghes" });
     insert("valid-queued", { state: "queued" });
 
@@ -153,7 +153,7 @@ describe("startup recovery of contradictory route evidence", () => {
     insertImportJob("ghec-with-job");
     // Request auth skips the saved-destination pass, which would otherwise claim this row.
     insert("ghes-with-export", {
-      auth_mode: "request-pat",
+      auth_mode: null,
       target_platform: "ghes",
       source_export_id: "9",
       pipeline_step: "source_export",
@@ -180,11 +180,11 @@ describe("startup recovery of interrupted runs", () => {
   test("records the restart reason and logs how many runs it stopped", () => {
     const log = spyOn(console, "log").mockImplementation(() => {});
     try {
-      insert("local", { auth_mode: "request-pat" });
-      insert("remote", { auth_mode: "request-pat", github_migration_id: "RM_3" });
+      insert("local", { auth_mode: null });
+      insert("remote", { auth_mode: null, github_migration_id: "RM_3" });
       insert("cancelling", { state: "cancelling" });
       insert("resumable", { github_migration_id: "RM_4" });
-      insert("seed-local", { auth_mode: "request-pat" });
+      insert("seed-local", { auth_mode: null });
 
       recoverInterruptedMigrations(db, NOW_MS);
       const rows = stored();
@@ -221,8 +221,8 @@ describe("startup recovery of interrupted runs", () => {
   test("keeps the reason of an earlier pass instead of the restart reason", () => {
     const log = spyOn(console, "log").mockImplementation(() => {});
     try {
-      insert("invalid", { source_api_url: "not a url", auth_mode: "request-pat" });
-      insert("contradiction", { state: "queued", auth_mode: "request-pat", pipeline_step: "x" });
+      insert("invalid", { source_api_url: "not a url", auth_mode: null });
+      insert("contradiction", { state: "queued", auth_mode: null, pipeline_step: "x" });
       insert("destination", { target_platform: "ghes", source_export_id: "9" });
 
       recoverInterruptedMigrations(db, NOW_MS);

@@ -8,17 +8,10 @@ const MAX_FIELD_LENGTH = 255;
 const boundedString = () =>
   z.string().max(MAX_FIELD_LENGTH, `must be at most ${MAX_FIELD_LENGTH} characters`);
 
-const positiveDecimalId = boundedString().regex(/^[1-9]\d*$/, "must be a positive integer");
 const targetProfileId = boundedString().regex(
   /^[a-z0-9](?:[a-z0-9-]{0,62})$/,
   "must be a lowercase target profile ID",
 );
-
-const appAuthSchema = z.object({
-  appId: positiveDecimalId,
-  privateKey: z.string().min(1, "is required").max(16_384, "must be at most 16384 characters"),
-  installationId: positiveDecimalId,
-});
 
 const repository = boundedString().regex(
   /^[^/\s]+(?:\/[^/\s]+)+$/,
@@ -76,9 +69,9 @@ function validateSourceUrl(
 
 const optionFields = {
   sourceToken: z.never({ error: "source credentials must be configured on the server" }).optional(),
-  targetToken: boundedString().optional(),
+  targetToken: z.never({ error: "target credentials must be configured on the server" }).optional(),
   sourceApp: z.never({ error: "source credentials must be configured on the server" }).optional(),
-  targetApp: appAuthSchema.optional(),
+  targetApp: z.never({ error: "target credentials must be configured on the server" }).optional(),
   noSslVerify: z.boolean().optional(),
   skipReleases: z.boolean().optional(),
   lockSource: z.boolean().optional(),

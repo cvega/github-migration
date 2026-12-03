@@ -9,20 +9,10 @@ beforeAll(async () => {
 });
 
 describe("migration form state", () => {
-  test("selects environment auth by precedence and resets every input", () => {
-    const form = createMigrationForm(() => ({
-      targetEnvApp: false,
-      targetEnvPat: true,
-    }));
-
-    form.initAuthModes();
-    expect(form.state.targetAuthMode).toBe("env-pat");
+  test("resets every input", () => {
+    const form = createMigrationForm();
 
     Object.assign(form.state, {
-      targetToken: "target-secret",
-      targetAppId: "3",
-      targetAppKey: "target-key",
-      targetAppInstallationId: "4",
       skipReleases: true,
       migrationMode: "production",
       directPassthrough: true,
@@ -34,11 +24,6 @@ describe("migration form state", () => {
     expect(JSON.parse(JSON.stringify(form.buildPayload()))).toEqual({});
     expect(form.state).toEqual({
       useSavedOptions: true,
-      targetAuthMode: "env-pat",
-      targetToken: "",
-      targetAppId: "",
-      targetAppKey: "",
-      targetAppInstallationId: "",
       skipReleases: false,
       migrationMode: "dry-run",
       directPassthrough: false,
@@ -47,37 +32,9 @@ describe("migration form state", () => {
     });
   });
 
-  test("serializes PAT credentials and omits blank values", () => {
-    const form = createMigrationForm(() => ({
-      targetEnvApp: false,
-      targetEnvPat: false,
-    }));
-    form.initAuthModes();
-    expect(form.buildPayload().targetToken).toBeUndefined();
-    form.state.targetToken = "target-token";
-
-    expect(form.buildPayload()).toEqual({
-      targetToken: "target-token",
-      targetApp: undefined,
-      skipReleases: false,
-      lockSource: false,
-      archiveSource: false,
-      directPassthrough: false,
-      noSslVerify: false,
-      targetRepoVisibility: undefined,
-    });
-  });
-
-  test("serializes App credentials and production execution options", () => {
-    const form = createMigrationForm(() => ({
-      targetEnvApp: false,
-      targetEnvPat: false,
-    }));
+  test("serializes production execution options", () => {
+    const form = createMigrationForm();
     Object.assign(form.state, {
-      targetAuthMode: "app",
-      targetAppId: "target-app",
-      targetAppKey: "target-key",
-      targetAppInstallationId: "target-installation",
       skipReleases: true,
       migrationMode: "production",
       directPassthrough: true,
@@ -86,12 +43,6 @@ describe("migration form state", () => {
     });
 
     expect(form.buildPayload()).toEqual({
-      targetToken: undefined,
-      targetApp: {
-        appId: "target-app",
-        privateKey: "target-key",
-        installationId: "target-installation",
-      },
       skipReleases: true,
       lockSource: true,
       archiveSource: true,

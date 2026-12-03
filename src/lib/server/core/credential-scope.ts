@@ -22,8 +22,6 @@ export interface SourceUrlInput {
 
 export interface CredentialScopeInput extends SourceUrlInput {
   targetProfileId?: unknown;
-  targetToken?: unknown;
-  targetApp?: unknown;
   sourceRepo?: unknown;
   repos?: unknown;
   items?: unknown;
@@ -163,7 +161,7 @@ function sourceScopeError(provider: SourceProvider, input: CredentialScopeInput)
 
 /** Server target credentials may reach only the target profile's configured organizations. */
 function targetScopeError(input: CredentialScopeInput): string | null {
-  if (input.targetToken || input.targetApp || typeof input.targetOrg !== "string") return null;
+  if (typeof input.targetOrg !== "string") return null;
   const targetOrg = input.targetOrg;
   const targetProfileId =
     typeof input.targetProfileId === "string" ? input.targetProfileId : undefined;

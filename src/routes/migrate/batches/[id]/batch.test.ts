@@ -78,9 +78,6 @@ function batchFixture(
   let scrolls = 0;
   const controller = new BatchDetailController({
     getData: () => state.data as never,
-    getCredentialSettings: () => ({
-      targetAuth: { hasEnvPat: true },
-    }),
     getSearchParams: () => new URLSearchParams("status=failed&page=1"),
     invalidateAll: async () => {
       invalidations += 1;
@@ -235,10 +232,6 @@ describe("batch detail: progress", () => {
     const { controller } = batchFixture();
     expect(controller.sourcePlatform.label).toBe("GitLab");
     expect(controller.targetPlatform.label).toBeString();
-    expect(controller.envAuth).toEqual({
-      targetEnvApp: false,
-      targetEnvPat: true,
-    });
   });
 });
 
@@ -330,12 +323,10 @@ describe("batch detail: restart", () => {
     const { controller } = batchFixture();
     controller.restart.error = "Earlier";
     controller.restartResult = { restarted: 1, errors: [] };
-    controller.restartForm.state.targetToken = "typed";
     controller.openRestart();
     expect(controller.restart.open).toBe(true);
     expect(controller.restart.error).toBe("");
     expect(controller.restartResult).toBeNull();
-    expect(controller.restartForm.state.targetToken).toBe("");
   });
 
   test("closes after every migration restarted", async () => {

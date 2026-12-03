@@ -6,7 +6,7 @@ import type {
   MigrationOptions,
 } from "$lib/migrate/types";
 import { supportsMigrationTarget } from "$lib/migration-target";
-import { isTargetAppConfigured, isTargetAuthAvailable } from "$lib/server/core/auth";
+import { isTargetAppConfigured } from "$lib/server/core/auth";
 import {
   type CredentialScopeInput,
   getInputSourceProvider,
@@ -67,11 +67,7 @@ export function validatePersistedServerCredentialScope(input: CredentialScopeInp
 
 export function determineAuthModeFromRequest(request: CreateMigrationRequest): AuthMode {
   if (getMigrationTargetProfile(request.targetProfileId)?.platform === "ghes") return "env-pat";
-  if (request.targetToken) return "request-pat";
-  if (request.targetApp) return "request-app";
-  if (isTargetAppConfigured()) return "env-app";
-  if (isTargetAuthAvailable()) return "env-pat";
-  return "request-pat";
+  return isTargetAppConfigured() ? "env-app" : "env-pat";
 }
 
 export const safeParsePersistedRequestOptions = tryParsePersistedRequestOptions;

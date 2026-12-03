@@ -554,9 +554,6 @@ for (const tier of ghesTiers) {
       expect(validateAuthAvailable({ ...request, sourceApiUrl: other })).toContain(
         tier.hosting === "cloud" ? "GITLAB_SOURCE_*" : "GITLAB_CLOUD_SOURCE_*",
       );
-      expect(validateAuthAvailable({ ...request, targetToken: "request" })).toBe(
-        "GHES target credentials must be configured on the server",
-      );
     });
 
     test("checkpoints before each write, imports into the admitted destination, then resumes audit on the same GUID", async () => {

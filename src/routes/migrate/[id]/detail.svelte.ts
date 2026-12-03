@@ -4,11 +4,7 @@ import { ConfirmAction } from "$lib/confirm-action.svelte";
 import type { UsedIconName } from "$lib/icons.generated";
 import { createMigrationEventSource, refreshMigrations } from "$lib/migrate/live.svelte";
 import { STATE_LABELS } from "$lib/migrate/migration-display";
-import {
-  type CredentialSettings,
-  createMigrationForm,
-  envAuthFlags,
-} from "$lib/migrate/migration-form.svelte";
+import { createMigrationForm } from "$lib/migrate/migration-form.svelte";
 import { tryParsePersistedRequestOptions } from "$lib/migrate/request-options";
 import type {
   Counts,
@@ -129,7 +125,6 @@ interface DetailTimers {
 export interface MigrationDetailOptions {
   getData(): PageData;
   getForm(): ActionData | null | undefined;
-  getCredentialSettings(): CredentialSettings;
   invalidateAll(): Promise<void>;
   /** Reloads a scoped page through its grant check; returns a stop function. */
   watchScopedPage(): () => void;
@@ -176,15 +171,11 @@ export class MigrationDetailController {
 
   constructor(private readonly options: MigrationDetailOptions) {
     this.timers = options.timers ?? browserTimers;
-    this.restartForm = createMigrationForm(() => envAuthFlags(this.credentials));
+    this.restartForm = createMigrationForm();
   }
 
   private get data(): PageData {
     return this.options.getData();
-  }
-
-  private get credentials(): CredentialSettings {
-    return this.options.getCredentialSettings();
   }
 
   private request(input: string, init?: RequestInit): Promise<Response> {
@@ -207,10 +198,6 @@ export class MigrationDetailController {
 
   get scoped(): boolean {
     return this.data.scoped;
-  }
-
-  get envAuth() {
-    return envAuthFlags(this.credentials);
   }
 
   get savedInsecureSourceTls(): boolean {
@@ -438,7 +425,6 @@ export class MigrationDetailController {
   /** Mount-time setup: a scoped page polls through its grant check instead of streaming. */
   mount(): (() => void) | undefined {
     if (this.scoped) return this.options.watchScopedPage();
-    this.restartForm.initAuthModes();
     return undefined;
   }
 

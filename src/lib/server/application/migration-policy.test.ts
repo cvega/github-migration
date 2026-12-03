@@ -197,9 +197,6 @@ describe("migration admission by source provider", () => {
       expect(admit({ sourceApiUrl: otherEditionUrl })).toContain(
         otherEditionUrl === "https://gitlab.com" ? "GITLAB_CLOUD_SOURCE_*" : "GITLAB_SOURCE_*",
       );
-      expect(admit({ targetToken: "request" })).toBe(
-        "GHES target credentials must be configured on the server",
-      );
     });
 
     test("is not ready until the GitLab exporter can authenticate", () => {

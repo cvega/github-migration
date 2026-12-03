@@ -57,7 +57,7 @@ jobs:
       - name: Run repository gates
         if: steps.paths.outputs.docs_only != 'true'
         shell: bash
-        run: bun scripts/gates.ts --except e2e | tee "$RUNNER_TEMP/gates.json"
+        run: bun scripts/gates.ts --except e2e --except e2e-configured-target | tee "$RUNNER_TEMP/gates.json"
 
       - name: Read line coverage for the main badge
         id: coverage
@@ -114,7 +114,7 @@ jobs:
 
       - name: Run browser gate
         if: steps.paths.outputs.docs_only != 'true'
-        run: bun --no-env-file scripts/gates.ts e2e
+        run: bun --no-env-file scripts/gates.ts e2e e2e-configured-target
 
       - name: Upload browser failure traces
         if: failure() && steps.paths.outputs.docs_only != 'true'

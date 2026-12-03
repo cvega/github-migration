@@ -4,13 +4,12 @@ import { createMigrationSourceRuntime } from "$lib/server/application/adapters/s
 import { startDashboardInstance } from "$lib/server/application/dashboard-instance";
 import { configureOperatorJobPolicy } from "$lib/server/application/self-service/jobs";
 import { resolveSession, SESSION_COOKIE } from "$lib/server/core/auth/sessions";
-import { assertNoRenamedSettings, config } from "$lib/server/core/config";
+import { config } from "$lib/server/core/config";
 import { createRequestHandler } from "$lib/server/core/request-handler";
 import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
 import { configureMigrationSourceRuntime } from "$lib/server/migrate/ports/source-runtime";
 
 if (!building) {
-  assertNoRenamedSettings();
   config.sources.assertHosting();
   config.sources.caBundle();
 }

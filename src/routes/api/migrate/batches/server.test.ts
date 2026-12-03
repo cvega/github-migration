@@ -34,7 +34,6 @@ test("rejects an unconfigured target profile", async () => {
         items: [{ sourceRepo: "acme/widget", targetRepo: "widget" }],
         targetOrg: "target",
         targetProfileId: "missing",
-        targetToken: "target-token",
       }),
     }),
   } as never);

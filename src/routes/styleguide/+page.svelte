@@ -1,5 +1,4 @@
 <script lang="ts">
-	import AuthFields from "$lib/components/AuthFields.svelte";
 	import AuthStatus from "$lib/components/AuthStatus.svelte";
 	import ConfirmDialog from "$lib/components/ConfirmDialog.svelte";
 	import ErrorDetail from "$lib/components/ErrorDetail.svelte";
@@ -14,7 +13,7 @@
 	import SourceInventory from "$lib/components/profile/SourceInventory.svelte";
 	import SourceProviderSelector from "$lib/components/SourceProviderSelector.svelte";
 	import { ICONS, type UsedIconName } from "$lib/icons.generated";
-	import type { AuthFieldMode, Counts, FailureDetail, Migration, Progress } from "$lib/migrate/types";
+	import type { Counts, FailureDetail, Migration, Progress } from "$lib/migrate/types";
 	import type { ProfileDetailRollup, ProfileInventorySummary, ProfileRun } from "$lib/profile/types";
 	import type { SourceProvider } from "$lib/source-provider";
 	import type { GitHubStatus as GitHubStatusValue } from "$lib/status";
@@ -103,7 +102,7 @@
 		{ name: "Shell & navigation", components: ["AppHeader", "NotificationBell", "Pagination"] },
 		{
 			name: "Inputs & authentication",
-			components: ["AuthFields", "AuthStatus", "OrgSelect", "SourceProviderSelector"],
+			components: ["AuthStatus", "OrgSelect", "SourceProviderSelector"],
 		},
 		{ name: "Feedback", components: ["ConfirmDialog", "ErrorDetail", "GitHubStatus"] },
 		{ name: "Migration", components: ["MigrationCard", "MigrationForm", "MigrationProgress"] },
@@ -116,7 +115,7 @@
 		(total, group) => total + group.components.length,
 		0,
 	);
-	const liveComponentCount = 14;
+	const liveComponentCount = 13;
 	const catalogOrganizations = ["octo-org", "octo-platform", "octo-services"];
 	const healthyGitHubStatus: GitHubStatusValue = { ok: true, incidentCount: 0, incidents: [] };
 	const incidentGitHubStatus: GitHubStatusValue = {
@@ -308,11 +307,6 @@
 	let catalogOrg = $state("octo-org");
 	let catalogLockedOrg = $state("octo-platform");
 	let catalogPage = $state(4);
-	let catalogAuthMode = $state<AuthFieldMode>("pat");
-	let catalogToken = $state("ghp_example_token");
-	let catalogAppId = $state("");
-	let catalogInstallationId = $state("");
-	let catalogAppKey = $state("");
 	let confirmDialogOpen = $state(false);
 
 	const currentStep = $derived(stageStep[activeStage]);
@@ -453,7 +447,7 @@
 		<header class="atlas-heading">
 			<div>
 				<p class="guide-kicker">Component atlas / Production surface</p>
-				<h2>Fourteen components, doing the real work</h2>
+				<h2>Thirteen components, doing the real work</h2>
 				<p>Live product states, bound inputs, operational feedback, and migration intelligence.</p>
 			</div>
 			<div class="atlas-tally"><strong>{liveComponentCount}</strong><span>live of<br />{componentCount} shared</span></div>
@@ -491,7 +485,7 @@
 			</section>
 
 			<section class="showcase-group">
-				<header class="showcase-group-heading"><span>03</span><div><h3>Identity and access</h3><p>Provider selection, organization scope, and explicit credential ownership.</p></div><code>SourceProviderSelector · OrgSelect · AuthFields</code></header>
+				<header class="showcase-group-heading"><span>03</span><div><h3>Identity and access</h3><p>Provider selection, organization scope, and explicit credential ownership.</p></div><code>SourceProviderSelector · OrgSelect</code></header>
 				<div class="showcase-grid">
 					<article class="showcase-module seven provider-showcase">
 						<div class="showcase-caption"><span>Migration source</span><h4>SourceProviderSelector</h4></div>
@@ -506,7 +500,6 @@
 					<p class="specimen-state">Selected value <code>{catalogProvider}</code></p>
 					</article>
 					<article class="showcase-module five"><div class="showcase-caption"><span>Organization scope</span><h4>OrgSelect</h4></div><div class="org-showcase"><label for="catalog-org">Suggested organization</label><OrgSelect id="catalog-org" bind:value={catalogOrg} options={catalogOrganizations} placeholder="owner-name" /><label for="catalog-locked-org">Managed organization</label><OrgSelect id="catalog-locked-org" bind:value={catalogLockedOrg} options={catalogOrganizations} locked /></div></article>
-					<article class="showcase-module wide"><div class="showcase-caption"><span>Credential ownership</span><h4>AuthFields</h4><p>Switch between request-scoped PAT and GitHub App authentication without leaving the form.</p></div><div class="auth-fields-showcase"><AuthFields title="Target credentials" icon="key" envApp={false} envPat={false} required bind:mode={catalogAuthMode} bind:token={catalogToken} bind:appId={catalogAppId} bind:installationId={catalogInstallationId} bind:appKey={catalogAppKey} /></div></article>
 				</div>
 			</section>
 
@@ -1006,10 +999,6 @@
 	.migration-card-stack {
 		display: grid;
 		gap: 12px;
-	}
-
-	.auth-fields-showcase {
-		max-width: 680px;
 	}
 
 	.org-showcase {

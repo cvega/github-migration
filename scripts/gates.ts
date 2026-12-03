@@ -160,6 +160,16 @@ const GATES: Gate[] = [
     }),
   },
   {
+    name: "e2e-configured-target",
+    cmd: [
+      "bun",
+      "run",
+      "test:e2e:cloud",
+      "new-migration.cloud.ts",
+      "--output=test-results/configured-target",
+    ],
+  },
+  {
     name: "build",
     cmd: ["bun", "run", "build"],
     parse: (o): Metrics => {

@@ -34,7 +34,6 @@ export interface ArchiveToGhecOptions {
   request: Pick<CreateMigrationRequest, "lockSource" | "skipReleases" | "targetRepoVisibility">;
   sourceRepoUrl: string;
   sourceToken: string;
-  targetToken: string;
   gitArchiveUrl: string;
   metadataArchiveUrl: string;
   signal?: AbortSignal;
@@ -102,6 +101,7 @@ export async function monitorGhecMigration(
 
 export async function executeArchiveToGhec(options: ArchiveToGhecOptions): Promise<Migration> {
   options.signal?.throwIfAborted();
+  const targetToken = await options.clients.getTargetToken();
   const organizationId = await dependencies.getOrgId(
     options.clients.targetGraphql,
     options.migration.targetOrg,
@@ -121,7 +121,7 @@ export async function executeArchiveToGhec(options: ArchiveToGhecOptions): Promi
     orgId: organizationId,
     repoName: options.migration.targetRepo,
     sourceToken: options.sourceToken,
-    targetToken: options.targetToken,
+    targetToken,
     gitArchiveUrl: options.gitArchiveUrl,
     metadataArchiveUrl: options.metadataArchiveUrl,
     skipReleases: options.request.skipReleases,

@@ -5,14 +5,19 @@ import { migrateStore } from "$lib/server/migrate/database/schema";
 import { GET, POST } from "./+server";
 import { POST as postBatch } from "./batches/+server";
 
+let savedTargetToken: string | undefined;
 let savedSourceToken: string | undefined;
 
 beforeEach(() => {
+  savedTargetToken = process.env.GHEC_TARGET_TOKEN;
+  process.env.GHEC_TARGET_TOKEN = "configured";
   savedSourceToken = process.env.GITHUB_CLOUD_SOURCE_TOKEN;
   process.env.GITHUB_CLOUD_SOURCE_TOKEN = "fixture-source";
   initStore(":memory:", [migrateStore, authStore]);
 });
 afterEach(() => {
+  if (savedTargetToken === undefined) delete process.env.GHEC_TARGET_TOKEN;
+  else process.env.GHEC_TARGET_TOKEN = savedTargetToken;
   if (savedSourceToken === undefined) delete process.env.GITHUB_CLOUD_SOURCE_TOKEN;
   else process.env.GITHUB_CLOUD_SOURCE_TOKEN = savedSourceToken;
   closeStore();
@@ -34,16 +39,16 @@ describe("migration collection endpoint", () => {
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
               ...fields,
+              targetToken: "not-for-audit",
               sourceProvider: "gitlab",
               targetProfileId: process.env.GHES_TARGET_ID || "ghes",
               targetOrg: "dest",
-              targetToken: "not-for-audit",
             }),
           }),
         } as never);
         expect(response.status).toBe(400);
         expect((await response.json()).error).toBe(
-          "GHES target credentials must be configured on the server",
+          "targetToken: target credentials must be configured on the server",
         );
       }
       expect(getDb().query("SELECT COUNT(*) AS count FROM audit_events").get()).toEqual({
@@ -78,7 +83,6 @@ describe("migration collection endpoint", () => {
           sourceRepo: "acme/widget",
           targetOrg: "target",
           targetProfileId: "missing",
-          targetToken: "target-token",
         }),
       }),
     } as never);
@@ -113,7 +117,6 @@ test("single and batch requests stop before enqueuing any export when the target
             ...fields,
             targetProfileId: "ghec",
             targetOrg: "dest",
-            targetToken: "unit-target",
           }),
         }),
       } as never);

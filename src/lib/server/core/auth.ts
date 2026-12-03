@@ -15,12 +15,9 @@
  * When a GitHub App is configured for a side, the PEM is used to
  * auto-generate and auto-refresh installation tokens. Users don't
  * need to provide PATs for that side.
- *
- * Target PAT fields remain available as overrides — if a PAT is provided in the
- * request it takes precedence over the GitHub App token.
  */
 
-import type { AppAuth, AuthInput } from "$lib/migrate/types";
+import type { AuthInput } from "$lib/migrate/types";
 import type { Hosting } from "$lib/server/core/config/hosting";
 import { matchSourceEdition } from "$lib/source/editions";
 import { config, decodeBase64Pem } from "./config";
@@ -223,19 +220,7 @@ export function getSourceClients(
   };
 }
 
-/**
- * Resolve target auth input.
- * Priority: request PAT → request App → env App → env PAT → error.
- */
-export function resolveTargetAuth(requestToken?: string, requestApp?: AppAuth): AuthInput {
-  if (requestToken) return { token: requestToken };
-  if (requestApp) {
-    return {
-      appId: requestApp.appId,
-      privateKey: decodeBase64Pem(requestApp.privateKey),
-      installationId: Number(requestApp.installationId),
-    };
-  }
+export function resolveTargetAuth(): AuthInput {
   return configuredAuth(getTargetAppConfig(), config.auth.target.pat(), "target");
 }
 

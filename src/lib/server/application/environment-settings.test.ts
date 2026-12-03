@@ -91,7 +91,6 @@ describe("GitHub source and target credentials", () => {
       GHEC_TARGET_TOKEN: "target-token",
     });
     expect(resolveTargetAuth()).toEqual({ appId: "11", privateKey: PEM, installationId: 12 });
-    expect(resolveTargetAuth("request-token")).toEqual({ token: "request-token" });
   });
 
   test("form defaults drop an invalid source URL and de-duplicate organizations", () => {

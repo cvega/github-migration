@@ -32,7 +32,7 @@
 			id: "destination",
 			label: "Target",
 			title: "Configure the target",
-			description: "Choose the target organization, repository name, and access method.",
+			description: "Choose the target organization, repository name, and visibility.",
 			icon: "repo-push",
 		},
 		{

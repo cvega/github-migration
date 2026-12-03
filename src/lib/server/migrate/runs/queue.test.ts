@@ -43,7 +43,7 @@ afterEach(() => {
 afterEach(closeStore);
 
 function request(sourceRepo: string): CreateMigrationRequest {
-  return { sourceRepo, targetOrg: "acme-cloud", targetToken: "secret" };
+  return { sourceRepo, targetOrg: "acme-cloud" };
 }
 
 function migration(id: string, state: MigrationState): Migration {
@@ -109,9 +109,8 @@ describe("migration queue", () => {
       if (mode === "missing") delete process.env.GHES_TARGET_URL;
       else process.env.GHES_TARGET_URL = "https://other.example/api/v3";
       const previous = getMigration(record.id);
-      const credentials = { targetToken: "fixture" };
-      expect(() => restart(record.id, credentials)).toThrow("saved GHES target");
-      expect(restartBatch("batch", credentials)).toMatchObject({
+      expect(() => restart(record.id, {})).toThrow("saved GHES target");
+      expect(restartBatch("batch", {})).toMatchObject({
         restarted: 0,
         errors: [{ id: record.id, error: expect.stringContaining("saved GHES target") }],
       });
@@ -279,7 +278,7 @@ describe("migration queue", () => {
         expect(getMigration("06")?.state).toBe("cancelled");
         expect(getMigration("02")?.state).toBe("queued");
         if (state === "reconciliation_required") confirmRestart("01", "acme-cloud/01");
-        expect(restart("01", { targetToken: "test" }).state).toBe("queued");
+        expect(restart("01", {}).state).toBe("queued");
         updateMigrationState("03", "succeeded");
         expect(shouldQueueMigration(sibling)).toBe(true);
         const secondBlocker = enterprise("07", "held", "failed");
@@ -299,7 +298,7 @@ describe("migration queue", () => {
         drain();
         expect(launched.at(-1)).toBe("05");
         expect(getMigration("02")?.state).toBe("queued");
-        expect(restart("01", { targetToken: "test" }).state).toBe("queued");
+        expect(restart("01", {}).state).toBe("queued");
         updateMigrationState("05", "succeeded");
         drain();
         expect(launched.at(-1)).toBe("01");
@@ -333,12 +332,11 @@ describe("migration queue", () => {
         const started = start({
           ...request("acme/new"),
           sourceApiUrl: "https://bb.example",
-          targetToken: "fixture",
           sourceProvider: "bitbucket-server",
           targetProfileId: "enterprise",
         });
         expect(started.state).toBe("queued");
-        expect(restart("03", { targetToken: "fixture" }).state).toBe("queued");
+        expect(restart("03", {}).state).toBe("queued");
         insertMigration(migration("04", "queued"));
         activeMigrationRuns.enqueue("04", request("acme/04"));
         const launched: string[] = [];

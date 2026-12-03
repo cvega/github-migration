@@ -106,7 +106,7 @@ test("a reload detaches pending runs before the successor recovers, without touc
         let admission = "";
         const reloading = startDashboardInstance(options);
         await Bun.sleep(5);
-        try { start({ sourceRepo: "org/late", targetOrg: "dest", targetToken: "x" }); } catch (e) { admission = e.message; }
+        try { start({ sourceRepo: "org/late", targetOrg: "dest" }); } catch (e) { admission = e.message; }
         await reloading;
         await Bun.sleep(0);
         const row = getMigration("pending");

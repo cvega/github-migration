@@ -3,10 +3,7 @@ import type { MigrationTargetProfile } from "$lib/migration-target";
 import { createSingleClient } from "./github";
 import { migrationTargetAuth, requireMigrationTargetProfile } from "./targets";
 
-type Destination = Pick<
-  CreateMigrationRequest,
-  "targetOrg" | "targetProfileId" | "targetToken" | "targetApp"
->;
+type Destination = Pick<CreateMigrationRequest, "targetOrg" | "targetProfileId">;
 
 async function administeredOrganizations(
   target: MigrationTargetProfile,
@@ -15,7 +12,7 @@ async function administeredOrganizations(
   destination?: Destination,
 ) {
   const org = destination?.targetOrg;
-  const auth = migrationTargetAuth(target, destination);
+  const auth = migrationTargetAuth(target);
   const client = createSingleClient(auth, target.apiUrl);
   const request = { signal };
   const end = (organizations: string[]) => ({ organizations, next: null });

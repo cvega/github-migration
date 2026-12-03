@@ -46,14 +46,19 @@ function runHookScript(script: string, env: Record<string, string>) {
 test("refuses to start while a renamed setting is set, naming it without its value", () => {
   const dataDirectory = mkdtempSync(join(tmpdir(), "gh-migrate-hook-renamed-"));
   try {
-    const result = runHookScript(startHook, {
-      DATA_DIR: dataDirectory,
-      GH_MIGRATE_ALLOW_UNAUTHENTICATED: "true",
-      GH_TARGET_PAT: "renamed-setting-sentinel",
-    });
+    const result = Bun.spawnSync(
+      [process.execPath, "--no-env-file", "./node_modules/vite/bin/vite.js", "dev", "--port", "0"],
+      {
+        env: {
+          DATA_DIR: dataDirectory,
+          GITHUB_ALLOW_CREDENTIAL_OVERRIDE: "renamed-setting-sentinel",
+        },
+        timeout: 10000,
+      },
+    );
     const stderr = result.stderr.toString();
-    expect(result.exitCode).not.toBe(0);
-    expect(stderr).toContain("GH_TARGET_PAT -> GHEC_TARGET_TOKEN");
+    expect(result.exitCode).toBe(1);
+    expect(stderr).toContain("GITHUB_ALLOW_CREDENTIAL_OVERRIDE was removed; delete it from .env.");
     expect(stderr).not.toContain("renamed-setting-sentinel");
   } finally {
     rmSync(dataDirectory, { recursive: true, force: true });

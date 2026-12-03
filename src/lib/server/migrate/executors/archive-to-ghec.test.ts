@@ -12,6 +12,7 @@ const counts: Counts = {
   releases: 1,
 };
 const clients = {
+  getTargetToken: async () => "target-token",
   target: {},
   targetGraphql: {},
 } as unknown as GitHubClients;
@@ -53,7 +54,6 @@ describe("archive-to-GHEC executor", () => {
       request: {},
       sourceRepoUrl: "https://github.example/acme/widget",
       sourceToken: "source-token",
-      targetToken: "target-token",
       gitArchiveUrl: "https://uploads.example/git",
       metadataArchiveUrl: "https://uploads.example/metadata",
       emit: () => {},
@@ -91,7 +91,6 @@ describe("archive-to-GHEC executor", () => {
         request: {},
         sourceRepoUrl: "https://github.example/acme/widget",
         sourceToken: "source-token",
-        targetToken: "target-token",
         gitArchiveUrl: "",
         metadataArchiveUrl: "",
         emit: () => {},

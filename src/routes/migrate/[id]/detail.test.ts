@@ -143,10 +143,6 @@ function detailFixture(
   const controller = new MigrationDetailController({
     getData: () => state.data as never,
     getForm: () => state.form as never,
-    getCredentialSettings: () => ({
-      sourceAuth: { mode: "github-app" },
-      targetAuth: { hasEnvPat: true },
-    }),
     invalidateAll: async () => {
       invalidations += 1;
     },
@@ -344,7 +340,6 @@ describe("migration detail: following a migration", () => {
     const { controller, counts } = detailFixture();
     controller.mount();
     expect(counts().scopedWatches).toBe(0);
-    expect(controller.restartForm.state.targetAuthMode).toBe("env-pat");
   });
 });
 
@@ -462,10 +457,6 @@ describe("migration detail: header and presentation", () => {
     expect(controller.targetPlatform.label).toBeString();
     expect(controller.eventLogEmptyText).toBe("Waiting for events...");
     expect(controller.eventLogDownloadLabel).toBe("Download full event log");
-    expect(controller.envAuth).toEqual({
-      targetEnvApp: false,
-      targetEnvPat: true,
-    });
     expect(controller.displayedPhase).toBe("PENDING_VALIDATION");
 
     fixture.state.data = pageData({ scoped: true, migration: migration({ state: "cancelled" }) });

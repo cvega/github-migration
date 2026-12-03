@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("confirms ambiguous remote state before offering restart credentials", async ({ page }, info) => {
+test("confirms ambiguous remote state before offering restart options", async ({ page }, info) => {
 	const hydrated = page.waitForRequest((request) => request.url().endsWith("/api/rate-limits"));
 	await page.goto("/migrate/seed-e2e-reconciliation");
 	await hydrated;
@@ -50,8 +50,8 @@ test("confirms ambiguous remote state before offering restart credentials", asyn
 	const restart = page.getByRole("dialog", { name: "Restart Migration" });
 	await expect(restart).toBeVisible();
 	await expect(restart.getByRole("heading", { name: "Source Authentication" })).toHaveCount(0);
-	await expect(restart.getByRole("heading", { name: "Target Authentication" })).toBeVisible();
-	await expect(restart.getByLabel("Personal access token", { exact: true })).toHaveCount(1);
+	await expect(restart.getByRole("heading", { name: "Target Authentication" })).toHaveCount(0);
+	await expect(restart.getByLabel("Personal access token", { exact: true })).toHaveCount(0);
 	const saved = restart.getByRole("checkbox", { name: "Use each migration's saved options" });
 	await expect(saved).toBeChecked();
 	await expect(restart.getByLabel("Skip releases")).toHaveCount(0);

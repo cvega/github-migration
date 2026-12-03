@@ -93,7 +93,6 @@ describe("renamed settings", () => {
   });
 
   test.each([
-    "GITHUB_ALLOW_CREDENTIAL_OVERRIDE",
     "GH_ALLOW_CREDENTIAL_OVERRIDE",
     "GITHUB_SOURCE_ALLOWED_URLS",
     "GH_ALLOWED_SOURCE_API_URLS",

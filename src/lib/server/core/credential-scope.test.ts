@@ -66,10 +66,8 @@ describe("migration credential scope per provider", () => {
     ).toBe("GitLab namespace 'platformer' is not configured for server credentials");
   });
 
-  test("target request credentials retain server source scope", () => {
-    expect(validateCredentialScope({ sourceRepo: "other/a", targetToken: "fixture" })).toContain(
-      "not configured",
-    );
+  test("rejects an unconfigured source organization", () => {
+    expect(validateCredentialScope({ sourceRepo: "other/a" })).toContain("not configured");
   });
 
   test("an invalid path is rejected in the provider's own syntax", () => {
@@ -154,20 +152,6 @@ describe("characterization: migration credential scope rules", () => {
       "Target organization 'other' is not configured for server credentials",
     );
     expect(validateCredentialScope({ sourceRepo: "acme/a", targetOrg: "DEST" })).toBeNull();
-    expect(
-      validateCredentialScope({
-        sourceRepo: "acme/a",
-        targetOrg: "other",
-        targetToken: "t",
-      }),
-    ).toBeNull();
-    expect(
-      validateCredentialScope({
-        sourceRepo: "acme/a",
-        targetOrg: "other",
-        targetApp: { id: 1 },
-      }),
-    ).toBeNull();
     expect(validateCredentialScope({ sourceRepo: "acme/a", targetOrg: 7 })).toBeNull();
     delete process.env.GHEC_TARGET_ORGS;
     expect(validateCredentialScope({ sourceRepo: "acme/a", targetOrg: "other" })).toBeNull();

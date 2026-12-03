@@ -54,11 +54,7 @@ afterEach(closeStore);
 describe("batch restart endpoint", () => {
   test("validates payloads and returns a deterministic no-op for a resolved batch", async () => {
     expect((await POST(request("batch-one", { targetRepoVisibility: "secret" }))).status).toBe(400);
-    const response = await POST(
-      request("batch-one", {
-        targetToken: "target",
-      }),
-    );
+    const response = await POST(request("batch-one", {}));
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ restarted: 0, errors: [] });
   });
