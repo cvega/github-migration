@@ -430,3 +430,92 @@ test("Cloud discovers accessible workspaces across pages when the workspace is u
       }
     },
   ));
+
+test.each([true, false])(
+  "GHES Every organization follows the credential's pages (site admin %p)",
+  (siteAdmin) =>
+    withEnv(
+      {
+        GITHUB_SOURCE_URL: "https://ghes.invalid/api/v3",
+        GITHUB_SOURCE_TOKEN: "fixture",
+        GITHUB_SOURCE_ORGS: "second",
+      },
+      async () => {
+        const calls: string[] = [];
+        const network = spyOn(globalThis, "fetch").mockImplementation((async (input) => {
+          const url = new URL(String(input));
+          calls.push(url.pathname + url.search);
+          if (url.pathname.endsWith("/user")) return Response.json({ site_admin: siteAdmin });
+          return calls.length === 2
+            ? Response.json([{ login: "first", id: 71 }], {
+                headers: { link: '<https://ghes.invalid/next>; rel="next"' },
+              })
+            : Response.json([{ login: "second", id: 93 }]);
+        }) as typeof fetch);
+        try {
+          expect(enterpriseSelectionError("github", "", "self-hosted")).toBeNull();
+          const result = await enterpriseNamespaces(
+            "github",
+            new AbortController().signal,
+            "",
+            undefined,
+            "self-hosted",
+          );
+          expect(result).toEqual({
+            keys: ["second"],
+            found: 2,
+            outOfScope: 1,
+            scopeVariable: "GITHUB_SOURCE_ORGS",
+          });
+          expect(calls).toEqual(
+            siteAdmin
+              ? [
+                  "/api/v3/user",
+                  "/api/v3/organizations?since=0&per_page=100",
+                  "/api/v3/organizations?since=71&per_page=100",
+                ]
+              : [
+                  "/api/v3/user",
+                  "/api/v3/user/orgs?per_page=50&page=1",
+                  "/api/v3/user/orgs?per_page=50&page=2",
+                ],
+          );
+        } finally {
+          network.mockRestore();
+        }
+      },
+    ),
+);
+
+test.each([
+  [
+    200,
+    { data: { enterprise: null } },
+    "Enterprise acme wasn't found or this token can't read it.",
+  ],
+  [
+    200,
+    { data: { enterprise: null }, errors: [{ message: "private detail" }] },
+    "Enterprise acme wasn't found or this token can't read it.",
+  ],
+  [401, { message: "private detail" }, "Source credentials were rejected."],
+] as const)(
+  "cloud enterprise discovery returns a safe reason for %p %p",
+  (status, body, expected) =>
+    withEnv({ GITHUB_CLOUD_SOURCE_TOKEN: "fixture" }, async () => {
+      const network = spyOn(globalThis, "fetch").mockImplementation((async () =>
+        Response.json(body, { status })) as unknown as typeof fetch);
+      try {
+        const result = enterpriseNamespaces(
+          "github",
+          new AbortController().signal,
+          "acme",
+          undefined,
+          "cloud",
+        ).catch((error) => describeDiscoveryFailure("github", error));
+        expect(await result).toMatchObject({ message: `${expected} No profiles queued.` });
+      } finally {
+        network.mockRestore();
+      }
+    }),
+);

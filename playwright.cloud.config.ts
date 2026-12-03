@@ -11,6 +11,11 @@ export default defineConfig({
     ...server,
     env: {
       ...server.env,
+      GITHUB_CLOUD_SOURCE_TOKEN: "fixture",
+      GITLAB_CLOUD_SOURCE_TOKEN: "fixture",
+      GITLAB_SOURCE_TOKEN: "fixture",
+      BITBUCKET_CLOUD_SOURCE_TOKEN_EXPIRES_AT: "2099-01-01",
+      GITHUB_CLOUD_SOURCE_ORGS: "test-source-org",
       GHEC_TARGET_APP_ID: "1",
       GHEC_TARGET_APP_INSTALLATION_ID: "2",
       GHEC_TARGET_APP_PRIVATE_KEY: "offline-fixture",

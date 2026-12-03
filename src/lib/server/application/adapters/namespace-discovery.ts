@@ -2,7 +2,7 @@ import { getSourceClients, isSourceAppConfigured } from "$lib/server/core/auth";
 import { config } from "$lib/server/core/config";
 import type { Hosting } from "$lib/server/core/config/hosting";
 import { validateProfileCredentialScope } from "$lib/server/core/credential-scope";
-import { organizationPage } from "$lib/server/core/github-organizations";
+import { organizationPage, siteOrganizationPage } from "$lib/server/core/github-organizations";
 import { cloudWorkspacePage } from "$lib/server/source/bitbucket/cloud-inventory";
 import { getBitbucketServerSourceClient } from "$lib/server/source/bitbucket/config";
 import { getGitLabSourceClient, getGitLabSourceConfig } from "$lib/server/source/gitlab/config";
@@ -109,24 +109,57 @@ async function walkVisibleNamespaces({ provider, signal, read, add, hosting }: E
   }
 }
 
+async function walkGitHubSite(walk: EnterpriseWalk) {
+  const { rest, sourceApiUrl } = getSourceClients(undefined, walk.hosting);
+  if (isSourceAppConfigured(walk.hosting)) return walkVisibleNamespaces(walk);
+  const user = await rest.users.getAuthenticated({ request: { signal: walk.signal } });
+  if (!user.data.site_admin) return walkVisibleNamespaces(walk);
+  await walkVisibleNamespaces({
+    ...walk,
+    async read(_, cursor, signal) {
+      const { organizations, next } = await siteOrganizationPage(rest, cursor, signal);
+      return {
+        host: new URL(sourceApiUrl).host,
+        entries: organizations.map((login) => ({ key: login, name: login })),
+        next,
+      };
+    },
+  });
+}
+
+type EnterprisePage = {
+  enterprise: {
+    organizations: {
+      nodes: { login: string }[];
+      pageInfo: { hasNextPage: boolean; endCursor: string | null };
+    };
+  } | null;
+};
+
+class EnterpriseNotFound extends Error {}
+
 // User memberships and App installation repositories are not an enterprise inventory.
 async function walkGitHubEnterprise({ enterprise, signal, add, hosting }: EnterpriseWalk) {
   const { gql } = getSourceClients(undefined, hosting);
   const seen = new Set<string>();
   let after: string | null = null;
   do {
-    const data: {
-      enterprise: {
-        organizations: {
-          nodes: { login: string }[];
-          pageInfo: { hasNextPage: boolean; endCursor: string | null };
-        };
-      } | null;
-    } = await gql(
+    const data: EnterprisePage = await gql<EnterprisePage>(
       `query($slug:String!, $after:String){ enterprise(slug:$slug){ organizations(first:100,after:$after){ nodes{login} pageInfo{hasNextPage endCursor} } } }`,
       { slug: enterprise, after, request: { signal } },
-    );
-    if (!data.enterprise) throw new Error("Enterprise not accessible");
+    ).catch((error: unknown) => {
+      if (
+        error instanceof Error &&
+        "data" in error &&
+        error.data &&
+        typeof error.data === "object" &&
+        "enterprise" in error.data &&
+        error.data.enterprise === null
+      )
+        throw new EnterpriseNotFound(enterprise);
+      throw error;
+    });
+    if (!data.enterprise) throw new EnterpriseNotFound(enterprise);
     const { nodes, pageInfo } = data.enterprise.organizations;
     for (const org of nodes) add(org.login);
     if (!pageInfo.hasNextPage) break;
@@ -175,12 +208,20 @@ const NAMESPACE_DISCOVERY: Record<SourceProvider, NamespaceDiscovery> = {
     scopeVariable: (hosting) =>
       hosting === "cloud" ? "GITHUB_CLOUD_SOURCE_ORGS" : "GITHUB_SOURCE_ORGS",
     readPage: githubOrganizationPage,
-    walkEnterprise: walkGitHubEnterprise,
+    walkEnterprise: (walk) => (walk.enterprise ? walkGitHubEnterprise(walk) : walkGitHubSite(walk)),
     profilesIncludeDescendants: false,
-    enterpriseError: (enterprise) =>
-      typeof enterprise === "string" && GITHUB_ENTERPRISE_SLUG.test(enterprise)
+    enterpriseError: (enterprise, hosting) => {
+      if (
+        (enterprise === "" || enterprise === undefined) &&
+        !getSourceProviderAdapter("github").isCloudSourceUrl(
+          config.sources.github.apiUrlOrDefault(hosting),
+        )
+      )
+        return null;
+      return typeof enterprise === "string" && GITHUB_ENTERPRISE_SLUG.test(enterprise)
         ? null
-        : "Enter the GitHub enterprise slug.",
+        : "Enter the GitHub enterprise slug.";
+    },
   },
   gitlab: {
     scopeVariable: (hosting) =>
@@ -336,6 +377,15 @@ function networkReason(error: unknown): DiscoveryFailureReason | undefined {
  * status are returned; provider messages, URLs and response bodies are dropped.
  */
 export function describeDiscoveryFailure(provider: SourceProvider, error: unknown) {
+  if (error instanceof EnterpriseNotFound && GITHUB_ENTERPRISE_SLUG.test(error.message)) {
+    const detail = `Enterprise ${error.message} wasn't found or this token can't read it.`;
+    return {
+      reason: "enterprise_not_found" as const,
+      log: "enterprise_not_found",
+      detail,
+      message: `${detail} No profiles queued.`,
+    };
+  }
   // Octokit reports transport failures as HTTP 500, so inspect causes first.
   const network = networkReason(error);
   const raw =
