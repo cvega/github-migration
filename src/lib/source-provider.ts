@@ -91,7 +91,8 @@ interface SourceProviderPresentation {
   /** Singular and plural noun for inventoried projects. */
   inventoryItem: readonly [singular: string, plural: string];
   /** Enterprise selector of a whole-enterprise profile, or null when none is asked for. */
-  enterpriseField: { label: string; required: boolean } | null;
+  cloudEnterpriseField: string | null;
+  profileNamespaceField: string;
   /** How a source inventory is laid out: GitLab-style projects or Bitbucket-style repositories. */
   inventoryLayout: "projects" | "repositories";
   /** Source API status shown beside a route, or null for none. */
@@ -250,7 +251,8 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
       profileScopeSubject: "Source organization",
       discoveredNamespaces: "GitHub organizations",
       inventoryItem: ["repository", "repositories"],
-      enterpriseField: { label: "GitHub enterprise slug", required: true },
+      cloudEnterpriseField: "Enterprise slug",
+      profileNamespaceField: "Organization",
       inventoryLayout: "repositories",
       apiStatus: "github-rate-limits",
       formSource: {
@@ -315,7 +317,8 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
       profileScopeSubject: "Namespace",
       discoveredNamespaces: "GitLab groups",
       inventoryItem: ["project", "projects"],
-      enterpriseField: { label: "Enterprise group (required on GitLab.com)", required: false },
+      cloudEnterpriseField: "Top-level group",
+      profileNamespaceField: "Group path",
       inventoryLayout: "projects",
       apiStatus: null,
       formSource: {
@@ -387,7 +390,8 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
       profileScopeSubject: "Project key",
       discoveredNamespaces: "Bitbucket Server projects",
       inventoryItem: ["repository", "repositories"],
-      enterpriseField: null,
+      cloudEnterpriseField: null,
+      profileNamespaceField: "Project key",
       inventoryLayout: "repositories",
       apiStatus: "label",
       formSource: {

@@ -9,6 +9,7 @@ for (const mode of ["single", "batch"] as const) {
 			posts.push({ path: new URL(request.url()).pathname, body: request.postDataJSON() });
 			return route.fulfill({ status: 409, json: { error: "Fixture intercepted launch" } });
 		});
+		await page.route("**/api/rate-limits", route => route.fulfill({ json: {} }));
 		const hydrated = page.waitForRequest((request) => request.url().endsWith("/api/rate-limits"));
 		await page.goto("/migrate/new");
 		await hydrated;

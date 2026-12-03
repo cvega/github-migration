@@ -20,7 +20,7 @@
 	const presentation = $derived(getSourceProviderAdapter(provider).presentation);
 	const edition = $derived(source && sourceEditionLabel(source.provider, source.apiUrl));
 	const unit = $derived(edition?.id === "bitbucket-cloud" ? "workspace" : presentation.namespaceUnit);
-	const field = $derived(presentation.enterpriseField);
+	const field = $derived(edition?.hosting === "cloud" && presentation.cloudEnterpriseField);
 	let requestNumber = 0;
 	async function readQueue() {
 		const n = ++requestNumber;
@@ -83,19 +83,22 @@
 		</header>
 		<form onsubmit={start} class="flex min-h-0 flex-1 flex-col">
 			<div class="flex-1 overflow-y-auto px-6 py-5 max-sm:px-4">
-				<fieldset disabled={busy} class="space-y-5">
-					<fieldset aria-describedby="profile-source-help">
+				<fieldset disabled={busy} class="min-w-0 space-y-5">
+					<fieldset aria-describedby="profile-source-help" class="min-w-0">
 						<legend class="mb-2 text-sm font-semibold">Source</legend>
 						<div class="space-y-2">
 							{#each connections as connection (key(connection))}
 								{@const display = sourceEditionLabel(connection.provider, connection.apiUrl)}
 								{@const hosting = display.hosting === "cloud" ? "Cloud" : "Self-hosted"}
-								<label class="flex min-h-16 cursor-pointer items-center gap-3 rounded-lg border border-gray-700 px-3 py-2 hover:bg-gray-800 has-checked:border-(--workbench-path) has-checked:bg-(--workbench-path-muted) max-sm:min-h-[78px]">
+								<label class="flex min-h-16 cursor-pointer items-center gap-3 rounded-lg border border-gray-700 px-3 py-2 hover:bg-gray-800 has-checked:border-(--workbench-path) has-checked:bg-(--workbench-path-muted) max-sm:min-h-14">
 									<input type="radio" name="profile-source" checked={selection === key(connection)} onchange={()=>selectSource(connection)} />
-									<span class="hidden size-8 shrink-0 place-items-center rounded-md bg-gray-800 sm:grid"><Octicon name={display.hosting === "cloud" ? "cloud" : "server"} /></span>
+									<span class="relative size-7 shrink-0 sm:size-8">
+										<Octicon name={getSourceProviderAdapter(connection.provider).presentation.icon} size={24} class="size-full" />
+										<span class="absolute -right-1 -bottom-1 grid size-4 place-items-center rounded-full border border-gray-600 bg-gray-900"><Octicon name={display.hosting === "cloud" ? "cloud" : "server"} size={12} /></span>
+									</span>
 									<span class="min-w-0 flex-1">
 										<span class="block text-sm font-semibold">{display.label}</span>
-										<span class="block break-words font-mono text-[13px] text-gray-400">{display.host}<span class="sm:hidden">{` · ${hosting}`}</span></span>
+										<span class="block break-words font-mono text-[13px] text-gray-400">{display.host}<span class="sm:hidden"> · <span class="whitespace-nowrap">{hosting}</span></span></span>
 									</span>
 									<span class="hidden shrink-0 text-[13px] text-gray-400 sm:block">{hosting}</span>
 								</label>
@@ -112,17 +115,18 @@
 							</div>
 							{#if scope === "enterprise"}
 								<p class="mt-2 text-[13px] text-gray-400">Profiles every {unit} this source's credentials can reach. No migrations are started.</p>
+								{#if edition?.id === "ghes"}<p class="mt-1 text-[13px] text-gray-400">Site administrators can list all organizations. Other tokens list only their organization memberships or installation.</p>{/if}
 							{/if}
 						</fieldset>
 						{#if scope === "one"}
-							<label class="block font-semibold">{unit === "workspace" ? "Workspace slug" : getSourceProviderAdapter(provider).namespaceLabel.replace(/^./, c => c.toUpperCase())}
+							<label class="block font-semibold">{unit === "workspace" ? "Workspace slug" : presentation.profileNamespaceField}
 								<input bind:value={target} list="profile-suggestions" required class="control" />
 							</label>
 							<datalist id="profile-suggestions">{#each source.suggestions as suggestion (suggestion)}<option value={suggestion}></option>{/each}</datalist>
 							{#key selection}<SourceDiscovery {provider} sourceApiUrl={source.apiUrl} onselect={key=>{ target=key;error=""; }} />{/key}
 						{:else}
-							{#if field}<label class="block font-semibold">{field.label}
-								<input bind:value={target} required={field.required || edition?.id === "gitlab-com"} class="control" /></label>{/if}
+							{#if field}<label class="block font-semibold">{field}
+								<input bind:value={target} required class="control" /></label>{/if}
 							{#if queue}<p class="text-[13px] text-gray-400">{queue} · <button type="button" class="text-blue-400" onclick={readQueue}>Refresh queue</button></p>{/if}
 						{/if}
 					{:else}<p class="text-sm text-amber-400">Configure a source in <a href="/setup" class="underline">Setup</a> before profiling.</p>{/if}

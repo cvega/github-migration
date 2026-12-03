@@ -1,6 +1,7 @@
 import type { CreateMigrationRequest } from "$lib/migrate/types";
 import type { MigrationTargetProfile } from "$lib/migration-target";
 import { createSingleClient } from "./github";
+import { siteOrganizationPage } from "./github-organizations";
 import { migrationTargetAuth, requireMigrationTargetProfile } from "./targets";
 
 type Destination = Pick<CreateMigrationRequest, "targetOrg" | "targetProfileId">;
@@ -20,11 +21,7 @@ async function administeredOrganizations(
     const user = await client.users.getAuthenticated({ request });
     if (!user.data.site_admin) return end([]);
     if (org) return end([(await client.orgs.get({ org, request })).data.login]);
-    const { data, headers } = await client.orgs.list({ since: cursor, per_page: 100, request });
-    return {
-      organizations: data.map((o) => o.login),
-      next: headers.link?.includes('rel="next"') ? (data.at(-1)?.id ?? null) : null,
-    };
+    return siteOrganizationPage(client, cursor, signal);
   }
   if (auth.appId) {
     const { data } = await client.apps.getInstallation({

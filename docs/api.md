@@ -19,7 +19,7 @@ cancel and restart also require ownership and current migration permission.
 | `GET` | `/api/metrics` | Bearer-token Prometheus migration metrics |
 | `GET` | `/api/rate-limits` | Provider quotas, active count, and GitHub status |
 | `POST` | `/api/profile` | Start a provider profile (201, or 429 with Retry-After when busy) |
-| `POST` | `/api/profile/queue` | Discover and queue enterprise profiles (202) (`sourceProvider`, `scope: "enterprise"`, `enterprise`: GitHub enterprise slug or GitLab group). Returns `422` when no namespace remains after the configured scope and `502` with a safe `reason` when discovery fails |
+| `POST` | `/api/profile/queue` | Discover and queue enterprise profiles (202) (`sourceProvider`, `scope: "enterprise"`, `enterprise`: required enterprise slug on GitHub.com/GHE.com or top-level group on GitLab.com, optional for self-hosted sources). Returns `422` when no namespace remains after the configured scope and `502` with a safe `reason` when discovery fails |
 | `GET` | `/api/profile/queue` | Read pending and failed-to-start counts for `provider` |
 | `GET` | `/api/profile` | List profile runs |
 | `GET` | `/api/profile/discover` | Discover a page of visible namespaces for `provider`; pass the returned `next` as `cursor` |

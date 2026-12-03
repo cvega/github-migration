@@ -1,5 +1,21 @@
 import type { GitHubClient } from "./github";
 
+export async function siteOrganizationPage(
+  client: GitHubClient,
+  cursor: number,
+  signal: AbortSignal,
+) {
+  const { data, headers } = await client.orgs.list({
+    since: cursor,
+    per_page: 100,
+    request: { signal },
+  });
+  return {
+    organizations: data.map((org) => org.login),
+    next: headers.link?.includes('rel="next"') ? (data.at(-1)?.id ?? null) : null,
+  };
+}
+
 /** User membership for PATs; an installation token is scoped to one account. */
 export async function organizationPage(
   rest: GitHubClient,
