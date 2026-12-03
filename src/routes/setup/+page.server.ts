@@ -15,16 +15,38 @@ import { getSourceProviderAdapter } from "$lib/source-provider";
 import type { Actions, PageServerLoad, RequestEvent } from "./$types";
 import { setupSourceGroups } from "./setup-sources.server";
 
+const settingWords: Record<string, string> = {
+  GITHUB: "GitHub",
+  GITLAB: "GitLab",
+  BITBUCKET: "Bitbucket",
+  GHEC: "GHEC",
+  GHES: "GHES",
+  SSH: "SSH",
+  URL: "URL",
+  ID: "ID",
+  SHA256: "SHA256",
+  APP: "App",
+  DIR: "directory",
+  "*": "settings",
+};
+
+function setupIssueText(issue: string) {
+  return issue
+    .replace(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?:_\*)?(?![A-Z0-9_])/g, (setting) =>
+      setting
+        .split("_")
+        .map((word) => settingWords[word] ?? word.toLowerCase())
+        .join(" "),
+    )
+    .replace(/^[a-z]/, (letter) => letter.toUpperCase());
+}
+
 export const load: PageServerLoad = async ({ locals, parent }) => {
   requireAdminIfAuthEnabled(locals);
 
   const { targetProfiles = [], targetAuth } = await parent();
   const groups = setupSourceGroups();
-  const connected = new Set(
-    groups.flatMap(({ sources }) =>
-      sources.filter((source) => source.connected).map(({ id }) => id),
-    ),
-  );
+  const connected = new Set(groups.flatMap(({ sources }) => sources.map(({ id }) => id)));
   return {
     groups,
     connectedCount: connected.size,
@@ -47,7 +69,6 @@ export const load: PageServerLoad = async ({ locals, parent }) => {
           host: new URL(profile.apiUrl).host,
           key: JSON.stringify([profile.id, profile.apiUrl]),
           pinned: profile.organizations.length > 0,
-          setting: cloud ? "GHEC_TARGET_ORGS" : "GHES_TARGET_ORGS",
           organizations: listedOrganizations(profile),
           suggestions: !profile.organizations.length
             ? (await pickerTarget(profile)).organizations
@@ -55,10 +76,10 @@ export const load: PageServerLoad = async ({ locals, parent }) => {
           cloud,
           credential,
           ready: profile.serverMigrationReady,
-          targetIssues,
-          routes: routes.filter(
-            ({ edition, status }) => connected.has(edition) && status !== "unsupported",
-          ),
+          targetIssues: targetIssues.map(setupIssueText),
+          routes: routes
+            .filter(({ edition, status }) => connected.has(edition) && status !== "unsupported")
+            .map((route) => ({ ...route, issues: route.issues.map(setupIssueText) })),
         };
       }),
     ),
