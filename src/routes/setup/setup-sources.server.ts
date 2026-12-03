@@ -2,7 +2,7 @@ import { getServerSourceProviderAdapter } from "$lib/server/application/adapters
 import { isSourceAppConfigured } from "$lib/server/core/auth";
 import { config } from "$lib/server/core/config";
 import type { Hosting } from "$lib/server/core/config/hosting";
-import { SOURCE_EDITION_LABELS, SOURCE_EDITIONS, sourceEditionLabel } from "$lib/source/editions";
+import { sourceEditionLabel } from "$lib/source/editions";
 
 interface SourceFacts {
   scope: string;
@@ -52,21 +52,18 @@ const vendors = [
     provider: "github",
     name: "GitHub",
     icon: "mark-github",
-    settings: "GITHUB",
     facts: githubFacts,
   },
   {
     provider: "gitlab",
     name: "GitLab",
     icon: "gitlab-logo",
-    settings: "GITLAB",
     facts: gitlabFacts,
   },
   {
     provider: "bitbucket-server",
     name: "Bitbucket",
     icon: "bitbucket-logo",
-    settings: "BITBUCKET",
     facts: bitbucketFacts,
   },
 ] as const;
@@ -76,30 +73,27 @@ function sourceRow(vendor: (typeof vendors)[number], hosting: Hosting) {
   const adapter = getServerSourceProviderAdapter(provider);
   const { apiUrl, authAvailable } = adapter.connection(hosting);
   const edition = sourceEditionLabel(provider, apiUrl);
-  const fallback = SOURCE_EDITIONS[provider].find((entry) => entry.hosting === hosting);
-  const label = edition.host ? edition.label : fallback && SOURCE_EDITION_LABELS[fallback.id];
-  const connected = Boolean(edition.host && edition.hosting === hosting && authAvailable);
-  const transferReady = connected && !adapter.ghecArchive(hosting)?.issues().length;
+  if (!edition.host || edition.hosting !== hosting || !authAvailable) return null;
+  const transferReady = !adapter.ghecArchive(hosting)?.issues().length;
   return {
-    id: edition.host ? edition.id : fallback?.id,
-    label,
+    id: edition.id,
+    label: edition.label,
     hosting,
-    connected,
-    host: connected ? edition.host : "",
+    host: edition.host,
     transferReady,
-    facts: connected ? vendor.facts(hosting, transferReady) : null,
+    facts: vendor.facts(hosting, transferReady),
   };
 }
 
 export function setupSourceGroups() {
-  return vendors.map((vendor) => {
-    const { provider, name, icon, settings } = vendor;
-    return {
-      provider,
-      name,
-      icon,
-      settings,
-      sources: [sourceRow(vendor, "cloud"), sourceRow(vendor, "self-hosted")],
-    };
-  });
+  return vendors
+    .map((vendor) => ({
+      provider: vendor.provider,
+      name: vendor.name,
+      icon: vendor.icon,
+      sources: [sourceRow(vendor, "cloud"), sourceRow(vendor, "self-hosted")].filter(
+        (source) => source !== null,
+      ),
+    }))
+    .filter(({ sources }) => sources.length > 0);
 }
