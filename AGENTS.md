@@ -116,11 +116,20 @@ Read only the skill relevant to the work:
 
 If Svelte MCP is unavailable, use project checks and browser tooling and report the limitation. Follow [Migration Workbench](docs/design-system/migration-workbench.md), use approved client-safe DTOs, and test the affected interaction at desktop and 390px with long names, keyboard use and relevant empty/error states.
 
+A UI change must name its design reference: a `docs/design/*.md` file on
+`design/mappings-panel-mockups`, read with
+`git show origin/design/mappings-panel-mockups:<path>`. If a UI issue has no
+design reference, stop before editing and ask for one. Builders follow the
+reference; Claude reviews the result against it.
+
 ## Verification and generated files
 
 - Attach UI screenshots to the PR description or comments; never commit them
   to the repository. The only committed design images live on draft reference
   PRs that are never merged.
+- If GitHub image upload needs a sign-in the agent does not have, do not stop.
+  Save the captures locally, say in the PR body where they are and what they
+  show, and continue to review and merge. The operator attaches them if needed.
 - During development, run the nearest behavior tests and relevant gates, e.g.
   `bun run verify boundaries` after changing server imports.
 - Use existing dependency-injection test hooks for external I/O/time. Restore
