@@ -939,12 +939,10 @@ describe("recovery from crash images taken during a real run (synthetic wire)", 
   });
 
   test("request-scoped credentials are never a durable recovery path", async () => {
-    delete process.env.GITHUB_SOURCE_TOKEN;
     delete process.env.GHEC_TARGET_TOKEN;
     const wire = new SyntheticWire(defaultScenario());
     install(wire);
     const result = await startMigration("request-credentials", {
-      sourceToken: SOURCE_TOKEN,
       targetToken: TARGET_TOKEN,
     });
     expect(result.state).toBe("succeeded");

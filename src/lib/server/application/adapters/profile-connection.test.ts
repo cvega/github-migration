@@ -171,8 +171,9 @@ test("both configured editions are independently admitted, reported and authenti
     expect(checkMigrationAdmission({ sourceApiUrl: url, targetToken: "request" })).toEqual({
       admitted: true,
     });
-    expect(resolveSourceAuth(undefined, undefined, url)).toEqual({ token });
+    expect(resolveSourceAuth(url)).toEqual({ token });
   }
+  expect(() => resolveSourceAuth("https://other.example/api/v3")).toThrow("GITHUB_SOURCE_*");
   const requests: string[][] = [];
   const network = spyOn(globalThis, "fetch").mockImplementation((async (url, options) => {
     const req = new Request(url, options);

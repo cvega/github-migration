@@ -56,7 +56,6 @@ describe("batch restart endpoint", () => {
     expect((await POST(request("batch-one", { targetRepoVisibility: "secret" }))).status).toBe(400);
     const response = await POST(
       request("batch-one", {
-        sourceToken: "source",
         targetToken: "target",
       }),
     );

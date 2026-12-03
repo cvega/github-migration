@@ -379,21 +379,6 @@ describe.each(providers)("$provider to GHEC", (provider) => {
       expect(existsSync(current.archivePath)).toBe(false);
     });
 
-    test("refuses request-scoped source credentials before any remote call", async () => {
-      const current = scenario();
-      restore = provider.install(current);
-      await expect(
-        provider.run({
-          sourceProvider: provider.provider,
-          sourceRepo: "acme/widget",
-          targetOrg: "cloud",
-          sourceToken: "inert-request-token",
-          emit: () => {},
-        }),
-      ).rejects.toThrow("source credentials must be configured on the server");
-      expect(current.ops).toEqual([]);
-    });
-
     test("fails before exporting when the target organization is missing", async () => {
       const current = scenario({ orgExists: false });
       const result = await start(current);

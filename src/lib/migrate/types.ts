@@ -445,9 +445,7 @@ export type AuthInput =
  * the fields unique to each (e.g. `sourceRepo`, `repos`).
  */
 export interface MigrationOptions {
-  sourceToken?: string;
   targetToken?: string;
-  sourceApp?: AppAuth;
   targetApp?: AppAuth;
   noSslVerify?: boolean;
   skipReleases?: boolean;

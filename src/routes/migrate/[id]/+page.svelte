@@ -261,11 +261,8 @@
 	submitLabel={detail.decisionsNeeded ? "Restart from mapping" : "Restart Migration"}
 	sourceProvider={migration.sourceProvider}
 	productionLockText="Source repository will be locked during migration and archived after success."
-	sourceEnvApp={detail.envAuth.sourceEnvApp}
-	sourceEnvPat={detail.envAuth.sourceEnvPat}
 	targetEnvApp={detail.envAuth.targetEnvApp}
 	targetEnvPat={detail.envAuth.targetEnvPat}
-	allowOverride={detail.allowCredentialOverride}
 	onsubmit={(event) => detail.submitRestart(event)}
 >
 	{#snippet info()}

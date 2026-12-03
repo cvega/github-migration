@@ -17,9 +17,7 @@ export const RENAMED_SETTINGS = {
   GH_TARGET_APP_ID: "GHEC_TARGET_APP_ID",
   GH_TARGET_APP_INSTALLATION_ID: "GHEC_TARGET_APP_INSTALLATION_ID",
   GH_TARGET_APP_PRIVATE_KEY: "GHEC_TARGET_APP_PRIVATE_KEY",
-  GH_ALLOW_CREDENTIAL_OVERRIDE: "GITHUB_ALLOW_CREDENTIAL_OVERRIDE",
   GH_ALLOW_INSECURE_SOURCE_TLS: "GITHUB_SOURCE_INSECURE_TLS_URLS",
-  GH_ALLOWED_SOURCE_API_URLS: "GITHUB_SOURCE_ALLOWED_URLS",
   GITLAB_SOURCE_API_URL: "GITLAB_SOURCE_URL",
   GITLAB_SOURCE_PAT: "GITLAB_SOURCE_TOKEN",
   GITLAB_SOURCE_NAMESPACE: "GITLAB_SOURCE_GROUPS",
@@ -60,6 +58,15 @@ export const RENAMED_SETTINGS = {
  */
 export function assertNoRenamedSettings(source: EnvironmentSource = processEnvironment): void {
   const environment = source();
+  for (const name of [
+    "GITHUB_ALLOW_CREDENTIAL_OVERRIDE",
+    "GH_ALLOW_CREDENTIAL_OVERRIDE",
+    "GITHUB_SOURCE_ALLOWED_URLS",
+    "GH_ALLOWED_SOURCE_API_URLS",
+  ]) {
+    if (environment[name]?.trim())
+      throw new Error(`Remove ${name} and configure the GitHub source connection`);
+  }
   if (environment.BITBUCKET_SOURCE_EDITION?.trim())
     throw new Error(
       "Remove BITBUCKET_SOURCE_EDITION and configure the Bitbucket edition's source settings",

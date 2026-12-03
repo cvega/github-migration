@@ -344,7 +344,6 @@ describe("migration detail: following a migration", () => {
     const { controller, counts } = detailFixture();
     controller.mount();
     expect(counts().scopedWatches).toBe(0);
-    expect(controller.restartForm.state.sourceAuthMode).toBe("env-app");
     expect(controller.restartForm.state.targetAuthMode).toBe("env-pat");
   });
 });
@@ -464,12 +463,9 @@ describe("migration detail: header and presentation", () => {
     expect(controller.eventLogEmptyText).toBe("Waiting for events...");
     expect(controller.eventLogDownloadLabel).toBe("Download full event log");
     expect(controller.envAuth).toEqual({
-      sourceEnvApp: true,
-      sourceEnvPat: false,
       targetEnvApp: false,
       targetEnvPat: true,
     });
-    expect(controller.allowCredentialOverride).toBe(true);
     expect(controller.displayedPhase).toBe("PENDING_VALIDATION");
 
     fixture.state.data = pageData({ scoped: true, migration: migration({ state: "cancelled" }) });
@@ -720,11 +716,9 @@ describe("migration detail: restart", () => {
   test("opens a fresh restart form", () => {
     const { controller } = detailFixture();
     controller.restart.error = "Earlier failure";
-    controller.restartForm.state.sourceToken = "typed";
     controller.openRestart();
     expect(controller.restart.open).toBe(true);
     expect(controller.restart.error).toBe("");
-    expect(controller.restartForm.state.sourceToken).toBe("");
     expect(controller.restartForm.state.useSavedOptions).toBe(true);
   });
 
@@ -756,7 +750,6 @@ describe("migration detail: restart", () => {
 
   test("restarts a scoped migration with server credentials and reloads", async () => {
     const fixture = detailFixture(pageData({ scoped: true }), () => Response.json({}));
-    fixture.controller.restartForm.state.sourceToken = "ignored";
     fixture.controller.restart.show();
     await fixture.controller.submitRestart();
     expect(JSON.parse(String(fixture.requests[0]?.init?.body))).toEqual({});

@@ -9,7 +9,6 @@
 		variant = "section",
 		envApp,
 		envPat,
-		allowOverride = true,
 		required = false,
 		serverBadgeInHeader = false,
 		mode = $bindable(),
@@ -23,7 +22,6 @@
 		variant?: "section" | "inline";
 		envApp: boolean;
 		envPat: boolean;
-		allowOverride?: boolean;
 		required?: boolean;
 		serverBadgeInHeader?: boolean;
 		mode: AuthFieldMode;
@@ -53,15 +51,13 @@
 </script>
 
 {#if hasEnv && usingServer && serverBadgeInHeader}
-	{#if allowOverride}
-		<button
-			type="button"
-			onclick={useDifferentCredentials}
-			class="text-xs font-medium text-blue-400 transition-colors hover:text-blue-300"
-		>
-			Use different credentials
-		</button>
-	{/if}
+	<button
+		type="button"
+		onclick={useDifferentCredentials}
+		class="text-xs font-medium text-blue-400 transition-colors hover:text-blue-300"
+	>
+		Use different credentials
+	</button>
 {:else}
 	<div class="space-y-3">
 		{#if variant === "section"}
@@ -81,15 +77,13 @@
 					<Octicon name="shield-check" size={12} />
 					Authenticated
 				</span>
-				{#if allowOverride}
-					<button
-						type="button"
-						onclick={useDifferentCredentials}
-						class="text-xs font-medium text-blue-400 transition-colors hover:text-blue-300"
-					>
-						Use different credentials
-					</button>
-				{/if}
+				<button
+					type="button"
+					onclick={useDifferentCredentials}
+					class="text-xs font-medium text-blue-400 transition-colors hover:text-blue-300"
+				>
+					Use different credentials
+				</button>
 			</div>
 		{:else}
 			{@render credentialEntry()}

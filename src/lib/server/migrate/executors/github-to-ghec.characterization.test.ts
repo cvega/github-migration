@@ -56,7 +56,7 @@ function install(
       webUrl: "https://github.com",
       organizations: [],
     }),
-    resolveSourceAuth: (token) => ({ token: token ?? "inert-env-source" }),
+    resolveSourceAuth: () => ({ token: "inert-env-source" }),
     resolveTargetAuth: (token) => ({ token: token ?? "inert-env-target" }),
     createClients: (request) => {
       harness.clientRequests.push(request);
@@ -156,7 +156,6 @@ describe("start", () => {
     });
     const result = await run(current, {
       archiveSource: true,
-      sourceToken: "inert-request-source",
       targetToken: "inert-request-target",
       noSslVerify: true,
     });
@@ -182,7 +181,7 @@ describe("start", () => {
     expect(current.clientRequests).toEqual([
       {
         sourceApiUrl: "https://ghes.example/api/v3",
-        sourceAuth: { token: "inert-request-source" },
+        sourceAuth: { token: "inert-env-source" },
         targetApiUrl: "https://api.github.com",
         targetAuth: { token: "inert-request-target" },
         noSslVerify: true,

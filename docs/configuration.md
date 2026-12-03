@@ -23,7 +23,6 @@ GitHub.com and GitLab.com source settings to their Cloud blocks before startup.
 | `GH_MIGRATE_PASS` | First administrator's password (12–128 characters). Requires `GH_MIGRATE_USER` |
 | `GH_MIGRATE_ALLOW_UNAUTHENTICATED` | `true` runs without login on a trusted network. Startup fails if it is `true` while users or bootstrap credentials exist |
 | `GH_MIGRATE_METRICS_TOKEN` | Bearer token that enables the [metrics endpoint](api.md#prometheus-metrics); disabled when unset. No whitespace |
-| `GITHUB_ALLOW_CREDENTIAL_OVERRIDE` | Permit request-scoped GitHub credentials and source URL overrides. Default `true`; `.env.example` sets `false` |
 | `MIGRATION_RETENTION_DAYS` | Age limit for terminal migration history. Default `90`; `0` disables |
 | `MIGRATION_RETENTION_ROWS` | Row limit for terminal migrations. Default `100000`; `0` disables |
 | `PROFILE_RETENTION_DAYS` | Age limit for terminal profile history. Default `90`; `0` disables |
@@ -67,7 +66,8 @@ every request passes through that proxy; throttling uses the resolved address.
 | `GITHUB_SOURCE_APP_PRIVATE_KEY` | GitHub source App private key |
 | `GITHUB_SOURCE_ORGS` | GitHub source organization scope |
 | `GITHUB_SOURCE_INSECURE_TLS_URLS` | Comma-separated normalized GitHub source API URLs (including port and path) that may use `noSslVerify`. Empty by default |
-| `GITHUB_SOURCE_ALLOWED_URLS` | Allowlist for request-overridden GitHub source API URLs |
+
+Migration sources always use their configured credentials. Remove `GITHUB_ALLOW_CREDENTIAL_OVERRIDE` and `GITHUB_SOURCE_ALLOWED_URLS` from existing configuration before startup. GHEC destinations also accept request-scoped target credentials.
 
 ## GHEC Target
 

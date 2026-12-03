@@ -124,11 +124,7 @@ async function preflight(
 function createRequestClients(options: GitHubToGhecOptions, migration: Migration): GitHubClients {
   return dependencies.createClients({
     sourceApiUrl: migration.sourceApiUrl,
-    sourceAuth: dependencies.resolveSourceAuth(
-      options.sourceToken,
-      options.sourceApp,
-      migration.sourceApiUrl,
-    ),
+    sourceAuth: dependencies.resolveSourceAuth(migration.sourceApiUrl),
     targetApiUrl: migration.targetApiUrl,
     targetAuth: dependencies.resolveTargetAuth(options.targetToken, options.targetApp),
     noSslVerify: options.noSslVerify,
@@ -406,7 +402,7 @@ function createRecoveryClients(
   return dependencies.createClients({
     sourceApiUrl: migration.sourceApiUrl,
     noSslVerify: requestOptions?.noSslVerify,
-    sourceAuth: dependencies.resolveSourceAuth(undefined, undefined, migration.sourceApiUrl),
+    sourceAuth: dependencies.resolveSourceAuth(migration.sourceApiUrl),
     targetApiUrl: migration.targetApiUrl,
     targetAuth: dependencies.resolveTargetAuth(),
   });

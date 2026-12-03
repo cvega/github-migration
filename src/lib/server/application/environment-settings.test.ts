@@ -9,7 +9,6 @@ import {
   getAuthConfig,
   getFormDefaults,
   getGitHubSourceConfig,
-  isCredentialOverrideAllowed,
   isSourceAuthAvailable,
   isTargetAuthAvailable,
   resolveSourceAuth,
@@ -93,19 +92,6 @@ describe("GitHub source and target credentials", () => {
     });
     expect(resolveTargetAuth()).toEqual({ appId: "11", privateKey: PEM, installationId: 12 });
     expect(resolveTargetAuth("request-token")).toEqual({ token: "request-token" });
-  });
-
-  test.each([
-    [undefined, true],
-    ["", true],
-    ["yes", true],
-    ["false", false],
-    [" OFF ", false],
-    ["0", false],
-    ["No", false],
-  ])("credential override %p is allowed: %p", (value, allowed) => {
-    if (value !== undefined) set({ GITHUB_ALLOW_CREDENTIAL_OVERRIDE: value });
-    expect(isCredentialOverrideAllowed()).toBe(allowed);
   });
 
   test("form defaults drop an invalid source URL and de-duplicate organizations", () => {

@@ -158,11 +158,8 @@
 	directPassthroughLabel="Direct transfer (skip download/upload)"
 	sslVerifyLabel="Skip SSL verification (self-signed certs)"
 	visibilityId="batch-restart-visibility"
-	sourceEnvApp={controller.envAuth.sourceEnvApp}
-	sourceEnvPat={controller.envAuth.sourceEnvPat}
 	targetEnvApp={controller.envAuth.targetEnvApp}
 	targetEnvPat={controller.envAuth.targetEnvPat}
-	allowOverride={controller.allowCredentialOverride}
 	onsubmit={(event) => controller.submitRestart(event)}
 >
 	{#snippet info()}

@@ -125,10 +125,6 @@ export class BatchDetailController {
     return envAuthFlags(this.credentials);
   }
 
-  get allowCredentialOverride(): boolean {
-    return this.credentials.allowCredentialOverride ?? true;
-  }
-
   /** A serialized GHES queue waits while an earlier migration failed or needs review. */
   get queueBlocked(): boolean {
     const batch = this.batch;

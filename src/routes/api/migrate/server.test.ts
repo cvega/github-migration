@@ -5,16 +5,16 @@ import { migrateStore } from "$lib/server/migrate/database/schema";
 import { GET, POST } from "./+server";
 import { POST as postBatch } from "./batches/+server";
 
-let savedCredentialOverride: string | undefined;
+let savedSourceToken: string | undefined;
 
 beforeEach(() => {
-  savedCredentialOverride = process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE;
-  process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = "true";
+  savedSourceToken = process.env.GITHUB_CLOUD_SOURCE_TOKEN;
+  process.env.GITHUB_CLOUD_SOURCE_TOKEN = "fixture-source";
   initStore(":memory:", [migrateStore, authStore]);
 });
 afterEach(() => {
-  if (savedCredentialOverride === undefined) delete process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE;
-  else process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = savedCredentialOverride;
+  if (savedSourceToken === undefined) delete process.env.GITHUB_CLOUD_SOURCE_TOKEN;
+  else process.env.GITHUB_CLOUD_SOURCE_TOKEN = savedSourceToken;
   closeStore();
 });
 
@@ -78,7 +78,6 @@ describe("migration collection endpoint", () => {
           sourceRepo: "acme/widget",
           targetOrg: "target",
           targetProfileId: "missing",
-          sourceToken: "source-token",
           targetToken: "target-token",
         }),
       }),
@@ -114,7 +113,6 @@ test("single and batch requests stop before enqueuing any export when the target
             ...fields,
             targetProfileId: "ghec",
             targetOrg: "dest",
-            sourceToken: "unit-source",
             targetToken: "unit-target",
           }),
         }),

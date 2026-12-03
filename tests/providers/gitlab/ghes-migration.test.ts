@@ -74,7 +74,6 @@ const ENV_KEYS = [
   "GHES_TARGET_SSH_HOST",
   "GHES_TARGET_SSH_PRIVATE_KEY",
   "GHES_TARGET_SSH_HOST_KEY_SHA256",
-  "GITHUB_ALLOW_CREDENTIAL_OVERRIDE",
 ] as const;
 const saved = new Map<string, string | undefined>();
 let bundle: Buffer;
@@ -114,7 +113,6 @@ function configure(tier: GhesTier, archiveDirectory: string): void {
     GHES_TARGET_SSH_HOST_KEY_SHA256: `SHA256:${hostFingerprint}`,
   });
   delete process.env.GHES_TARGET_SSH_HOST;
-  delete process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE;
 }
 
 type Boundary = [
@@ -552,14 +550,10 @@ for (const tier of ghesTiers) {
       expect(validateAuthAvailable({ ...request, sourceRepo: "outside/widget" })).toContain(
         "is not configured for server credentials",
       );
-      expect(validateAuthAvailable({ ...request, sourceToken: "request" })).toBe(
-        "GitLab source credentials must be configured on the server",
-      );
       const other = tier.hosting === "cloud" ? "https://gitlab.example.invalid" : "https://gitlab.com";
       expect(validateAuthAvailable({ ...request, sourceApiUrl: other })).toContain(
         tier.hosting === "cloud" ? "GITLAB_SOURCE_*" : "GITLAB_CLOUD_SOURCE_*",
       );
-      process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = "true";
       expect(validateAuthAvailable({ ...request, targetToken: "request" })).toBe(
         "GHES target credentials must be configured on the server",
       );

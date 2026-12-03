@@ -43,7 +43,7 @@ export function configuredSources(
     github: {
       namespaces: data.formDefaults?.sourceOrgs ?? [],
       apiUrl: data.formDefaults?.sourceApiUrl ?? "",
-      ghecReady: false,
+      ghecReady: data.sourceAuth?.mode === "github-app" || !!data.sourceAuth?.hasEnvPat,
       ghesReady: false,
     },
     gitlab: {

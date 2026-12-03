@@ -260,16 +260,15 @@ describe("migration capability report", () => {
     });
   });
 
-  test("accepts request credentials only for the GitHub-to-GHEC route", () => {
+  test("accepts request target credentials with a configured source", () => {
+    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "fixture";
     expect(
       getMigrationCapability("github", "ghec", {
-        sourceAuthProvided: true,
         targetAuthProvided: true,
       }),
     ).toMatchObject({ status: "ready", reasons: [] });
     expect(
       getMigrationCapability("gitlab", "ghec", {
-        sourceAuthProvided: true,
         targetAuthProvided: true,
       }).reasons.map((reason) => reason.code),
     ).toEqual(["source-auth-missing", "gitlab-archive-storage-missing"]);

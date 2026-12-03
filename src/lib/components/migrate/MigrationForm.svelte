@@ -18,11 +18,8 @@
 		directPassthroughLabel = "Direct transfer",
 		sslVerifyLabel = "Skip SSL verification",
 		visibilityId = "restart-visibility",
-		sourceEnvApp,
-		sourceEnvPat,
 		targetEnvApp,
 		targetEnvPat,
-		allowOverride,
 		onsubmit,
 		info,
 	}: {
@@ -37,11 +34,8 @@
 		directPassthroughLabel?: string;
 		sslVerifyLabel?: string;
 		visibilityId?: string;
-		sourceEnvApp: boolean;
-		sourceEnvPat: boolean;
 		targetEnvApp: boolean;
 		targetEnvPat: boolean;
-		allowOverride: boolean;
 		onsubmit: (event: SubmitEvent) => void;
 		info: Snippet;
 	} = $props();
@@ -97,27 +91,12 @@
 				</div>
 			{/if}
 
-			{#if capabilities.requestSourceCredentials}
-				<AuthFields
-					title="Source Authentication"
-					icon="server"
-					envApp={sourceEnvApp}
-					envPat={sourceEnvPat}
-					{allowOverride}
-					bind:mode={form.state.sourceAuthMode}
-					bind:token={form.state.sourceToken}
-					bind:appId={form.state.sourceAppId}
-					bind:installationId={form.state.sourceAppInstallationId}
-					bind:appKey={form.state.sourceAppKey}
-				/>
-			{/if}
 
 			<AuthFields
 				title="Target Authentication"
 				icon="repo-push"
 				envApp={targetEnvApp}
 				envPat={targetEnvPat}
-				{allowOverride}
 				bind:mode={form.state.targetAuthMode}
 				bind:token={form.state.targetToken}
 				bind:appId={form.state.targetAppId}

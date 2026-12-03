@@ -63,11 +63,9 @@ export const CONFIG_CATALOG = {
   GHEC_TARGET_APP_ID: { section: "auth" },
   GHEC_TARGET_APP_PRIVATE_KEY: { section: "auth", secret: true },
   GHEC_TARGET_APP_INSTALLATION_ID: { section: "auth" },
-  GITHUB_ALLOW_CREDENTIAL_OVERRIDE: { section: "auth", default: "true", example: "false" },
 
   GITHUB_SOURCE_URL: { section: "sources.github" },
   GITHUB_SOURCE_ORGS: { section: "sources.github" },
-  GITHUB_SOURCE_ALLOWED_URLS: { section: "sources.github" },
   GITHUB_SOURCE_INSECURE_TLS_URLS: { section: "sources.github" },
 
   GITLAB_CLOUD_SOURCE_USERNAME: { section: "sources.gitlab" },

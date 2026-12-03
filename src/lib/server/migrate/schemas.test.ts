@@ -8,16 +8,34 @@ import {
 } from "./schemas";
 
 describe("migration request schemas", () => {
+  test("refuses request source credentials for single, batch and restart without exposing values", () => {
+    for (const schema of [createMigrationSchema, batchMigrationSchema, restartMigrationSchema]) {
+      for (const key of ["sourceToken", "sourceApp"]) {
+        expect(
+          validateBody(schema, {
+            sourceRepo: "a/b",
+            repos: ["a/b"],
+            targetOrg: "t",
+            targetProfileId: "ghec",
+            [key]: "fixture",
+          }),
+        ).toEqual({
+          ok: false,
+          error: `${key}: source credentials must be configured on the server`,
+        });
+      }
+    }
+  });
   test("parses a single request and strips unknown fields", () => {
     const result = validateBody(createMigrationSchema, {
       sourceRepo: "acme/widget",
       targetOrg: "acme-cloud",
-      sourceToken: "secret",
+      targetToken: "secret",
       ignored: "value",
     });
     expect(result).toEqual({
       ok: true,
-      value: { sourceRepo: "acme/widget", targetOrg: "acme-cloud", sourceToken: "secret" },
+      value: { sourceRepo: "acme/widget", targetOrg: "acme-cloud", targetToken: "secret" },
     });
   });
 
@@ -32,9 +50,9 @@ describe("migration request schemas", () => {
       ok: false,
       error: "sourceApiUrl: must be an HTTPS URL without credentials, query, or fragment",
     });
-    expect(validateBody(restartMigrationSchema, { sourceToken: "x".repeat(256) })).toMatchObject({
+    expect(validateBody(restartMigrationSchema, { targetToken: "x".repeat(256) })).toMatchObject({
       ok: false,
-      error: "sourceToken: must be at most 255 characters",
+      error: "targetToken: must be at most 255 characters",
     });
   });
 

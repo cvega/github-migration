@@ -75,9 +75,9 @@ function validateSourceUrl(
 }
 
 const optionFields = {
-  sourceToken: boundedString().optional(),
+  sourceToken: z.never({ error: "source credentials must be configured on the server" }).optional(),
   targetToken: boundedString().optional(),
-  sourceApp: appAuthSchema.optional(),
+  sourceApp: z.never({ error: "source credentials must be configured on the server" }).optional(),
   targetApp: appAuthSchema.optional(),
   noSslVerify: z.boolean().optional(),
   skipReleases: z.boolean().optional(),

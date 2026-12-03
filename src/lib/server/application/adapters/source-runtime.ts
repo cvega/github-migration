@@ -33,7 +33,6 @@ export function createMigrationSourceRuntime(): MigrationSourceRuntime {
       const requested = typeof input.sourceApiUrl === "string" ? input.sourceApiUrl.trim() : "";
       return getServerSourceProviderAdapter(getInputSourceProvider(input)).resolveSourceApiUrl(
         requested,
-        Boolean(input.sourceToken || input.sourceApp),
       );
     },
     getGitLabMigrationSourceClient: gitlabClient,

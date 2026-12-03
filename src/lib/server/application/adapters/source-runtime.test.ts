@@ -79,7 +79,6 @@ test("each provider resolves a blank source URL to its own server-configured sou
   try {
     const { resolveEffectiveSourceApiUrl: resolve } = createMigrationSourceRuntime();
     expect(resolve({})).toBe("https://ghes.example.com/api/v3");
-    expect(resolve({ sourceToken: "request" })).toBe("https://api.github.com");
     expect(resolve({ sourceProvider: "gitlab" })).toBe("https://gitlab.example.com/api/v4");
     expect(resolve({ sourceProvider: "gitlab", sourceApiUrl: " https://gl.example " })).toBe(
       "https://gl.example/api/v4",

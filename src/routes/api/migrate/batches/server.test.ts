@@ -4,18 +4,18 @@ import { migrateStore } from "$lib/server/migrate/database/schema";
 import { __setBatchRouteDependenciesForTests, GET, POST } from "./+server";
 
 let restore: (() => void) | undefined;
-let savedCredentialOverride: string | undefined;
+let savedSourceToken: string | undefined;
 
 beforeEach(() => {
-  savedCredentialOverride = process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE;
-  process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = "true";
+  savedSourceToken = process.env.GITHUB_CLOUD_SOURCE_TOKEN;
+  process.env.GITHUB_CLOUD_SOURCE_TOKEN = "fixture-source";
   initStore(":memory:", [migrateStore]);
 });
 afterEach(() => {
   restore?.();
   restore = undefined;
-  if (savedCredentialOverride === undefined) delete process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE;
-  else process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = savedCredentialOverride;
+  if (savedSourceToken === undefined) delete process.env.GITHUB_CLOUD_SOURCE_TOKEN;
+  else process.env.GITHUB_CLOUD_SOURCE_TOKEN = savedSourceToken;
   closeStore();
 });
 
@@ -34,7 +34,6 @@ test("rejects an unconfigured target profile", async () => {
         items: [{ sourceRepo: "acme/widget", targetRepo: "widget" }],
         targetOrg: "target",
         targetProfileId: "missing",
-        sourceToken: "source-token",
         targetToken: "target-token",
       }),
     }),

@@ -23,7 +23,7 @@ for (const mode of ["single", "batch"] as const) {
 			await page.getByLabel(/Repository name/).fill("api");
 		}
 		await page.getByRole("button", { name: "Continue to source access" }).click();
-		await page.getByLabel("Personal access token", { exact: true }).fill("fixture-source");
+		await expect(page.getByLabel("Personal access token", { exact: true })).toHaveCount(0);
 		await page.getByRole("button", { name: "Continue to target" }).click();
 		await page.getByLabel("Personal access token", { exact: true }).fill("fixture-target");
 		await page.getByRole("button", { name: "Continue to options" }).click();

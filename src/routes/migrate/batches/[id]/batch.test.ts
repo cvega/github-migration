@@ -79,8 +79,7 @@ function batchFixture(
   const controller = new BatchDetailController({
     getData: () => state.data as never,
     getCredentialSettings: () => ({
-      sourceAuth: { hasEnvPat: true },
-      allowCredentialOverride: false,
+      targetAuth: { hasEnvPat: true },
     }),
     getSearchParams: () => new URLSearchParams("status=failed&page=1"),
     invalidateAll: async () => {
@@ -237,12 +236,9 @@ describe("batch detail: progress", () => {
     expect(controller.sourcePlatform.label).toBe("GitLab");
     expect(controller.targetPlatform.label).toBeString();
     expect(controller.envAuth).toEqual({
-      sourceEnvApp: false,
-      sourceEnvPat: true,
       targetEnvApp: false,
-      targetEnvPat: false,
+      targetEnvPat: true,
     });
-    expect(controller.allowCredentialOverride).toBe(false);
   });
 });
 
@@ -250,7 +246,6 @@ describe("batch detail: live updates", () => {
   test("streams events, ticks the clock and debounces a reload per burst", () => {
     const fixture = batchFixture();
     const stop = fixture.controller.mount();
-    expect(fixture.controller.restartForm.state.sourceAuthMode).toBe("env-pat");
     fixture.controller.scheduleRefreshForLatestEvent();
     expect(fixture.timeouts.size).toBe(0);
     fixture.stream.events = [snapshotEvent("a", 1)];

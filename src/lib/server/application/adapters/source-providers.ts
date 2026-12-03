@@ -49,7 +49,7 @@ export interface ServerSourceProviderAdapter {
    * server-configured source, except that GitHub request credentials default to
    * the public API instead.
    */
-  resolveSourceApiUrl(requested: string, hasRequestCredentials: boolean): string;
+  resolveSourceApiUrl(requested: string): string;
   /** Null when a GHEC migration needs no archive transport from the dashboard. */
   ghecArchive(hosting?: Hosting): GhecArchiveTransport | null;
   /** GHES execution settings that are missing or invalid; null when GHES is not an execution route. */
@@ -69,10 +69,8 @@ const github: ServerSourceProviderAdapter = {
     getGitHubSourceConfig("cloud").authAvailable ||
     config.sources.github.apiUrl("cloud") !== PUBLIC_GITHUB_API_URL,
   connection: getGitHubSourceConfig,
-  resolveSourceApiUrl: (requested, hasRequestCredentials) => {
-    const serverUrl = hasRequestCredentials ? "" : getFormDefaults().sourceApiUrl;
-    return normalizeGitHubApiUrl(requested || serverUrl || PUBLIC_GITHUB_API_URL);
-  },
+  resolveSourceApiUrl: (requested) =>
+    normalizeGitHubApiUrl(requested || getFormDefaults().sourceApiUrl || PUBLIC_GITHUB_API_URL),
   ghecArchive: () => null,
   ghesConfigIssues: null,
 };

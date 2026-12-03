@@ -6,12 +6,7 @@ import type {
   MigrationOptions,
 } from "$lib/migrate/types";
 import { supportsMigrationTarget } from "$lib/migration-target";
-import {
-  isSourceAppConfigured,
-  isSourceAuthAvailable,
-  isTargetAppConfigured,
-  isTargetAuthAvailable,
-} from "$lib/server/core/auth";
+import { isTargetAppConfigured, isTargetAuthAvailable } from "$lib/server/core/auth";
 import {
   type CredentialScopeInput,
   getInputSourceProvider,
@@ -19,9 +14,7 @@ import {
 } from "$lib/server/core/credential-scope";
 import { sourceTlsPolicyError } from "$lib/server/core/github";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
-import { matchSourceEdition } from "$lib/source/editions";
 import {
-  findSourceProviderAdapter,
   getMigrationExecutor,
   getSourceProviderAdapter,
   type SourceProvider,
@@ -74,23 +67,10 @@ export function validatePersistedServerCredentialScope(input: CredentialScopeInp
 
 export function determineAuthModeFromRequest(request: CreateMigrationRequest): AuthMode {
   if (getMigrationTargetProfile(request.targetProfileId)?.platform === "ghes") return "env-pat";
-  if (request.sourceToken || request.targetToken) return "request-pat";
-  if (request.sourceApp || request.targetApp) return "request-app";
-  // Sources without request credentials authenticate with their own server
-  // configuration, so only the GitHub target side selects an auth mode.
-  if (
-    !findSourceProviderAdapter(request.sourceProvider ?? "github")?.capabilities
-      .requestSourceCredentials
-  ) {
-    if (isTargetAppConfigured()) return "env-app";
-    if (isTargetAuthAvailable()) return "env-pat";
-    return "request-pat";
-  }
-  const hosting = request.sourceApiUrl
-    ? matchSourceEdition("github", request.sourceApiUrl)?.hosting
-    : undefined;
-  if (isSourceAppConfigured(hosting) && isTargetAppConfigured()) return "env-app";
-  if (isSourceAuthAvailable(hosting) && isTargetAuthAvailable()) return "env-pat";
+  if (request.targetToken) return "request-pat";
+  if (request.targetApp) return "request-app";
+  if (isTargetAppConfigured()) return "env-app";
+  if (isTargetAuthAvailable()) return "env-pat";
   return "request-pat";
 }
 

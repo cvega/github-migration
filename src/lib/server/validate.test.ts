@@ -99,8 +99,6 @@ describe("validateAuthAvailable", () => {
     "GHEC_TARGET_APP_ID",
     "GHEC_TARGET_APP_PRIVATE_KEY",
     "GHEC_TARGET_APP_INSTALLATION_ID",
-    "GITHUB_ALLOW_CREDENTIAL_OVERRIDE",
-    "GITHUB_SOURCE_ALLOWED_URLS",
     "GITHUB_SOURCE_INSECURE_TLS_URLS",
     "GITHUB_SOURCE_URL",
     "GITHUB_SOURCE_ORGS",
@@ -158,14 +156,14 @@ describe("validateAuthAvailable", () => {
     ).toContain("not configured");
   });
 
-  test("accepts a per-request token on both sides", () => {
-    expect(validateAuthAvailable({ sourceToken: "s", targetToken: "t" })).toBeNull();
+  test("accepts a per-request token for the target", () => {
+    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "fixture";
+    expect(validateAuthAvailable({ targetToken: "t" })).toBeNull();
   });
 
-  test("accepts a per-request app on both sides", () => {
-    expect(
-      validateAuthAvailable({ sourceApp: { appId: "1" }, targetApp: { appId: "2" } }),
-    ).toBeNull();
+  test("accepts a per-request app for the target", () => {
+    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "fixture";
+    expect(validateAuthAvailable({ targetApp: { appId: "2" } })).toBeNull();
   });
 
   test("rejects when source auth is missing", () => {
@@ -174,20 +172,12 @@ describe("validateAuthAvailable", () => {
   });
 
   test("rejects when target auth is missing", () => {
-    const err = validateAuthAvailable({ sourceToken: "s" });
+    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "fixture";
+    const err = validateAuthAvailable({});
     expect(err).toContain("target");
   });
 
-  test("rejects request credentials when credential override is disabled", () => {
-    process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = "false";
-    process.env.GITHUB_SOURCE_TOKEN = "env-source";
-    process.env.GHEC_TARGET_TOKEN = "env-target";
-
-    expect(validateAuthAvailable({ sourceToken: "request-source" })).toMatch(/override.*disabled/i);
-  });
-
-  test("allows server credentials when credential override is disabled", () => {
-    process.env.GITHUB_ALLOW_CREDENTIAL_OVERRIDE = "false";
+  test("allows configured source and target credentials", () => {
     process.env.GITHUB_CLOUD_SOURCE_TOKEN = "env-source";
     process.env.GHEC_TARGET_TOKEN = "env-target";
 
@@ -229,27 +219,6 @@ describe("validateAuthAvailable", () => {
     expect(validateAuthAvailable({ sourceApiUrl: "https://attacker.example/api/v3" })).toMatch(
       /Selected migration connection is unavailable/,
     );
-  });
-
-  test("allows another source origin when the caller supplies source credentials", () => {
-    process.env.GHEC_TARGET_TOKEN = "env-target";
-    process.env.GITHUB_SOURCE_ALLOWED_URLS = "https://another-ghes.example/api/v3";
-    expect(
-      validateAuthAvailable({
-        sourceApiUrl: "https://another-ghes.example/api/v3",
-        sourceToken: "caller-owned",
-      }),
-    ).toBeNull();
-  });
-
-  test("rejects an unlisted source origin even when the caller supplies credentials", () => {
-    process.env.GHEC_TARGET_TOKEN = "env-target";
-    expect(
-      validateAuthAvailable({
-        sourceApiUrl: "https://internal.example/api/v3",
-        sourceToken: "caller-owned",
-      }),
-    ).toMatch(/administrator-approved source allowlist/i);
   });
 
   test("limits server credentials to configured source and target organizations", () => {
@@ -444,45 +413,30 @@ describe("validateAuthAvailable", () => {
     );
   });
 
-  test("caller-owned credentials do not inherit server organization restrictions", () => {
-    process.env.GITHUB_SOURCE_ORGS = "acme";
+  test("caller-owned target credentials do not inherit target organization restrictions", () => {
+    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "fixture";
+    process.env.GITHUB_CLOUD_SOURCE_ORGS = "acme";
     process.env.GHEC_TARGET_ORGS = "acme-cloud";
 
     expect(
       validateAuthAvailable({
-        sourceRepo: "other/widget",
+        sourceRepo: "acme/widget",
         targetOrg: "other-cloud",
-        sourceToken: "caller-source",
         targetToken: "caller-target",
       }),
     ).toBeNull();
   });
 
-  test("caller-owned GitHub credentials do not inherit the server source URL", () => {
-    process.env.GITHUB_SOURCE_URL = "https://ghes.example.com/api/v3";
-
-    expect(resolveEffectiveSourceApiUrl({ sourceToken: "caller-token" })).toBe(
-      "https://api.github.com",
-    );
-    expect(resolveEffectiveSourceApiUrl({ sourceApp: { appId: "1" } })).toBe(
-      "https://api.github.com",
-    );
-    expect(resolveEffectiveSourceApiUrl({ sourceToken: "caller-token", sourceApiUrl: 42 })).toBe(
-      "https://api.github.com",
-    );
-  });
-
   test("defaults non-string target IDs but rejects unknown profile names", () => {
+    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "fixture";
     expect(
       validateAuthAvailable({
-        sourceToken: "source-token",
         targetToken: "target-token",
         targetProfileId: 42,
       }),
     ).toBeNull();
     expect(
       validateAuthAvailable({
-        sourceToken: "source-token",
         targetToken: "target-token",
         targetProfileId: "missing",
       }),
@@ -531,28 +485,9 @@ describe("validateAuthAvailable", () => {
     expect(resolveEffectiveSourceApiUrl(input)).toBe("http://bitbucket.example.com/rest/api/1.0");
   });
 
-  test("trims allowlist entries and ignores blank or invalid administrator URLs", () => {
-    process.env.GHEC_TARGET_TOKEN = "target-token";
-    process.env.GITHUB_SOURCE_ALLOWED_URLS = " , not-a-url, https://allowed.example.com/api/v3/ , ";
-
-    expect(
-      validateAuthAvailable({
-        sourceToken: "caller-token",
-        sourceApiUrl: "https://allowed.example.com/api/v3",
-      }),
-    ).toBeNull();
-    expect(
-      validateAuthAvailable({
-        sourceToken: "caller-token",
-        sourceApiUrl: "https://not-allowed.example.com/api/v3",
-      }),
-    ).toContain("administrator-approved");
-  });
-
   test("categorizes an invalid requested source URL before capability checks", () => {
     expect(
       validateAuthAvailable({
-        sourceToken: "source-token",
         targetToken: "target-token",
         sourceApiUrl: "not-a-url",
       }),
@@ -622,20 +557,13 @@ describe("validateAuthAvailable", () => {
     expect(resolveEffectiveSourceApiUrl(input)).toBe("https://gitlab.example.com/api/v4");
   });
 
-  test("rejects GitLab request credentials, changed origins, and out-of-scope namespaces", () => {
+  test("rejects GitLab origin changes and out-of-scope namespaces", () => {
     process.env.GITLAB_SOURCE_URL = "https://gitlab.example.com";
     process.env.GITLAB_SOURCE_TOKEN = "gitlab-token";
     process.env.GITLAB_SOURCE_GROUPS = "platform/services";
     process.env.ARCHIVE_DIR = "/tmp/gitlab-archives";
     process.env.GHEC_TARGET_TOKEN = "target-token";
 
-    expect(
-      validateAuthAvailable({
-        sourceProvider: "gitlab",
-        sourceToken: "request-token",
-        targetToken: "target-token",
-      }),
-    ).toMatch(/configured on the server/i);
     expect(
       validateAuthAvailable({
         sourceProvider: "gitlab",
@@ -648,14 +576,7 @@ describe("validateAuthAvailable", () => {
     ).toMatch(/GitLab namespace.*not configured/i);
   });
 
-  test("rejects Bitbucket request credentials and GitHub-only source options", () => {
-    expect(
-      validateAuthAvailable({
-        sourceProvider: "bitbucket-server",
-        sourceToken: "request-token",
-        targetToken: "target-token",
-      }),
-    ).toMatch(/configured on the server/i);
+  test("rejects GitHub-only source options for Bitbucket", () => {
     expect(
       validateAuthAvailable({
         sourceProvider: "bitbucket-server",
@@ -665,10 +586,11 @@ describe("validateAuthAvailable", () => {
     ).toMatch(/do not support/i);
   });
 
-  test("requires an exact TLS exception in addition to the credential allowlist", () => {
+  test("requires an exact TLS exception for the configured GitHub source", () => {
     const sourceApiUrl = "https://source.example:8443/team/api/v3";
-    const input = { sourceApiUrl, sourceToken: "s", targetToken: "t", noSslVerify: true };
-    process.env.GITHUB_SOURCE_ALLOWED_URLS = sourceApiUrl;
+    const input = { sourceApiUrl, targetToken: "t", noSslVerify: true };
+    process.env.GITHUB_SOURCE_URL = sourceApiUrl;
+    process.env.GITHUB_SOURCE_TOKEN = "fixture";
     for (const policy of [
       "",
       "*",
@@ -680,8 +602,6 @@ describe("validateAuthAvailable", () => {
     }
     process.env.GITHUB_SOURCE_INSECURE_TLS_URLS = `invalid, ${sourceApiUrl}/`;
     expect(validateAuthAvailable(input)).toBeNull();
-    delete process.env.GITHUB_SOURCE_ALLOWED_URLS;
-    expect(validateAuthAvailable(input)).toContain("allowlist");
   });
 
   test("rejects each GitHub-only source option for every non-GitHub provider", () => {
