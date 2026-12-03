@@ -12,13 +12,9 @@ import {
   writeIdentityCsv,
 } from "$lib/server/migrate/identity-input";
 import { mappingParts } from "$lib/source/mapping-key";
+import { selectedGhesSource } from "./mapping-sources";
 import { draftCsvRows, profileDraft } from "./profile-draft";
-import {
-  configuredMappingApi,
-  isMappingScope,
-  type MappingTarget,
-  selectedReclaimOrigin,
-} from "./saved";
+import { isMappingScope, type MappingTarget, selectedReclaimOrigin } from "./saved";
 
 /**
  * The rows Mappings lists for one identity type in this scope: approved
@@ -30,17 +26,12 @@ function exportedMappings(
   organization: string,
   sourceKind: IdentitySourceKind,
   origin: string,
+  api?: string,
 ): IdentityMapping[] {
-  const ghes = sourceKind.startsWith("ghe-migrator:");
-  const api = configuredMappingApi(sourceKind);
-  return listIdentityMappings(
-    target.apiUrl,
-    organization,
-    ghes ? (URL.parse(api)?.origin ?? "") : origin,
-  ).filter(
+  return listIdentityMappings(target.apiUrl, organization, origin).filter(
     (mapping) =>
       mapping.sourceKind === sourceKind &&
-      (!ghes || mappingParts(mapping.sourceIdentity)?.api === api) &&
+      (!api || mappingParts(mapping.sourceIdentity)?.api === api) &&
       (mapping.status === "approved" ||
         (mapping.status === "unmapped" && sourceKind.startsWith("ghe-migrator:"))),
   );
@@ -61,21 +52,26 @@ export async function exportMappingsCsv(url: URL, locals: App.Locals): Promise<R
   if (!target || !isMappingScope(target, organization, sourceKind))
     error(400, "Choose a configured target, organization, and identity type.");
   const mode = url.searchParams.get("draft");
-  let origin: string;
-  try {
-    origin = selectedReclaimOrigin(url.searchParams, sourceKind);
-  } catch {
-    error(400, "Choose a configured reclaim source.");
-  }
+  const origin = selectedReclaimOrigin(url.searchParams, sourceKind);
+  const source = sourceKind.startsWith("ghe-migrator:")
+    ? selectedGhesSource(sourceKind, url.searchParams.get("sourceOrigin"))
+    : null;
   let rows: IdentityCsvRow[];
   if (mode !== null) {
-    const draft = profileDraft(target, organization, sourceKind);
+    if (!source) error(400, "Choose a GHES identity type.");
+    const draft = profileDraft(target, organization, sourceKind, source);
     if (mode === "summary")
       return json(draft.summary, { headers: { "cache-control": "no-store" } });
     if (!draft.rows.length) error(404, "No profiled identities are available to export.");
     rows = await draftCsvRows(target, organization, sourceKind, draft, mode !== "stored-csv");
   } else {
-    rows = exportedMappings(target, organization, sourceKind, origin);
+    rows = exportedMappings(
+      target,
+      organization,
+      sourceKind,
+      source?.origin ?? origin,
+      source?.apiUrl,
+    );
   }
   if (rows.length > MAX_CSV_ROWS)
     error(413, `This export exceeds the CSV import limit of ${MAX_CSV_ROWS} mappings.`);

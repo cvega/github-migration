@@ -1,7 +1,6 @@
-import { fail } from "@sveltejs/kit";
+import { error, fail, isHttpError } from "@sveltejs/kit";
 import { MAX_CSV_BYTES } from "$lib/migrate/csv-limits";
 import { type GhesDecision, isGhesDecision } from "$lib/migrate/ghes-decisions";
-import { configuredGrantSource } from "$lib/server/application/self-service/grants";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { config } from "$lib/server/core/config";
 import { getListedTarget } from "$lib/server/core/target-list";
@@ -22,8 +21,8 @@ import { isAtlassianAccountId } from "$lib/source/bitbucket-cloud-account";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { mappingKey, mappingParts, mappingSource } from "$lib/source/mapping-key";
 import { isSourceProvider } from "$lib/source-provider";
+import { configuredMappingSources, selectedGhesSource } from "./mapping-sources";
 import { profileRecords } from "./profile-draft";
-import { configuredReclaimSources } from "./reclaim-sources";
 
 const STALE_ROW = "The mapping changed or was removed. Reload before editing.";
 
@@ -45,15 +44,16 @@ function referencedIdentity(
   data: FormData,
 ): string | null {
   const key = String(data.get("sourceKey") ?? "");
-  return (
-    findIdentityMapping(
-      targetApiUrl,
-      organization,
-      sourceKind,
-      key,
-      String(data.get("sourceOrigin") ?? ""),
-    )?.sourceIdentity ?? null
+  const origin = data.get("sourceOrigin");
+  const row = findIdentityMapping(
+    targetApiUrl,
+    organization,
+    sourceKind,
+    key,
+    String(origin ?? ""),
   );
+  if (!row || (origin !== null && row.sourceOrigin !== origin)) return null;
+  return row.sourceIdentity;
 }
 
 export function editSavedMapping(data: FormData, locals: App.Locals) {
@@ -170,28 +170,40 @@ async function uploadedCsvText(file: File): Promise<string> {
   }
 }
 
-export function configuredMappingApi(sourceKind: IdentitySourceKind) {
-  return sourceKind.startsWith("ghe-migrator:")
-    ? configuredGrantSource(sourceKind.includes("gitlab") ? "gitlab" : "bitbucket-server")
-    : "";
-}
-
 function manualSourceKey(
-  api: string,
+  source: ReturnType<typeof selectedGhesSource>,
   kind: IdentitySourceKind,
   target: MappingTarget,
   org: string,
   name: string,
 ) {
+  const api = source.apiUrl;
   const key = mappingKey(api, name);
   if (
     api === BITBUCKET_CLOUD_API_URL &&
     kind === "ghe-migrator:bitbucket-server" &&
     !isAtlassianAccountId(name) &&
-    !profileRecords(target, org, kind).records.has(key)
+    !profileRecords(target, org, kind, source).records.has(key)
   )
     throw new Error("Choose a profiled person or enter an Atlassian account ID.");
   return key;
+}
+
+function submittedSource(data: FormData, sourceKind: IdentitySourceKind) {
+  const source = sourceKind.startsWith("ghe-migrator:")
+    ? selectedGhesSource(sourceKind, data.get("sourceOrigin"))
+    : null;
+  const api = source?.apiUrl;
+  if (source && data.has("sourceKey") && mappingParts(String(data.get("sourceKey")))?.api !== api)
+    throw new Error("Choose a configured source.");
+  if (
+    data.has("workspace") &&
+    data.get("workspace") !== (config.sources.bitbucket.cloudWorkspace() ?? "")
+  )
+    throw new Error("The configured workspace changed. Reload before saving.");
+  if (data.has("source") && (!api || data.get("source") !== mappingSource(sourceKind, api)))
+    throw new Error("The configured source changed. Reload before saving.");
+  return source;
 }
 
 async function submittedMappings(
@@ -201,14 +213,7 @@ async function submittedMappings(
   sourceKind: IdentitySourceKind,
   reclaimOrigin: string,
 ): Promise<ParsedIdentityCsv | null> {
-  const api = configuredMappingApi(sourceKind);
-  if (
-    data.has("workspace") &&
-    data.get("workspace") !== (config.sources.bitbucket.cloudWorkspace() ?? "")
-  )
-    throw new Error("The configured workspace changed. Reload before saving.");
-  if (data.has("source") && (!api || data.get("source") !== mappingSource(sourceKind, api)))
-    throw new Error("The configured source changed. Reload before saving.");
+  const source = submittedSource(data, sourceKind);
   const name = String(data.get("sourceIdentity") ?? "");
   const file = data.get("csv");
   if (file instanceof File && file.size > 0) {
@@ -216,15 +221,15 @@ async function submittedMappings(
     return parseIdentityCsv(
       sourceKind,
       await uploadedCsvText(file),
-      api || reclaimOrigin,
+      source?.apiUrl ?? reclaimOrigin,
       organization,
     );
   }
   const mapping = validateIdentityInput(sourceKind, {
     sourceIdentity: data.has("sourceKey")
       ? (referencedIdentity(target.apiUrl, organization, sourceKind, data) ?? "")
-      : sourceKind.startsWith("ghe-migrator:")
-        ? manualSourceKey(api, sourceKind, target, organization, name)
+      : source
+        ? manualSourceKey(source, sourceKind, target, organization, name)
         : name,
     targetLogin: String(data.get("targetLogin") ?? ""),
     decision: formDecision(data),
@@ -240,7 +245,7 @@ function reclaimSource(data: FormData, target: MappingTarget, kind: IdentitySour
   const provider = data.get("reclaimProvider");
   if (kind !== "mannequin-login" || target.platform !== "ghec" || !isSourceProvider(provider))
     throw new Error("Choose a configured reclaim source.");
-  const source = configuredReclaimSources().find(
+  const source = configuredMappingSources().find(
     (source) => source.provider === provider && source.origin === data.get("sourceOrigin"),
   );
   if (
@@ -259,9 +264,8 @@ export function selectedReclaimOrigin(params: FormData | URLSearchParams, kind: 
 function selectedCsvSource(params: FormData | URLSearchParams, kind: string) {
   const origin = params.get("csvOrigin");
   if (!origin) return null;
-  const source = configuredReclaimSources().find((source) => source.origin === origin);
-  if (!kind.startsWith("mannequin-") || !source)
-    throw new Error("Choose a configured reclaim source.");
+  const source = configuredMappingSources().find((source) => source.origin === origin);
+  if (!kind.startsWith("mannequin-") || !source) error(400, "Choose a configured reclaim source.");
   return source;
 }
 
@@ -303,7 +307,11 @@ export async function saveMappingInput(data: FormData, locals: App.Locals) {
     };
   } catch (error) {
     return fail(400, {
-      error: error instanceof Error ? error.message : "Could not save mappings.",
+      error: isHttpError(error)
+        ? error.body.message
+        : error instanceof Error
+          ? error.message
+          : "Could not save mappings.",
     });
   }
 }

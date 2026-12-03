@@ -170,7 +170,7 @@ test("exports user decisions with exact keys and imports filled-in rows back", a
 		await open(page);
 		await page.getByRole("button", { name: "Export CSV" }).click();
 		await expect(page.getByRole("heading", { name: "Export user mappings" })).toBeVisible();
-		await page.getByLabel("Source identity type").selectOption("ghe-migrator:bitbucket-server");
+		await page.getByLabel("Source identity type").selectOption({ label: "Bitbucket Data Center · bitbucket.invalid" });
 		await expect(
 			page.getByText("User decisions apply to this GHES instance, so every organization exports the same users.", { exact: false }),
 		).toBeVisible();
@@ -180,7 +180,7 @@ test("exports user decisions with exact keys and imports filled-in rows back", a
 	}
 
 	await page.getByRole("button", { name: "Export CSV" }).click();
-	await page.getByLabel("Source identity type").selectOption("ghe-migrator:bitbucket-server");
+	await page.getByLabel("Source identity type").selectOption({ label: "Bitbucket Data Center · bitbucket.invalid" });
 	const [download] = await Promise.all([
 		page.waitForEvent("download"),
 		page.getByRole("button", { name: "Download CSV" }).click(),
@@ -206,7 +206,7 @@ test("exports user decisions with exact keys and imports filled-in rows back", a
 	const filled = csv.replace("admin,,", "admin,admin-bitbucket,keep_separate");
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.getByRole("button", { name: "Import CSV" }).click();
-	await page.getByLabel("Source identity type").selectOption("ghe-migrator:bitbucket-server");
+	await page.getByLabel("Source identity type").selectOption({ label: "Bitbucket Data Center · bitbucket.invalid" });
 	await expect(page.getByText("source,source_username,ghes_username,decision", { exact: true })).toBeVisible();
 	await page.getByLabel("CSV file").setInputFiles({ name: "users.csv", mimeType: "text/csv", buffer: Buffer.from(filled) });
 	await page.getByRole("button", { name: "Import mappings" }).click();

@@ -1,7 +1,5 @@
-import { error } from "@sveltejs/kit";
 import { isReservedGhesLogin } from "$lib/migrate/ghes-decisions";
 import type { MigrationTargetProfile } from "$lib/migration-target";
-import { configuredGrantSource } from "$lib/server/application/self-service/grants";
 import { validateCredentialScope } from "$lib/server/core/credential-scope";
 import { getMigrationTargetClient } from "$lib/server/core/targets";
 import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
@@ -24,12 +22,6 @@ type ProfileIdentity = {
   nickname?: string;
   accountId?: string;
 };
-
-function draftProvider(kind: IdentitySourceKind): SourceProvider {
-  if (kind.startsWith("ghe-migrator:gitlab")) return "gitlab";
-  if (kind.startsWith("ghe-migrator:bitbucket-server")) return "bitbucket-server";
-  error(400, "Choose a GHES identity type.");
-}
 
 function authorizedRepositories(
   run: ReturnType<typeof latestSourceReports>[number],
@@ -65,16 +57,11 @@ type ProfileRecord = {
   accountId?: string;
 };
 
-function defaultDraftSource(kind: IdentitySourceKind) {
-  const provider = draftProvider(kind);
-  return { provider, apiUrl: configuredGrantSource(provider) };
-}
-
 export function profileRecords(
   target: Target,
   org: string,
   kind: IdentitySourceKind,
-  source: { provider: SourceProvider; apiUrl: string } = defaultDraftSource(kind),
+  source: { provider: SourceProvider; apiUrl: string },
   scopedReports?: ReturnType<typeof latestSourceReports>,
   directOnly = scopedReports !== undefined,
 ) {
@@ -156,6 +143,7 @@ export function profileDraft(
   target: Target,
   org: string,
   kind: IdentitySourceKind,
+  source: { provider: SourceProvider; apiUrl: string },
   scopedReports?: ReturnType<typeof latestSourceReports>,
   directOnly = scopedReports !== undefined,
 ) {
@@ -163,13 +151,13 @@ export function profileDraft(
     target,
     org,
     kind,
-    undefined,
+    source,
     scopedReports,
     directOnly,
   );
-  const origin = URL.parse(configuredGrantSource(draftProvider(kind)))?.origin;
+  const origin = new URL(source.apiUrl).origin;
   const mapped: string[] = [];
-  for (const saved of listIdentityMappings(target.apiUrl, org, origin ?? "")) {
+  for (const saved of listIdentityMappings(target.apiUrl, org, origin)) {
     if (
       saved.sourceKind === kind &&
       saved.status === "approved" &&

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { parse } from "csv-parse/sync";
 import { homeSummary } from "$lib/server/application/dashboard/home";
+import { identityMappingSummary } from "$lib/server/application/identity-mappings/catalog";
 import { assignGrant } from "$lib/server/application/self-service/grants";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import * as targets from "$lib/server/core/targets";
@@ -26,6 +27,7 @@ const keys = [
   "BITBUCKET_SOURCE_PROJECTS",
   "BITBUCKET_SOURCE_URL",
   "GITLAB_SOURCE_URL",
+  "GITLAB_SOURCE_TOKEN",
   "GITLAB_SOURCE_GROUPS",
   "GITLAB_CLOUD_SOURCE_TOKEN",
   "GHEC_TARGET_TOKEN",
@@ -63,9 +65,11 @@ async function download(
   org: string,
   sourceKind: string,
   draft?: string,
+  sourceOrigin?: string,
 ): Promise<Response> {
   const url = new URL("http://localhost/mannequins/export");
   url.search = new URLSearchParams({ target, org, sourceKind }).toString();
+  if (sourceOrigin) url.searchParams.set("sourceOrigin", sourceOrigin);
   if (draft) url.searchParams.set("draft", draft);
   return GET({ url, locals: { authEnabled: false } } as never);
 }
@@ -81,7 +85,8 @@ function upload(
   body.set("target", target);
   body.set("organization", organization);
   body.set("sourceKind", sourceKind);
-  body.set("csvOrigin", origin);
+  if (origin)
+    body.set(sourceKind.startsWith("ghe-migrator:") ? "sourceOrigin" : "csvOrigin", origin);
   body.set("csv", new File([csv], "mappings.csv", { type: "text/csv" }));
   const save = actions.saveMappings;
   if (!save) throw new Error("Missing save action");
@@ -262,11 +267,12 @@ describe("profile mapping drafts", () => {
     provider: "gitlab" | "bitbucket-server" = "gitlab",
     sourceApiUrl = api,
     namespace = "platform",
+    id = "sample",
   ) {
     process.env.GITLAB_SOURCE_URL = api;
     process.env.GITLAB_SOURCE_GROUPS = "platform/allowed";
     createProfileRun({
-      id: "sample",
+      id,
       sourceProvider: provider,
       sourceApiUrl,
       org: namespace,
@@ -299,7 +305,7 @@ describe("profile mapping drafts", () => {
       })),
     };
     settleProfileInventoryRun(
-      "sample",
+      id,
       inventory,
       1,
       undefined,
@@ -332,6 +338,66 @@ describe("profile mapping drafts", () => {
     const response = await lookup({ url, locals: { authEnabled: false } } as never);
     return response.json();
   }
+
+  test("both GitLab connections draft and import their own profiled users", async () => {
+    process.env.GITLAB_CLOUD_SOURCE_TOKEN = "cloud";
+    const self = "https://gitlab.example";
+    const cloud = "https://gitlab.com";
+    for (const [origin, login] of [
+      [self, "self-user"],
+      [cloud, "cloud-user"],
+    ] as const) {
+      const endpoint = `${origin}/api/v4`;
+      seedProfile(
+        ["platform/allowed/repo"],
+        [
+          {
+            people: { kind: "exact", records: [person(login, mappingKey(endpoint, login))] },
+            teams: missing,
+          },
+        ],
+        "gitlab",
+        endpoint,
+        "platform/allowed",
+        login,
+      );
+    }
+    const url = new URL("http://localhost/mannequins?target=ghes");
+    const catalog = await identityMappingSummary(url);
+    expect(
+      catalog?.mappingSources
+        .filter((s) => s.provider === "gitlab")
+        .map((s) => s.origin)
+        .sort(),
+    ).toEqual([cloud, self].sort());
+    for (const [origin, login, other] of [
+      [self, "self-user", cloud],
+      [cloud, "cloud-user", self],
+    ] as const) {
+      const csv = await (await download("ghes", "server-org", kind, "stored-csv", origin)).text();
+      const rows = parse(csv, { columns: true });
+      expect(rows).toMatchObject([{ source_username: login }]);
+      const approved = csv.replace(`${login},,`, `${login},chosen,map`);
+      expect(await upload("ghes", "server-org", kind, approved, other)).toMatchObject({
+        status: 400,
+      });
+      expect(await upload("ghes", "server-org", kind, approved, origin)).toHaveProperty("success");
+      expect(listIdentityMappings(API, "server-org", origin)).toMatchObject([
+        {
+          sourceOrigin: origin,
+          sourceIdentity: mappingKey(`${origin}/api/v4`, login),
+          targetLogin: "chosen",
+        },
+      ]);
+      expect(
+        await (await download("ghes", "server-org", kind, "summary", origin)).json(),
+      ).toMatchObject({ count: 0 });
+    }
+    await expect(download("ghes", "server-org", kind)).rejects.toMatchObject({ status: 400 });
+    await expect(
+      download("ghes", "server-org", kind, "summary", "https://other.example"),
+    ).rejects.toMatchObject({ status: 400 });
+  });
 
   test("Cloud searches scoped names, nicknames and account IDs and counts distinct repositories in the profile", async () => {
     const cloud = "https://api.bitbucket.org/2.0";
@@ -579,6 +645,25 @@ describe("profile mapping drafts", () => {
       "gitlab",
       api,
       "platform/allowed",
+    );
+    process.env.GITLAB_SOURCE_TOKEN = "self";
+    process.env.GITLAB_CLOUD_SOURCE_TOKEN = "cloud";
+    const cloudApi = "https://gitlab.com/api/v4";
+    seedProfile(
+      ["platform/allowed/direct"],
+      [
+        {
+          people: {
+            kind: "exact",
+            records: [person("cloud-only", mappingKey(cloudApi, "cloud-only"))],
+          },
+          teams: missing,
+        },
+      ],
+      "gitlab",
+      cloudApi,
+      "platform/allowed",
+      "cloud-report",
     );
     const db = getDb();
     const user =

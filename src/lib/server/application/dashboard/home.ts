@@ -13,15 +13,11 @@ import {
 } from "$lib/server/profile/database/inventories";
 import { latestSourceReports } from "$lib/server/profile/database/runs";
 import { getSourceProviderAdapter, supportsProfileCutover } from "$lib/source-provider";
+import { ghesSources } from "../identity-mappings/mapping-sources";
 
 type Reports = ReturnType<typeof latestSourceReports>;
 
 const peopleKinds = ["ghe-migrator:gitlab", "ghe-migrator:bitbucket-server"] as const;
-const sourceLabels = {
-  "ghe-migrator:gitlab": "GitLab",
-  "ghe-migrator:bitbucket-server": "Bitbucket",
-};
-
 type EvidenceStatus = "exact" | "at-least" | "unavailable";
 
 function evidenceStatus(observations: EvidenceStatus[]): EvidenceStatus {
@@ -51,12 +47,19 @@ function profileCounts(reports: Reports, scoped: boolean) {
   return { sources: reports.length, people: people.size, status: evidenceStatus(observations) };
 }
 
+function approvedTeams(api: string, org: string) {
+  return listOrganizationIdentityMappings(api, org)
+    .filter((team) => team.status === "approved" && team.sourceKind.endsWith(":team"))
+    .map((team) => JSON.stringify([api, org, team.sourceKind, team.sourceIdentity]));
+}
+
 function ghesCounts(targets: MigrationTargetProfile[], grants: Grant[] | null, canExport: boolean) {
   const observations: EvidenceStatus[] = [];
   const mapped = new Set<string>();
   const missing = new Set<string>();
   const teams = new Set<string>();
   const exports: { href: string; label: string }[] = [];
+  const sources = ghesSources();
   for (const target of targets) {
     for (const org of target.organizations) {
       const scoped = grants?.filter(
@@ -64,8 +67,12 @@ function ghesCounts(targets: MigrationTargetProfile[], grants: Grant[] | null, c
       );
       if (scoped?.length === 0) continue;
       const reports = scoped && latestSourceReports(scoped);
-      for (const sourceKind of peopleKinds) {
-        const draft = profileDraft(target, org, sourceKind, reports);
+      if (!scoped) {
+        for (const key of approvedTeams(target.apiUrl, org)) teams.add(key);
+      }
+      for (const source of sources) {
+        const sourceKind = `ghe-migrator:${source.provider}` as const;
+        const draft = profileDraft(target, org, sourceKind, source, reports);
         if (draft.applicable) observations.push(draft.summary.status);
         const key = (identity: string) => JSON.stringify([target.apiUrl, sourceKind, identity]);
         for (const identity of draft.mapped) mapped.add(key(identity));
@@ -75,22 +82,18 @@ function ghesCounts(targets: MigrationTargetProfile[], grants: Grant[] | null, c
             target: target.id,
             org,
             sourceKind,
+            sourceOrigin: source.origin,
             draft: "stored-csv",
           });
           exports.push({
             href: `/mannequins/export?${query}`,
-            label: `${target.id} / ${org} · ${sourceLabels[sourceKind]}`,
+            label: `${target.id} / ${org} · ${source.label}`,
           });
         }
         const teamKind = `${sourceKind}:team` as const;
         if (scoped) {
-          for (const identity of profileDraft(target, org, teamKind, reports).mapped)
+          for (const identity of profileDraft(target, org, teamKind, source, reports).mapped)
             teams.add(JSON.stringify([target.apiUrl, org, teamKind, identity]));
-        } else {
-          for (const team of listOrganizationIdentityMappings(target.apiUrl, org)) {
-            if (team.status === "approved" && team.sourceKind === teamKind)
-              teams.add(JSON.stringify([target.apiUrl, org, teamKind, team.sourceIdentity]));
-          }
         }
       }
     }
@@ -168,9 +171,13 @@ export function profileMapping(
   )
     return null;
   const { id, sourceProvider, sourceApiUrl, org: namespace } = run;
+  const source = ghesSources().find(
+    (s) => s.provider === sourceProvider && s.apiUrl === sourceApiUrl,
+  );
+  if (!source) return null;
   const reports = [{ id, sourceProvider, sourceApiUrl, namespace }];
-  const people = profileDraft(target, org, sourceKind, reports, !!assignments);
-  const teams = profileDraft(target, org, `${sourceKind}:team`, reports, !!assignments);
+  const people = profileDraft(target, org, sourceKind, source, reports, !!assignments);
+  const teams = profileDraft(target, org, `${sourceKind}:team`, source, reports, !!assignments);
   if (
     evidenceStatus([people.summary.status, teams.summary.status]) !== "exact" ||
     people.mapped.length + people.rows.length !== counts.people.value ||

@@ -1,8 +1,8 @@
 <script lang="ts">
   import { MAX_CSV_ROWS } from "$lib/migrate/csv-limits";
 
-  let { target, org, sourceKind }: { target: string; org: string; sourceKind: string } = $props();
-  const url = $derived(`/mannequins/export?${new URLSearchParams({ target, org, sourceKind })}`);
+  let { target, org, sourceKind, sourceOrigin }: { target: string; org: string; sourceKind: string; sourceOrigin: string } = $props();
+  const url = $derived(`/mannequins/export?${new URLSearchParams({ target, org, sourceKind, sourceOrigin })}`);
   type Summary = {status: "unavailable"; count: null; reserved: null} | {status: "exact" | "at-least"; count: number; reserved: number};
   async function loadSummary(path: string): Promise<Summary> {
     const response = await fetch(`${path}&draft=summary`);

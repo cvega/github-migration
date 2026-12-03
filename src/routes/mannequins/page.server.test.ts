@@ -48,7 +48,7 @@ beforeEach(() => {
   for (const key of keys) delete process.env[key];
   process.env.GHEC_TARGET_ORGS = "cloud-org";
   process.env.GITLAB_SOURCE_URL = "https://gitlab.example/api/v4";
-  process.env.BITBUCKET_SOURCE_URL = "https://source";
+  process.env.BITBUCKET_SOURCE_URL = "https://bitbucket.example";
   process.env.GHEC_TARGET_TOKEN = "cloud-token";
   process.env.GHES_TARGET_URL = "https://ghes.example.com";
   process.env.GHES_TARGET_ORGS = "server-org";
@@ -555,15 +555,18 @@ describe("mannequin target selection", () => {
       });
     };
     const csv =
-      "source,source_username,ghes_username,decision\nBitbucket Data Center · source,a,alice,map\n";
+      "source,source_username,ghes_username,decision\nBitbucket Data Center · bitbucket.example,a,alice,map\n";
     expect(await save({ request: upload(csv) } as never)).toMatchObject({
       success: "Saved mapping for a.",
     });
     const conflicting =
-      "source,source_username,ghes_username,decision\nBitbucket Data Center · source,b,bob,map\nBitbucket Data Center · source,a,other,map\n";
+      "source,source_username,ghes_username,decision\nBitbucket Data Center · bitbucket.example,b,bob,map\nBitbucket Data Center · bitbucket.example,a,other,map\n";
     expect(await save({ request: upload(conflicting) } as never)).toMatchObject({ status: 400 });
     expect(listIdentityMappings("https://ghes.example.com/api/v3", "server-org")).toMatchObject([
-      { sourceIdentity: mappingKey("https://source/rest/api/1.0", "a"), targetLogin: "alice" },
+      {
+        sourceIdentity: mappingKey("https://bitbucket.example/rest/api/1.0", "a"),
+        targetLogin: "alice",
+      },
     ]);
   });
 
