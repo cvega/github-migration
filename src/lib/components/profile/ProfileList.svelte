@@ -1,11 +1,12 @@
 <script lang="ts">
 	import Octicon from "$lib/components/Octicon.svelte";
 	import { timeAgo } from "$lib/format";
+	import { sourceEditionLabel } from "$lib/source/editions";
 	import type { NumericObservation } from "$lib/source/types";
 	import { getSourceProviderAdapter, type SourceProvider } from "$lib/source-provider";
 
 	type ProfileRunListItem = {
-		id: string; sourceProvider: SourceProvider; org: string; state: "running" | "failed" | "completed";
+		id: string; sourceApiUrl: string; sourceProvider: SourceProvider; org: string; state: "running" | "failed" | "completed";
 		totalRepos: number; profiledRepos: number; blockers: number; warnings: number; startedAt: string;
 		inventoryProjectCount: NumericObservation | null; failureReason?: string | null;
 		metrics?: Partial<Record<"commits" | "pullRequests" | "branches", NumericObservation>>;
@@ -13,13 +14,13 @@
 	let {runs,totalRuns,search="",onSearch,assigned=false}:{runs:ProfileRunListItem[];totalRuns:number;search?:string;onSearch?:(q:string)=>void;assigned?:boolean}=$props();
 	let query=$derived(search);
 	const sources={
-		"bitbucket-server":{name:"Bitbucket Data Center",icon:"bitbucket-logo",color:"bg-blue-500/15 text-blue-400"},
-		github:{name:"GitHub",icon:"mark-github",color:"bg-gray-800 text-gray-200"},
-		gitlab:{name:"GitLab",icon:"gitlab-logo",color:"bg-orange-500/10 text-orange-400"}
+		"bitbucket-server":{icon:"bitbucket-logo",color:"bg-blue-500/15 text-blue-400"},
+		github:{icon:"mark-github",color:"bg-gray-800 text-gray-200"},
+		gitlab:{icon:"gitlab-logo",color:"bg-orange-500/10 text-orange-400"}
 	} as const;
 	const badges={completed:{icon:"check-circle-fill",text:"Completed",color:"text-green-400"},failed:{icon:"x-circle-fill",text:"Failed",color:"text-red-400"},running:{icon:"sync",text:"Running",color:"text-blue-400"}} as const;
 	const terms=$derived(query.trim().toLowerCase().split(/\s+/));
-	const visible=$derived(onSearch ? runs : runs.filter(r=>terms.every(t=>`${r.org} ${sources[r.sourceProvider].name} ${r.sourceProvider}`.toLowerCase().includes(t))));
+	const visible=$derived(onSearch ? runs : runs.filter(r=>terms.every(t=>`${r.org} ${sourceEditionLabel(r.sourceProvider, r.sourceApiUrl).label} ${r.sourceProvider}`.toLowerCase().includes(t))));
 	function value(n:NumericObservation|undefined){
 		if(!n || n.kind==="unavailable")return "Unavailable";
 		return `${n.kind==="at-least"?"At least ":""}${n.value.toLocaleString()}`;
@@ -43,10 +44,11 @@
 	{#each visible as run (run.id)}
 		{@const provider=sources[run.sourceProvider]}
 		{@const badge=badges[run.state]}
+		{@const source = sourceEditionLabel(run.sourceProvider, run.sourceApiUrl)}
 		<details class="border-t border-gray-700">
 			<summary class="row cursor-pointer hover:bg-gray-900">
 				<span class="mark rounded-lg {provider.color}"><Octicon name={provider.icon} size={24}/></span>
-				<span class="min-w-0"><strong class="block truncate text-base font-semibold">{run.org}</strong><small class="text-gray-400">{provider.name} · {count(run)}</small></span>
+				<span class="min-w-0"><strong class="block truncate text-base font-semibold">{run.org}</strong><small class="text-gray-400">{source.label} · {count(run)}</small><span class="block break-all font-mono text-[13px] text-gray-400">{source.host}</span></span>
 				<span class="status flex items-center gap-1.5 text-gray-400"><Octicon name={badge.icon} size={16} class={badge.color}/>{badge.text}</span>
 				<time datetime={run.startedAt} title="Started {run.startedAt}" class="when text-gray-400">{timeAgo(run.startedAt)}</time>
 				<Octicon name="chevron-right" size={16} class="arrow hidden text-gray-400 sm:block"/>

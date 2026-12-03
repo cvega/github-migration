@@ -92,7 +92,7 @@
 {/snippet}
 
 <div class="space-y-6">
-	<Header {run} {provider} sources={data.sourceChoices} />
+	<Header {run} sources={data.sourceChoices} />
 
 	{#if provider.profileKind === "source-inventory"}
 		<SourceInventory

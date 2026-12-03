@@ -8,6 +8,7 @@
 	import type { Counts, Migration, Phase, Snapshot } from "$lib/migrate/types";
 	import { isActiveMigrationState } from "$lib/migration-state";
 	import { getTargetPlatformPresentation } from "$lib/migration-target";
+	import { sourceEditionLabel } from "$lib/source/editions";
 	import { getSourceProviderAdapter } from "$lib/source-provider";
 
 	let {
@@ -37,6 +38,7 @@
 	const platform = $derived(
 		getSourceProviderAdapter(migration.sourceProvider).sourcePlatform(migration.sourceApiUrl),
 	);
+	const source = $derived(sourceEditionLabel(migration.sourceProvider, migration.sourceApiUrl));
 	const targetPlatform = $derived(getTargetPlatformPresentation(migration.targetPlatform));
 	const stateIconStyle: Record<Migration["state"], string> = {
 		queued: "text-violet-400",
@@ -117,12 +119,13 @@
 						{/if}
 						<span
 							class="inline-flex items-center gap-1.5"
-							title="{platform.displayName} → {targetPlatform.displayName}"
+							title="{source.label} → {targetPlatform.displayName}"
 						>
-							<Octicon name={platform.icon} size={16} />{platform.label}
+							<Octicon name={platform.icon} size={16} />{source.label}
 							<span class="text-gray-600">→</span>
 							<Octicon name={targetPlatform.icon} size={16} />{targetPlatform.label}
 						</span>
+						<span class="break-all font-mono">{source.host}</span>
 						{#if migration.sourceSizeKb != null}
 							<span class="inline-flex items-center gap-1"
 								><Octicon name="database" size={12} />{formatRepoSize(migration.sourceSizeKb)}</span

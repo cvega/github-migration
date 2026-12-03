@@ -268,8 +268,8 @@
 		metrics: { commits: exactObservation(184290), pullRequests: exactObservation(4820), branches: exactObservation(936), tags: exactObservation(1284), releases: exactObservation(412), issues: exactObservation(7290) },
 	};
 	const catalogProfileRuns = [
-		{ id: "profile-running", sourceProvider: "github" as const, org: "octo-platform", state: "running" as const, totalRepos: 148, profiledRepos: 104, blockers: 8, warnings: 31, startedAt: "2026-08-29T11:42:00.000Z", inventoryProjectCount: null },
-		{ id: "profile-complete", sourceProvider: "gitlab" as const, org: "commerce-platform", state: "completed" as const, totalRepos: 76, profiledRepos: 76, blockers: 0, warnings: 12, startedAt: "2026-08-28T14:20:00.000Z", inventoryProjectCount: exactObservation(76) },
+		{ id: "profile-running", sourceApiUrl: "https://api.github.com", sourceProvider: "github" as const, org: "octo-platform", state: "running" as const, totalRepos: 148, profiledRepos: 104, blockers: 8, warnings: 31, startedAt: "2026-08-29T11:42:00.000Z", inventoryProjectCount: null },
+		{ id: "profile-complete", sourceApiUrl: "https://gitlab.example.com/api/v4", sourceProvider: "gitlab" as const, org: "commerce-platform", state: "completed" as const, totalRepos: 76, profiledRepos: 76, blockers: 0, warnings: 12, startedAt: "2026-08-28T14:20:00.000Z", inventoryProjectCount: exactObservation(76) },
 	];
 	const iconRoleGroups = [
 		{

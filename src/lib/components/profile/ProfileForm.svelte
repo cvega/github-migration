@@ -1,13 +1,16 @@
 <script lang="ts">
 	import { goto, invalidateAll } from "$app/navigation";
-	import { getSourceProviderAdapter, SOURCE_PROVIDERS, type SourceProvider } from "$lib/source-provider";
+	import Octicon from "$lib/components/Octicon.svelte";
+	import { type ProfileSourceConnection, sourceEditionLabel } from "$lib/source/editions";
+	import { getSourceProviderAdapter } from "$lib/source-provider";
 	import SourceDiscovery from "./SourceDiscovery.svelte";
 
-	let { providerAuthAvailable, sourceOrgs, bitbucketProjectKeys }: {
-		providerAuthAvailable: Record<SourceProvider, boolean>; sourceOrgs: string[]; bitbucketProjectKeys: string[]
-	} = $props();
+	let { connections }: { connections: ProfileSourceConnection[] } = $props();
 	let dialog: HTMLDialogElement;
-	let provider = $state<SourceProvider>("github");
+	const key = (source: ProfileSourceConnection) => `${source.provider} ${source.apiUrl}`;
+	let selection = $state("");
+	const source = $derived(connections.find(connection => key(connection) === selection));
+	const provider = $derived(source?.provider ?? "github");
 	let scope = $state("enterprise");
 	let target = $state("");
 	let busy = $state(false);
@@ -15,14 +18,14 @@
 	let notice = $state("");
 	let queue = $state("");
 	const presentation = $derived(getSourceProviderAdapter(provider).presentation);
-	// GitLab offers no configured namespace suggestions; discovery lists its groups.
-	const suggestions = $derived<Record<SourceProvider, string[]>>({ github: sourceOrgs, gitlab: [], "bitbucket-server": bitbucketProjectKeys });
-	const choices = $derived(suggestions[provider]);
+	const edition = $derived(source && sourceEditionLabel(source.provider, source.apiUrl));
+	const unit = $derived(edition?.id === "bitbucket-cloud" ? "workspace" : presentation.namespaceUnit);
+	const field = $derived(presentation.enterpriseField);
 	let requestNumber = 0;
 	async function readQueue() {
 		const n = ++requestNumber;
 		queue = "";
-		if (!providerAuthAvailable[provider]) return;
+		if (!source) return;
 		try {
 			const res = await fetch(`/api/profile/queue?provider=${provider}`);
 			if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -33,20 +36,29 @@
 		}
 	}
 	function open() {
-		provider = SOURCE_PROVIDERS.find(p => providerAuthAvailable[p]) ?? "github";
+		selection = connections[0] ? key(connections[0]) : "";
 		scope = "enterprise"; target = error = notice = "";
 		dialog.showModal();
 		void readQueue();
 	}
+	function selectSource(connection: ProfileSourceConnection) {
+		selection = key(connection);
+		target = error = "";
+		void readQueue();
+	}
 	async function start(e: SubmitEvent) {
 		e.preventDefault();
-		if (busy || !providerAuthAvailable[provider]) return;
+		if (busy || !source) return;
 		busy = true; error = "";
 		const enterprise = scope === "enterprise";
 		try {
 			const response = await fetch(enterprise ? "/api/profile/queue" : "/api/profile", {
 				method:"POST", headers:{"content-type":"application/json"},
-				body:JSON.stringify(enterprise ? {sourceProvider:provider, scope, enterprise:target.trim()} : {sourceProvider:provider,org:target.trim()})
+				body: JSON.stringify({
+					sourceProvider: source.provider,
+					sourceApiUrl: source.apiUrl,
+					...(enterprise ? { scope, enterprise: target.trim() } : { org: target.trim() }),
+				})
 			});
 			const data = await response.json();
 			if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
@@ -61,40 +73,68 @@
 </script>
 <button type="button" class="primary" onclick={open}>New profile</button>
 {#if notice}<p role="status" class="mt-1 text-sm break-words text-gray-300">{notice}</p>{/if}
-<dialog bind:this={dialog} aria-labelledby="new-profile-title" oncancel={e=>{if(busy)e.preventDefault();}} class="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-xl border border-gray-600 bg-gray-950 p-5 text-left text-gray-100 shadow-xl backdrop:bg-black/70">
-	<h2 id="new-profile-title" class="text-lg font-semibold">New profile</h2>
-	<form onsubmit={start} class="mt-4 space-y-4">
-		<fieldset disabled={busy} class="space-y-4">
-			<label class="block font-semibold">Source connection
-				<select bind:value={provider} onchange={()=>{target=error="";void readQueue();}} class="control">
-					{#each SOURCE_PROVIDERS as p (p)}<option value={p}>{getSourceProviderAdapter(p).presentation.connectionName}{providerAuthAvailable[p] ? "" : " · Setup required"}</option>{/each}
-				</select>
-			</label>
-			{#if providerAuthAvailable[provider]}
-				<fieldset><legend class="mb-2 font-semibold">Profile scope</legend><div class="flex flex-wrap gap-4">
-					<label><input type="radio" bind:group={scope} value="enterprise" onchange={()=>{target=error="";}} /> Entire enterprise</label>
-					<label><input type="radio" bind:group={scope} value="one" onchange={()=>{target=error="";}} /> One {presentation.namespaceUnit}</label>
-				</div></fieldset>
-				{#if scope === "one"}
-					<label class="block font-semibold">{getSourceProviderAdapter(provider).namespaceLabel.replace(/^./, c => c.toUpperCase())}
-						<input bind:value={target} list="profile-suggestions" required class="control" />
-					</label>
-					<datalist id="profile-suggestions">{#each choices as key (key)}<option value={key}></option>{/each}</datalist>
-					{#key provider}<SourceDiscovery {provider} onselect={key=>{ target=key;error=""; }} />{/key}
-				{:else}
-					{#if presentation.enterpriseField}<label class="block font-semibold">{presentation.enterpriseField.label}
-						<input bind:value={target} required={presentation.enterpriseField.required} class="control" /></label>{/if}
-					<p class="text-sm text-gray-400">Profiles all eligible namespaces, including previously completed profiles. No migrations are started.</p>
-					{#if queue}<p class="text-sm text-gray-400">{queue} · <button type="button" class="text-blue-400" onclick={readQueue}>Refresh queue</button></p>{/if}
-				{/if}
-			{:else}<p class="text-sm text-amber-400">Configure this source in <a href="/setup" class="underline">Setup</a> before profiling.</p>{/if}
-		</fieldset>
-		{#if error}<p role="alert" class="text-sm text-red-400">{error}</p>{/if}
-		<div class="flex justify-end gap-2 border-t border-gray-700 pt-4">
-			<button type="button" disabled={busy} onclick={()=>dialog.close()} class="rounded-md border border-gray-600 px-3 py-1">Cancel</button>
-			<button type="submit" disabled={busy || !providerAuthAvailable[provider]} class="primary">{busy ? "Starting…" : "Start profile"}</button>
-		</div>
-	</form>
+<dialog bind:this={dialog} aria-labelledby="new-profile-title" oncancel={e=>{if(busy)e.preventDefault();}}
+	class="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-[480px] overflow-hidden rounded-xl border border-gray-700 bg-gray-900 text-left text-gray-100 shadow-xl backdrop:bg-black/70 max-sm:h-dvh max-sm:max-h-none max-sm:w-full max-sm:max-w-none max-sm:rounded-none max-sm:border-0">
+	<div class="flex max-h-[90dvh] flex-col max-sm:h-full max-sm:max-h-none">
+		<header class="flex shrink-0 items-center justify-between px-6 pt-6 max-sm:border-b max-sm:border-gray-700 max-sm:px-4 max-sm:py-4">
+			<h2 id="new-profile-title" class="text-lg font-semibold">New profile</h2>
+			<button type="button" disabled={busy} onclick={()=>dialog.close()} aria-label="Close new profile"
+				class="grid size-11 place-items-center rounded-md text-gray-400 hover:bg-gray-800 sm:hidden"><Octicon name="x" /></button>
+		</header>
+		<form onsubmit={start} class="flex min-h-0 flex-1 flex-col">
+			<div class="flex-1 overflow-y-auto px-6 py-5 max-sm:px-4">
+				<fieldset disabled={busy} class="space-y-5">
+					<fieldset aria-describedby="profile-source-help">
+						<legend class="mb-2 text-sm font-semibold">Source</legend>
+						<div class="space-y-2">
+							{#each connections as connection (key(connection))}
+								{@const display = sourceEditionLabel(connection.provider, connection.apiUrl)}
+								{@const hosting = display.hosting === "cloud" ? "Cloud" : "Self-hosted"}
+								<label class="flex min-h-16 cursor-pointer items-center gap-3 rounded-lg border border-gray-700 px-3 py-2 hover:bg-gray-800 has-checked:border-(--workbench-path) has-checked:bg-(--workbench-path-muted) max-sm:min-h-[78px]">
+									<input type="radio" name="profile-source" checked={selection === key(connection)} onchange={()=>selectSource(connection)} />
+									<span class="hidden size-8 shrink-0 place-items-center rounded-md bg-gray-800 sm:grid"><Octicon name={display.hosting === "cloud" ? "cloud" : "server"} /></span>
+									<span class="min-w-0 flex-1">
+										<span class="block text-sm font-semibold">{display.label}</span>
+										<span class="block break-words font-mono text-[13px] text-gray-400">{display.host}<span class="sm:hidden">{` · ${hosting}`}</span></span>
+									</span>
+									<span class="hidden shrink-0 text-[13px] text-gray-400 sm:block">{hosting}</span>
+								</label>
+							{/each}
+						</div>
+						<p id="profile-source-help" class="mt-2 text-[13px] text-gray-400">Only configured sources are listed. <a href="/setup" class="text-blue-400 hover:underline">Add a source in Setup</a></p>
+					</fieldset>
+					{#if source}
+						<fieldset>
+							<legend class="mb-2 text-sm font-semibold">Scope</legend>
+							<div class="flex flex-col sm:flex-row sm:flex-wrap sm:gap-5">
+								<label class="flex min-h-11 items-center gap-2 text-sm sm:min-h-0"><input type="radio" bind:group={scope} value="enterprise" onchange={()=>{target=error="";}} /> Every {unit}</label>
+								<label class="flex min-h-11 items-center gap-2 text-sm sm:min-h-0"><input type="radio" bind:group={scope} value="one" onchange={()=>{target=error="";}} /> One {unit}</label>
+							</div>
+							{#if scope === "enterprise"}
+								<p class="mt-2 text-[13px] text-gray-400">Profiles every {unit} this source's credentials can reach. No migrations are started.</p>
+							{/if}
+						</fieldset>
+						{#if scope === "one"}
+							<label class="block font-semibold">{unit === "workspace" ? "Workspace slug" : getSourceProviderAdapter(provider).namespaceLabel.replace(/^./, c => c.toUpperCase())}
+								<input bind:value={target} list="profile-suggestions" required class="control" />
+							</label>
+							<datalist id="profile-suggestions">{#each source.suggestions as suggestion (suggestion)}<option value={suggestion}></option>{/each}</datalist>
+							{#key selection}<SourceDiscovery {provider} sourceApiUrl={source.apiUrl} onselect={key=>{ target=key;error=""; }} />{/key}
+						{:else}
+							{#if field}<label class="block font-semibold">{field.label}
+								<input bind:value={target} required={field.required || edition?.id === "gitlab-com"} class="control" /></label>{/if}
+							{#if queue}<p class="text-[13px] text-gray-400">{queue} · <button type="button" class="text-blue-400" onclick={readQueue}>Refresh queue</button></p>{/if}
+						{/if}
+					{:else}<p class="text-sm text-amber-400">Configure a source in <a href="/setup" class="underline">Setup</a> before profiling.</p>{/if}
+				</fieldset>
+				{#if error}<p role="alert" class="mt-3 text-sm text-red-400">{error}</p>{/if}
+			</div>
+			<footer class="mx-6 flex shrink-0 justify-end gap-2 border-t border-gray-700 py-4 max-sm:mx-0 max-sm:grid max-sm:grid-cols-2 max-sm:px-4 max-sm:py-3">
+				<button type="button" disabled={busy} onclick={()=>dialog.close()} class="rounded-md border border-gray-700 bg-gray-800 px-3 py-1 text-sm max-sm:min-h-11">Cancel</button>
+				<button type="submit" disabled={busy || !source} class="primary max-sm:min-h-11">{busy ? "Starting…" : "Start profile"}</button>
+			</footer>
+		</form>
+	</div>
 </dialog>
 <style>
 	.primary{background:var(--button-primary-bgColor-rest,#238636);color:white;padding:5px 13px;border-radius:6px;font-weight:600;white-space:nowrap;font-size:14px}.primary:disabled{opacity:.5}

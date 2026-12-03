@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount, tick } from "svelte";
+	import { SvelteMap } from "svelte/reactivity";
 	import { enhance } from "$app/forms";
 	import { page } from "$app/state";
 	import Octicon from "$lib/components/Octicon.svelte";
@@ -47,7 +48,18 @@
 		if (row.decision === "separate") return "Kept separate as a new suspended user";
 		return team ? "Merged into the existing team" : "Mapped to the existing user";
 	}
-	const rows = $derived(data.identityMappings.filter(m => m.sourceKind.endsWith(":team") === teams));
+	let origin = $state("");
+	const tabRows = $derived(data.identityMappings.filter(m => m.sourceKind.endsWith(":team") === teams));
+	const origins = $derived(new Map(data.identityMappings.flatMap(row =>
+		row.sourceOriginLabel ? [[row.sourceOrigin, row.sourceOriginLabel] as const] : []
+	)));
+	const originCounts = $derived.by(() => {
+		const counts = new SvelteMap<string, number>();
+		for (const row of tabRows) counts.set(row.sourceOrigin, (counts.get(row.sourceOrigin) ?? 0) + 1);
+		return counts;
+	});
+	const activeOrigin = $derived(origins.has(origin) ? origin : "");
+	const rows = $derived(activeOrigin ? tabRows.filter(row => row.sourceOrigin === activeOrigin) : tabRows);
 	const ready = $derived(Object.entries(data.reclaimStatuses).flatMap(([org, statuses]) => Object.values(statuses).flatMap(s => s.ready ? [{org, key:s.ready}] : [])));
 	async function openDraft() {
 		source = sources[0]?.[0] ?? "";
@@ -85,13 +97,23 @@
 <div class="mx-auto max-w-5xl space-y-5" class:panel-open={editor === "manual" && scope && panelSources.length}>
 	<header><h1 class="text-2xl font-semibold text-gray-50">Mappings</h1>
 		<p class="mt-1 text-sm text-gray-400">Match source users and teams to GitHub identities across repositories.</p></header>
-	<fieldset class="flex gap-2 border-b border-gray-700"><legend class="sr-only">Mapping type</legend>
+	<fieldset class="flex flex-wrap items-center gap-2 rounded-md border border-gray-700 bg-gray-900 px-4 py-3"><legend class="sr-only">Mapping type</legend>
 		{#each (scope?.platform === "ghec" ? [false] : [false, true]) as isTeam (isTeam)}
 			<button type="button" disabled={!interactive || busy} aria-pressed={teams === isTeam} onclick={() => {teams = isTeam; editor = null;}}
-				class="border-b-2 px-3 py-2 text-sm font-medium {teams === isTeam ? 'border-orange-400 text-gray-50' : 'border-transparent text-gray-400'}">
+				class="rounded-md border px-3 py-1.5 text-sm font-medium {teams === isTeam ? 'border-gray-600 bg-gray-800 text-gray-50' : 'border-transparent text-gray-400 hover:bg-gray-800'}">
 				{isTeam ? "Teams" : "Users"} <span class="ml-1 rounded-full bg-gray-800 px-2">{data.identityMappings.filter(m => m.sourceKind.endsWith(":team") === isTeam).length}</span>
 			</button>
 		{/each}
+		<label class="source-filter w-full items-center gap-2 text-gray-400 sm:ml-auto sm:w-auto sm:max-w-md">
+			Source
+			<select class="mt-0! min-w-0 truncate py-1! text-gray-100 max-sm:min-h-11 max-sm:px-2! max-sm:text-[13px]!" value={activeOrigin} disabled={!interactive || busy}
+				onchange={e => { origin = e.currentTarget.value; editor = null; }}>
+				<option value="">All sources ({tabRows.length})</option>
+				{#each origins as [value, label] (value)}
+					<option {value}>{label} ({originCounts.get(value) ?? 0})</option>
+				{/each}
+			</select>
+		</label>
 	</fieldset>
 	<div class="flex flex-wrap items-center gap-2">
 		<h2 class="mr-auto w-full text-base font-semibold sm:w-auto">Saved {kind} mappings</h2>
@@ -235,10 +257,11 @@
 					<button type="submit" disabled={busy} aria-label={`Remove mapping for ${row.sourceLabel}`} title="Remove mapping" class="row-action hover:text-red-400"><Octicon name="trash" /></button>
 				</form>
 			</div>
-		{:else}<p class="px-4 py-3 text-sm text-gray-400">No saved {kind} mappings.</p>{/each}
+		{:else}<p class="px-4 py-3 text-sm text-gray-400">{activeOrigin ? `No ${kind} mappings for this source.` : `No saved ${kind} mappings.`}</p>{/each}
 	</div>
 </div>
 <style>
+	@media(min-width:640px) { .source-filter { display:flex; } }
 	@media(max-width:600px) { .panel-open > header p, .panel-open > fieldset, .panel-open > div.flex { display:none; } }
 	.secondary,.primary { border:1px solid var(--color-gray-600);border-radius:6px;padding:6px 12px;font-size:14px;font-weight:500;background:var(--color-gray-900); }
 	.primary {border-color:var(--color-green-700);background:var(--color-green-700);color:white}

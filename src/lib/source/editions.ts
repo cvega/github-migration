@@ -166,3 +166,35 @@ export function normalizeEditionApiUrl(
   if (!edition) throw new TypeError("Source API URL is invalid");
   return edition.normalizeApiUrl(raw, options);
 }
+
+export const SOURCE_EDITION_LABELS: Record<SourceEdition["id"], string> = {
+  "github-com": "GitHub.com",
+  "ghe-com": "GHE.com",
+  ghes: "GitHub Enterprise Server",
+  "gitlab-com": "GitLab.com",
+  "gitlab-self-managed": "GitLab Self-Managed",
+  "bitbucket-cloud": "Bitbucket Cloud",
+  "bitbucket-dc": "Bitbucket Data Center",
+};
+
+export function sourceEditionLabel(provider: SourceProvider, apiUrl: string) {
+  const edition = matchSourceEdition(provider, apiUrl);
+  const fallback = {
+    github: "github-com",
+    gitlab: "gitlab-self-managed",
+    "bitbucket-server": "bitbucket-dc",
+  } as const;
+  const id = edition?.id ?? fallback[provider];
+  return {
+    id,
+    label: SOURCE_EDITION_LABELS[id],
+    host: edition ? (URL.parse(apiUrl)?.host ?? "") : "",
+    hosting: edition?.hosting ?? (provider === "github" ? "cloud" : "self-hosted"),
+  };
+}
+
+export interface ProfileSourceConnection {
+  provider: SourceProvider;
+  apiUrl: string;
+  suggestions: readonly string[];
+}
