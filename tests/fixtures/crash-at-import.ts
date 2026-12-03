@@ -28,7 +28,6 @@ await executeArchiveToGhec({
   request: {},
   sourceRepoUrl: "https://fixture.invalid/source/repo",
   sourceToken: "fixture",
-  targetToken: "fixture",
   gitArchiveUrl: "gei://archive/fixture",
   metadataArchiveUrl: "",
   emit: () => {},

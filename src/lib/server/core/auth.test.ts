@@ -549,27 +549,6 @@ describe("resolveSourceAuth priority", () => {
 });
 
 describe("resolveTargetAuth", () => {
-  test("preserves a malformed base64 private key for downstream validation", () => {
-    const malformed = "not-base64!!!";
-    expect(
-      resolveTargetAuth(undefined, {
-        appId: "9",
-        privateKey: malformed,
-        installationId: "8",
-      }),
-    ).toEqual({ appId: "9", privateKey: malformed, installationId: 8 });
-  });
-
-  test("decodes a base64 request App private key", () => {
-    expect(
-      resolveTargetAuth(undefined, {
-        appId: "9",
-        privateKey: Buffer.from(PEM).toString("base64"),
-        installationId: "8",
-      }),
-    ).toEqual({ appId: "9", privateKey: PEM, installationId: 8 });
-  });
-
   test("throws a target-specific error when nothing is available", () => {
     expect(() => resolveTargetAuth()).toThrow(/no target/i);
   });
@@ -579,17 +558,9 @@ describe("resolveTargetAuth", () => {
     expect(resolveTargetAuth()).toEqual({ token: "tgt-pat" });
   });
 
-  test("uses request token, request App, then env App in priority order", () => {
+  test("prefers the configured App over the PAT", () => {
     setTargetApp();
     process.env.GHEC_TARGET_TOKEN = "env-pat";
-    const requestApp = { appId: "9", privateKey: PEM, installationId: "8" };
-
-    expect(resolveTargetAuth("request-token", requestApp)).toEqual({ token: "request-token" });
-    expect(resolveTargetAuth(undefined, requestApp)).toEqual({
-      appId: "9",
-      privateKey: PEM,
-      installationId: 8,
-    });
     expect(resolveTargetAuth()).toEqual({ appId: "333", privateKey: PEM, installationId: 444 });
   });
 });

@@ -1,11 +1,7 @@
 import { readApiErrorReason } from "$lib/api-error";
 import { ConfirmAction } from "$lib/confirm-action.svelte";
 import { createGlobalEventSource } from "$lib/migrate/live.svelte";
-import {
-  type CredentialSettings,
-  createMigrationForm,
-  envAuthFlags,
-} from "$lib/migrate/migration-form.svelte";
+import { createMigrationForm } from "$lib/migrate/migration-form.svelte";
 import type { Counts, Migration, Snapshot } from "$lib/migrate/types";
 import { getTargetPlatformPresentation } from "$lib/migration-target";
 import { getSourceProviderAdapter, type SourceProvider } from "$lib/source-provider";
@@ -48,7 +44,6 @@ interface BatchTimers {
 
 export interface BatchDetailOptions {
   getData(): PageData;
-  getCredentialSettings(): CredentialSettings;
   /** The current page URL; only its query string is read. */
   getSearchParams(): { toString(): string };
   invalidateAll(): Promise<void>;
@@ -98,15 +93,11 @@ export class BatchDetailController {
   constructor(private readonly options: BatchDetailOptions) {
     this.timers = options.timers ?? browserTimers;
     this.now = this.currentTime();
-    this.restartForm = createMigrationForm(() => envAuthFlags(this.credentials));
+    this.restartForm = createMigrationForm();
   }
 
   private get data(): PageData {
     return this.options.getData();
-  }
-
-  private get credentials(): CredentialSettings {
-    return this.options.getCredentialSettings();
   }
 
   private currentTime(): number {
@@ -119,10 +110,6 @@ export class BatchDetailController {
 
   get scoped(): boolean {
     return this.data.scoped;
-  }
-
-  get envAuth() {
-    return envAuthFlags(this.credentials);
   }
 
   /** A serialized GHES queue waits while an earlier migration failed or needs review. */
@@ -234,7 +221,6 @@ export class BatchDetailController {
    * clock that ages each card. Returns the teardown.
    */
   mount(): () => void {
-    this.restartForm.initAuthModes();
     const stopPoll = this.scoped ? this.options.watchScopedPage() : undefined;
     if (!this.scoped) {
       this.eventStream = (this.options.openEventStream ?? createGlobalEventSource)();

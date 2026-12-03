@@ -16,7 +16,6 @@ const TOKEN_SHAPED = "ghp_inertFixture0123456789abcdefghijkl";
 const GITHUB_REQUEST = {
   sourceRepo: "acme/widget",
   targetOrg: "target",
-  targetToken: "target-token",
 };
 
 function jsonRequest(url: string, body: unknown) {
@@ -47,9 +46,12 @@ function failWrites() {
 
 let targetRead: ReturnType<typeof spyOn>;
 let errors: ReturnType<typeof spyOn>;
+let savedTargetToken: string | undefined;
 let savedSourceToken: string | undefined;
 
 beforeEach(() => {
+  savedTargetToken = process.env.GHEC_TARGET_TOKEN;
+  process.env.GHEC_TARGET_TOKEN = "configured";
   savedSourceToken = process.env.GITHUB_CLOUD_SOURCE_TOKEN;
   process.env.GITHUB_CLOUD_SOURCE_TOKEN = "fixture-source";
   targetRead = spyOn(globalThis, "fetch").mockImplementation((async (_url) =>
@@ -66,6 +68,8 @@ beforeEach(() => {
 afterEach(() => {
   errors.mockRestore();
   targetRead.mockRestore();
+  if (savedTargetToken === undefined) delete process.env.GHEC_TARGET_TOKEN;
+  else process.env.GHEC_TARGET_TOKEN = savedTargetToken;
   if (savedSourceToken === undefined) delete process.env.GITHUB_CLOUD_SOURCE_TOKEN;
   else process.env.GITHUB_CLOUD_SOURCE_TOKEN = savedSourceToken;
   closeStore();
@@ -106,14 +110,12 @@ describe("unexpected failures in API routes", () => {
           repos: ["acme/widget"],
           targetProfileId: "ghec",
           targetOrg: "target",
-          targetToken: "target-token",
         }),
       } as never),
       restart({
         locals: {},
         params: { id: "failed-one" },
         request: jsonRequest("http://local/api/migrate/failed-one/restart", {
-          targetToken: "target-token",
           targetRepoVisibility: "private",
         }),
       } as never),
@@ -193,14 +195,12 @@ describe("known failures in API routes", () => {
             repos: ["acme/widget"],
             targetProfileId: "ghec",
             targetOrg: "target",
-            targetToken: "target-token",
           }),
         } as never),
         restart({
           locals: {},
           params: { id: "failed-one" },
           request: jsonRequest("http://local/api/migrate/failed-one/restart", {
-            targetToken: "target-token",
             targetRepoVisibility: "private",
           }),
         } as never),

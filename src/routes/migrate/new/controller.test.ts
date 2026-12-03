@@ -107,7 +107,6 @@ describe("new migration controller: route stage", () => {
       stage: "route",
       configurationStep: "repositories",
     });
-    expect(controller.form.state.targetAuthMode).toBe("env-pat");
     expect(controller.targetEnvPat).toBe(true);
     expect(controller.targetEnvApp).toBe(false);
   });
@@ -404,13 +403,12 @@ describe("new migration controller: configuration stage", () => {
     controller.targetOrg = " ";
     expect(controller.validateStep("destination").map((issue) => issue.message)).toEqual([
       "Choose or enter a target organization.",
-      "Provide valid destination credentials.",
+      "Configure destination credentials on the server.",
     ]);
     controller.targetOrg = "engineering";
-    controller.form.state.targetToken = "target";
     expect(controller.targetServerAuthed).toBe(false);
-    expect(controller.targetReadyForSubmission).toBe(true);
-    expect(controller.validateStep("destination")).toEqual([]);
+    expect(controller.targetReadyForSubmission).toBe(false);
+    expect(controller.validateStep("destination")).toHaveLength(1);
     expect(controller.validateStep("options")).toEqual([]);
   });
 

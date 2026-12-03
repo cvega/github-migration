@@ -65,7 +65,6 @@ const GHEC_API = "https://api.github.com";
 const UPLOADS = "https://uploads.github.com";
 const SOURCE_TOKEN = "synthetic-gitlab-com-token";
 const TARGET_TOKEN = "synthetic-ghec-token";
-const REQUEST_TARGET_TOKEN = "synthetic-request-scoped-ghec-token";
 const PROJECT = "fixture-enterprise/subgroup/widget";
 const EXPORT_PATH = `/api/v4/projects/${encodeURIComponent(PROJECT)}/export`;
 const TARGET_ORG = "fixture-target";
@@ -421,7 +420,7 @@ function install(wire: SyntheticWire): Installed {
   });
   const restoreExecutor = __setGitLabToGhecDependenciesForTests({
     getSourceClient: () => source,
-    resolveTargetAuth: (requestToken) => ({ token: requestToken ?? TARGET_TOKEN }),
+    resolveTargetAuth: () => ({ token: TARGET_TOKEN }),
     createClients: (auth, apiUrl) => {
       createdClients.push({ token: auth.token, apiUrl });
       return targetClients(wire, auth, apiUrl);
@@ -466,7 +465,7 @@ const plan = {
 
 /** Admit the row as the manager does, then run the registered executor. */
 function startMigration(
-  overrides: { targetToken?: string; signal?: AbortSignal } = {},
+  overrides: { signal?: AbortSignal } = {},
   events: MigrationEvent[] = [],
 ) {
   const row = createRunningMigration({
@@ -520,7 +519,7 @@ function archiveFiles(): string[] {
 
 function expectNoDurableSecrets(): void {
   const durable = Buffer.from(getDb().serialize()).toString("latin1");
-  for (const secret of [SOURCE_TOKEN, TARGET_TOKEN, REQUEST_TARGET_TOKEN]) {
+  for (const secret of [SOURCE_TOKEN, TARGET_TOKEN]) {
     expect(durable).not.toContain(secret);
   }
 }
@@ -953,20 +952,4 @@ describe("GitLab.com -> GHEC recovery from crash images (synthetic wire)", () =>
     expect(createdClients).toEqual([{ token: TARGET_TOKEN, apiUrl: GHEC_API }]);
   });
 
-  test("an import started with a request-scoped target token is not a durable recovery path", async () => {
-    const installed = install(new SyntheticWire(scenario(), archive));
-    expect((await startMigration({ targetToken: REQUEST_TARGET_TOKEN }).result).state).toBe(
-      "succeeded",
-    );
-    installed.restore();
-    reopen(installed.wire.images, "monitoring");
-    expect(getMigration(MIGRATION_ID)?.authMode).toBe("request-pat");
-
-    expect(recover()).toEqual([]);
-    expect(getMigration(MIGRATION_ID)).toMatchObject({
-      state: "reconciliation_required",
-      githubMigrationId: IMPORT_ID,
-    });
-    expectNoDurableSecrets();
-  });
 });

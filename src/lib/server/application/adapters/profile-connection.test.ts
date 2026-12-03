@@ -17,6 +17,7 @@ import { profileStarters, startQueuedProfile } from "./profile-starters";
 import { createMigrationSourceRuntime } from "./source-runtime";
 
 const values = {
+  GHEC_TARGET_TOKEN: "configured",
   GITHUB_SOURCE_URL: "https://gh.example",
   GITHUB_SOURCE_TOKEN: "self",
   GITHUB_CLOUD_SOURCE_TOKEN: "cloud",
@@ -168,7 +169,7 @@ test("both configured editions are independently admitted, reported and authenti
     ["https://api.github.com", "cloud"],
     ["https://gh.example/api/v3", "self"],
   ] as const) {
-    expect(checkMigrationAdmission({ sourceApiUrl: url, targetToken: "request" })).toEqual({
+    expect(checkMigrationAdmission({ sourceApiUrl: url })).toEqual({
       admitted: true,
     });
     expect(resolveSourceAuth(url)).toEqual({ token });

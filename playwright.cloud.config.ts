@@ -11,6 +11,9 @@ export default defineConfig({
     ...server,
     env: {
       ...server.env,
+      GHEC_TARGET_APP_ID: "1",
+      GHEC_TARGET_APP_INSTALLATION_ID: "2",
+      GHEC_TARGET_APP_PRIVATE_KEY: "offline-fixture",
       BITBUCKET_CLOUD_SOURCE_TOKEN: "cloud",
       BITBUCKET_CLOUD_SOURCE_WORKSPACE: "",
     },

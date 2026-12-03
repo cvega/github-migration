@@ -17,7 +17,6 @@
 	let { data } = $props();
 	const controller = new BatchDetailController({
 		getData: () => data,
-		getCredentialSettings: () => page.data,
 		getSearchParams: () => page.url.searchParams,
 		invalidateAll,
 		goto,
@@ -158,8 +157,6 @@
 	directPassthroughLabel="Direct transfer (skip download/upload)"
 	sslVerifyLabel="Skip SSL verification (self-signed certs)"
 	visibilityId="batch-restart-visibility"
-	targetEnvApp={controller.envAuth.targetEnvApp}
-	targetEnvPat={controller.envAuth.targetEnvPat}
 	onsubmit={(event) => controller.submitRestart(event)}
 >
 	{#snippet info()}

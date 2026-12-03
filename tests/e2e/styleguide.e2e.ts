@@ -91,12 +91,12 @@ test("renders and exercises the live Migration Workbench style guide", async ({ 
 
   const components = page.locator("#components");
   await expect(
-    components.getByRole("heading", { level: 2, name: "Fourteen components, doing the real work" }),
+    components.getByRole("heading", { level: 2, name: "Thirteen components, doing the real work" }),
   ).toBeAttached();
-  await expect(components.locator(".registry-groups li")).toHaveCount(18);
+  await expect(components.locator(".registry-groups li")).toHaveCount(17);
   await expect(components.locator('[aria-label="Migration pipeline"]')).toHaveCount(1);
-  await expect(components.locator(".showcase-module")).toHaveCount(13);
-  await expect(components.locator(".atlas-tally strong")).toHaveText("14");
+  await expect(components.locator(".showcase-module")).toHaveCount(12);
+  await expect(components.locator(".atlas-tally strong")).toHaveText("13");
 
   const iconography = components.locator("#iconography");
   await expect(
@@ -118,8 +118,7 @@ test("renders and exercises the live Migration Workbench style guide", async ({ 
   });
   await expect(providerSpecimen.locator(".specimen-state code")).toHaveText("gitlab");
 
-  await components.getByRole("button", { name: "GitHub App" }).click();
-  await expect(components.getByLabel("App ID")).toBeVisible();
+  await expect(components.getByLabel("App ID")).toHaveCount(0);
 
   await components.getByRole("button", { name: "Open destructive confirmation" }).click();
   const confirmation = page.getByRole("dialog", { name: "Delete migration record" });

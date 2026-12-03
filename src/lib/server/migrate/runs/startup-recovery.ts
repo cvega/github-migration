@@ -183,7 +183,7 @@ function knownProviderBindings(now: string): {
 
 /**
  * Fail or quarantine every remaining active run of a known provider that the
- * manager cannot resume: request-auth runs, and env-auth runs without a
+ * manager cannot resume: runs missing their auth mode or a
  * recoverable checkpoint. Returns how many runs were stopped.
  */
 function stopUnrecoverableRuns(db: Database, now: string): number {

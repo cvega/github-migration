@@ -54,9 +54,7 @@ test("store startup stops interrupted runs before pruning retained history", () 
     migrateStore.applySchema(db);
     insertMigration(db, "interrupted");
     insertMigration(db, "expired");
-    db.run(
-      "UPDATE migrations SET state = 'running', auth_mode = 'request-pat' WHERE id = 'interrupted'",
-    );
+    db.run("UPDATE migrations SET state = 'running', auth_mode = NULL WHERE id = 'interrupted'");
     db.run(
       "UPDATE migrations SET state = 'failed', completed_at = '2000-01-01T00:00:00.000Z' WHERE id = 'expired'",
     );
@@ -197,7 +195,7 @@ describe("migration startup recovery", () => {
       id: string,
       input: {
         state: string;
-        authMode?: string;
+        authMode?: string | null;
         githubMigrationId?: string;
         sourceExportId?: string;
         pipelineStep?: string;
@@ -230,7 +228,7 @@ describe("migration startup recovery", () => {
     try {
       let db = new Database(path, { create: true });
       migrateStore.applySchema(db);
-      insert(db, "interrupted", { state: "running", authMode: "request-pat" });
+      insert(db, "interrupted", { state: "running", authMode: null });
       insert(db, "cancelling", { state: "cancelling", authMode: "env-pat" });
       insert(db, "ambiguous-start", {
         state: "running",
@@ -254,10 +252,10 @@ describe("migration startup recovery", () => {
         pipelineStep: "archiving",
         sourceApiUrl: "https://api.tenant.ghe.com/api/v3",
       });
-      insert(db, "request-auth", { state: "pending", authMode: "request-pat" });
-      insert(db, "request-remote", {
+      insert(db, "missing-auth", { state: "pending", authMode: null });
+      insert(db, "missing-auth-remote", {
         state: "running",
-        authMode: "request-pat",
+        authMode: null,
         githubMigrationId: "RM_ambiguous",
       });
       insert(db, "env-remote", {
@@ -292,7 +290,7 @@ describe("migration startup recovery", () => {
         pipelineStep: "source_export",
       });
       insert(db, "env-queued", { state: "queued", authMode: "env-pat" });
-      insert(db, "request-queued", { state: "queued", authMode: "request-pat" });
+      insert(db, "missing-auth-queued", { state: "queued", authMode: null });
       insert(db, "unknown-provider", {
         state: "running",
         authMode: "env-pat",
@@ -320,15 +318,15 @@ describe("migration startup recovery", () => {
       expect(rows["github-source-write"]?.state).toBe("reconciliation_required");
       expect(rows["github-archive-upload"]?.state).toBe("reconciliation_required");
       expect(rows["cloud-no-export"]?.state).toBe("failed");
-      expect(rows["request-auth"]?.state).toBe("failed");
-      expect(rows["request-remote"]?.state).toBe("reconciliation_required");
+      expect(rows["missing-auth"]?.state).toBe("failed");
+      expect(rows["missing-auth-remote"]?.state).toBe("reconciliation_required");
       expect(rows["env-remote"]?.state).toBe("running");
       expect(rows["bitbucket-export"]?.state).toBe("running");
       expect(rows["gitlab-export"]?.state).toBe("running");
       expect(rows["bitbucket-export-ambiguous"]?.state).toBe("reconciliation_required");
       expect(rows["gitlab-export-ambiguous"]?.state).toBe("reconciliation_required");
       expect(rows["env-queued"]?.state).toBe("queued");
-      expect(rows["request-queued"]?.state).toBe("failed");
+      expect(rows["missing-auth-queued"]?.state).toBe("failed");
       expect(rows["unknown-provider"]).toMatchObject({ state: "running", failure_reason: null });
       db.close();
     } finally {

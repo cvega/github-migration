@@ -195,7 +195,6 @@ describe("migration manager", () => {
           sourceApiUrl: scenario === "explicit GHES" ? host : undefined,
           skipReleases: true,
           targetRepoVisibility: "private",
-          targetToken: "fixture",
         });
         await Bun.sleep(0);
         expect(JSON.parse(getMigration(job.id)!.requestOptions!)).toMatchObject({
@@ -203,7 +202,7 @@ describe("migration manager", () => {
           skipReleases: true,
           targetRepoVisibility: "private",
         });
-        restart(job.id, { targetToken: "fresh-fixture" });
+        restart(job.id, {});
         await Bun.sleep(0);
         expect(run).toHaveBeenCalledTimes(2);
         for (const [request] of run.mock.calls)
@@ -326,7 +325,6 @@ describe("migration manager", () => {
       sourceApiUrl: "https://api.github.com",
       sourceRepo: "source/queued",
       targetOrg: "target",
-      targetToken: "target-token",
     });
     expect(queued.state).toBe("queued");
     expect(queued.requestOptions).not.toContain("source-token");
@@ -410,16 +408,16 @@ describe("migration retirement", () => {
     const executor = getRegisteredMigrationExecutor(checkpointed("pending"));
     const reasons: unknown[] = [];
     using resume = spyOn(executor, "resume").mockImplementation(pendingUntilAborted(reasons));
-    using run = spyOn(executor, "run").mockImplementation(async () => {
-      throw new Error("unexpected submission");
-    });
+    using run = spyOn(executor, "run").mockImplementation(async (options) => ({
+      ...migration(options.id ?? "", "succeeded"),
+    }));
     insertMigration(checkpointed("pending"));
     recoverOrphans();
     await Bun.sleep(0);
     expect(resume).toHaveBeenCalledTimes(1);
     for (let index = 0; index < MAX_CONCURRENT_MIGRATIONS - 1; index += 1)
       insertMigration(migration(`active-${index}`, "running"));
-    const queued = start({ sourceRepo: "org/queued", targetOrg: "dest", targetToken: "fixture" });
+    const queued = start({ sourceRepo: "org/queued", targetOrg: "dest" });
     expect(queued.state).toBe("queued");
 
     expect(await retireMigrations()).toBe(true);
@@ -432,9 +430,9 @@ describe("migration retirement", () => {
     expect(getEvents("pending").some((event) => event.eventType === "failure")).toBe(false);
     // Finishing the run must not admit queued work while retired.
     expect(getMigration(queued.id)?.state).toBe("queued");
-    expect(() =>
-      start({ sourceRepo: "org/late", targetOrg: "dest", targetToken: "fixture" }),
-    ).toThrow("admission is closed");
+    expect(() => start({ sourceRepo: "org/late", targetOrg: "dest" })).toThrow(
+      "admission is closed",
+    );
     expect(() => restart("pending", {})).toThrow("admission is closed");
 
     // The successor resumes monitoring from the saved ID and never submits again.
@@ -443,7 +441,7 @@ describe("migration retirement", () => {
     await Bun.sleep(0);
     expect(resume).toHaveBeenCalledTimes(2);
     expect(resume.mock.calls[1]?.[0].githubMigrationId).toBe("saved-id");
-    expect(run).not.toHaveBeenCalled();
+    expect(run.mock.calls.map(([options]) => options.id)).toEqual([queued.id]);
     expect(retireMigrations()).resolves.toBe(true);
   });
 

@@ -17,13 +17,13 @@ describe("migration request validation", () => {
   });
 
   test("persists restart-safe options without credentials", () => {
-    const serialized = serializeRequestOptions({
+    const input = {
+      targetToken: "target-secret",
       sourceRepo: "acme/widget",
       targetOrg: "acme-cloud",
-      targetToken: "target-secret",
-      targetApp: { appId: "1", installationId: "2", privateKey: "private-secret" },
       skipReleases: true,
-    });
+    };
+    const serialized = serializeRequestOptions(input);
     expect(serialized).not.toContain("secret");
     expect(JSON.parse(serialized)).toEqual({
       sourceRepo: "acme/widget",
@@ -42,8 +42,7 @@ describe("migration request validation", () => {
       targetProfileId: "ghec",
       targetPlatform: "ghec",
     } as Migration;
-    expect(restartValidationInput(migration, { targetToken: "new-token" })).toEqual({
-      targetToken: "new-token",
+    expect(restartValidationInput(migration, {})).toEqual({
       sourceProvider: "gitlab",
       sourceApiUrl: "https://gitlab.example/api/v4",
       sourceRepo: "group/subgroup/widget",
@@ -90,9 +89,6 @@ describe("provider rules in migration validation", () => {
   test.each(["gitlab", "bitbucket-server"] as const)(
     "%s needs only target credentials from the server",
     (sourceProvider) => {
-      expect(
-        determineAuthModeFromRequest({ sourceProvider, sourceRepo: "a/b", targetOrg: "t" }),
-      ).toBe("request-pat");
       process.env.GHEC_TARGET_TOKEN = "target";
       expect(
         determineAuthModeFromRequest({ sourceProvider, sourceRepo: "a/b", targetOrg: "t" }),
@@ -100,11 +96,14 @@ describe("provider rules in migration validation", () => {
     },
   );
 
-  test("GitHub records whether the target credentials are recoverable", () => {
+  test("GitHub records the configured target authentication method", () => {
     const request = { sourceRepo: "a/b", targetOrg: "t" };
     process.env.GHEC_TARGET_TOKEN = "target";
 
     expect(determineAuthModeFromRequest(request)).toBe("env-pat");
-    expect(determineAuthModeFromRequest({ ...request, targetToken: "s" })).toBe("request-pat");
+    process.env.GHEC_TARGET_APP_ID = "1";
+    process.env.GHEC_TARGET_APP_INSTALLATION_ID = "2";
+    process.env.GHEC_TARGET_APP_PRIVATE_KEY = "fixture-key";
+    expect(determineAuthModeFromRequest(request)).toBe("env-app");
   });
 });

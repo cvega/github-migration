@@ -170,12 +170,10 @@ source provider, instance and namespace with one target profile, instance and
 organization. Several grants remain distinct. Inventory visibility and
 permission to migrate are separate, and job mutations also check ownership.
 
-Migration sources use credentials configured for the selected connection. GHEC
-destinations accept a request PAT or GitHub App in addition to configured
-credentials. Profile collection, analysis and Mappings use server credentials.
-Recovery retains approved nonsecret options. Request credentials exist only in
-the running process. Administrative actions and migration commands leave audit
-events. See [configuration](configuration.md) for credential settings.
+Migration sources and destinations use credentials configured for their selected
+connections. Profile collection, analysis and Mappings use server credentials.
+Recovery retains approved nonsecret options. Administrative actions and migration
+commands leave audit events. See [configuration](configuration.md) for credential settings.
 
 ## Persistence
 
@@ -197,7 +195,7 @@ dashboard recovers interrupted work and prunes retained history.
 | `self_service_routes` | Exact source-to-destination routes available for delegation | Identities include the source provider and instance, not an ephemeral profile run |
 | `self_service_grants` | Named operator assignments | Grants inventory access with a separate migration permission |
 | `target_organizations` | Administrator-listed migration destinations | Organization logins belong to one target connection and API instance; listing grants no access |
-| `migrations` | One row per repository migration | Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, auth mode, request options, counts, and timestamps |
+| `migrations` | One row per repository migration | Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, configured target auth mode, request options, counts, and timestamps |
 | `events` | Append-only migration event log | Replayed for SSE catch-up |
 | `ghes_import_jobs` | Durable exporter-to-GHES import state | Stores exporter identity, archive path and hash, ghe-migrator GUID, source lock state, phase, and failure reason |
 | `migration_batch_items` | Durable batch membership | Enforces unique source and target identities per batch |

@@ -1,5 +1,5 @@
 import { rm } from "node:fs/promises";
-import type { AuthMode, CreateMigrationRequest, Migration } from "$lib/migrate/types";
+import type { CreateMigrationRequest, Migration } from "$lib/migrate/types";
 import type { MigrationTargetProfile } from "$lib/migration-target";
 import { resolveTargetAuth } from "$lib/server/core/auth";
 import {
@@ -74,24 +74,6 @@ export function createRunningMigration(input: {
   });
 }
 
-function nativeTargetAuthMode(
-  request: CreateMigrationRequest,
-  dependencies: Pick<NativeToGhecDependencies, "resolveTargetAuth">,
-): AuthMode {
-  if (request.targetToken) return "request-pat";
-  if (request.targetApp) return "request-app";
-  return dependencies.resolveTargetAuth().appId ? "env-app" : "env-pat";
-}
-
-function createNativeTargetClients(
-  request: CreateMigrationRequest,
-  targetApiUrl: string,
-  dependencies: Pick<NativeToGhecDependencies, "resolveTargetAuth" | "createClients">,
-): GitHubTargetClients {
-  const targetAuth = dependencies.resolveTargetAuth(request.targetToken, request.targetApp);
-  return dependencies.createClients(targetAuth, targetApiUrl);
-}
-
 /** Cancels a GHEC import through the target GraphQL client. */
 function abortThroughTargetGraphql(abortMigration: typeof abortRepositoryMigration) {
   return async (clients: GitHubTargetClients, migrationId: string) =>
@@ -115,9 +97,10 @@ export async function prepareNativeTarget(
     "resolveTargetAuth" | "createClients" | "doesOrgExist" | "doesRepoExist" | "updateCheckpoint"
   >,
 ): Promise<GitHubTargetClients> {
-  const clients = createNativeTargetClients(request, migration.targetApiUrl, dependencies);
+  const auth = dependencies.resolveTargetAuth();
+  const clients = dependencies.createClients(auth, migration.targetApiUrl);
   dependencies.updateCheckpoint(migration.id, "preflight", {
-    authMode: nativeTargetAuthMode(request, dependencies),
+    authMode: auth.appId ? "env-app" : "env-pat",
   });
   if (!(await dependencies.doesOrgExist(clients.target, migration.targetOrg))) {
     throw new Error(`Target organization "${migration.targetOrg}" does not exist on GHEC`);
@@ -298,7 +281,10 @@ export async function resumeNativeToGhecMigration<SourceClient extends { apiUrl:
   let clients: GitHubTargetClients | null = null;
   let remoteStartMayHaveSucceeded = false;
   try {
-    clients = createNativeTargetClients(request, input.migration.targetApiUrl, input.dependencies);
+    clients = input.dependencies.createClients(
+      input.dependencies.resolveTargetAuth(),
+      input.migration.targetApiUrl,
+    );
     if (checkpoint.kind === "monitor") {
       return await reconnectToGhecImport(input, clients, checkpoint.id);
     }
@@ -356,7 +342,6 @@ export async function uploadAndExecuteNativeArchive(input: {
       request: input.request,
       sourceRepoUrl: input.sourceRepoUrl,
       sourceToken: PLACEHOLDER_SOURCE_TOKEN,
-      targetToken,
       gitArchiveUrl,
       metadataArchiveUrl: input.metadataArchiveUrl ?? gitArchiveUrl,
       signal: input.signal,

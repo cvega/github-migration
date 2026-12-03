@@ -156,18 +156,8 @@ describe("validateAuthAvailable", () => {
     ).toContain("not configured");
   });
 
-  test("accepts a per-request token for the target", () => {
-    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "fixture";
-    expect(validateAuthAvailable({ targetToken: "t" })).toBeNull();
-  });
-
-  test("accepts a per-request app for the target", () => {
-    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "fixture";
-    expect(validateAuthAvailable({ targetApp: { appId: "2" } })).toBeNull();
-  });
-
   test("rejects when source auth is missing", () => {
-    const err = validateAuthAvailable({ targetToken: "t" });
+    const err = validateAuthAvailable({});
     expect(err).toContain("SOURCE_*");
   });
 
@@ -413,31 +403,16 @@ describe("validateAuthAvailable", () => {
     );
   });
 
-  test("caller-owned target credentials do not inherit target organization restrictions", () => {
-    process.env.GITHUB_CLOUD_SOURCE_TOKEN = "fixture";
-    process.env.GITHUB_CLOUD_SOURCE_ORGS = "acme";
-    process.env.GHEC_TARGET_ORGS = "acme-cloud";
-
-    expect(
-      validateAuthAvailable({
-        sourceRepo: "acme/widget",
-        targetOrg: "other-cloud",
-        targetToken: "caller-target",
-      }),
-    ).toBeNull();
-  });
-
   test("defaults non-string target IDs but rejects unknown profile names", () => {
+    process.env.GHEC_TARGET_TOKEN = "configured";
     process.env.GITHUB_CLOUD_SOURCE_TOKEN = "fixture";
     expect(
       validateAuthAvailable({
-        targetToken: "target-token",
         targetProfileId: 42,
       }),
     ).toBeNull();
     expect(
       validateAuthAvailable({
-        targetToken: "target-token",
         targetProfileId: "missing",
       }),
     ).toBe("Migration target profile 'missing' is not configured");
@@ -488,7 +463,6 @@ describe("validateAuthAvailable", () => {
   test("categorizes an invalid requested source URL before capability checks", () => {
     expect(
       validateAuthAvailable({
-        targetToken: "target-token",
         sourceApiUrl: "not-a-url",
       }),
     ).toBe("Source API URL is invalid");
@@ -581,14 +555,14 @@ describe("validateAuthAvailable", () => {
       validateAuthAvailable({
         sourceProvider: "bitbucket-server",
         directPassthrough: true,
-        targetToken: "target-token",
       }),
     ).toMatch(/do not support/i);
   });
 
   test("requires an exact TLS exception for the configured GitHub source", () => {
+    process.env.GHEC_TARGET_TOKEN = "configured";
     const sourceApiUrl = "https://source.example:8443/team/api/v3";
-    const input = { sourceApiUrl, targetToken: "t", noSslVerify: true };
+    const input = { sourceApiUrl, noSslVerify: true };
     process.env.GITHUB_SOURCE_URL = sourceApiUrl;
     process.env.GITHUB_SOURCE_TOKEN = "fixture";
     for (const policy of [
@@ -616,9 +590,7 @@ describe("validateAuthAvailable", () => {
 
     for (const sourceProvider of ["gitlab", "bitbucket-server"] as const) {
       for (const option of options) {
-        expect(
-          validateAuthAvailable({ sourceProvider, targetToken: "target-token", [option]: true }),
-        ).toMatch(
+        expect(validateAuthAvailable({ sourceProvider, [option]: true })).toMatch(
           /do not support GitHub source archive, lock, passthrough, or SSL override options/,
         );
       }
@@ -696,30 +668,5 @@ describe("validateAuthAvailable", () => {
         targetOrg: "engineering",
       }),
     ).toBeNull();
-  });
-
-  test("rejects caller-owned target credentials for a GHES target", () => {
-    process.env.GITHUB_SOURCE_TOKEN = "source-token";
-    process.env.ARCHIVE_DIR = "/tmp/archives";
-    process.env.GHES_TARGET_URL = "https://ghes.example.com";
-    process.env.GHES_TARGET_ORGS = "engineering";
-    process.env.GHES_TARGET_USERNAME = "site-admin";
-    process.env.GHES_TARGET_TOKEN = "site-admin-token";
-    process.env.GHES_TARGET_SSH_PRIVATE_KEY = "private-key";
-    process.env.GHES_TARGET_SSH_HOST_KEY_SHA256 = "fingerprint";
-
-    for (const targetCredentials of [
-      { targetToken: "request-token" },
-      { targetApp: { appId: "1" } },
-    ]) {
-      expect(
-        validateAuthAvailable({
-          sourceRepo: "acme/widget",
-          targetProfileId: "ghes",
-          targetOrg: "engineering",
-          ...targetCredentials,
-        }),
-      ).toBe("GHES target credentials must be configured on the server");
-    }
   });
 });

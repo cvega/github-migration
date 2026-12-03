@@ -260,23 +260,22 @@ describe("migration capability report", () => {
     });
   });
 
-  test("accepts request target credentials with a configured source", () => {
+  test("accepts configured target credentials with a configured source", () => {
+    process.env.GHEC_TARGET_TOKEN = "configured";
     process.env.GITHUB_CLOUD_SOURCE_TOKEN = "fixture";
-    expect(
-      getMigrationCapability("github", "ghec", {
-        targetAuthProvided: true,
-      }),
-    ).toMatchObject({ status: "ready", reasons: [] });
-    expect(
-      getMigrationCapability("gitlab", "ghec", {
-        targetAuthProvided: true,
-      }).reasons.map((reason) => reason.code),
-    ).toEqual(["source-auth-missing", "gitlab-archive-storage-missing"]);
+    expect(getMigrationCapability("github", "ghec")).toMatchObject({
+      status: "ready",
+      reasons: [],
+    });
+    expect(getMigrationCapability("gitlab", "ghec").reasons.map((reason) => reason.code)).toEqual([
+      "source-auth-missing",
+      "gitlab-archive-storage-missing",
+    ]);
 
     process.env.GITLAB_SOURCE_URL = "https://gitlab.example.com";
     process.env.GITLAB_SOURCE_TOKEN = "gitlab-token";
     process.env.ARCHIVE_DIR = "/archives";
-    expect(getMigrationCapability("gitlab", "ghec", { targetAuthProvided: true })).toMatchObject({
+    expect(getMigrationCapability("gitlab", "ghec")).toMatchObject({
       status: "ready",
       reasons: [],
     });

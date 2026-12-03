@@ -226,12 +226,7 @@ export function likePattern(query: string): string {
   return `%${query.replace(/[\\%_]/g, (character) => `\\${character}`)}%`;
 }
 
-const AUTH_MODES = [
-  "request-pat",
-  "request-app",
-  "env-app",
-  "env-pat",
-] as const satisfies AuthMode[];
+const AUTH_MODES = ["env-app", "env-pat"] as const satisfies AuthMode[];
 
 const requiredText = (column: string) => z.string({ error: `missing ${column}` });
 const knownValue = <T>(column: string, isKnown: (value: unknown) => value is T) =>

@@ -120,13 +120,12 @@ async function preflight(
   emitStep(emit, migration.id, "Pre-flight checks passed");
 }
 
-/** Clients for a running attempt, authorized by its request-scoped credentials when present. */
 function createRequestClients(options: GitHubToGhecOptions, migration: Migration): GitHubClients {
   return dependencies.createClients({
     sourceApiUrl: migration.sourceApiUrl,
     sourceAuth: dependencies.resolveSourceAuth(migration.sourceApiUrl),
     targetApiUrl: migration.targetApiUrl,
-    targetAuth: dependencies.resolveTargetAuth(options.targetToken, options.targetApp),
+    targetAuth: dependencies.resolveTargetAuth(),
     noSslVerify: options.noSslVerify,
   });
 }
@@ -222,17 +221,13 @@ async function importArchives(
   progress: RunProgress,
 ): Promise<Migration> {
   progress.reason = "Could not prepare the GHEC import; check source and target access";
-  const [sourceToken, targetToken] = await Promise.all([
-    clients.getSourceToken(),
-    clients.getTargetToken(),
-  ]);
+  const sourceToken = await clients.getSourceToken();
   return dependencies.executeArchiveToGhec({
     clients,
     migration,
     request: options,
     sourceRepoUrl: `${sourceBaseUrl(migration.sourceApiUrl)}/${migration.sourceOrg}/${migration.sourceRepo}`,
     sourceToken,
-    targetToken,
     ...archives,
     signal: options.signal,
     emit: options.emit,

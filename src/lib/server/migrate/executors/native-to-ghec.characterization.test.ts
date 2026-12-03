@@ -369,7 +369,6 @@ describe.each(providers)("$provider to GHEC", (provider) => {
       expect(imported).toMatchObject({
         sourceRepoUrl: provider.sourceRepoUrl,
         sourceToken: "not-used",
-        targetToken: "inert-target-token",
         gitArchiveUrl: "gei://archive",
         metadataArchiveUrl: provider.metadataArchiveUrl,
       });

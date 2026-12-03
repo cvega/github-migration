@@ -64,9 +64,7 @@ test("explicit scope populates the picker and refuses other organizations withou
       organizations: ["allowed"],
       next: null,
     });
-    expect(
-      await targetAdministrationError({ targetOrg: "other", targetToken: "unit-override" }),
-    ).toContain("not configured");
+    expect(await targetAdministrationError({ targetOrg: "other" })).toContain("not configured");
     expect(remote).not.toHaveBeenCalled();
   } finally {
     remote.mockRestore();

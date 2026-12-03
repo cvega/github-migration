@@ -68,10 +68,7 @@ export type PipelineStep =
   | "monitoring"
   | "post_migration";
 
-export type AuthMode = "request-pat" | "request-app" | "env-app" | "env-pat";
-
-/** Auth selection in the UI auth-mode toggle (PAT, request-time App, or server env). */
-export type AuthFieldMode = "pat" | "app" | "env-app" | "env-pat";
+export type AuthMode = "env-app" | "env-pat";
 
 export const MIGRATION_PHASES = [
   "QUEUED",
@@ -420,12 +417,6 @@ export interface MigrationStats {
   batches: number;
 }
 
-export interface AppAuth {
-  appId: string;
-  privateKey: string;
-  installationId: string;
-}
-
 /**
  * Authentication input for GitHub API calls.
  * Either a static PAT or GitHub App credentials that enable auto-refresh.
@@ -440,13 +431,11 @@ export type AuthInput =
     };
 
 /**
- * Credentials and per-migration option flags shared by every migration request
+ * Per-migration option flags shared by every migration request
  * (create, batch, and restart). The concrete request types extend this with
  * the fields unique to each (e.g. `sourceRepo`, `repos`).
  */
 export interface MigrationOptions {
-  targetToken?: string;
-  targetApp?: AppAuth;
   noSslVerify?: boolean;
   skipReleases?: boolean;
   lockSource?: boolean;

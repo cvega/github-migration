@@ -201,7 +201,7 @@ describe("migration rows", () => {
   });
 
   test("keeps every supported auth mode and parses stored counts", () => {
-    for (const authMode of ["request-pat", "request-app", "env-app", "env-pat"]) {
+    for (const authMode of ["env-app", "env-pat"]) {
       expect(rowToMigration(row({ auth_mode: authMode })).authMode).toBe(authMode as never);
     }
     const counts = { commits: 1, branches: 2, tags: 3, issues: 4, pullRequests: 5, releases: 6 };

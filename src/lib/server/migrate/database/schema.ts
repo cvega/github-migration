@@ -19,7 +19,7 @@ export const MIGRATE_DURABLE_TABLES = [
     name: "migrations",
     purpose: "One row per repository migration",
     notes:
-      "Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, auth mode, request options, counts, and timestamps",
+      "Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, configured target auth mode, request options, counts, and timestamps",
   },
   {
     name: "events",
@@ -70,7 +70,7 @@ const MIGRATE_DDL = `
     completed_at TEXT,
     elapsed_seconds REAL,
     pipeline_step TEXT,
-    auth_mode TEXT,
+    auth_mode TEXT CHECK (auth_mode IN ('env-app', 'env-pat')),
     request_options TEXT,
     source_size_kb INTEGER,
     -- Keep ownership when an operator is removed. NULL denotes unrestricted work.
@@ -205,7 +205,7 @@ export function pruneTerminalMigrationHistory(
 /** Migrate domain store descriptor — see `$lib/server/schemas`. */
 export const migrateStore: DomainStore = {
   domain: "migrate",
-  version: 18,
+  version: 19,
   tables: MIGRATE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(MIGRATE_DDL)).immediate();

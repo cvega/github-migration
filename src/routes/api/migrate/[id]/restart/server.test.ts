@@ -77,7 +77,7 @@ describe("restart migration endpoint", () => {
       request: new Request("http://localhost/api/migrate/missing/restart", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ targetToken: "target" }),
+        body: JSON.stringify({}),
       }),
     } as never);
 

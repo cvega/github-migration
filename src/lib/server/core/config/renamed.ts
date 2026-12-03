@@ -1,4 +1,4 @@
-import { type EnvironmentSource, processEnvironment } from "./environment";
+import { type EnvironmentSource, processEnvironment } from "./environment.ts";
 
 /**
  * Settings renamed by the uniform settings cutover, old name to new. Old names
@@ -58,8 +58,9 @@ export const RENAMED_SETTINGS = {
  */
 export function assertNoRenamedSettings(source: EnvironmentSource = processEnvironment): void {
   const environment = source();
+  if (environment.GITHUB_ALLOW_CREDENTIAL_OVERRIDE?.trim())
+    throw new Error("GITHUB_ALLOW_CREDENTIAL_OVERRIDE was removed; delete it from .env.");
   for (const name of [
-    "GITHUB_ALLOW_CREDENTIAL_OVERRIDE",
     "GH_ALLOW_CREDENTIAL_OVERRIDE",
     "GITHUB_SOURCE_ALLOWED_URLS",
     "GH_ALLOWED_SOURCE_API_URLS",

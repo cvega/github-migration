@@ -213,7 +213,7 @@ describe("migration database lifecycle", () => {
         authMode: "env-pat",
       }),
     );
-    insertMigration(migration({ id: "request-auth", state: "running", authMode: "request-pat" }));
+    insertMigration(migration({ id: "missing-auth", state: "running", authMode: null }));
     updateSourceExportCheckpoint("recoverable", "source_export", "42");
     expect(getResumableSourceExportId("recoverable")).toBe("42");
     expect(getRecoverableMigrations().map(({ id }) => id)).toEqual(["recoverable"]);

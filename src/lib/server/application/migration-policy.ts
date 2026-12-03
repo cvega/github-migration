@@ -4,7 +4,6 @@ import {
   validateCredentialScope,
 } from "$lib/server/core/credential-scope";
 import { sourceTlsPolicyError } from "$lib/server/core/github";
-import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import { resolveEffectiveSourceApiUrl } from "$lib/server/migrate/ports/source-runtime";
 import { LoopbackSourceError } from "$lib/source/url";
 import {
@@ -53,7 +52,6 @@ export async function parseAuthenticatedBody<T extends AuthCredentials>(
 /** Why a migration or batch was not admitted; each cause is one named rule below. */
 type AdmissionCause =
   | "source-option-unsupported"
-  | "target-credentials-server-only"
   | "source-url-invalid"
   | "source-tls-not-allowed"
   | "route-not-ready"
@@ -70,8 +68,6 @@ interface AdmissionRequest {
   provider: SourceProvider;
   adapter: SourceProviderAdapter;
   targetProfileId: string | undefined;
-  targetsGhes: boolean;
-  hasRequestTargetCredentials: boolean;
 }
 
 interface ResolvedAdmissionRequest extends AdmissionRequest {
@@ -105,14 +101,6 @@ function unsupportedSourceOption({ adapter, input }: AdmissionRequest): Rejectio
   );
 }
 
-function serverOnlyGhesTargetCredentials(request: AdmissionRequest): Rejection | null {
-  if (!request.targetsGhes || !request.hasRequestTargetCredentials) return null;
-  return rejection(
-    "target-credentials-server-only",
-    "GHES target credentials must be configured on the server",
-  );
-}
-
 function sourceTlsOverride({ input, sourceApiUrl }: ResolvedAdmissionRequest): Rejection | null {
   return input.noSslVerify
     ? rejection("source-tls-not-allowed", sourceTlsPolicyError(sourceApiUrl))
@@ -122,7 +110,6 @@ function sourceTlsOverride({ input, sourceApiUrl }: ResolvedAdmissionRequest): R
 function routeReadiness(request: ResolvedAdmissionRequest): Rejection | null {
   const capability = getMigrationCapability(request.provider, request.targetProfileId ?? "ghec", {
     sourceApiUrl: request.sourceApiUrl,
-    targetAuthProvided: !request.targetsGhes && request.hasRequestTargetCredentials,
   });
   if (capability.status === "ready") return null;
   return rejection(
@@ -134,9 +121,6 @@ function routeReadiness(request: ResolvedAdmissionRequest): Rejection | null {
 function credentialScope({ input, sourceApiUrl }: ResolvedAdmissionRequest): Rejection | null {
   return rejection("credential-scope", validateCredentialScope({ ...input, sourceApiUrl }));
 }
-
-/** Rules that hold before the source URL is resolved, in the order they are reported. */
-const REQUEST_RULES = [unsupportedSourceOption, serverOnlyGhesTargetCredentials];
 
 /** Rules that need the resolved source URL, in the order they are reported. */
 const RESOLVED_REQUEST_RULES = [sourceTlsOverride, routeReadiness, credentialScope];
@@ -150,8 +134,6 @@ function admissionRequest(input: CredentialScopeInput): AdmissionRequest {
     provider,
     adapter: getSourceProviderAdapter(provider),
     targetProfileId,
-    targetsGhes: getMigrationTargetProfile(targetProfileId)?.platform === "ghes",
-    hasRequestTargetCredentials: Boolean(input.targetToken || input.targetApp),
   };
 }
 
@@ -183,7 +165,7 @@ function resolvedRejection(request: AdmissionRequest): Rejection | null {
  */
 export function checkMigrationAdmission(input: CredentialScopeInput): MigrationAdmission {
   const request = admissionRequest(input);
-  const rejected = firstRejection(REQUEST_RULES, request) ?? resolvedRejection(request);
+  const rejected = unsupportedSourceOption(request) ?? resolvedRejection(request);
   if (!rejected) return { admitted: true };
   return { admitted: false, ...rejected };
 }

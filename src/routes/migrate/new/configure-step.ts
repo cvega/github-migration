@@ -1,9 +1,8 @@
 /**
  * The configuration stage: one validator per step (repositories, source
  * access, destination; options need none), plus the repository-list parsing
- * and request-credential checks they rely on.
+ * they rely on.
  */
-import type { createMigrationForm } from "$lib/migrate/migration-form.svelte";
 import { getSourceProviderAdapter } from "$lib/source-provider";
 import {
   formIssue,
@@ -44,18 +43,6 @@ function isHttpUrl(value: string): boolean {
   } catch {
     return false;
   }
-}
-
-type MigrationFormState = ReturnType<typeof createMigrationForm>["state"];
-
-/** Whether credentials typed into the form for one side are complete. */
-export function requestAuthReady(state: MigrationFormState): boolean {
-  const mode = state.targetAuthMode;
-  if (mode === "pat") return state.targetToken.trim().length > 0;
-  if (mode !== "app") return false;
-  return [state.targetAppId, state.targetAppInstallationId, state.targetAppKey].every(
-    (value) => value.trim().length > 0,
-  );
 }
 
 function singleRepositoryIssue(state: MigrationValidationState): MigrationFormIssue | null {
@@ -145,7 +132,9 @@ export function validateDestinationStep(state: MigrationValidationState): Migrat
     );
   }
   if (!state.targetAuthReady) {
-    issues.push(formIssue("destination", "targetAuth", "Provide valid destination credentials."));
+    issues.push(
+      formIssue("destination", "targetAuth", "Configure destination credentials on the server."),
+    );
   }
   return issues;
 }

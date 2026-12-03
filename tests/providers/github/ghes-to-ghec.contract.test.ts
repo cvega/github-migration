@@ -938,33 +938,6 @@ describe("recovery from crash images taken during a real run (synthetic wire)", 
     }
   });
 
-  test("request-scoped credentials are never a durable recovery path", async () => {
-    delete process.env.GHEC_TARGET_TOKEN;
-    const wire = new SyntheticWire(defaultScenario());
-    install(wire);
-    const result = await startMigration("request-credentials", {
-      targetToken: TARGET_TOKEN,
-    });
-    expect(result.state).toBe("succeeded");
-    const image = wire.images.get("monitoring");
-    if (!image) throw new Error("missing crash image monitoring");
-    harness.restoreAll();
-    reopen(image);
-    expect(getMigration("request-credentials")?.authMode).toBe("request-pat");
-
-    recoverMigrationRuns({
-      validateScope: () => null,
-      launchRecoveredPipeline: () => {
-        throw new Error("A request-credential import must not be resumed");
-      },
-      drainQueue: () => {},
-    });
-
-    expect(getMigration("request-credentials")).toMatchObject({
-      state: "reconciliation_required",
-      githubMigrationId: IMPORT_ID,
-    });
-  });
 });
 
 /*

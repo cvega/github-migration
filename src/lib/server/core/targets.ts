@@ -1,4 +1,4 @@
-import type { AuthInput, MigrationOptions } from "$lib/migrate/types";
+import type { AuthInput } from "$lib/migrate/types";
 import { DEFAULT_TARGET_PROFILE_ID, type MigrationTargetProfile } from "$lib/migration-target";
 import { isTargetAppConfigured, resolveTargetAuth } from "./auth";
 import { config } from "./config";
@@ -75,14 +75,10 @@ export function migrationTargetCredentialError(target: MigrationTargetProfile): 
   return null;
 }
 
-export function migrationTargetAuth(
-  target: MigrationTargetProfile,
-  overrides?: MigrationOptions,
-): AuthInput {
+export function migrationTargetAuth(target: MigrationTargetProfile): AuthInput {
   const credentialError = migrationTargetCredentialError(target);
   if (credentialError) throw new Error(credentialError);
-  if (target.platform === "ghec")
-    return resolveTargetAuth(overrides?.targetToken, overrides?.targetApp);
+  if (target.platform === "ghec") return resolveTargetAuth();
   const token = config.targets.ghes.configuredAdminToken();
   if (!token) throw new Error("GHES_TARGET_TOKEN is required for GHES target operations");
   return { token };

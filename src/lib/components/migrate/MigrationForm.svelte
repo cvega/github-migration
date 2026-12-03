@@ -1,6 +1,5 @@
 <script lang="ts">
 	import type { Snippet } from "svelte";
-	import AuthFields from "$lib/components/AuthFields.svelte";
 	import Octicon from "$lib/components/Octicon.svelte";
 	import type { createMigrationForm } from "$lib/migrate/migration-form.svelte";
 	import type { Migration } from "$lib/migrate/types";
@@ -18,8 +17,6 @@
 		directPassthroughLabel = "Direct transfer",
 		sslVerifyLabel = "Skip SSL verification",
 		visibilityId = "restart-visibility",
-		targetEnvApp,
-		targetEnvPat,
 		onsubmit,
 		info,
 	}: {
@@ -34,8 +31,6 @@
 		directPassthroughLabel?: string;
 		sslVerifyLabel?: string;
 		visibilityId?: string;
-		targetEnvApp: boolean;
-		targetEnvPat: boolean;
 		onsubmit: (event: SubmitEvent) => void;
 		info: Snippet;
 	} = $props();
@@ -90,19 +85,6 @@
 					{error}
 				</div>
 			{/if}
-
-
-			<AuthFields
-				title="Target Authentication"
-				icon="repo-push"
-				envApp={targetEnvApp}
-				envPat={targetEnvPat}
-				bind:mode={form.state.targetAuthMode}
-				bind:token={form.state.targetToken}
-				bind:appId={form.state.targetAppId}
-				bind:installationId={form.state.targetAppInstallationId}
-				bind:appKey={form.state.targetAppKey}
-			/>
 
 			<div class="space-y-3">
 				<h3 class="inline-flex items-center gap-1.5 text-sm font-medium text-gray-300">

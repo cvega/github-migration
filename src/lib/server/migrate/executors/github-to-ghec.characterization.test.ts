@@ -57,7 +57,7 @@ function install(
       organizations: [],
     }),
     resolveSourceAuth: () => ({ token: "inert-env-source" }),
-    resolveTargetAuth: (token) => ({ token: token ?? "inert-env-target" }),
+    resolveTargetAuth: () => ({ token: "inert-env-target" }),
     createClients: (request) => {
       harness.clientRequests.push(request);
       harness.ops.push("clients");
@@ -156,14 +156,13 @@ describe("start", () => {
     });
     const result = await run(current, {
       archiveSource: true,
-      targetToken: "inert-request-target",
       noSslVerify: true,
     });
     expect(result).toMatchObject({ state: "succeeded", sourceSizeKb: 512 });
     expect(result.sourceCounts).toMatchObject({ commits: 3 });
     expect(current.ops).toEqual([
       "clients",
-      "checkpoint:preflight:request-pat",
+      "checkpoint:preflight:env-pat",
       "version",
       "org",
       "repo",
@@ -183,7 +182,7 @@ describe("start", () => {
         sourceApiUrl: "https://ghes.example/api/v3",
         sourceAuth: { token: "inert-env-source" },
         targetApiUrl: "https://api.github.com",
-        targetAuth: { token: "inert-request-target" },
+        targetAuth: { token: "inert-env-target" },
         noSslVerify: true,
       },
     ]);
@@ -200,7 +199,6 @@ describe("start", () => {
     expect(imported).toMatchObject({
       sourceRepoUrl: "https://ghes.example/acme/widget",
       sourceToken: "inert-source-token",
-      targetToken: "inert-target-token",
       gitArchiveUrl: "gei://git",
       metadataArchiveUrl: "gei://metadata",
     });
@@ -226,7 +224,7 @@ describe("start", () => {
     expect(result).toMatchObject({ state: "succeeded", sourceCounts: null, sourceSizeKb: null });
     expect(current.ops).toEqual([
       "clients",
-      "checkpoint:preflight:request-pat",
+      "checkpoint:preflight:env-pat",
       "org",
       "repo",
       "counts",
@@ -398,14 +396,13 @@ describe("start", () => {
     const result = await run(current, {
       sourceApiUrl: "https://api.github.com",
       signal: controller.signal,
-      targetToken: "inert-request-target",
     });
     expect(result).toMatchObject({ state, failureReason: reason });
     expect(current.ops.filter((op) => op.startsWith("abort"))).toHaveLength(aborts);
     if (aborts) {
-      // The cancellation reuses the request-scoped credentials of the running attempt.
+      // The cancellation uses the configured credentials of the running attempt.
       expect(current.clientRequests.at(-1)).toMatchObject({
-        targetAuth: { token: "inert-request-target" },
+        targetAuth: { token: "inert-env-target" },
       });
     }
     expect(current.events.filter((event) => event.eventType === "failure")).toEqual([]);

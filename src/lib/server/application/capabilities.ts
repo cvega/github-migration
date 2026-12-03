@@ -54,7 +54,6 @@ export interface CapabilityReport {
 
 export interface CapabilityContext {
   sourceApiUrl?: string;
-  targetAuthProvided?: boolean;
 }
 
 interface CapabilityLogger {
@@ -145,7 +144,7 @@ function ghecExecutionReasons(
   if (archive && archiveIssues.length > 0) {
     reasons.push(configIssueReason(archive.code, archive.summary, archiveIssues));
   }
-  if (context.targetAuthProvided !== true && !isTargetAuthAvailable()) {
+  if (!isTargetAuthAvailable()) {
     reasons.push({
       code: "target-auth-missing",
       message: "Missing GitHub target authentication",

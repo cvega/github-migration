@@ -9,7 +9,6 @@ import {
 import type { PageData } from "./$types";
 import {
   parseRepositories,
-  requestAuthReady,
   validateDestinationStep,
   validateRepositoriesStep,
   validateSourceAccessStep,
@@ -122,11 +121,7 @@ export class NewMigrationController {
 
   constructor(private readonly options: NewMigrationControllerOptions) {
     this.#fetch = options.fetch ?? fetch;
-    this.form = createMigrationForm(() => ({
-      targetEnvApp: this.targetEnvApp,
-      targetEnvPat: this.targetEnvPat,
-    }));
-    this.form.initAuthModes();
+    this.form = createMigrationForm();
   }
 
   private get data(): Partial<PageData> {
@@ -294,9 +289,7 @@ export class NewMigrationController {
   get targetServerAuthed(): boolean {
     return this.selectedTargetIsGhes
       ? this.selectedTargetReady
-      : (this.targetEnvApp || this.targetEnvPat) &&
-          (this.form.state.targetAuthMode === "env-app" ||
-            this.form.state.targetAuthMode === "env-pat");
+      : this.targetEnvApp || this.targetEnvPat;
   }
 
   get sourceReadyForSubmission(): boolean {
@@ -304,8 +297,7 @@ export class NewMigrationController {
   }
 
   get targetReadyForSubmission(): boolean {
-    if (this.selectedTargetIsGhes) return this.selectedTargetReady;
-    return this.targetServerAuthed || requestAuthReady(this.form.state);
+    return this.targetServerAuthed;
   }
 
   get readyForSubmission(): boolean {
