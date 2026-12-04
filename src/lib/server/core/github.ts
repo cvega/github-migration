@@ -323,8 +323,7 @@ export function createProfileClient(
       sendWithProfileRetries(
         (attemptSignal) => {
           const options = { ...params.request, log: client.log, signal: attemptSignal };
-          const send = async () => request({ ...params, request: options });
-          return probes.request(params.url, send, interrupted);
+          return probes.request(params.url, async () => request({ ...params, request: options }));
         },
         signal,
         options.wait ?? sleep,

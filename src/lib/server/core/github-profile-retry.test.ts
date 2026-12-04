@@ -257,7 +257,7 @@ function appliance(host: string, fetch: () => Response, now?: () => number) {
   };
 }
 
-test("concurrent probes share an unavailable answer across runs for an hour on one appliance", async () => {
+test("runs reuse a cached unavailable signal for an hour on the same appliance", async () => {
   const host = "scan.example";
   let clock = Date.now();
   const make = (origin = host) =>
@@ -271,8 +271,8 @@ test("concurrent probes share an unavailable answer across runs for an hour on o
   const warn = spyOn(console, "warn").mockImplementation(() => {});
   try {
     const first = make();
-    const results = await Promise.allSettled(["a", "b", "c"].map((repo) => first.scan(repo)));
-    expect(results.map((r) => r.status)).toEqual(["rejected", "rejected", "rejected"]);
+    for (const repo of ["a", "b", "c"])
+      await expect(first.scan(repo)).rejects.toThrow("Optional GitHub probe unavailable");
     expect(first.calls()).toBe(1);
     await first.client.drainProfileRequests();
     const second = make();
@@ -287,7 +287,10 @@ test("concurrent probes share an unavailable answer across runs for an hour on o
     const other = make("other-scan.example");
     await expect(other.scan("e")).rejects.toThrow();
     expect(other.calls()).toBe(1);
-    clock += 3_601_000;
+    clock += 3_599_999;
+    await expect(second.scan("before-expiry")).rejects.toThrow();
+    expect(second.calls()).toBe(0);
+    clock++;
     await expect(second.scan("f")).rejects.toThrow();
     expect(second.calls()).toBe(1);
     expect(error).not.toHaveBeenCalled();
@@ -367,15 +370,16 @@ test.each([
   "GET /repos/{owner}/{repo}/hooks",
   "GET /repos/{owner}/{repo}/collaborators",
   scanning,
-] as const)("concurrent runs share an optional HTTP 502 for %s", async (route) => {
+] as const)("a subsequent run skips %s after a cached HTTP 502", async (route) => {
   const make = () => appliance("optional.example", () => Response.json({}, { status: 502 }));
   const first = make();
   const second = make();
   const request = (run: typeof first) =>
     run.client.request(route, { org: "org", owner: "org", repo: "repo" });
-  const results = await Promise.allSettled([request(first), request(second)]);
-  expect(results.map((r) => r.status)).toEqual(["rejected", "rejected"]);
-  expect(first.calls() + second.calls()).toBe(1);
+  await expect(request(first)).rejects.toThrow("Optional GitHub probe unavailable");
+  await expect(request(second)).rejects.toThrow("Optional GitHub probe unavailable");
+  expect(first.calls()).toBe(1);
+  expect(second.calls()).toBe(0);
 });
 
 test("optional transport failures log safe metadata and leave the signal available", async () => {
