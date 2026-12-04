@@ -321,10 +321,10 @@ export function createProfileClient(
     // The caller can time out before the underlying request or response body settles.
     const operation = active.run(signal, () =>
       sendWithProfileRetries(
-        async (attemptSignal) =>
-          probes.request(params.url, async () =>
-            request({ ...params, request: { ...params.request, signal: attemptSignal } }),
-          ),
+        (attemptSignal) => {
+          const options = { ...params.request, log: client.log, signal: attemptSignal };
+          return probes.request(params.url, async () => request({ ...params, request: options }));
+        },
         signal,
         options.wait ?? sleep,
       ),

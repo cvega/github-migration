@@ -7,19 +7,19 @@ const signals = new Map([
   [`${org}installations`, "app installations"],
   [`${org}properties/schema`, "custom properties"],
   [`${org}dependabot/secrets`, "Dependabot secrets"],
-]);
-const optional = new Set([
-  ...signals.keys(),
-  ...["actions/secrets", "actions/variables", "actions/runners", "teams", "rulesets"].map(
-    (p) => org + p,
-  ),
-  `${repo}hooks`,
-  `${repo}collaborators`,
+  [`${org}actions/secrets`, "Actions secrets"],
+  [`${org}actions/variables`, "Actions variables"],
+  [`${org}actions/runners`, "Actions runners"],
+  [`${org}teams`, "teams"],
+  [`${org}rulesets`, "rulesets"],
+  [`${repo}hooks`, "webhooks"],
+  [`${repo}collaborators`, "collaborators"],
 ]);
 const unavailable = new Map<string, { expires: number; status: number }>();
 const pending = new Map<string, Promise<void>>();
 
 function applianceUnavailable(path: string, status: number, message: string) {
+  if (status >= 500) return true;
   if (path.endsWith("/code-scanning/alerts"))
     return (
       status === 403 &&
@@ -27,8 +27,15 @@ function applianceUnavailable(path: string, status: number, message: string) {
         message,
       )
     );
-  if (path.endsWith("/dependabot/secrets")) return status >= 500;
-  return status === 404;
+  return (
+    status === 404 &&
+    [
+      `${repo}tags/protection`,
+      `${org}codespaces/secrets`,
+      `${org}installations`,
+      `${org}properties/schema`,
+    ].includes(path)
+  );
 }
 
 function failureDetails(error: unknown) {
@@ -55,14 +62,13 @@ export function profileProbes(baseUrl: string, appliance: boolean, now = Date.no
       return await send();
     } catch (error) {
       const { status, headers, limited, message } = failureDetails(error);
-      if (status && headers && !limited && optional.has(path)) {
-        const expected = signals.has(path) && applianceUnavailable(path, status, message);
+      if (status && headers && !limited && signals.has(path)) {
+        const expected = applianceUnavailable(path, status, message);
         if (key && expected) {
           unavailable.set(key, { status, expires: now() + 3_600_000 });
           if (!summary.has(path)) summary.set(path, { status, skipped: 0 });
         }
-        if (expected || status === 404 || status >= 500)
-          throw new Error("Optional GitHub probe unavailable");
+        if (expected || status === 404) throw new Error("Optional GitHub probe unavailable");
       }
       console.warn(
         `[profile] request failed on ${host} (${headers && typeof status === "number" ? status : "network"})`,

@@ -6,7 +6,11 @@ import { organizationPage, siteOrganizationPage } from "$lib/server/core/github-
 import { cloudWorkspacePage } from "$lib/server/source/bitbucket/cloud-inventory";
 import { getBitbucketServerSourceClient } from "$lib/server/source/bitbucket/config";
 import { getGitLabSourceClient, getGitLabSourceConfig } from "$lib/server/source/gitlab/config";
-import { getSourceProviderAdapter, type SourceProvider } from "$lib/source-provider";
+import {
+  getSourceProviderAdapter,
+  isGitHubSystemOrganization,
+  type SourceProvider,
+} from "$lib/source-provider";
 
 const limit = 50;
 
@@ -93,7 +97,6 @@ interface EnterpriseWalk {
   signal: AbortSignal;
   read: PageReader;
   add(key: string): void;
-  skipped: Set<string>;
 }
 
 /** Page through every namespace the source credentials can see. */
@@ -110,18 +113,8 @@ async function walkVisibleNamespaces({ provider, signal, read, add, hosting }: E
   }
 }
 
-const GHES_SYSTEM_ORGS = new Set(["actions", "github"]);
-
-async function walkGitHubSite(input: EnterpriseWalk) {
-  const { rest, sourceApiUrl } = getSourceClients(undefined, input.hosting);
-  const walk: EnterpriseWalk = {
-    ...input,
-    add(key) {
-      const login = key.toLowerCase();
-      if (GHES_SYSTEM_ORGS.has(login)) input.skipped.add(login);
-      else input.add(key);
-    },
-  };
+async function walkGitHubSite(walk: EnterpriseWalk) {
+  const { rest, sourceApiUrl } = getSourceClients(undefined, walk.hosting);
   if (isSourceAppConfigured(walk.hosting)) return walkVisibleNamespaces(walk);
   const user = await rest.users.getAuthenticated({ request: { signal: walk.signal } });
   if (!user.data.site_admin) return walkVisibleNamespaces(walk);
@@ -289,7 +282,9 @@ export async function discoverNamespacePage(
 ) {
   const page = await readPage(provider, cursor, signal, hosting);
   const entries = page.entries.filter(
-    (item) => !validateProfileCredentialScope(provider, item.key, hosting),
+    (item) =>
+      !isGitHubSystemOrganization(item.key, provider) &&
+      !validateProfileCredentialScope(provider, item.key, hosting),
   );
   return { ...page, entries, observedAt: new Date().toISOString() };
 }
@@ -300,7 +295,6 @@ export interface EnterpriseDiscovery {
   found: number;
   outOfScope: number;
   scopeVariable: string;
-  systemNotice?: string;
 }
 
 /** Drop namespaces whose ancestor is also queued, since its profile covers them. */
@@ -326,6 +320,7 @@ export async function enterpriseNamespaces(
   const keys = new Set<string>();
   const found = new Set<string>();
   function add(key: string) {
+    if (isGitHubSystemOrganization(key, provider)) return;
     found.add(key);
     // Out-of-scope entries are only counted; admission rules apply to what may be queued.
     if (validateProfileCredentialScope(provider, key, hosting)) return;
@@ -333,13 +328,9 @@ export async function enterpriseNamespaces(
       throw new Error("Invalid namespace in discovery");
     keys.add(key);
   }
-  const skipped = new Set<string>();
-  await discovery.walkEnterprise({ provider, enterprise, signal, read, add, hosting, skipped });
+  await discovery.walkEnterprise({ provider, enterprise, signal, read, add, hosting });
   return {
     keys: discovery.profilesIncludeDescendants ? withoutCoveredDescendants(keys) : [...keys],
-    ...(skipped.size && {
-      systemNotice: `Skipped GitHub Enterprise Server system organizations: ${[...skipped].sort().join(", ")}`,
-    }),
     found: found.size,
     outOfScope: found.size - keys.size,
     scopeVariable: discovery.scopeVariable(hosting),
@@ -348,23 +339,15 @@ export async function enterpriseNamespaces(
 
 export function describeEmptyDiscovery(provider: SourceProvider, result: EnterpriseDiscovery) {
   const noun = getSourceProviderAdapter(provider).presentation.discoveredNamespaces;
-  if (result.systemNotice && !result.found) return `${result.systemNotice}. No profiles queued.`;
-  const message =
-    result.found > 0 && result.outOfScope === result.found
-      ? `Discovery found ${result.found} ${noun}, but all are outside the configured scope (${result.scopeVariable}). No profiles queued.`
-      : `Discovery found no ${noun} visible to the source credentials. No profiles queued.`;
-  return [result.systemNotice, message].filter(Boolean).join(" ");
+  return result.found > 0 && result.outOfScope === result.found
+    ? `Discovery found ${result.found} ${noun}, but all are outside the configured scope (${result.scopeVariable}). No profiles queued.`
+    : `Discovery found no ${noun} visible to the source credentials. No profiles queued.`;
 }
 
 export function describeScopeNotice(provider: SourceProvider, result: EnterpriseDiscovery) {
-  if (result.outOfScope === 0) return result.systemNotice;
+  if (result.outOfScope === 0) return undefined;
   const noun = getSourceProviderAdapter(provider).presentation.discoveredNamespaces;
-  return [
-    result.systemNotice,
-    `${result.outOfScope} of ${result.found} ${noun} found are outside the configured scope (${result.scopeVariable}).`,
-  ]
-    .filter(Boolean)
-    .join(" ");
+  return `${result.outOfScope} of ${result.found} ${noun} found are outside the configured scope (${result.scopeVariable}).`;
 }
 
 export type DiscoveryFailureReason =

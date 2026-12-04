@@ -43,9 +43,16 @@ test("picker pages active owner memberships on the selected GHE.com API", async 
             link: '<https://api.fixture.ghe.com/user/memberships/orgs?page=2>; rel="next"',
           },
         })
-      : Response.json([{ state: "active", role: "admin", organization: { login: "owned" } }], {
-          headers: { "x-oauth-scopes": "repo, admin:org" },
-        });
+      : Response.json(
+          ["owned", "GitHub", "ACTIONS"].map((login) => ({
+            state: "active",
+            role: "admin",
+            organization: { login },
+          })),
+          {
+            headers: { "x-oauth-scopes": "repo, admin:org" },
+          },
+        );
   }) as typeof fetch);
   try {
     expect((await pickerTarget(requireMigrationTargetProfile())).organizations).toEqual(["owned"]);

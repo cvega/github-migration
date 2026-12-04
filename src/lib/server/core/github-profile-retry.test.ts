@@ -357,3 +357,41 @@ test("rate-limited scanning retries even when the response mentions Advanced Sec
   await run.scan("second");
   expect(run.calls()).toBe(3);
 });
+
+test.each([
+  "GET /orgs/{org}/actions/secrets",
+  "GET /orgs/{org}/actions/variables",
+  "GET /orgs/{org}/actions/runners",
+  "GET /orgs/{org}/teams",
+  "GET /orgs/{org}/rulesets",
+  "GET /repos/{owner}/{repo}/hooks",
+  "GET /repos/{owner}/{repo}/collaborators",
+  scanning,
+] as const)("concurrent runs share an optional HTTP 502 for %s", async (route) => {
+  const make = () => appliance("optional.example", () => Response.json({}, { status: 502 }));
+  const first = make();
+  const second = make();
+  const request = (run: typeof first) =>
+    run.client.request(route, { org: "org", owner: "org", repo: "repo" });
+  const results = await Promise.allSettled([request(first), request(second)]);
+  expect(results.map((r) => r.status)).toEqual(["rejected", "rejected"]);
+  expect(first.calls() + second.calls()).toBe(1);
+});
+
+test("optional transport failures log safe metadata and leave the signal available", async () => {
+  using warn = spyOn(console, "warn").mockImplementation(() => {});
+  let failing = true;
+  const run = appliance("transport.example", () => {
+    if (failing) {
+      failing = false;
+      throw new Error("private network diagnostic");
+    }
+    return Response.json([]);
+  });
+  await run.scan("private-repo");
+  await run.scan("another");
+  expect(run.calls()).toBe(3);
+  expect(warn.mock.calls).toHaveLength(1);
+  for (const call of warn.mock.calls)
+    expect(call).toEqual(["[profile] request failed on transport.example (network)"]);
+});
