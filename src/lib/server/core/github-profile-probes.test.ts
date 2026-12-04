@@ -75,3 +75,50 @@ test("an expired waiter drains independently and an expired leader releases its 
     await leader;
   }
 });
+
+test.each([
+  ["code-scanning/alerts", 404],
+  ["collaborators", 403],
+  ["hooks", 403],
+] as const)(
+  "batched %s probes fan out after a repository-local HTTP %i",
+  async (resource, status) => {
+    const route = `/repos/{owner}/{repo}/${resource}`;
+    const make = () => profileProbes(`https://${resource.split("/")[0]}.batch.example`, true);
+    const failure = (http: number) =>
+      Object.assign(new Error("private diagnostic"), { status: http, response: { headers: {} } });
+    const initial = Promise.withResolvers<void>();
+    const leader = make().request(route, () => initial.promise, active);
+    const outage = Promise.withResolvers<number>();
+    const local = Promise.withResolvers<number>();
+    const measured = Promise.withResolvers<number>();
+    const repos = [outage, local, measured];
+    const send = mock((repo: typeof measured) => repo.promise);
+    const results = Promise.allSettled(
+      repos.map((repo) => make().request(route, () => send(repo), active)),
+    );
+    try {
+      expect(send).not.toHaveBeenCalled();
+      initial.reject(failure(status));
+      await expect(leader).rejects.toThrow();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(send).toHaveBeenCalledTimes(3);
+      outage.reject(failure(503));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      local.reject(failure(status));
+      measured.resolve(7);
+      expect(await results).toMatchObject([
+        { status: "rejected" },
+        { status: "rejected" },
+        { status: "fulfilled", value: 7 },
+      ]);
+      await expect(make().request(route, () => send(measured), active)).rejects.toThrow(
+        "unavailable",
+      );
+      expect(send).toHaveBeenCalledTimes(3);
+    } finally {
+      for (const repo of repos) repo.resolve(0);
+      await results;
+    }
+  },
+);
