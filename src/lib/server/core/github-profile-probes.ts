@@ -15,8 +15,21 @@ const signals = new Map([
   [`${repo}hooks`, "webhooks"],
   [`${repo}collaborators`, "collaborators"],
 ]);
-const unavailable = new Map<string, { expires: number; status: number }>();
-const pending = new Map<string, Promise<void>>();
+type Verdict = Promise<void> | "supported" | { expires: number; status: number };
+const verdicts = new Map<string, Verdict>();
+
+function trackFirstProbe(key: string, operation: Promise<unknown>, interrupted: Promise<never>) {
+  // A timed-out request can still be draining. Only the current probe owns this verdict.
+  const pending = Promise.race([operation, interrupted]).then(
+    () => {
+      if (verdicts.get(key) === pending) verdicts.set(key, "supported");
+    },
+    () => {
+      if (verdicts.get(key) === pending) verdicts.delete(key);
+    },
+  );
+  verdicts.set(key, pending);
+}
 
 function applianceUnavailable(path: string, status: number, message: string) {
   if (status >= 500) return true;
@@ -65,7 +78,7 @@ export function profileProbes(baseUrl: string, appliance: boolean, now = Date.no
       if (status && headers && !limited && signals.has(path)) {
         const expected = applianceUnavailable(path, status, message);
         if (key && expected) {
-          unavailable.set(key, { status, expires: now() + 3_600_000 });
+          verdicts.set(key, { status, expires: now() + 3_600_000 });
           if (!summary.has(path)) summary.set(path, { status, skipped: 0 });
         }
         if (expected || status === 404) throw new Error("Optional GitHub probe unavailable");
@@ -78,24 +91,23 @@ export function profileProbes(baseUrl: string, appliance: boolean, now = Date.no
   }
 
   return {
-    async request<T>(path: string, send: () => Promise<T>) {
+    async request<T>(path: string, send: () => Promise<T>, interrupted: Promise<never>) {
       if (!appliance || !signals.has(path)) return attempt(path, send);
       const key = origin + path;
-      // Concurrent repositories must observe the previous probe's verdict before dispatch.
-      while (pending.has(key)) await pending.get(key);
-      const cached = unavailable.get(key);
+      let cached = verdicts.get(key);
+      while (cached instanceof Promise) {
+        await Promise.race([cached, interrupted]);
+        cached = verdicts.get(key);
+      }
+      if (cached === "supported") return attempt(path, send, key);
       if (cached && cached.expires > now()) {
         const entry = summary.get(path) ?? { status: cached.status, skipped: 0 };
         entry.skipped++;
         summary.set(path, entry);
         throw new Error("Optional GitHub probe unavailable");
       }
-      unavailable.delete(key);
       const operation = attempt(path, send, key);
-      const release = () => {
-        pending.delete(key);
-      };
-      pending.set(key, operation.then(release, release));
+      trackFirstProbe(key, operation, interrupted);
       return operation;
     },
     report() {
