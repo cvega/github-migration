@@ -111,6 +111,8 @@ test("only admins manage targets; stale connections and malformed values never c
     expect(await actions.add(event("admin", { org: "test", connection: "stale" }))).toMatchObject({
       status: 400,
     });
+    for (const org of ["GitHUB", "AcTiOns"])
+      expect(await actions.add(event("admin", { connection, org }))).toMatchObject({ status: 400 });
     expect(remote).not.toHaveBeenCalled();
   } finally {
     remote.mockRestore();

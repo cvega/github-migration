@@ -20,3 +20,11 @@ test("rejects unknown providers and malformed namespaces", () => {
     ok: false,
   });
 });
+
+test.each(["ActIons", "GitHUB"])("refuses the GitHub system organization %s", (org) => {
+  expect(validateStartProfileRequest({ org })).toEqual({
+    ok: false,
+    error: "actions and github are GitHub's own organizations and can't be profiled.",
+  });
+  expect(validateStartProfileRequest({ sourceProvider: "gitlab", org }).ok).toBe(true);
+});

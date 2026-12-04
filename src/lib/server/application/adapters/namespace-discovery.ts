@@ -6,7 +6,11 @@ import { organizationPage, siteOrganizationPage } from "$lib/server/core/github-
 import { cloudWorkspacePage } from "$lib/server/source/bitbucket/cloud-inventory";
 import { getBitbucketServerSourceClient } from "$lib/server/source/bitbucket/config";
 import { getGitLabSourceClient, getGitLabSourceConfig } from "$lib/server/source/gitlab/config";
-import { getSourceProviderAdapter, type SourceProvider } from "$lib/source-provider";
+import {
+  getSourceProviderAdapter,
+  isGitHubSystemOrganization,
+  type SourceProvider,
+} from "$lib/source-provider";
 
 const limit = 50;
 
@@ -278,7 +282,9 @@ export async function discoverNamespacePage(
 ) {
   const page = await readPage(provider, cursor, signal, hosting);
   const entries = page.entries.filter(
-    (item) => !validateProfileCredentialScope(provider, item.key, hosting),
+    (item) =>
+      !isGitHubSystemOrganization(item.key, provider) &&
+      !validateProfileCredentialScope(provider, item.key, hosting),
   );
   return { ...page, entries, observedAt: new Date().toISOString() };
 }
@@ -314,6 +320,7 @@ export async function enterpriseNamespaces(
   const keys = new Set<string>();
   const found = new Set<string>();
   function add(key: string) {
+    if (isGitHubSystemOrganization(key, provider)) return;
     found.add(key);
     // Out-of-scope entries are only counted; admission rules apply to what may be queued.
     if (validateProfileCredentialScope(provider, key, hosting)) return;

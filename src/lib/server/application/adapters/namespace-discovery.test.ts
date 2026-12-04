@@ -367,7 +367,12 @@ test("GitHub discovers credential-visible organizations and filters an explicit 
     { GITHUB_CLOUD_SOURCE_TOKEN: "fixture", GITHUB_CLOUD_SOURCE_ORGS: undefined },
     async () => {
       const network = spyOn(globalThis, "fetch").mockImplementation((async () =>
-        Response.json([{ login: "one" }, { login: "two" }])) as unknown as typeof fetch);
+        Response.json([
+          { login: "one" },
+          { login: "AcTions" },
+          { login: "GitHUB" },
+          { login: "two" },
+        ])) as unknown as typeof fetch);
       try {
         const discover = async () =>
           (await discoverNamespacePage("github", 0, new AbortController().signal)).entries.map(
@@ -447,9 +452,16 @@ test.each([true, false])(
           calls.push(url.pathname + url.search);
           if (url.pathname.endsWith("/user")) return Response.json({ site_admin: siteAdmin });
           return calls.length === 2
-            ? Response.json([{ login: "first", id: 71 }], {
-                headers: { link: '<https://ghes.invalid/next>; rel="next"' },
-              })
+            ? Response.json(
+                [
+                  { login: "AcTIONS", id: 3 },
+                  { login: "GItHub", id: 5 },
+                  { login: "first", id: 71 },
+                ],
+                {
+                  headers: { link: '<https://ghes.invalid/next>; rel="next"' },
+                },
+              )
             : Response.json([{ login: "second", id: 93 }]);
         }) as typeof fetch);
         try {
@@ -518,4 +530,44 @@ test.each([
         network.mockRestore();
       }
     }),
+);
+
+test.each(["https://api.github.com", "https://api.acme.ghe.com"])(
+  "Every organization excludes GitHub-owned logins on %s",
+  (url) =>
+    withEnv(
+      {
+        GITHUB_CLOUD_SOURCE_URL: url === "https://api.github.com" ? undefined : url,
+        GITHUB_CLOUD_SOURCE_TOKEN: "fixture",
+        GITHUB_CLOUD_SOURCE_ORGS: undefined,
+      },
+      async () => {
+        using network = spyOn(globalThis, "fetch").mockImplementation((async () =>
+          Response.json({
+            data: {
+              enterprise: {
+                organizations: {
+                  nodes: ["GitHub", "ActioNs", "engineering"].map((login) => ({ login })),
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          })) as unknown as typeof fetch);
+        expect(
+          await enterpriseNamespaces(
+            "github",
+            new AbortController().signal,
+            "acme",
+            undefined,
+            "cloud",
+          ),
+        ).toEqual({
+          keys: ["engineering"],
+          found: 1,
+          outOfScope: 0,
+          scopeVariable: "GITHUB_CLOUD_SOURCE_ORGS",
+        });
+        expect(network).toHaveBeenCalledTimes(1);
+      },
+    ),
 );

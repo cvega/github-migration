@@ -172,6 +172,12 @@ function githubSourcePlatform(apiUrl: string | null | undefined): {
     : { label: "GHES", displayName: "GitHub Enterprise Server", icon: "mark-github" };
 }
 
+const GITHUB_SYSTEM_ORGS = new Set(["actions", "github"]);
+
+export function isGitHubSystemOrganization(login: string, provider: SourceProvider = "github") {
+  return provider === "github" && GITHUB_SYSTEM_ORGS.has(login.toLowerCase());
+}
+
 export function getGitHubSourcePlatform(apiUrl: string | null | undefined): TargetPlatform {
   return matchSourceEdition("github", apiUrl ?? "")?.hosting === "cloud" ? "ghec" : "ghes";
 }

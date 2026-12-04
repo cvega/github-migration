@@ -1,5 +1,6 @@
 import type { CreateMigrationRequest } from "$lib/migrate/types";
 import type { MigrationTargetProfile } from "$lib/migration-target";
+import { isGitHubSystemOrganization } from "$lib/source-provider";
 import { createSingleClient } from "./github";
 import { siteOrganizationPage } from "./github-organizations";
 import { targetListError } from "./target-list";
@@ -58,14 +59,18 @@ async function administeredOrganizations(
   };
 }
 
-export function targetOrganizationPage(
+export async function targetOrganizationPage(
   target: MigrationTargetProfile,
   cursor: number,
   signal: AbortSignal,
 ) {
-  return target.organizations.length
+  const page = target.organizations.length
     ? { organizations: target.organizations, next: null }
-    : administeredOrganizations(target, cursor, signal);
+    : await administeredOrganizations(target, cursor, signal);
+  return {
+    ...page,
+    organizations: page.organizations.filter((org) => !isGitHubSystemOrganization(org)),
+  };
 }
 
 export async function pickerTarget<T extends MigrationTargetProfile>(target: T): Promise<T> {
@@ -92,6 +97,8 @@ export async function targetAdministrationError(destination: Destination) {
 }
 
 export async function credentialAdministrationError(target: MigrationTargetProfile, org: string) {
+  if (isGitHubSystemOrganization(org))
+    return "Choose a target organization other than actions or github.";
   const matches = (login: string) => login.toLowerCase() === org.toLowerCase();
   try {
     const signal = AbortSignal.timeout(12000);

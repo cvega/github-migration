@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createProfileClient } from "./github";
 
 // The profile client owns its retry timers so shutdown can cancel them: retry
@@ -228,4 +228,174 @@ describe("profile client cancellation", () => {
     expect(drained).toBe(true);
     await client.drainProfileRequests();
   });
+});
+
+const scanning = "GET /repos/{owner}/{repo}/code-scanning/alerts";
+const disabled = {
+  message: "Advanced Security must be enabled for this repository to use code scanning.",
+};
+
+function appliance(host: string, fetch: () => Response, now?: () => number) {
+  let calls = 0;
+  const client = createProfileClient(
+    { token: "fixture" },
+    `https://${host}/api/v3`,
+    new AbortController().signal,
+    {
+      now,
+      fetch: async () => {
+        calls++;
+        return fetch();
+      },
+      wait: async () => {},
+    },
+  );
+  return {
+    client,
+    calls: () => calls,
+    scan: (repo: string) => client.request(scanning, { owner: "private-owner", repo }),
+  };
+}
+
+test("runs reuse a cached unavailable signal for an hour on the same appliance", async () => {
+  const host = "scan.example";
+  let clock = Date.now();
+  const make = (origin = host) =>
+    appliance(
+      origin,
+      () => Response.json(disabled, { status: 403 }),
+      () => clock,
+    );
+  const info = spyOn(console, "info").mockImplementation(() => {});
+  const error = spyOn(console, "error").mockImplementation(() => {});
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const first = make();
+    for (const repo of ["a", "b", "c"])
+      await expect(first.scan(repo)).rejects.toThrow("Optional GitHub probe unavailable");
+    expect(first.calls()).toBe(1);
+    await first.client.drainProfileRequests();
+    const second = make();
+    await expect(second.scan("d")).rejects.toThrow();
+    await second.client.drainProfileRequests();
+    expect(second.calls()).toBe(0);
+    expect(info.mock.calls).toEqual(
+      [2, 1].map((n) => [
+        `[profile] code scanning unavailable on scan.example (403); skipped for ${n} repositories in this run`,
+      ]),
+    );
+    const other = make("other-scan.example");
+    await expect(other.scan("e")).rejects.toThrow();
+    expect(other.calls()).toBe(1);
+    clock += 3_599_999;
+    await expect(second.scan("before-expiry")).rejects.toThrow();
+    expect(second.calls()).toBe(0);
+    clock++;
+    await expect(second.scan("f")).rejects.toThrow();
+    expect(second.calls()).toBe(1);
+    expect(error).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    info.mockRestore();
+    error.mockRestore();
+    warn.mockRestore();
+  }
+});
+
+test.each([
+  ["GET /repos/{owner}/{repo}/tags/protection", 404],
+  ["GET /orgs/{org}/codespaces/secrets", 404],
+  ["GET /orgs/{org}/installations", 404],
+  ["GET /orgs/{org}/properties/schema", 404],
+  ["GET /orgs/{org}/dependabot/secrets", 500],
+] as const)("appliance caches %s after one HTTP %i", async (route, status) => {
+  const run = appliance("features.example", () => Response.json({}, { status }));
+  for (const org of ["first", "second"])
+    await expect(run.client.request(route, { org, owner: org, repo: "project" })).rejects.toThrow();
+  expect(run.calls()).toBe(1);
+});
+
+test.each([401, 403, 429])(
+  "authentication and throttling failures stay visible and do not suppress scanning (%i)",
+  async (status) => {
+    let first = true;
+    const run = appliance("permissions.example", () => {
+      if (!first) return Response.json([]);
+      first = false;
+      return Response.json({ message: "private diagnostic" }, { status });
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      if (status === 429) await run.scan("a");
+      else await expect(run.scan("a")).rejects.toMatchObject({ status });
+      await run.scan("b");
+      expect(run.calls()).toBe(status === 429 ? 3 : 2);
+      expect(warn.mock.calls).toEqual([
+        [`[profile] request failed on permissions.example (${status})`],
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  },
+);
+
+test("Retry-After on an optional 503 does not cause a retry", async () => {
+  const run = appliance("maintenance.example", () =>
+    Response.json({}, { status: 503, headers: { "retry-after": "1" } }),
+  );
+  await expect(
+    run.client.request("GET /orgs/{org}/actions/secrets", { org: "one" }),
+  ).rejects.toThrow();
+  expect(run.calls()).toBe(1);
+});
+
+test("rate-limited scanning retries even when the response mentions Advanced Security", async () => {
+  let limited = true;
+  const run = appliance("limit.example", () => {
+    if (!limited) return Response.json([]);
+    limited = false;
+    return Response.json(disabled, { status: 403, headers: { "retry-after": "1" } });
+  });
+  await run.scan("first");
+  await run.scan("second");
+  expect(run.calls()).toBe(3);
+});
+
+test.each([
+  "GET /orgs/{org}/actions/secrets",
+  "GET /orgs/{org}/actions/variables",
+  "GET /orgs/{org}/actions/runners",
+  "GET /orgs/{org}/teams",
+  "GET /orgs/{org}/rulesets",
+  "GET /repos/{owner}/{repo}/hooks",
+  "GET /repos/{owner}/{repo}/collaborators",
+  scanning,
+] as const)("a subsequent run skips %s after a cached HTTP 502", async (route) => {
+  const make = () => appliance("optional.example", () => Response.json({}, { status: 502 }));
+  const first = make();
+  const second = make();
+  const request = (run: typeof first) =>
+    run.client.request(route, { org: "org", owner: "org", repo: "repo" });
+  await expect(request(first)).rejects.toThrow("Optional GitHub probe unavailable");
+  await expect(request(second)).rejects.toThrow("Optional GitHub probe unavailable");
+  expect(first.calls()).toBe(1);
+  expect(second.calls()).toBe(0);
+});
+
+test("optional transport failures log safe metadata and leave the signal available", async () => {
+  using warn = spyOn(console, "warn").mockImplementation(() => {});
+  let failing = true;
+  const run = appliance("transport.example", () => {
+    if (failing) {
+      failing = false;
+      throw new Error("private network diagnostic");
+    }
+    return Response.json([]);
+  });
+  await run.scan("private-repo");
+  await run.scan("another");
+  expect(run.calls()).toBe(3);
+  expect(warn.mock.calls).toHaveLength(1);
+  for (const call of warn.mock.calls)
+    expect(call).toEqual(["[profile] request failed on transport.example (network)"]);
 });
