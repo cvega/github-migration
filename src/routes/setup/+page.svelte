@@ -7,7 +7,6 @@
 	const canManageOrganizations = $derived(!data.authEnabled || data.currentUser?.role === "admin");
 	const readyTargets = $derived(data.targets.filter((target) => target.ready).length);
 	const enterprise = $derived(data.targets.find((target) => !target.cloud));
-	let helpOpen = $state(false);
 
 	function migrationMethod(cloud: boolean, edition: SourceEdition["id"]) {
 		if (!cloud) return "ghe-migrator";
@@ -45,8 +44,9 @@
 			<h1 class="text-2xl font-semibold text-gray-50">Setup</h1>
 			<p class="mt-1 text-sm text-gray-400">Connect the sources you migrate from and the GitHub targets you migrate to.</p>
 		</div>
-		<div class="flex flex-wrap gap-x-5 gap-y-1 text-sm">
-			<span class={data.connectedCount ? "text-green-400" : "text-gray-400"}>{data.connectedCount} of 6 sources connected</span>
+		<div class="flex flex-wrap gap-x-2 gap-y-1 text-sm">
+			<span class={data.connectedCount ? "text-green-400" : "text-gray-400"}>{data.connectedCount} {data.connectedCount === 1 ? "source" : "sources"} connected</span>
+			<span aria-hidden="true" class="text-gray-500">·</span>
 			<span class={readyTargets ? "text-green-400" : "text-gray-400"}>{readyTargets} {readyTargets === 1 ? "target" : "targets"} ready</span>
 		</div>
 	</header>
@@ -54,7 +54,7 @@
 	<section id="sources" class="space-y-3" aria-labelledby="source-options-heading">
 		<div>
 			<h2 id="source-options-heading" class="text-lg font-semibold">Sources</h2>
-			<p class="mt-1 text-sm text-gray-400">One connection per edition. Set a scope list to limit the organizations, groups, or projects available to the dashboard.</p>
+			<p class="mt-1 text-sm text-gray-400">Connected sources. Leave a scope list empty to include everything its token can reach.</p>
 		</div>
 		<div class="divide-y divide-gray-700 overflow-hidden rounded-lg border border-gray-700">
 			{#each data.groups as group (group.provider)}
@@ -65,44 +65,24 @@
 					{#each group.sources as source (source.hosting)}
 						<div class="px-4 py-3">
 							<div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-								<h4 class={["flex flex-wrap items-center gap-2 text-sm font-semibold", { "text-gray-400": !source.connected }]}>
+								<h4 class="flex flex-wrap items-center gap-2 text-sm font-semibold">
 									{@render hosting(source.hosting === "cloud")}
 									{source.label}
 									{@render hostingPill(source.hosting === "cloud")}
 								</h4>
-								{#if source.connected}
-									<span class="ml-auto text-sm text-green-400">{source.transferReady ? "Ready" : "Profile ready"}</span>
-								{:else}
-									<span class="ml-auto text-sm text-gray-400">Not connected · <a href="#connect-source" onclick={() => { helpOpen = true; }} class="text-blue-400 hover:underline">How to connect</a></span>
-								{/if}
+								<span class="ml-auto text-sm text-green-400">{source.transferReady ? "Ready" : "Profile ready"}</span>
 							</div>
-							{#if source.facts}
-								{@render facts(source.host, "Scope", source.facts.scope, source.facts.fact[0], source.facts.fact[1])}
-							{/if}
-							{#if source.id === "ghes" && enterprise}
-								{#if source.host === enterprise.host}
-									<p class="mt-2 text-sm text-gray-400">Same appliance as your GitHub Enterprise Server target.</p>
-								{:else if !source.connected}
-									<p class="mt-2 text-sm text-gray-400">Your GHES target <span class="text-machine wrap-anywhere">{enterprise.host}</span> can also be a source. Reuse its site administrator token to profile every organization on the appliance.</p>
-								{/if}
+							{@render facts(source.host, "Scope", source.facts.scope, source.facts.fact[0], source.facts.fact[1])}
+							{#if source.id === "ghes" && enterprise && source.host === enterprise.host}
+								<p class="mt-2 text-sm text-gray-400">Same appliance as your GitHub Enterprise Server target.</p>
 							{/if}
 						</div>
 					{/each}
 				</section>
+			{:else}
+				<p class="px-4 py-3 text-sm text-gray-400">No sources connected.</p>
 			{/each}
 		</div>
-		<details bind:open={helpOpen} class="text-sm text-gray-400">
-			<summary id="connect-source" class="w-fit cursor-pointer hover:text-gray-100">How to connect a source</summary>
-			<ul class="mt-2 space-y-2 wrap-anywhere pl-4">
-				{#each data.groups as group (group.provider)}
-					<li>{group.name}: use <code class="text-machine">{group.settings}_CLOUD_SOURCE_*</code> for cloud, or <code class="text-machine">{group.settings}_SOURCE_*</code> with <code class="text-machine">{group.settings}_SOURCE_URL</code> for self-hosted.</li>
-				{/each}
-				<li>Set <code class="text-machine">GITLAB_CLOUD_SOURCE_GROUPS</code> for the GitLab.com enterprise group or <code class="text-machine">BITBUCKET_CLOUD_SOURCE_WORKSPACE</code> to pin a Bitbucket Cloud workspace.</li>
-				{#if enterprise}
-					<li>To profile the GHES target, set <code class="text-machine">GITHUB_SOURCE_URL</code> to <span class="text-machine">{enterprise.host}</span> (as an HTTPS URL) and use its site administrator token.</li>
-				{/if}
-			</ul>
-		</details>
 	</section>
 
 	<section id="targets" class="space-y-3" aria-labelledby="migration-target-heading">
@@ -124,7 +104,7 @@
 						</h3>
 						<span class="ml-auto text-sm {target.ready ? 'text-green-400' : 'text-yellow-400'}">{target.ready ? "Ready" : "Execution setup incomplete"}</span>
 					</div>
-					{@render facts(target.host, "Token reach", target.pinned ? `Limited by ${target.setting}` : "All organizations it can administer", "Credential", target.credential)}
+					{@render facts(target.host, "Token reach", target.pinned ? "Limited by configuration" : "All organizations it can administer", "Credential", target.credential)}
 					{#if target.targetIssues.length}
 						<ul aria-label="Target configuration issues" class="mt-3 space-y-1 wrap-anywhere text-sm text-yellow-400">
 							{#each target.targetIssues as issue (issue)}<li>{issue}</li>{/each}
@@ -153,7 +133,7 @@
 						{/each}
 					</ul>
 					{#if target.pinned}
-						<p class="text-xs text-gray-400">Set by <code>{target.setting}</code>. Clear it to manage this list here.</p>
+						<p class="text-xs text-gray-400">Managed by configuration. Clear the configured list to manage organizations here.</p>
 					{:else if canManageOrganizations}
 						<form method="POST" action="?/add" use:enhance>
 							<input type="hidden" name="connection" value={target.key} />
