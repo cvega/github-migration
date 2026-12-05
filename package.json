@@ -35,7 +35,7 @@
     "csv-stringify": "^6.9.0",
     "jdenticon": "^3.3.0",
     "ssh2": "^1.17.0",
-    "ssh2-sftp-client": "^12.1.1",
+    "ssh2-sftp-client": "^13.0.1",
     "tar-stream": "^3.3.0",
     "zod": "^4.6.7"
   },
