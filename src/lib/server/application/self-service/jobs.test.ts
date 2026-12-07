@@ -282,6 +282,11 @@ test.each([
     restartOwnJob("alice", id!);
     await Bun.sleep(0);
     expect(run.mock.calls[2]![0].targetRepoVisibility).toBe("internal");
+    expect(() => restartOwnJob("alice", id!, "public")).toThrow(/allowed/);
+    saveTargetVisibility(profile, ["internal", "public"], "internal");
+    restartOwnJob("alice", id!, "public");
+    await Bun.sleep(0);
+    expect(run.mock.calls[3]![0].targetRepoVisibility).toBe("public");
   },
 );
 

@@ -156,7 +156,8 @@
 	productionLockText="Source repositories will be locked during migration and archived after success."
 	directPassthroughLabel="Direct transfer (skip download/upload)"
 	sslVerifyLabel="Skip SSL verification (self-signed certs)"
-	visibilityId="batch-restart-visibility"
+	policy={data.visibility}
+	batch
 	onsubmit={(event) => controller.submitRestart(event)}
 >
 	{#snippet info()}

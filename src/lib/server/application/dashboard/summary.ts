@@ -6,6 +6,7 @@ import { getAuthConfig, getCachedLiveRateLimits, getFormDefaults } from "$lib/se
 import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
 import { config } from "$lib/server/core/config";
 import { getCachedGitHubStatus } from "$lib/server/core/github-status";
+import { targetVisibility } from "$lib/server/core/target-visibility";
 import { getMigrationTargetProfiles } from "$lib/server/core/targets";
 import { getRecentActivity } from "$lib/server/migrate/database/events";
 import { getActiveMigrationCount, getMigrationCount } from "$lib/server/migrate/database/stats";
@@ -73,6 +74,7 @@ function dashboardTargets(setup: ReturnType<typeof getSetupReadiness>) {
     );
     return {
       ...profile,
+      visibility: targetVisibility(profile),
       capabilities,
       serverMigrationReady: capabilities.some((capability) => capability.status === "ready"),
       executionReady:

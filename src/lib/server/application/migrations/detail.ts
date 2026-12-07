@@ -3,6 +3,7 @@ import type { Counts } from "$lib/migrate/types";
 import { ownJobActions } from "$lib/server/application/self-service/jobs";
 import { getVisibleDetail } from "$lib/server/application/self-service/visible-events";
 import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
+import { targetVisibility } from "$lib/server/core/target-visibility";
 import { getEvents } from "$lib/server/migrate/database/events";
 import {
   getMigration,
@@ -23,6 +24,10 @@ export function migrationDetail(id: string, locals: App.Locals) {
       waitingForReview: ghesQueueBlockers(detail.migration).length > 0,
       manualReview: requiresManualImportReview(id),
       scoped: true,
+      visibility: targetVisibility({
+        id: detail.migration.targetProfileId,
+        apiUrl: detail.migration.targetApiUrl,
+      }),
       ...ownJobActions(locals.user.id, id),
     };
   }
@@ -33,6 +38,7 @@ export function migrationDetail(id: string, locals: App.Locals) {
 
   return {
     scoped: false,
+    visibility: targetVisibility({ id: migration.targetProfileId, apiUrl: migration.targetApiUrl }),
     manualReview: requiresManualImportReview(id),
     blockers: ghesQueueBlockers(migration),
     canCancel: true,

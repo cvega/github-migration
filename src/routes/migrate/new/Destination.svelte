@@ -1,4 +1,5 @@
 <script lang="ts">
+	import VisibilityField from "$lib/components/migrate/VisibilityField.svelte";
 	import Octicon from "$lib/components/Octicon.svelte";
 	import OrgSelect from "$lib/components/OrgSelect.svelte";
 	import type { NewMigrationController } from "./workflow.svelte";
@@ -16,5 +17,7 @@
 	{/if}
 	{#if controller.mode === "single"}<div><label for="targetRepo" class="block text-sm font-medium text-gray-400">Target repository name <span class="text-gray-600">defaults to source name</span></label><input id="targetRepo" type="text" bind:value={controller.targetRepo} placeholder={controller.sourceBareName || "repo"} class="mt-1.5 h-10 w-full rounded-md border border-gray-700 bg-gray-800 px-3 font-mono text-sm text-gray-50 placeholder-gray-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500" /></div>{/if}
 	{#if controller.targetServerAuthed}<div data-migration-field="targetAuth" tabindex="-1" class="inline-flex items-center gap-2 rounded-full bg-green-500/15 px-3 py-1.5 text-xs font-medium text-green-400"><Octicon name="shield-check" size={12} />Administrator-managed credentials</div>{:else}<p data-migration-field="targetAuth" tabindex="-1" class="text-sm text-gray-400">Destination credentials are missing on the server.</p>{/if}
-	<div><label for="visibility" class="block text-sm font-medium text-gray-400">Repository visibility <span class="text-gray-600">optional{controller.mode === "batch" ? ", applies to all repositories" : ""}</span></label><select id="visibility" bind:value={form.state.targetRepoVisibility} class="mt-1.5 h-10 w-full rounded-md border border-gray-700 bg-gray-800 px-3 text-sm text-gray-50 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"><option value="">Default</option><option value="private">Private</option><option value="public">Public</option><option value="internal">Internal</option></select></div>
+	{#if controller.selectedTargetProfile}
+		<VisibilityField policy={controller.selectedTargetProfile.visibility} bind:value={form.state.targetRepoVisibility} batch={controller.mode === "batch"} />
+	{/if}
 </div>

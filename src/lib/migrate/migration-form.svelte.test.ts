@@ -28,7 +28,7 @@ describe("migration form state", () => {
       migrationMode: "dry-run",
       directPassthrough: false,
       noSslVerify: false,
-      targetRepoVisibility: "",
+      targetRepoVisibility: undefined,
     });
   });
 

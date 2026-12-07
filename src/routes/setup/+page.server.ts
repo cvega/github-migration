@@ -10,11 +10,7 @@ import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
 import { config } from "$lib/server/core/config";
 import { listedOrganizations } from "$lib/server/core/target-list";
 import { credentialAdministrationError, pickerTarget } from "$lib/server/core/target-organizations";
-import {
-  saveTargetVisibility,
-  targetVisibility,
-  VisibilityError,
-} from "$lib/server/core/target-visibility";
+import { saveTargetVisibility, VisibilityError } from "$lib/server/core/target-visibility";
 import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { getSourceProviderAdapter } from "$lib/source-provider";
 import type { Actions, PageServerLoad, RequestEvent } from "./$types";
@@ -73,7 +69,7 @@ export const load: PageServerLoad = async ({ locals, parent }) => {
           title: getTargetPlatformPresentation(profile.platform).displayName,
           host: new URL(profile.apiUrl).host,
           key: JSON.stringify([profile.id, profile.apiUrl]),
-          visibility: targetVisibility(profile),
+          visibility: profile.visibility,
           pinned: profile.organizations.length > 0,
           organizations: listedOrganizations(profile),
           suggestions: !profile.organizations.length

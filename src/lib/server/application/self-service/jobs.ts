@@ -1,5 +1,6 @@
 import type { CreateMigrationRequest, Migration } from "$lib/migrate/types";
 import { isCancellableMigrationState } from "$lib/migration-state";
+import type { Visibility } from "$lib/repository-visibility";
 import { checkMigrationAdmission } from "$lib/server/application/migration-policy";
 import { recordAuditEvent } from "$lib/server/core/auth/audit";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
@@ -126,9 +127,9 @@ export function cancelOwnJob(userId: string, id: string): boolean {
   return true;
 }
 
-export function restartOwnJob(userId: string, id: string) {
+export function restartOwnJob(userId: string, id: string, targetRepoVisibility?: Visibility) {
   if (!ownJobActions(userId, id).canRestart) throw denied();
-  restart(id, {});
+  restart(id, { targetRepoVisibility });
   recordAuditEvent({
     actorUserId: userId,
     action: "operator.migration.restarted",

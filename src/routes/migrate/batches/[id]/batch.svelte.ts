@@ -277,7 +277,7 @@ export class BatchDetailController {
   openRestart(): void {
     this.restart.show({ clearError: true });
     this.restartResult = null;
-    this.restartForm.reset();
+    this.restartForm.reset(this.data.visibility?.preselected);
   }
 
   /** Restart the batch's failed and cancelled work; the form stays open while any restart failed. */

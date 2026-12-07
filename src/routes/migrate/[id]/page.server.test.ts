@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { Counts, Migration } from "$lib/migrate/types";
+import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, initStore } from "$lib/server/core/db";
 import {
   getMigration,
@@ -75,7 +76,7 @@ function persistMigration(record: Migration): void {
 }
 
 beforeEach(() => {
-  initStore(":memory:", [migrateStore]);
+  initStore(":memory:", [migrateStore, authStore]);
   for (const key of keys) {
     saved.set(key, process.env[key]);
     delete process.env[key];

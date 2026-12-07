@@ -36,6 +36,7 @@ function row(id: string, state: Migration["state"]) {
 
 function pageData(overrides: Record<string, unknown> = {}) {
   return {
+    visibility: { allowed: ["private", "internal"], preselected: "internal" },
     scoped: false,
     batch: batch(),
     restartableCount: 1,
@@ -334,7 +335,9 @@ describe("batch detail: restart", () => {
     fixture.controller.openRestart();
     await fixture.controller.submitRestart(submit());
     expect(fixture.requests[0]?.url).toBe("/api/migrate/batches/batch-1/restart");
-    expect(JSON.parse(String(fixture.requests[0]?.init?.body))).toEqual({});
+    expect(JSON.parse(String(fixture.requests[0]?.init?.body))).toEqual({
+      targetRepoVisibility: "internal",
+    });
     expect(fixture.controller.restartResult).toEqual({ restarted: 2, errors: [] });
     expect(fixture.counts().invalidations).toBe(1);
     expect(fixture.controller.restart.open).toBe(false);

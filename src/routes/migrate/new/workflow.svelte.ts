@@ -486,6 +486,7 @@ export class NewMigrationController {
   selectTargetProfile(profileId: string): void {
     this.targetProfileId = profileId;
     const profile = this.configuredTargetProfiles.find((candidate) => candidate.id === profileId);
+    this.form.state.targetRepoVisibility = profile?.visibility.preselected;
     this.targetOrg = profile?.organizations[0] ?? "";
     this.overrideTargetOrg = false;
     this.issues = [];

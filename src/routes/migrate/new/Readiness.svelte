@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Octicon from "$lib/components/Octicon.svelte";
+	import { visibilityLabel } from "$lib/repository-visibility";
 	import { getSourceProviderAdapter } from "$lib/source-provider";
 	import LaunchConfirm from "./LaunchConfirm.svelte";
 	import MappingReview from "./MappingReview.svelte";
@@ -88,6 +89,7 @@
 						</div>
 					</div>
 				</div>
+				{#if controller.form.state.targetRepoVisibility}<p class="mt-4 text-sm text-gray-400">Visibility: <span class="text-gray-100">{visibilityLabel(controller.form.state.targetRepoVisibility)}</span></p>{/if}
 			</section>
 
 			<section class="px-5 py-6 lg:px-7">
