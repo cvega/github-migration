@@ -87,13 +87,19 @@ test.each<[number, string]>([
 });
 
 test("title edits and pushes reconcile only owned labels", async () => {
+  const coordinatorLabels = definitions
+    .map((label) => label.name)
+    .filter((name) => /^(built|reviewed)-by: /.test(name));
   const labels = [
     "type: fix",
     "breaking",
     "size: S",
     "sensitive",
     "area: deps",
-    "built-by: codex",
+    ...coordinatorLabels,
+    "needs: screenshots",
+    "security",
+    "do-not-merge",
     "manual",
   ];
   expect(await reconcile("ci: updated", 3, labels)).toEqual({
@@ -104,6 +110,38 @@ test("title edits and pushes reconcile only owned labels", async () => {
     added: [],
     removed: ["type: fix", "breaking", "sensitive", "area: deps"],
   });
+});
+
+test.each([
+  [
+    "needs: fresh data dir",
+    "src/lib/server/profile/database/schema.ts",
+    "src/lib/server/profile/database/inventories.ts",
+  ],
+  ["needs: fresh data dir", "database/schema.ts", "database/schema.test.ts"],
+  [
+    "needs: .env change",
+    "src/lib/server/core/config/catalog.ts",
+    "src/lib/server/core/config/read.ts",
+  ],
+  ["needs: .env change", ".env.example", ".env.local"],
+  ["area: setup", "src/routes/setup/+page.server.ts", "src/routes/setup-wizard/+page.svelte"],
+  [
+    "area: mappings",
+    "src/routes/mannequins/+page.server.ts",
+    "src/routes/repositories/+page.svelte",
+  ],
+  [
+    "area: mappings",
+    "src/lib/server/application/identity-mappings/profile-draft.ts",
+    "src/lib/server/application/profiles.ts",
+  ],
+  ["area: config", "src/lib/server/core/config/github.ts", "src/lib/server/core/config-issue.ts"],
+])("reconciles action labels for %s at %s", async (label, matching, unrelated) => {
+  const added = await reconcile("fix: update", 1, [], [{ filename: matching }]);
+  expect(added.added).toContain(label);
+  const removed = await reconcile("fix: update", 1, [label], [{ filename: unrelated }]);
+  expect(removed.removed).toContain(label);
 });
 
 test("rename retains the sensitive source path and matches the new area", async () => {
@@ -129,7 +167,13 @@ test("rename retains the sensitive source path and matches the new area", async 
 
 test("partial file lists retain path labels while updating type and size", async () => {
   expect(
-    await reconcile("fix: new title", 1001, ["sensitive", "area: docs", "size: S"], [], 3001),
+    await reconcile(
+      "fix: new title",
+      1001,
+      ["sensitive", "area: docs", "size: S", "needs: fresh data dir", "needs: .env change"],
+      [],
+      3001,
+    ),
   ).toEqual({
     added: ["type: fix", "size: XL"],
     removed: ["size: S"],
@@ -206,6 +250,69 @@ test("all configured paths and coordinator labels have definitions", () => {
   for (const agent of ["codex", "claude", "copilot", "qwen"])
     expect(names).toContain(`built-by: ${agent}`);
   for (const agent of ["codex", "claude"]) expect(names).toContain(`reviewed-by: ${agent}`);
+});
+
+test("catalog colors and manual labels match the requested values", async () => {
+  const colors: Record<string, string> = {
+    "type: feat": "0e8a16",
+    "type: fix": "d73a4a",
+    "type: perf": "fbca04",
+    "type: refactor": "8250df",
+    "type: docs": "0075ca",
+    "type: test": "1abc9c",
+    "type: style": "ff69b4",
+    "type: build": "f9a03f",
+    "type: ci": "5319e7",
+    "type: chore": "00bcd4",
+    "type: revert": "e99695",
+    breaking: "b60205",
+    sensitive: "ff4500",
+    "area: gitlab": "fc6d26",
+    "area: bitbucket": "2684ff",
+    "area: github-source": "6f42c1",
+    "area: ghes": "1f883d",
+    "area: profile": "e4e669",
+    "area: migrate": "0052cc",
+    "area: auth": "d93f0b",
+    "area: ui": "f781bf",
+    "area: ci": "7057ff",
+    "area: docs": "39d0d8",
+    "area: deps": "a2eeef",
+    "size: XS": "2da44e",
+    "size: S": "7ee787",
+    "size: M": "e3b341",
+    "size: L": "fb8f44",
+    "size: XL": "f85149",
+    "built-by: codex": "10a37f",
+    "built-by: claude": "d97757",
+    "built-by: copilot": "8957e5",
+    "built-by: qwen": "615ced",
+    "reviewed-by: codex": "56d364",
+    "reviewed-by: claude": "f0883e",
+    "do-not-merge": "e11d21",
+    "needs: fresh data dir": "ff7b72",
+    "needs: .env change": "d29922",
+    "needs: screenshots": "bc8cff",
+    "area: setup": "3fb950",
+    "area: mappings": "ff9bce",
+    "area: config": "79c0ff",
+    security: "cf222e",
+  };
+  for (const [name, color] of Object.entries(colors))
+    expect(definitions.find((label) => label.name === name)?.color).toBe(color);
+
+  const configLabels = Object.keys(JSON.parse(config));
+  for (const manual of ["needs: screenshots", "security", "do-not-merge"])
+    expect(configLabels).not.toContain(manual);
+  const dependabot = Bun.YAML.parse(await Bun.file(".github/dependabot.yml").text()) as {
+    updates: { "package-ecosystem": string; labels: string[] }[];
+  };
+  expect(
+    dependabot.updates.find((update) => update["package-ecosystem"] === "bun")?.labels,
+  ).toEqual(["area: deps", "type: build"]);
+  expect(
+    dependabot.updates.find((update) => update["package-ecosystem"] === "github-actions")?.labels,
+  ).toEqual(["area: deps", "type: ci"]);
 });
 
 test("privileged labeling uses only API calls and body edits get isolated from Verify", async () => {

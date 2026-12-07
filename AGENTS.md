@@ -120,6 +120,7 @@ reference; Claude reviews the result against it.
 - If GitHub image upload needs a sign-in the agent does not have, do not stop.
   Save the captures locally, say in the PR body where they are and what they
   show, and continue to review and merge. The operator attaches them if needed.
+- If screenshots are captured locally, apply the `needs: screenshots` label so the operator can attach them.
 - During development, run the nearest behavior tests and relevant gates, e.g.
   `bun run verify boundaries` after changing server imports.
 - Use existing dependency-injection test hooks for external I/O/time. Restore

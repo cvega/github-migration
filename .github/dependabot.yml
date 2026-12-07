@@ -18,6 +18,7 @@ updates:
     commit-message:
       prefix: "build"
       include: "scope"
+    labels: ["area: deps", "type: build"]
     groups:
       js-minor-patch:
         patterns: ["*"]
@@ -28,6 +29,7 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    labels: ["area: deps", "type: ci"]
     commit-message:
       prefix: "ci"
       include: "scope"
