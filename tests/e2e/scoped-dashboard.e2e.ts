@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { Database } from "bun:sqlite";
 import { expect, type Locator, test } from "@playwright/test";
 
 // The scenarios seed the same disposable SQLite database.
@@ -20,7 +21,7 @@ function seedOperators() {
 async function chooseSource(access: Locator, namespace: string) {
   const choices = access.getByRole("navigation", { name: "Choose a source" });
   if (!(await choices.isVisible())) await access.getByLabel(/^Choose a source:/).press("Enter");
-  await choices.getByRole("link", { name: `${namespace} (Bitbucket Data Center)` }).click();
+  await choices.getByRole("link", { name: `${namespace} · Bitbucket Data Center · bitbucket.invalid` }).click();
   await expect(access.getByRole("group", { name: `GitHub destinations for ${namespace}` })).toBeVisible();
 }
 
@@ -218,4 +219,47 @@ test("user access links to the target cards and native forms enforce credential 
     await expect(enterprise.getByRole("alert")).toContainText(org);
     await expect(enterprise.getByRole("button",{name:`Remove ${org}`})).toHaveCount(0);
   } finally { await context.close(); }
+});
+
+test("explains an empty compatible target while another target has destinations", async ({page}, info) => {
+  const {suffix} = seedOperators();
+  const namespace = `LONG-PROJECT-KEY-${"MIGRATION-".repeat(5)}${suffix}`;
+  const fixture = new Database(".e2e-data/gh-migrate.db");
+  try {
+    fixture.query(`INSERT INTO profile_runs(id,source_provider,source_api_url,org,state,started_at,completed_at)
+      SELECT ?,source_provider,source_api_url,?,'completed','2026-01-01','2026-01-01'
+      FROM profile_runs WHERE id=?`).run(`long-${suffix}`, namespace, `portal-a-${suffix}`);
+  } finally { fixture.close(); }
+  await page.goto(`/admin/users?q=portal-a-${suffix}`);
+  await page.getByRole("link",{name:`Manage portal-a-${suffix}`}).click();
+  const userUrl = page.url();
+  await page.getByRole("link",{name:"Manage targets"}).click();
+  const card = page.getByRole("article",{name:"GitHub Enterprise Server"});
+  try {
+    await card.getByRole("button",{name:"Remove bitbucket-migration-test"}).click();
+    await expect(card).toContainText("No organizations listed.");
+    await page.goto(userUrl);
+    const access = page.getByRole("region",{name:"Migration access"});
+    await chooseSource(access, namespace);
+    await expect(access.getByText("GitHub Enterprise Server has no organizations yet.")).toBeVisible();
+    await expect(access.getByText("test-target-org",{exact:true})).toBeVisible();
+    await expect(access.getByLabel(/^Choose a source:/)).toHaveAccessibleName(`Choose a source: ${namespace} · Bitbucket Data Center · bitbucket.invalid`);
+    const setup = access.getByRole("link",{name:"Add one in Setup."});
+    await expect(setup).toHaveAttribute("href","/setup#target-enterprise");
+    for (const width of [1440,390]) {
+      await page.setViewportSize({width,height:844});
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+      await access.screenshot({path:info.outputPath(`empty-target-${width}.png`)});
+    }
+    await setup.focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/setup#target-enterprise$/);
+    await expect(page.locator("#target-enterprise")).toHaveAttribute("aria-label","GitHub Enterprise Server");
+  } finally {
+    const db = new Database(".e2e-data/gh-migrate.db");
+    try {
+      db.query("INSERT OR IGNORE INTO target_organizations (target_profile_id,target_api_url,organization) VALUES (?,?,?)")
+        .run("enterprise", "https://ghes.example/api/v3", "bitbucket-migration-test");
+    } finally { db.close(); }
+  }
 });

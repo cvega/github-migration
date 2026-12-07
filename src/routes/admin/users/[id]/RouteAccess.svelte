@@ -3,12 +3,14 @@
 	import { SvelteMap } from "svelte/reactivity";
 	import { enhance } from "$app/forms";
 	import Octicon from "$lib/components/Octicon.svelte";
+	import { sourceEditionLabel } from "$lib/source/editions";
 	import { getSourceProviderAdapter } from "$lib/source-provider";
 	import type { PageData, SubmitFunction } from "./$types";
 
 	let { data }: { data: PageData } = $props();
 	type Grant = PageData["grants"][number];
 	const source = $derived(data.profiles.find((p) => p.key === data.selectedSource));
+	const edition = $derived(source && sourceEditionLabel(source.sourceProvider, source.sourceApiUrl));
 	const sourceGrants = $derived(data.grants.filter((g) => source && g.sourceProvider === source.sourceProvider &&
 		g.sourceApiUrl === source.sourceApiUrl && g.namespace === source.namespace));
 	const rows = $derived(data.destinations.map((route) => ({
@@ -29,9 +31,10 @@
 		const grouped = new SvelteMap<string, { title: string; instance: string; sources: typeof data.profiles }>();
 		const term = search.trim().toLowerCase();
 		for (const option of data.profiles) {
-			if (!`${option.label} ${option.sourceApiUrl}`.toLowerCase().includes(term)) continue;
+			const { label, host } = sourceEditionLabel(option.sourceProvider, option.sourceApiUrl);
+			if (!`${option.namespace} ${label} ${host}`.toLowerCase().includes(term)) continue;
 			const key = JSON.stringify([option.sourceProvider, option.sourceApiUrl]);
-			const group = grouped.get(key) ?? { title: getSourceProviderAdapter(option.sourceProvider).displayName, instance: option.sourceApiUrl, sources: [] };
+			const group = grouped.get(key) ?? { title: label, instance: host, sources: [] };
 			group.sources.push(option);
 			grouped.set(key, group);
 		}
@@ -80,13 +83,13 @@
 			<p class="mb-1 font-medium text-gray-300">Source <span class="ml-1 font-normal text-gray-400">({data.profiles.length} profiled)</span></p>
 			<div class="flex flex-wrap items-start gap-x-3 gap-y-1">
 				<details class="group min-w-0 max-w-full">
-					<summary aria-label={`Choose a source: ${source?.label ?? "none selected"}`}
+					<summary aria-label={`Choose a source: ${source && edition ? `${source.namespace} · ${edition.label} · ${edition.host}` : "none selected"}`}
 						class="flex w-fit max-w-full cursor-pointer list-none items-center gap-2 rounded-md border border-gray-600 bg-gray-800 px-3 py-2 text-gray-100 hover:bg-gray-700 [&::-webkit-details-marker]:hidden">
 						{#if source}
 							<Octicon name={getSourceProviderAdapter(source.sourceProvider).sourcePlatform(source.sourceApiUrl).icon} size={16} class="shrink-0" />
 							<span class="flex min-w-0 flex-wrap items-baseline gap-x-2">
 								<strong class="text-machine max-w-full wrap-anywhere">{source.namespace}</strong>
-								<span class="whitespace-nowrap text-gray-400">{getSourceProviderAdapter(source.sourceProvider).displayName}</span>
+								<span class="wrap-anywhere text-gray-400">· {edition?.label} · {edition?.host}</span>
 							</span>
 						{:else}Choose a source{/if}
 						<Octicon name="chevron-down" size={16} class="shrink-0 text-gray-400 group-open:rotate-180" />
@@ -101,7 +104,7 @@
 									<p class="wrap-anywhere">{group.instance}</p>
 								</div>
 								{#each group.sources as profile (profile.key)}
-									<a href={`?source=${encodeURIComponent(profile.key)}`} aria-label={profile.label} aria-current={source?.key === profile.key ? "page" : undefined}
+									<a href={`?source=${encodeURIComponent(profile.key)}`} aria-label={`${profile.namespace} · ${group.title} · ${group.instance}`} aria-current={source?.key === profile.key ? "page" : undefined}
 										class="text-machine block rounded px-2 py-1.5 wrap-anywhere hover:bg-gray-800 aria-[current=page]:bg-blue-500/10 aria-[current=page]:text-blue-300">{profile.namespace}</a>
 								{/each}
 							{:else}<p class="px-2 py-1 text-gray-400">No sources match this filter.</p>{/each}
@@ -124,9 +127,14 @@
 			</div>
 			{#if data.restriction}
 				<p class="text-gray-400">{data.restriction}</p>
-			{:else if !rows.length}
-				<p class="text-gray-400">No compatible target organizations are listed for this source.</p>
 			{:else}
+			{#if !data.compatibleTargets.length}
+				<p class="text-gray-400">No GitHub target accepts {edition?.label} sources.</p>
+			{/if}
+			{#each data.compatibleTargets.filter((target) => target.empty) as target (target.id)}
+				<p class="text-gray-400">{target.name} has no organizations yet. <a href={`/setup#target-${target.id}`} class="text-blue-400 hover:underline">Add one in Setup.</a></p>
+			{/each}
+			{#if rows.length}
 			<fieldset class="min-w-0">
 				<legend class="sr-only">GitHub destinations for {source.namespace}</legend>
 				<ul class="divide-y divide-gray-700 overflow-hidden rounded-md border border-gray-700">
@@ -181,6 +189,7 @@
 				{/if}
 			{:else}
 				<p class="text-gray-400">All available destinations are assigned for this source.</p>
+			{/if}
 			{/if}
 			{/if}
 		{:else}

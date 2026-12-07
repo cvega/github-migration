@@ -94,7 +94,7 @@
 			</div>
 		</div>
 		{#each data.targets as target (target.id)}
-			<article class="overflow-hidden rounded-lg border border-gray-700" aria-label={target.title}>
+			<article id={`target-${target.id}`} class="overflow-hidden rounded-lg border border-gray-700" aria-label={target.title}>
 				<div class="p-4">
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<h3 class="flex flex-wrap items-center gap-2 text-sm font-semibold">

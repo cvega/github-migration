@@ -1,4 +1,5 @@
 import { error, fail } from "@sveltejs/kit";
+import { getTargetPlatformPresentation, supportsMigrationTarget } from "$lib/migration-target";
 import {
   assignProfileDestinations,
   GrantPolicyError,
@@ -7,6 +8,7 @@ import {
   mappingSources,
   revokeGrant,
 } from "$lib/server/application/self-service/grants";
+import { targetConnections } from "$lib/server/application/self-service/target-catalog";
 import { recordAuditEvent } from "$lib/server/core/auth/audit";
 import { requireAdmin } from "$lib/server/core/auth/authorization";
 import { revokeUserSessions } from "$lib/server/core/auth/sessions";
@@ -42,6 +44,21 @@ export const load = (({ locals, params, url }) => {
     grants,
     profiles,
     selectedSource: selectedKey ?? selected?.key ?? null,
+    compatibleTargets: selected
+      ? targetConnections()
+          .filter((target) =>
+            supportsMigrationTarget(
+              selected.sourceProvider,
+              target.platform,
+              selected.sourceApiUrl,
+            ),
+          )
+          .map((target) => ({
+            id: target.id,
+            name: getTargetPlatformPresentation(target.platform).displayName,
+            empty: target.entries.length === 0,
+          }))
+      : [],
     ...mappingChoices(selected),
   };
 }) satisfies PageServerLoad;
