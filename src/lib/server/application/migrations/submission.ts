@@ -3,6 +3,7 @@ import { parseAuthenticatedBody } from "$lib/server/application/migration-policy
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
 import { targetAdministrationError } from "$lib/server/core/target-organizations";
+import { VisibilityError } from "$lib/server/core/target-visibility";
 import {
   listMigrationsPaginated,
   searchMigrationsPaginated,
@@ -27,6 +28,8 @@ export async function submitMigration(locals: App.Locals, request: Request) {
     });
     return operationResult(migration, { status: 201 });
   } catch (error) {
+    if (error instanceof VisibilityError)
+      return operationResult({ error: error.message }, { status: 400 });
     console.error("[api] POST /api/migrate failed:", safeErrorReason(error));
     return operationResult(
       { error: publicFailureMessage(error, "Internal server error") },

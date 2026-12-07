@@ -4,6 +4,7 @@ import { submitMigration } from "$lib/server/application/migrations/submission";
 import { findUserById } from "$lib/server/core/auth/users";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { targetAdministrationError } from "$lib/server/core/target-organizations";
+import { admittedVisibility } from "$lib/server/core/target-visibility";
 import { getMigration } from "$lib/server/migrate/database/migrations";
 import { getRegisteredMigrationExecutor } from "$lib/server/migrate/executors/registry";
 import { DOMAIN_STORES } from "$lib/server/schemas";
@@ -172,4 +173,14 @@ test("quickstart can list an organization, admit a fresh migration and then remo
       else process.env[key] = prior[key];
     }
   }
+});
+
+test("visibility settings require admin and preserve the last allowed GHES choice", async () => {
+  const fields = { connection, allowed: "internal", preselected: "internal" };
+  await expect(actions.visibility(event("reader", fields))).rejects.toMatchObject({ status: 403 });
+  expect(await actions.visibility(event("admin", fields))).toHaveProperty("success");
+  expect(await actions.visibility(event("admin", { connection }))).toHaveProperty("status", 400);
+  expect(admittedVisibility("fixture")).toBe("internal");
+  expect(() => admittedVisibility("fixture", "public")).toThrow("Public isn’t allowed for");
+  expect(admittedVisibility("ghec")).toBe("private");
 });

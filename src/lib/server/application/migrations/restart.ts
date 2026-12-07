@@ -7,6 +7,7 @@ import { restartOwnJob } from "$lib/server/application/self-service/jobs";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
 import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
+import { VisibilityError } from "$lib/server/core/target-visibility";
 import { getMigration } from "$lib/server/migrate/database/migrations";
 import { MigrationRestartConflict, restart } from "$lib/server/migrate/manager";
 import { restartMigrationSchema, validateBody } from "$lib/server/migrate/schemas";
@@ -34,6 +35,8 @@ export async function restartMigration(locals: App.Locals, id: string, request: 
     });
     return operationResult(migration);
   } catch (error) {
+    if (error instanceof VisibilityError)
+      return operationResult({ error: error.message }, { status: 400 });
     if (error instanceof MigrationRestartConflict)
       return operationResult({ error: error.message }, { status: 409 });
     if (error instanceof Error && error.message === "Migration not found") {

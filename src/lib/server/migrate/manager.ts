@@ -14,6 +14,7 @@ import { supportsMigrationTarget } from "$lib/migration-target";
 import { validateCredentialScope } from "$lib/server/core/credential-scope";
 import { getDb } from "$lib/server/core/db";
 import { safeErrorReason } from "$lib/server/core/safe-error";
+import { admittedVisibility, VisibilityError } from "$lib/server/core/target-visibility";
 import { getMigrationTargetProfile, requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { getSourceProjectIdentity, getSourceProviderAdapter } from "$lib/source-provider";
 import {
@@ -116,7 +117,12 @@ export function setOwnedDispatchPolicy(policy: OwnedDispatchPolicy): void {
 
 function ownedRequest(migration: Migration): CreateMigrationRequest {
   if (!ownedDispatchPolicy) throw new Error("Operator migration policy unavailable");
-  return ownedDispatchPolicy(migration);
+  const request = ownedDispatchPolicy(migration);
+  return {
+    ...request,
+    targetRepoVisibility: safeParsePersistedRequestOptions(migration.requestOptions)
+      ?.targetRepoVisibility,
+  };
 }
 
 function launchPipeline(id: string, request: CreateMigrationRequest): boolean {
@@ -248,6 +254,10 @@ export function enqueueOwnedBatch(ownerUserId: string, requests: CreateMigration
       const migration = newMigration(input, batchId);
       migration.ownerUserId = ownerUserId;
       const request = ownedRequest(migration);
+      request.targetRepoVisibility = admittedVisibility(
+        request.targetProfileId,
+        input.targetRepoVisibility,
+      );
       migration.state = "queued";
       migration.authMode = determineAuthModeFromRequest(request);
       migration.requestOptions = serializeRequestOptions(request);
@@ -268,6 +278,13 @@ export function start(
 ): Migration {
   requireAdmission();
   const migration = newMigration(request, batchId);
+  request = {
+    ...request,
+    targetRepoVisibility: admittedVisibility(
+      migration.targetProfileId,
+      request.targetRepoVisibility,
+    ),
+  };
   migration.requestOptions = serializeRequestOptions(requestForMigration(migration, request));
   migration.authMode = determineAuthModeFromRequest(request);
   let queued = false;
@@ -340,11 +357,6 @@ function restartRequest(
   credentials: RestartMigrationRequest,
 ): CreateMigrationRequest {
   const stored = safeParsePersistedRequestOptions(existing.requestOptions);
-  if (!stored && existing.targetPlatform === "ghec" && !credentials.targetRepoVisibility) {
-    throw new MigrationRestartConflict(
-      "Cannot restart with saved settings: the original options are unavailable. Review the options and select a target visibility.",
-    );
-  }
   return requestForMigration(existing, { ...stored, ...credentials });
 }
 
@@ -404,6 +416,10 @@ export function restart(
     existing.ownerUserId !== undefined
       ? ownedRequest(existing)
       : restartRequest(existing, credentials);
+  request.targetRepoVisibility = admittedVisibility(
+    existing.targetProfileId,
+    credentials.targetRepoVisibility,
+  );
   requireCredentialScope(request);
   const payload = {
     message: `Migration restarted (previously ${existing.state})`,
@@ -558,7 +574,7 @@ export function restartBatch(
       results.errors.push({
         id: migration.id,
         error:
-          error instanceof MigrationRestartConflict
+          error instanceof MigrationRestartConflict || error instanceof VisibilityError
             ? error.message
             : safeErrorReason(error, "Migration restart failed"),
       });

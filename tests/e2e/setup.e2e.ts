@@ -52,12 +52,36 @@ test("groups editions and lists only connected, supported migration routes", asy
 	await expect(enterpriseRoutes.getByText("ghe-migrator", { exact: true })).toBeVisible();
 	await expect(enterprise.getByText("Exporter archive volume is required", { exact: true })).toHaveCount(1);
 
+	const select = cloud.getByLabel("Preselected for users");
+	await select.selectOption("internal");
+	await expect(cloud.getByText("Visibility saved.")).toBeVisible();
+	const rehydrated = page.waitForRequest((request) => request.url().endsWith("/api/rate-limits"));
+	await page.reload();
+	await rehydrated;
+	await expect(select).toHaveValue("internal");
+	for (const option of ["Public", "Private"]) {
+		await cloud.getByRole("checkbox", {name: option}).uncheck();
+		await expect(select.locator("option", { hasText: option })).toHaveCount(0);
+	}
+	await expect(select).toHaveCount(0);
+	const only = cloud.getByRole("checkbox", {name:"Internal"});
+	await only.focus();
+	await only.press("Space");
+	await expect(only).toBeChecked();
+	await expect(cloud.getByText("Every repository is created as Internal. Users don't see a choice.")).toBeVisible();
+	for (const width of [1280, 390]) {
+		await page.setViewportSize({width, height:844});
+		await cloud.screenshot({path:info.outputPath(`setup-visibility-single-${width}.png`)});
+	}
+	await cloud.getByRole("checkbox", {name:"Private"}).check();
+	await expect(select).toBeVisible();
 	const content = await page.locator("main").textContent();
 	for (const setting of Object.keys(CONFIG_CATALOG)) expect(content).not.toContain(setting);
 
 	for (const width of [1280, 390]) {
 		await page.setViewportSize({ width, height: 844 });
 		const manage = enterprise.getByLabel("Add an organization");
+		await cloud.screenshot({ path: info.outputPath(`setup-visibility-multiple-${width}.png`) });
 		await manage.focus();
 		await expect(manage).toBeFocused();
 		await page.keyboard.press("Tab");
@@ -74,6 +98,10 @@ test("groups editions and lists only connected, supported migration routes", asy
 	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 	await page.screenshot({ path: info.outputPath("setup-editions-390-error.png"), fullPage: true });
 
+	await cloud.getByRole("checkbox", { name: "Public" }).check();
+	await expect(select.locator("option")).toHaveCount(3);
+	await select.selectOption("private");
+	await expect(cloud.locator("fieldset")).toBeEnabled();
 	await page.getByRole("link", { name: "Start profile" }).click();
 	await expect(page).toHaveURL(/\/profile$/);
 	await expect(page.getByRole("heading", { name: "Source profiles", exact: true })).toBeVisible();

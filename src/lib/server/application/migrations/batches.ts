@@ -3,6 +3,7 @@ import { validateAuthAvailable } from "$lib/server/application/migration-policy"
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
 import { targetAdministrationError } from "$lib/server/core/target-organizations";
+import { VisibilityError } from "$lib/server/core/target-visibility";
 import { listBatchItemsPaginated } from "$lib/server/migrate/database/batches";
 import { startBatch } from "$lib/server/migrate/manager";
 import { batchMigrationSchema, validateBody } from "$lib/server/migrate/schemas";
@@ -63,6 +64,8 @@ export async function submitBatch(locals: App.Locals, input: Record<string, unkn
     });
     return operationResult(batch, { status: 201 });
   } catch (error) {
+    if (error instanceof VisibilityError)
+      return operationResult({ error: error.message }, { status: 400 });
     console.error("[api] POST /api/migrate/batches failed:", safeErrorReason(error));
     return operationResult(
       { error: publicFailureMessage(error, "Internal server error") },

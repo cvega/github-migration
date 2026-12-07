@@ -10,6 +10,11 @@ import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
 import { config } from "$lib/server/core/config";
 import { listedOrganizations } from "$lib/server/core/target-list";
 import { credentialAdministrationError, pickerTarget } from "$lib/server/core/target-organizations";
+import {
+  saveTargetVisibility,
+  targetVisibility,
+  VisibilityError,
+} from "$lib/server/core/target-visibility";
 import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { getSourceProviderAdapter } from "$lib/source-provider";
 import type { Actions, PageServerLoad, RequestEvent } from "./$types";
@@ -68,6 +73,7 @@ export const load: PageServerLoad = async ({ locals, parent }) => {
           title: getTargetPlatformPresentation(profile.platform).displayName,
           host: new URL(profile.apiUrl).host,
           key: JSON.stringify([profile.id, profile.apiUrl]),
+          visibility: targetVisibility(profile),
           pinned: profile.organizations.length > 0,
           organizations: listedOrganizations(profile),
           suggestions: !profile.organizations.length
@@ -113,6 +119,23 @@ async function edit({ request, locals }: RequestEvent, add: boolean) {
 }
 
 export const actions = {
+  async visibility({ request, locals }) {
+    requireAdminIfAuthEnabled(locals);
+    const fields = await request.formData();
+    const key = String(fields.get("connection") ?? "");
+    try {
+      saveTargetVisibility(
+        requireTargetConnection(key),
+        fields.getAll("allowed"),
+        fields.get("preselected"),
+      );
+      return { key: `visibility:${key}`, success: "Visibility saved." };
+    } catch (error) {
+      if (error instanceof TargetCatalogError || error instanceof VisibilityError)
+        return fail(400, { key: `visibility:${key}`, error: error.message });
+      throw error;
+    }
+  },
   add: (event) => edit(event, true),
   remove: (event) => edit(event, false),
 } satisfies Actions;

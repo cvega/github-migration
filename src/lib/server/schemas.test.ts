@@ -71,7 +71,7 @@ function expectInitializedStore(path: string) {
   expect(
     database.query("SELECT domain, version FROM app_schema_versions ORDER BY domain").values(),
   ).toEqual([
-    ["auth", 5],
+    ["auth", 6],
     ["migrate", 19],
     ["profile", 5],
   ]);
