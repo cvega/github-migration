@@ -11,7 +11,9 @@ const workflow = async (name: string) =>
   Bun.YAML.parse(await Bun.file(`.github/workflows/${name}.yml`).text()) as Workflow;
 const labeler = await workflow("labels");
 const config = await Bun.file(".github/labeler.yml").text();
-const definitions: { name: string }[] = JSON.parse(await Bun.file(".github/labels.yml").text());
+const definitions: { name: string; color: string; description: string }[] = JSON.parse(
+  await Bun.file(".github/labels.yml").text(),
+);
 
 async function reconcile(
   title: string,
