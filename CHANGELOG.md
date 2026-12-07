@@ -2,6 +2,297 @@
 
 All notable changes to this project are documented in this file.
 Commit conventions follow [Conventional Commits](https://www.conventionalcommits.org).
+## [0.5.0] - 2026-12-07
+
+### ⚠️ Breaking changes
+
+- Target authentication must be configured on the server. The migration store uses schema version 19 and requires a fresh pre-1.0 data directory.
+- Configure credentials for each GitHub source connection. Migration requests reject sourceToken and sourceApp, and startup rejects the removed credential override and source URL allowlist settings.
+- Migration store version 18 requires a fresh data directory.
+- The migration store now requires schema version 17. Start with a fresh data directory.
+- Profile store version 5 requires a fresh data directory.
+- Move hosted source settings into the vendor CLOUD_SOURCE block. GitHub Enterprise Server needs an explicit source URL. Remove BITBUCKET_SOURCE_EDITION and move Bitbucket Cloud workspace, username, token and expiry into BITBUCKET_CLOUD_SOURCE settings.
+- Rename these environment settings before starting the dashboard or analyzer.
+GH_SOURCE_API_URL -> GITHUB_SOURCE_URL
+GH_SOURCE_PAT -> GITHUB_SOURCE_TOKEN
+GH_SOURCE_ORG -> GITHUB_SOURCE_ORGS
+GH_SOURCE_APP_ID -> GITHUB_SOURCE_APP_ID
+GH_SOURCE_APP_INSTALLATION_ID -> GITHUB_SOURCE_APP_INSTALLATION_ID
+GH_SOURCE_APP_PRIVATE_KEY -> GITHUB_SOURCE_APP_PRIVATE_KEY
+GH_TARGET_PAT -> GHEC_TARGET_TOKEN
+GH_TARGET_ORG -> GHEC_TARGET_ORGS
+GH_TARGET_APP_ID -> GHEC_TARGET_APP_ID
+GH_TARGET_APP_INSTALLATION_ID -> GHEC_TARGET_APP_INSTALLATION_ID
+GH_TARGET_APP_PRIVATE_KEY -> GHEC_TARGET_APP_PRIVATE_KEY
+GH_ALLOW_CREDENTIAL_OVERRIDE -> GITHUB_ALLOW_CREDENTIAL_OVERRIDE
+GH_ALLOW_INSECURE_SOURCE_TLS -> GITHUB_SOURCE_INSECURE_TLS_URLS
+GH_ALLOWED_SOURCE_API_URLS -> GITHUB_SOURCE_ALLOWED_URLS
+GITLAB_SOURCE_API_URL -> GITLAB_SOURCE_URL
+GITLAB_SOURCE_PAT -> GITLAB_SOURCE_TOKEN
+GITLAB_SOURCE_NAMESPACE -> GITLAB_SOURCE_GROUPS
+BITBUCKET_SERVER_URL -> BITBUCKET_SOURCE_URL
+BITBUCKET_SERVER_USERNAME -> BITBUCKET_SOURCE_USERNAME
+BITBUCKET_SERVER_PASSWORD -> BITBUCKET_SOURCE_TOKEN
+BITBUCKET_SERVER_PROJECT_KEYS -> BITBUCKET_SOURCE_PROJECTS
+BITBUCKET_SERVER_ALLOW_INSECURE_HTTP -> BITBUCKET_SOURCE_ALLOW_INSECURE_HTTP
+BITBUCKET_SERVER_MAX_ARCHIVE_BYTES -> BITBUCKET_SOURCE_MAX_ARCHIVE_BYTES
+BITBUCKET_SERVER_SSH_HOST -> BITBUCKET_SOURCE_SSH_HOST
+BITBUCKET_SERVER_SSH_PORT -> BITBUCKET_SOURCE_SSH_PORT
+BITBUCKET_SERVER_SSH_USERNAME -> BITBUCKET_SOURCE_SSH_USERNAME
+BITBUCKET_SERVER_SSH_PRIVATE_KEY -> BITBUCKET_SOURCE_SSH_PRIVATE_KEY
+BITBUCKET_SERVER_SSH_HOST_KEY_SHA256 -> BITBUCKET_SOURCE_SSH_HOST_KEY_SHA256
+BITBUCKET_SERVER_SHARED_HOME -> BITBUCKET_SOURCE_SHARED_HOME
+BITBUCKET_CLOUD_EMAIL -> BITBUCKET_SOURCE_USERNAME
+BITBUCKET_CLOUD_API_TOKEN -> BITBUCKET_SOURCE_TOKEN
+BITBUCKET_CLOUD_WORKSPACE -> BITBUCKET_SOURCE_WORKSPACE
+BITBUCKET_CLOUD_TOKEN_EXPIRES_AT -> BITBUCKET_SOURCE_TOKEN_EXPIRES_AT
+GHES_TARGET_API_URL -> GHES_TARGET_URL
+GHES_TARGET_ADMIN_USERNAME -> GHES_TARGET_USERNAME
+GHES_TARGET_ADMIN_PAT -> GHES_TARGET_TOKEN
+GHES_TARGET_ORG -> GHES_TARGET_ORGS
+GHES_EXPORT_TIMEOUT_MS -> GHES_TARGET_EXPORT_TIMEOUT_MS
+GHES_SSH_COMMAND_TIMEOUT_MS -> GHES_TARGET_SSH_TIMEOUT_MS
+GL_EXPORTER_IMAGE -> GITLAB_EXPORTER_IMAGE
+GL_EXPORTER_BUILD_CONTEXT -> GITLAB_EXPORTER_BUILD_CONTEXT
+BBS_EXPORTER_IMAGE -> BITBUCKET_EXPORTER_IMAGE
+BBS_EXPORTER_BUILD_CONTEXT -> BITBUCKET_EXPORTER_BUILD_CONTEXT
+- GHES mappings and profiled identities use configured source and name keys. Start with a fresh data directory and recreate GHES mapping CSV files using the new headers.
+- scope user decisions per GHES instance and add CSV round-trip (#239)
+- Start with a fresh data directory; profile runs from earlier builds are not upgraded.
+
+
+### ♻️ Refactoring
+
+- **target:** Remove per-request target credentials (#316)
+- **github:** Remove per-request source credential override (#312)
+- **profile:** Use cutover checks, membership panel and people card (#303)
+- **migrate:** Name modules for what they hold (#228)
+- Bring the eight exception functions under the bar (#227)
+- **profile:** Split long profile collection and analysis functions (#224)
+- **migrate:** Split migration statistics into one function per statistic (#223)
+- **db:** Parse database rows with schemas instead of casts (#222)
+- **ui:** Move migration page and wizard logic into tested controllers (#220)
+- **migrate:** Share the native-to-GHEC flow and split long executor steps (#221)
+- **core:** Split the request handler, credential scope and dashboard startup into named steps (#219)
+- **gitlab:** Share collector failure handling across profile metrics (#218)
+- **migrate:** Split run lifecycle closures into named steps (#217)
+- **routes:** Routes call application services only (#209)
+- **source:** Keep provider rules in the provider adapters (#190)
+- **config:** Read every setting once in a typed config module (#189)
+- **migrate:** Split the GHES import sequence into checkpointed phases (#188)
+- **source:** Share one HTTP core across the GitHub, GitLab and Bitbucket clients (#187)
+- **profile:** Remove duplicate modules and copied types (#186)
+- **gitlab:** Load profile metrics from one module per metric (#159)
+- **gitlab:** Register profile metrics in one place with a per-profile API budget (#151)
+
+### ⚙️ CI/CD
+
+- **labels:** Distinct colors and operator-action labels (#331)
+- **deps:** Bump softprops/action-gh-release (#328)
+- **deps:** Bump actions/github-script from 8.0.0 to 9.0.0 (#287)
+- Stop description edits from blocking required checks (#285)
+- Publish a coverage badge from main (#277)
+- **mutation:** Run only changed mutation lanes on pull requests (#232)
+- **quality:** Check function limits across all of src by default (#226)
+- **quality:** Enforce the code-quality bar and re-run the review (#214)
+- **github:** Label pull requests by type, area, risk, size and agent (#173)
+- **deps:** Bump actions/upload-artifact from 4.6.2 to 7.0.2 (#171)
+- **deps:** Bump actions/cache from 5.1.0 to 6.1.0 (#170)
+- **deps:** Bump actions/checkout from 6.1.0 to 7.0.1 (#169)
+- **deps:** Bump the actions-minor-patch group with 6 updates (#168)
+
+### ⚡ Performance
+
+- **mappings:** Bound GHEC reclaim status refresh calls (#270)
+- **gitlab:** Bound membership collection and summary size (#183)
+
+### 🎨 Styling
+
+- **mappings:** Mapping panel revision 2 (#266)
+
+### 🐛 Bug Fixes
+
+- **users:** Explain why a source has no grant destinations (#334)
+- **deps:** Bump cross-spawn to 7.1.2 and ssh2-sftp-client to 13 (#329)
+- **github:** Quieter, cheaper GitHub profiling probes (#324)
+- **setup:** Show only connected sources (#325)
+- **mappings:** Resolve GHES mapping sources by connection (#323)
+- **mappings:** Resolve the reclaim source by connection (#321)
+- **mappings:** Label imported mannequin mapping origins by provider (#315)
+- **mappings:** Prevent duplicate approvals for one target mannequin (#311)
+- **setup:** Label routes by source connection (#310)
+- **setup:** Key migration capabilities by source edition
+- **profile:** Consistent Bitbucket Data Center naming in New profile (#304)
+- **profile:** Show the discovery failure reason instead of the HTTP status (#302)
+- **config:** Refuse to start when renamed settings are still set (#301)
+- **bitbucket:** Count commits on single-page and empty repositories (#297)
+- **bitbucket:** Require a password credential for Data Center profiling (#296)
+- **bitbucket:** Count empty and single-page repositories instead of marking commits malformed (#295)
+- **mapping:** Keep the Bitbucket Cloud identity picker without a configured workspace (#292)
+- **target:** Skip organization discovery during profile analysis polling (#293)
+- **analysis:** Trust the configured source CA for repository clones (#288)
+- **ci:** Restore required checks after source CA change (#284)
+- **exporters:** Exporter containers resolve the source host the way the dashboard does (#282)
+- **mappings:** Remove legacy invitation controls (#271)
+- **profile:** Bound Bitbucket Cloud identity requests per workspace run (#269)
+- **mappings:** Align the mapping panel controls (#263)
+- **mappings:** Default blank draft decisions to map (#260)
+- **ghes:** Use mappings entered before launch (#247)
+- **ghes:** Recognize valid top-level GitLab files identity paths (#243)
+- **ghes:** Align Mappings CSV export and import limits (#244)
+- **ghes:** Redact parameters from recognized Bitbucket identity labels (#241)
+- **ghes:** Redact unrecognized identity URL paths (#240)
+- **http:** Accept token-form multipart field names (#237)
+- **ghes:** Name identity-decision stops instead of requiring review (#236)
+- **ci:** Select mutation lanes when the shared tsconfig changes (#233)
+- **migrate:** Guard restart after an uncertain migration-source write (#216)
+- **migrate:** Treat interrupted remote writes as possible remote work (#212)
+- **config:** Read and parse settings once per config instance (#194)
+- **docs:** Require the migration retention configuration example (#195)
+- **ci:** Detect multiline imports of process env (#193)
+- **ci:** Detect multiline provider comparisons (#192)
+- **migrate:** Align queue serialization with provider rules (#191)
+- **gitlab:** Preserve exact membership counts at a headerless page boundary (#184)
+- **dev:** Stop Vite restarting on .env changes and locking out the data directory (#181)
+- **profile:** Bound target-name payloads and refine discovery wording (#179)
+- **gitlab:** Harden pagination evidence and observation types (#177)
+- **ci:** Cover PR retargets and label reconciliation (#176)
+- **profile:** Keep default target names stable beyond the planning catalog cap (#157)
+- **gates:** Isolate test runs from local dotenv (#155)
+- **gitlab:** Refine project statistics diagnostics and storage presentation (#149)
+- **core:** Make concurrent fresh-store initialization reliable (#156)
+- **profile:** Stabilize generated target names across plan selections (#150)
+- **profile:** Give nested GitLab projects unique default target names (#147)
+- **gitlab:** Count empty tag and release lists as zero (#143)
+- **gitlab:** Explain malformed tag and release counts (#139)
+- **profile:** Accept every stored unavailable reason in inventory summaries (#140)
+- **setup:** Report why a migration route is blocked (#137)
+- **profile:** Explain empty or failed enterprise discovery (#138)
+- **dev:** Load .env explicitly in the dev script (#136)
+- **auth:** Warn about open mode accurately (#135)
+- **deploy:** Use one default Bitbucket exporter image name (#134)
+
+### 📌 Other
+
+- Feat(ghes): collect source users and groups for review (#250)
+
+### 📚 Documentation
+
+- **agents:** Consolidate development and Beads guidance (#322)
+- **agents:** Design references and screenshot fallback (#313)
+- **config:** Reorganize .env.example by uniform layout
+- Rewrite README, add MIT license (#278)
+- Refresh operator guides (#276)
+- Streamline contributor guidance (#275)
+- Refresh technical references (#274)
+- Consolidate fixture notes (#273)
+- Retire obsolete designs (#272)
+- **mappings:** Document the source-name CSV format (#268)
+- **ghes:** Describe the built mapping flow, drop the preflight design (#252)
+- **agents:** State the app's scope and make proportion part of the bar (#251)
+- **ghes:** Rewrite the name-conflict spec to the simple design (#246)
+- **ghes:** Explain what mappings attribute and how commits link (#242)
+- **ghes:** Specify identity and team conflict decisions (#235)
+- **agents:** Record the OrcaCompass worker loop (#234)
+- **migrate:** Add a run lifecycle state diagram (#225)
+- **agents:** Add a code map and update review and concurrency rules (#213)
+- Distinguish migration route evidence levels (#204)
+- Document the migration route matrix (#197)
+- Design source connections across provider editions (#196)
+- Clarify dotenv overrides and exporter naming (#178)
+- **gitlab:** Audit which GitLab data the profile collects (#148)
+- **agents:** Clarify model records and third-family review guidance (#145)
+- **agents:** Cover third-family reviewers and attribution trailers (#144)
+- **config:** Document local dev against containerized sources (#141)
+- **agents:** Route builders by risk, critical path and usage (#142)
+- **agents:** Tighten sensitive paths and review bar (#133)
+- **agents:** Consolidate agent rules and remove pre-1.0 contradictions (#132)
+
+### 📦 Build & Tooling
+
+- **deps-dev:** Bump the js-minor-patch group across 1 directory with 7 updates (#330)
+- **deps-dev:** Bump the js-minor-patch group with 3 updates (#286)
+- **deps:** Bump the js-minor-patch group across 1 directory with 12 updates (#172)
+- **deps:** Bump oven/bun (#167)
+- **deps:** Align Bun runtime and Docker images at 1.4.5
+
+### 🚀 Features
+
+- **migrate:** Show only allowed visibilities to users (#333)
+- **setup:** Allowed repository visibility per target (#332)
+- **setup:** Target organizations live in Setup (#320)
+- **profile:** Every scope by edition, with logos in the source picker (#318)
+- **setup:** Show sources and targets by edition (#317)
+- **ui:** Choose a source by edition (#314)
+- **source:** Resolve connections for migrations
+- **source:** Resolve connections for migrations
+- **mappings:** Key identity mappings by source origin (#308)
+- **source:** Resolve connections for discovery and profiling (#307)
+- **config:** Edition-scoped source settings (#306)
+- **profile:** Before cutover and people card on Bitbucket profiles (#305)
+- **profile:** People to map card (#298)
+- **profile:** Membership by scope panel (#300)
+- **profile:** Derive before-cutover checks (#299)
+- **target:** Discover target organizations when none are configured (#291)
+- **scope:** Empty source scope lists mean everything the credential can reach (#290)
+- **config:** Uniform setting names (#289)
+- **exporters:** Trust a configured CA bundle for sources (#283)
+- **home:** Profile, map, migrate on the home page (#281)
+- **mappings:** Reclaim mannequins with the mapping panel for GHEC (#265)
+- **mappings:** Find Bitbucket Cloud people by name (#264)
+- **mappings:** Add mapping panel for GHES (#261)
+- **mappings:** Map by source, username and group name (#259)
+- **mappings:** Export people to map for a GHES destination (#257)
+- **profile:** Collect people from Bitbucket (#256)
+- **profile:** Collect people from GitLab (#255)
+- **profile:** Record people per repository (#254)
+- **ghes:** Collect source users and groups for review (#248)
+- **ghes:** Scope user decisions per GHES instance and add CSV round-trip (#239)
+- **ghes:** Add keep separate decisions (#238)
+- **migrate:** Support Bitbucket Cloud to GHES (#215)
+- **migrate:** Support Bitbucket Cloud to GHEC (#210)
+- **migrate:** Validate and enable GitLab to GHES (#211)
+- **gitlab:** Add shared GitLab.com source edition support (#206)
+- **bitbucket:** Add shared Bitbucket Cloud workspace support (#205)
+- **migrate:** Add GitHub.com to GHEC migration contract coverage (#203)
+- **migrate:** Add self-managed GitLab to GHEC migration contract coverage (#200)
+- **source:** Model editions in the provider adapters (#199)
+- **errors:** Give every user-facing failure a named cause (#185)
+- **gitlab:** Count deploy keys and flag write access (#165)
+- **gitlab:** Count container repositories and tags before cutover (#166)
+- **gitlab:** Inventory package versions by ecosystem (#164)
+- **gitlab:** Inventory enabled push and pull mirrors (#163)
+- **gitlab:** Summarize direct and effective member counts (#162)
+- **gitlab:** Count CI/CD variable entries without retaining secrets (#161)
+- **gitlab:** Flag required merge request approval policies (#160)
+- **gitlab:** Inventory project and group webhook dependencies (#154)
+- **gitlab:** Surface protected branch and tag rules for cutover (#153)
+- **gitlab:** Detect CI configuration that needs conversion (#152)
+- **gitlab:** Collect project statistics from the project endpoint (#146)
+
+### 🧪 Testing
+
+- **source:** Raise domain mutation coverage (#231)
+- **core:** Raise capabilities mutation coverage (#230)
+- **source:** Raise provider-config mutation coverage (#229)
+- **gitlab:** Add GitLab.com to GHEC contract coverage (#208)
+- **providers:** Record live provider responses as sanitized replay fixtures (#207)
+- **migrate:** Characterize the GHES to GHEC archive contract (#202)
+- **migrate:** Cover synthetic Bitbucket to GHEC handoff (#201)
+- **migrate:** Cover the Bitbucket Data Center to GHES import contract (#198)
+- **gitlab:** Tighten metric test evidence (#180)
+- **auth:** Assert open-mode warning text (#175)
+- **gates:** Extend dotenv isolation coverage and update command guidance (#158)
+
+### 🧹 Chores
+
+- Remove legacy and compatibility code (#319)
+- **deps:** Move @primer/primitives to dev, tighten overrides (#280)
+- **deps:** Drop simple-icons and @octokit/graphql (#279)
+- **docs:** Remove committed screenshots (#267)
+- **deps:** Override cross-spawn to 7.1.0 (#262)
+- Keep issue IDs out of source and guidance (#253)
+- **deploy:** Follow up on exporter overlay tag behavior (#182)
 ## [0.4.0] - 2026-11-28
 
 ### ⚠️ Breaking changes
@@ -89,6 +380,22 @@ Commit conventions follow [Conventional Commits](https://www.conventionalcommits
 ## [0.3.0] - 2026-11-24
 
 
+### ♻️ Refactoring
+
+- Update setup page layout and styles for improved readability and usability
+- Enhance MigrationProgress component with new view options and improve layout consistency
+- Rename completed to finished in migration overview and update related logic
+- Enhance profile components for improved layout, styling, and functionality
+- Improve ProfileProgress and Plan components for better heading management and layout consistency
+- Enhance layout and styling consistency across profile components
+- Update profile components for improved layout and styling consistency
+- Remove Makefile and update Playwright config for CI compatibility
+- Update linter rules, enhance search form structure, and improve styleguide semantics
+- Update scripts and workflows to use new Bun command structure
+- Clean up database files and improve migration error handling
+- Remove unused font-face declarations and preload links for Mona Sans
+- Rename assessment to profile throughout the application
+
 ### ⚙️ CI/CD
 
 - **deps:** Bump actions/checkout from 6 to 7
@@ -102,6 +409,7 @@ Commit conventions follow [Conventional Commits](https://www.conventionalcommits
 
 - Separate assigned destinations from plan actions
 - Support hashed adapter handler in postbuild patch
+- Harden production runtime and upgrade SvelteKit
 
 ### 📌 Other
 
@@ -136,6 +444,14 @@ Commit conventions follow [Conventional Commits](https://www.conventionalcommits
 - Implement identity mapping functionality with tests
 - Update dependencies and improve code formatting across multiple files
 - **seed:** Generate Profile workspace data alongside migrations
+- Add Prometheus metrics endpoint with token authentication and update documentation
+- Enhance migration statistics UI with improved iconography and styling
+- Enhance statistics filters with improved labels and responsive design
+- Add 'dashboard' target to Docker build in workflows and update documentation
+- Implement mannequin management features including listing, inviting, and pagination
+- Implement repository analysis functionality
+- Introduce credential scope validation and source runtime management
+- Add password change functionality for users
 
 ### 🧹 Chores
 
@@ -143,6 +459,13 @@ Commit conventions follow [Conventional Commits](https://www.conventionalcommits
 - **jscpd:** Drop invalid $schema, silence promo tips
 - **jscpd:** Consolidate ignore patterns in jscpd configuration
 - **dup:** Exclude all test code from jscpd, not just *.test.ts
+- Reorganize .gitignore for better clarity and structure
+- Update Bun version to 1.4.4 across documentation and scripts
+- Add .visual-data to .gitignore
+- **deps:** Update dependencies to latest versions
+- Remove obsolete plans and documentation files
+- Update dependencies in package.json
+- Update Bun version to 1.4.0 across documentation and configuration files
 ## [0.2.0] - 2026-06-18
 
 
@@ -406,8 +729,8 @@ Commit conventions follow [Conventional Commits](https://www.conventionalcommits
 
 ### 🧹 Chores
 
-- Comment out GITHUB_ALLOW_CREDENTIAL_OVERRIDE in .env.example
-- Comment out GITHUB_ALLOW_CREDENTIAL_OVERRIDE in .env.example
+- Comment out GH_ALLOW_CREDENTIAL_OVERRIDE in .env.example
+- Comment out GH_ALLOW_CREDENTIAL_OVERRIDE in .env.example
 - Remove outdated README screenshots section
 - **ts:** Enable noUncheckedIndexedAccess, narrow all index access
 - **ts:** Enable noImplicitOverride (free ratchet)
@@ -421,19 +744,6 @@ Commit conventions follow [Conventional Commits](https://www.conventionalcommits
 
 - Centralize database schema management and update dependencies
 - Update getRepoCounts calls to use GraphQL clients
-- Update setup page layout and styles for improved readability and usability
-- Enhance MigrationProgress component with new view options and improve layout consistency
-- Rename completed to finished in migration overview and update related logic
-- Enhance profile components for improved layout, styling, and functionality
-- Improve ProfileProgress and Plan components for better heading management and layout consistency
-- Enhance layout and styling consistency across profile components
-- Update profile components for improved layout and styling consistency
-- Remove Makefile and update Playwright config for CI compatibility
-- Update linter rules, enhance search form structure, and improve styleguide semantics
-- Update scripts and workflows to use new Bun command structure
-- Clean up database files and improve migration error handling
-- Remove unused font-face declarations and preload links for Mona Sans
-- Rename assessment to profile throughout the application
 
 ### 🐛 Bug Fixes
 
@@ -457,7 +767,6 @@ Commit conventions follow [Conventional Commits](https://www.conventionalcommits
 - Update type assertion for parsed data in batch and migration POST handlers
 - Define Error interface with message property in app.d.ts
 - Add missing Bun reference for seed script
-- Harden production runtime and upgrade SvelteKit
 
 ### 🚀 Features
 
@@ -484,22 +793,4 @@ Commit conventions follow [Conventional Commits](https://www.conventionalcommits
 - Add database seeding script for stress-testing and include favicon
 - Add CI workflow for linting, building, and Docker deployment
 - Implement crash recovery for in-flight migrations with new schema and logic
-- Add Prometheus metrics endpoint with token authentication and update documentation
-- Enhance migration statistics UI with improved iconography and styling
-- Enhance statistics filters with improved labels and responsive design
-- Add 'dashboard' target to Docker build in workflows and update documentation
-- Implement mannequin management features including listing, inviting, and pagination
-- Implement repository analysis functionality
-- Introduce credential scope validation and source runtime management
-- Add password change functionality for users
-
-### 🧹 Chores
-
-- Reorganize .gitignore for better clarity and structure
-- Update Bun version to 1.4.4 across documentation and scripts
-- Add .visual-data to .gitignore
-- **deps:** Update dependencies to latest versions
-- Remove obsolete plans and documentation files
-- Update dependencies in package.json
-- Update Bun version to 1.4.0 across documentation and configuration files
 
