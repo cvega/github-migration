@@ -125,6 +125,50 @@ test("only an authenticated administrator can load or change assignments", async
   }
 });
 
+test("lists compatible targets separately from their configured organizations", async () => {
+  const keys = [
+    "GHES_TARGET_ID",
+    "GHES_TARGET_URL",
+    "GHES_TARGET_ORGS",
+    "BITBUCKET_SOURCE_URL",
+  ] as const;
+  const saved = keys.map((key) => process.env[key]);
+  try {
+    process.env.GHES_TARGET_ID = "enterprise";
+    process.env.GHES_TARGET_URL = "https://ghes.example/api/v3";
+    process.env.GHES_TARGET_ORGS = "";
+    process.env.BITBUCKET_SOURCE_URL = "https://bitbucket.example";
+    const github = await page("admin", "alice");
+    expect(github.compatibleTargets).toEqual([
+      { id: "ghec", name: "GitHub Enterprise Cloud", empty: false },
+    ]);
+    getDb().run("DELETE FROM profile_runs");
+    getDb()
+      .query(`INSERT INTO profile_runs(id,source_provider,source_api_url,org,state,started_at,completed_at)
+      VALUES ('bb','bitbucket-server',?,'PAGE01','completed','now','now')`)
+      .run(configuredGrantSource("bitbucket-server"));
+    const bitbucket = await page("admin", "alice");
+    expect(bitbucket.compatibleTargets).toEqual([
+      { id: "ghec", name: "GitHub Enterprise Cloud", empty: false },
+      { id: "enterprise", name: "GitHub Enterprise Server", empty: true },
+    ]);
+    expect(bitbucket.destinations).toHaveLength(2);
+    getDb()
+      .query(
+        "INSERT INTO target_organizations (target_profile_id,target_api_url,organization) VALUES (?,?,?)",
+      )
+      .run("enterprise", "https://ghes.example/api/v3", "server-org");
+    expect((await page("admin", "alice")).compatibleTargets[1]?.empty).toBe(false);
+    process.env.GHEC_TARGET_ORGS = "";
+    expect((await page("admin", "alice")).compatibleTargets[0]?.empty).toBe(true);
+  } finally {
+    keys.forEach((key, i) => {
+      if (saved[i] === undefined) delete process.env[key];
+      else process.env[key] = saved[i];
+    });
+  }
+});
+
 test("an empty project scope allows exact grants and a narrowed scope rejects stale choices", async () => {
   const keys = ["BITBUCKET_SOURCE_URL", "BITBUCKET_SOURCE_PROJECTS"] as const;
   const saved = keys.map((k) => process.env[k]);
