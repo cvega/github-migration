@@ -80,6 +80,21 @@ describe("migration manager", () => {
     expect(JSON.parse(job.requestOptions!)).toHaveProperty("targetRepoVisibility", "internal");
     startBatch(batch, "batch");
     await Bun.sleep(0);
+    expect(run.mock.calls.map(([req]) => req.targetRepoVisibility)).toEqual([
+      "internal",
+      "internal",
+    ]);
+    saveTargetVisibility(target, ["private", "public"], "public");
+    restart(job.id, { targetRepoVisibility: "private" });
+    expect(restartBatch("batch", { targetRepoVisibility: "private" }).restarted).toBe(1);
+    await Bun.sleep(0);
+    restart(job.id, {});
+    expect(restartBatch("batch", {}).restarted).toBe(1);
+    await Bun.sleep(0);
+    expect(run.mock.calls.slice(-2).map(([req]) => req.targetRepoVisibility)).toEqual([
+      "private",
+      "private",
+    ]);
     saveTargetVisibility(target, ["public"], "public");
     expect(() => restart(job.id, { targetRepoVisibility: "private" })).toThrow(denied);
     expect(restartBatch("batch", { targetRepoVisibility: "private" }).errors[0]?.error).toBe(
@@ -88,9 +103,7 @@ describe("migration manager", () => {
     restart(job.id, {});
     expect(restartBatch("batch", {}).restarted).toBe(1);
     await Bun.sleep(0);
-    expect(run.mock.calls.map(([req]) => req.targetRepoVisibility)).toEqual([
-      "internal",
-      "internal",
+    expect(run.mock.calls.slice(-2).map(([req]) => req.targetRepoVisibility)).toEqual([
       "public",
       "public",
     ]);
@@ -116,7 +129,7 @@ describe("migration manager", () => {
       sourceApiUrl: host,
       authMode: "env-pat" as const,
       githubMigrationId: "saved-id",
-      requestOptions: JSON.stringify({ noSslVerify: true }),
+      requestOptions: JSON.stringify({ noSslVerify: true, targetRepoVisibility: "private" }),
     };
     const executor = getRegisteredMigrationExecutor(record);
     using resume = spyOn(executor, "resume").mockImplementation(async (m) => ({
@@ -130,9 +143,18 @@ describe("migration manager", () => {
       process.env.GITHUB_SOURCE_URL = host;
       process.env.GITHUB_SOURCE_INSECURE_TLS_URLS = host;
       insertMigration(record);
+      saveTargetVisibility({ id: "ghec", apiUrl: "https://api.github.com" }, ["public"], "public");
       recoverOrphans();
       await Bun.sleep(0);
       expect(resume.mock.calls[0]?.[0].githubMigrationId).toBe("saved-id");
+      expect(JSON.parse(resume.mock.calls[0]![0].requestOptions!)).toHaveProperty(
+        "targetRepoVisibility",
+        "private",
+      );
+      expect(JSON.parse(getMigration(record.id)!.requestOptions!)).toHaveProperty(
+        "targetRepoVisibility",
+        "private",
+      );
       expect(run).not.toHaveBeenCalled();
       expect(
         getDb()

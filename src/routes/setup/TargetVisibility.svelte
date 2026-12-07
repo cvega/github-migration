@@ -28,7 +28,7 @@
   <input type="hidden" name="connection" value={connection} />
   <div class="flex flex-wrap items-baseline justify-between gap-x-3">
     <h4 class="font-semibold">Repository visibility</h4>
-    <p class="text-xs text-gray-400">Applies to every migration into this target</p>
+    <p class="text-xs text-gray-400">{cloud ? "Applies to every migration into this target" : "Migration requests must use an allowed visibility. The GHES importer does not set repository visibility."}</p>
   </div>
   {#key failedSaves}
   <fieldset disabled={saving} class="space-y-2">

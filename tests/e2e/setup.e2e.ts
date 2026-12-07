@@ -47,6 +47,7 @@ test("groups editions and lists only connected, supported migration routes", asy
 	await expect(enterprise.getByText("bitbucket-migration-test", { exact: true })).toBeVisible();
 	await expect(enterprise.getByText("GHES target token is required", { exact: true })).toHaveCount(1);
 	await expect(enterprise.getByText("GitHub sources migrate to GitHub Enterprise Cloud only, so they aren't listed here.")).toBeVisible();
+	await expect(enterprise.getByText("Migration requests must use an allowed visibility. The GHES importer does not set repository visibility.")).toBeVisible();
 	const enterpriseRoutes = enterprise.getByRole("table", { name: "From each connected source" });
 	await expect(enterpriseRoutes.getByRole("rowheader")).toHaveText(["Bitbucket Data Center"]);
 	await expect(enterpriseRoutes.getByText("ghe-migrator", { exact: true })).toBeVisible();
@@ -82,6 +83,7 @@ test("groups editions and lists only connected, supported migration routes", asy
 		await page.setViewportSize({ width, height: 844 });
 		const manage = enterprise.getByLabel("Add an organization");
 		await cloud.screenshot({ path: info.outputPath(`setup-visibility-multiple-${width}.png`) });
+		await enterprise.screenshot({ path: info.outputPath(`setup-visibility-ghes-${width}.png`) });
 		await manage.focus();
 		await expect(manage).toBeFocused();
 		await page.keyboard.press("Tab");

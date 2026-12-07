@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { CreateMigrationRequest, Migration, MigrationState } from "$lib/migrate/types";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import { saveTargetVisibility } from "$lib/server/core/target-visibility";
 import { getRestartableBatchCount } from "../database/batches";
 import { getEvents, insertEvent } from "../database/events";
 import { getGhesImportJobByMigrationId, insertGhesImportJob } from "../database/import-jobs";
@@ -689,6 +690,35 @@ test("selects queued work in order across an occupied appliance and a held batch
   updateMigrationState("01", "succeeded");
   expect(drainEligible()).toEqual(["02"]);
 });
+
+test.each(["auditing", "unlocking", "succeeded"] as const)(
+  "GHES restart retains visibility after import at %s",
+  (phase) => {
+    const saved = enterprise("01", null, "failed");
+    saved.requestOptions = JSON.stringify({ targetRepoVisibility: "private" });
+    insertMigration(saved);
+    seedJob(saved, phase, "saved-guid");
+    insertMigration(enterprise("02", null, "running"));
+    saveTargetVisibility(
+      { id: saved.targetProfileId, apiUrl: saved.targetApiUrl },
+      ["public"],
+      "public",
+    );
+    expect(() => restart(saved.id, { targetRepoVisibility: "internal" })).toThrow(
+      "Internal isn’t allowed",
+    );
+    const restarted = restart(saved.id, {});
+    try {
+      expect(JSON.parse(restarted.requestOptions!)).toHaveProperty(
+        "targetRepoVisibility",
+        "private",
+      );
+      expect(getGhesImportJobByMigrationId(saved.id)?.ghesImportId).toBe("saved-guid");
+    } finally {
+      activeMigrationRuns.dropQueued(saved.id);
+    }
+  },
+);
 
 test.each(["immediate", "queued"] as const)(
   "a removed organization quarantines the %s GHES restart with a saved GUID",

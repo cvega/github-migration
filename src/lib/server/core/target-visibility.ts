@@ -55,12 +55,17 @@ export function saveTargetVisibility(
     .run(target.id, target.apiUrl, result.data.allowed.join(","), result.data.preselected);
 }
 
-export function admittedVisibility(targetProfileId?: string, requested?: Visibility) {
+export function admittedVisibility(
+  targetProfileId?: string,
+  requested?: Visibility,
+  saved?: Visibility,
+) {
   const target = requireMigrationTargetProfile(targetProfileId);
   const { allowed, preselected } = targetVisibility(target);
   if (requested && !allowed.includes(requested))
     throw new VisibilityError(
       `${visibilityLabel(requested)} isn’t allowed for ${target.displayName}`,
     );
-  return requested ?? preselected;
+  // An omitted restart choice keeps its saved visibility while policy still permits it.
+  return requested ?? (saved && allowed.includes(saved) ? saved : preselected);
 }

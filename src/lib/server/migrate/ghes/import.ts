@@ -28,7 +28,7 @@ import type { MigrationEventEmitter } from "../github/monitor";
 import { isMigrationRetirement } from "../runs/retirement";
 import { reportedKey } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
-import type { GhesImportJob, GhesImportJobPhase } from "./job";
+import { AFTER_IMPORT_PHASES, type GhesImportJob, type GhesImportJobPhase } from "./job";
 import {
   type ApprovedIdentities,
   type ApprovedIdentity,
@@ -910,8 +910,6 @@ function namesItsCause(error: unknown): error is Error {
     error instanceof ExporterOwnershipError
   );
 }
-
-const AFTER_IMPORT_PHASES: readonly string[] = ["auditing", "unlocking", "succeeded"];
 
 /** Whether the appliance may have applied a step whose result this process never saw. */
 function uncertainApplianceStep(error: unknown, current: GhesImportJob | null): boolean {

@@ -44,7 +44,7 @@ import {
   resetMigration,
   updateMigrationState,
 } from "./database/migrations";
-import { MANUAL_IMPORT_REVIEW } from "./ghes/job";
+import { AFTER_IMPORT_PHASES, MANUAL_IMPORT_REVIEW } from "./ghes/job";
 import { newMigrationRecord } from "./migration-record";
 import { resolveEffectiveSourceApiUrl } from "./ports/source-runtime";
 import { activeMigrationRuns } from "./runs/active";
@@ -360,6 +360,20 @@ function restartRequest(
   return requestForMigration(existing, { ...stored, ...credentials });
 }
 
+function restartVisibility(
+  existing: Migration,
+  requested: RestartMigrationRequest["targetRepoVisibility"],
+) {
+  const saved = safeParsePersistedRequestOptions(existing.requestOptions)?.targetRepoVisibility;
+  const selected = admittedVisibility(existing.targetProfileId, requested, saved);
+  if (existing.targetPlatform === "ghes") {
+    const job = getGhesImportJobByMigrationId(existing.id);
+    // Audit and unlock continue the original import. Its recorded visibility is historical.
+    if (job && AFTER_IMPORT_PHASES.includes(job.phase)) return saved;
+  }
+  return selected;
+}
+
 function requireRestartableMigration(migrationId: string) {
   const existing = getMigration(migrationId);
   if (!existing) throw new Error("Migration not found");
@@ -416,10 +430,7 @@ export function restart(
     existing.ownerUserId !== undefined
       ? ownedRequest(existing)
       : restartRequest(existing, credentials);
-  request.targetRepoVisibility = admittedVisibility(
-    existing.targetProfileId,
-    credentials.targetRepoVisibility,
-  );
+  request.targetRepoVisibility = restartVisibility(existing, credentials.targetRepoVisibility);
   requireCredentialScope(request);
   const payload = {
     message: `Migration restarted (previously ${existing.state})`,
