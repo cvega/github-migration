@@ -2,7 +2,9 @@
  * The route stage: which sources the server has configured, which destinations
  * each source can migrate to, and whether a destination is ready to run.
  */
+
 import { type MigrationTargetProfile, supportsMigrationTarget } from "$lib/migration-target";
+import type { VisibilityPolicy } from "$lib/repository-visibility";
 import {
   getMigrationExecutor,
   getSourceProviderAdapter,
@@ -22,6 +24,7 @@ export type CapabilityView = {
 };
 
 export type TargetProfileView = MigrationTargetProfile & {
+  visibility: VisibilityPolicy;
   capabilities: CapabilityView[];
   executionReady: boolean;
   executionReadySources: SourceProvider[];

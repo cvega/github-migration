@@ -1,8 +1,10 @@
 <script lang="ts">
 	import type { Snippet } from "svelte";
+	import VisibilityField from "$lib/components/migrate/VisibilityField.svelte";
 	import Octicon from "$lib/components/Octicon.svelte";
 	import type { createMigrationForm } from "$lib/migrate/migration-form.svelte";
 	import type { Migration } from "$lib/migrate/types";
+	import type { VisibilityPolicy } from "$lib/repository-visibility";
 	import { getSourceProviderAdapter } from "$lib/source-provider";
 
 	let {
@@ -16,7 +18,8 @@
 		productionLockText,
 		directPassthroughLabel = "Direct transfer",
 		sslVerifyLabel = "Skip SSL verification",
-		visibilityId = "restart-visibility",
+		policy,
+		batch = false,
 		onsubmit,
 		info,
 	}: {
@@ -30,7 +33,8 @@
 		productionLockText: string;
 		directPassthroughLabel?: string;
 		sslVerifyLabel?: string;
-		visibilityId?: string;
+		policy?: VisibilityPolicy | null;
+		batch?: boolean;
 		onsubmit: (event: SubmitEvent) => void;
 		info: Snippet;
 	} = $props();
@@ -95,6 +99,7 @@
 					<input type="checkbox" bind:checked={form.state.useSavedOptions} />
 					Use each migration's saved options
 				</label>
+				{#if policy}<VisibilityField {policy} bind:value={form.state.targetRepoVisibility} {batch} />{/if}
 				{#if !form.state.useSavedOptions}
 				{#if capabilities.migrationMode}
 					<div>
@@ -132,22 +137,6 @@
 						{/if}
 					</div>
 				{/if}
-
-				<div>
-					<label for={visibilityId} class="mb-1 block text-sm font-medium text-gray-400">
-						Repository Visibility <span class="text-gray-600">(optional)</span>
-					</label>
-					<select
-						id={visibilityId}
-						bind:value={form.state.targetRepoVisibility}
-						class="w-full rounded-md border border-gray-700 bg-gray-800 px-3 py-2 text-sm text-gray-50 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none"
-					>
-						<option value="">Keep saved visibility</option>
-						<option value="private">Private</option>
-						<option value="public">Public</option>
-						<option value="internal">Internal</option>
-					</select>
-				</div>
 
 				{#if capabilities.skipReleases}
 					<label class="flex items-center gap-3">

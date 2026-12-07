@@ -53,15 +53,21 @@ export async function restartMigration(locals: App.Locals, id: string, request: 
 async function restartAssignedMigration(userId: string, id: string, request: Request) {
   const parsed = await parseJsonBody(request);
   if ("error" in parsed) return operationResult({ error: parsed.error }, { status: parsed.status });
-  if (Object.keys(parsed.data).length)
+  const options = restartMigrationSchema
+    .pick({ targetRepoVisibility: true })
+    .strict()
+    .safeParse(parsed.data);
+  if (!options.success)
     return operationResult(
       { error: "Operator restarts use only the assigned route" },
       { status: 400 },
     );
   try {
-    restartOwnJob(userId, id);
+    restartOwnJob(userId, id, options.data.targetRepoVisibility);
     return operationResult({ status: "restarted" });
-  } catch {
+  } catch (error) {
+    if (error instanceof VisibilityError)
+      return operationResult({ error: error.message }, { status: 400 });
     return operationResult({ error: "Migration is unavailable for restart" }, { status: 404 });
   }
 }

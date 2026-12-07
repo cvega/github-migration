@@ -105,6 +105,7 @@ type Data = Record<string, unknown> & { migration: Migration; events: MigrationE
 
 function pageData(overrides: Partial<Data> = {}): Data {
   return {
+    visibility: { allowed: ["private", "internal"], preselected: "internal" },
     scoped: false,
     manualReview: false,
     blockers: [],
@@ -730,7 +731,7 @@ describe("migration detail: restart", () => {
     expect(prevented).toBe(true);
     const request = fixture.requests[0]!;
     expect(request.url).toBe("/api/migrate/migration-1/restart");
-    expect(JSON.parse(String(request.init?.body))).toEqual({});
+    expect(JSON.parse(String(request.init?.body))).toEqual({ targetRepoVisibility: "internal" });
     expect(fixture.controller.migration.state).toBe("pending");
     expect(fixture.controller.restart.open).toBe(false);
     expect(fixture.controller.currentPhase).toBe("PENDING_VALIDATION");
@@ -741,9 +742,11 @@ describe("migration detail: restart", () => {
 
   test("restarts a scoped migration with server credentials and reloads", async () => {
     const fixture = detailFixture(pageData({ scoped: true }), () => Response.json({}));
-    fixture.controller.restart.show();
+    fixture.controller.openRestart();
     await fixture.controller.submitRestart();
-    expect(JSON.parse(String(fixture.requests[0]?.init?.body))).toEqual({});
+    expect(JSON.parse(String(fixture.requests[0]?.init?.body))).toEqual({
+      targetRepoVisibility: "internal",
+    });
     expect(fixture.controller.restart.open).toBe(false);
     expect(fixture.counts().invalidations).toBe(1);
   });

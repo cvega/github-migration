@@ -157,6 +157,16 @@ export function getRestartableBatchSourceProviderValues(batchId: string): string
   return rows.map((row) => row.source_provider);
 }
 
+export function batchRestartTarget(batchId: string) {
+  const targets = queryAll(
+    getDb().query(`SELECT DISTINCT target_profile_id AS id, target_api_url AS apiUrl
+      FROM migrations WHERE batch_id = ? AND ${RESTART_CANDIDATE} LIMIT 2`),
+    z.object({ id: z.string(), apiUrl: z.string() }).describe("batch restart target"),
+    batchId,
+  );
+  return targets.length === 1 ? targets[0] : null;
+}
+
 export function batchHasSavedTlsOverride(batchId: string): boolean {
   const rows = queryEach(
     getDb().query(`SELECT request_options FROM migrations

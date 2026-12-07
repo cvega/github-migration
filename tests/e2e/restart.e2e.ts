@@ -72,7 +72,6 @@ test("confirms ambiguous remote state before offering restart options", async ({
 	await expect(
 		restart.getByText("Source repository will be locked during migration and archived after success."),
 	).toBeVisible();
-	await restart.getByLabel("Repository Visibility").selectOption("private");
 	await restart.getByLabel("Skip releases").check();
 	await restart.getByLabel("Direct transfer").check();
 	await restart.getByLabel("Skip SSL verification").uncheck();

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { Migration } from "$lib/migrate/types";
+import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, initStore } from "$lib/server/core/db";
 import { insertMigration } from "$lib/server/migrate/database/migrations";
 import { migrateStore } from "$lib/server/migrate/database/schema";
@@ -34,7 +35,7 @@ function migration(id: string): Migration {
   };
 }
 
-beforeEach(() => initStore(":memory:", [migrateStore]));
+beforeEach(() => initStore(":memory:", [migrateStore, authStore]));
 afterEach(closeStore);
 
 describe("batch detail loader", () => {

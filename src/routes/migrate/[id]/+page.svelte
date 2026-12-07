@@ -7,6 +7,7 @@
 	import ErrorDetail from "$lib/components/ErrorDetail.svelte";
 	import MigrationForm from "$lib/components/migrate/MigrationForm.svelte";
 	import MigrationProgress from "$lib/components/migrate/MigrationProgress.svelte";
+	import VisibilityField from "$lib/components/migrate/VisibilityField.svelte";
 	import Octicon from "$lib/components/Octicon.svelte";
 	import { formatDateTime, formatElapsed, formatRepoSize } from "$lib/format";
 	import { describeLogEvent } from "$lib/migrate/event-summary";
@@ -250,12 +251,15 @@
 <ConfirmDialog bind:open={detail.restart.open} title="Restart migration?" confirmPhrase={detail.reconciliationPhrase}
 	submitLabel="Restart migration" submitting={detail.restart.submitting} error={detail.restart.error}
 	inputId="restart-confirm" tone="warning" onConfirm={() => void detail.submitRestart()}>
-	{#snippet body()}<p>This restarts the migration to {detail.reconciliationPhrase} using the assigned server credentials.</p>{/snippet}
+	{#snippet body()}<p>This restarts the migration to {detail.reconciliationPhrase} using the assigned server credentials.</p>
+		<VisibilityField policy={data.visibility} bind:value={detail.restartForm.state.targetRepoVisibility} />
+	{/snippet}
 </ConfirmDialog>
 {:else}
 <MigrationForm
 	bind:open={detail.restart.open}
 	form={detail.restartForm}
+	policy={data.visibility}
 	submitting={detail.restart.submitting}
 	error={detail.restart.error}
 	title={detail.decisionsNeeded ? "Restart from mapping" : "Restart Migration"}

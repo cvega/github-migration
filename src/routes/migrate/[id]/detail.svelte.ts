@@ -573,7 +573,7 @@ export class MigrationDetailController {
 
   openRestart(): void {
     this.restart.show({ clearError: true });
-    this.restartForm.reset();
+    this.restartForm.reset(this.data.visibility?.preselected);
   }
 
   async submitRestart(event?: SubmitEvent): Promise<void> {
@@ -583,7 +583,11 @@ export class MigrationDetailController {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         // A scoped restart reuses the assigned server credentials and saved options.
-        body: JSON.stringify(this.scoped ? {} : this.restartForm.buildPayload()),
+        body: JSON.stringify(
+          this.scoped
+            ? { targetRepoVisibility: this.restartForm.state.targetRepoVisibility }
+            : this.restartForm.buildPayload(),
+        ),
       });
       if (!response.ok) return readApiErrorReason(response);
       const restarted = (await response.json().catch(() => ({}))) as Migration;

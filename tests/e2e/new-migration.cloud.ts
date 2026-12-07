@@ -1,7 +1,25 @@
-import { expect, test } from "@playwright/test";
+import { type APIRequestContext, expect, test } from "@playwright/test";
+
+test.describe.configure({ mode: "serial" });
+
+async function saveVisibility(request: APIRequestContext, origin: string, allowed: string[], preselected: string) {
+	const fields = new URLSearchParams({ connection: JSON.stringify(["ghec", "https://api.github.com"]), preselected });
+	for (const option of allowed) fields.append("allowed", option);
+	const response = await request.post("/setup?/visibility", {
+		data: fields.toString(),
+		headers: { "content-type": "application/x-www-form-urlencoded", origin, accept: "application/json" },
+	});
+	expect((await response.json()).type).toBe("success");
+}
+
+test.afterEach(async ({ request, baseURL }) => {
+	await saveVisibility(request, new URL(baseURL!).origin, ["private", "internal", "public"], "private");
+});
 
 for (const mode of ["single", "batch"] as const) {
 	test(`${mode} migration distinguishes destination writes from source handling`, async ({ page }, info) => {
+		const allowed = mode === "batch" ? ["internal"] : ["private", "internal"];
+		await saveVisibility(page.request, new URL(info.project.use.baseURL!).origin, allowed, "internal");
 		const posts: { path: string; body: unknown }[] = [];
 		await page.route("**/api/migrate**", (route) => {
 			const request = route.request();
@@ -29,15 +47,29 @@ for (const mode of ["single", "batch"] as const) {
 		await expect(page.getByLabel("Personal access token", { exact: true })).toHaveCount(0);
 		await expect(page.getByText("Administrator-managed credentials", {exact: true})).toBeVisible();
 		await expect(page.locator('input[type="password"], textarea')).toHaveCount(0);
+		if (mode === "batch") {
+			await expect(page.getByRole("group", {name:"Repository visibility"})).toHaveCount(0);
+		}
 		if (mode === "single") {
+			await expect(page.getByRole("radio")).toHaveCount(2);
+			await expect(page.getByRole("radio", {name:"Internal"})).toBeChecked();
+			await expect(page.getByRole("radio", {name:"Public"})).toHaveCount(0);
 			await page.getByLabel(/Target repository name/).fill("enterprise-platform-repository-with-a-long-destination-name");
 			for (const width of [1280, 390]) {
 				await page.setViewportSize({ width, height: 850 });
 				await page.getByLabel(/Target repository name/).focus();
 				await page.keyboard.press("Tab");
-				await expect(page.getByLabel(/Repository visibility/)).toBeFocused();
+				await expect(page.getByRole("radio", {checked:true})).toBeFocused();
 				expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 				await page.screenshot({ path: info.outputPath(`destination-${width}.png`), fullPage: true });
+			}
+		}
+		if (mode === "single") {
+			await page.getByRole("radio", {name:"Internal"}).press("ArrowLeft");
+		} else {
+			for (const width of [1280, 390]) {
+				await page.setViewportSize({width,height:850});
+				await page.screenshot({path:info.outputPath(`destination-fixed-${width}.png`), fullPage:true});
 			}
 		}
 		await page.getByRole("button", { name: "Continue to options" }).click();
@@ -55,6 +87,13 @@ for (const mode of ["single", "batch"] as const) {
 		await expect(form).not.toContainText(/dry[- ]run/i);
 		await expect(lock).toHaveAttribute("aria-pressed", "true");
 
+		const selected = mode === "single" ? "Private" : "Internal";
+		await expect(page.getByText("Visibility: " + selected)).toBeVisible();
+		for (const width of [1280, 390]) {
+			await page.setViewportSize({width,height:850});
+			await page.getByText("Visibility: " + selected).scrollIntoViewIfNeeded();
+			await page.screenshot({path:info.outputPath(`review-${mode}-${width}.png`)});
+		}
 		const launch = page.getByRole("button", { name: mode === "batch" ? "Start batch migration" : "Start migration", exact: true });
 		await launch.click();
 		const dialog = page.getByRole("dialog", { name: "Confirm source lock and archive" });
@@ -69,8 +108,44 @@ for (const mode of ["single", "batch"] as const) {
 		await expect(page.getByRole("alert")).toHaveText("Fixture intercepted launch");
 		const path = mode === "batch" ? "/api/migrate/batches" : "/api/migrate";
 		expect(posts).toMatchObject([
-			{ path, body: { lockSource: true, archiveSource: true } },
-			{ path, body: { lockSource: false, archiveSource: false } },
+			{ path, body: { targetRepoVisibility:selected.toLowerCase(), lockSource: true, archiveSource: true } },
+			{ path, body: { targetRepoVisibility:selected.toLowerCase(), lockSource: false, archiveSource: false } },
 		]);
 	});
 }
+
+test.describe("restart visibility", () => {
+	test.beforeAll(async ({request}) => {
+		const response = await request.post("/api/migrate/seed-e2e-reconciliation/confirm-restart", {
+			data: {confirmation:"target-review/repository-review"},
+		});
+		expect(response.ok()).toBe(true);
+	});
+	for (const allowed of [["private", "internal"], ["internal"]]) {
+		test(`restart dialogs apply a policy with ${allowed.length} allowed options`, async ({page, baseURL}, info) => {
+			await page.route("**/api/rate-limits", route => route.fulfill({json:{}}));
+			await saveVisibility(page.request, new URL(baseURL!).origin, allowed, "internal");
+			for (const [path, button, capture] of [
+				["/migrate/seed-e2e-gitlab-failed", "Restart", "restart"],
+				["/migrate/batches/seed-restart-batch", "Restart 1 Failed", "batch-restart"],
+			] as const) {
+				const hydrated = page.waitForRequest(request => request.url().endsWith("/api/rate-limits"));
+				await page.goto(path);
+				await hydrated;
+				await page.getByRole("button", {name:button, exact:true}).click();
+				const dialog = page.getByRole("dialog");
+				await expect(dialog.getByRole("checkbox", {name:"Use each migration's saved options"})).toBeChecked();
+				if (allowed.length === 1) {
+					await expect(dialog.getByRole("group", {name:"Repository visibility"})).toHaveCount(0);
+				} else {
+					await expect(dialog.getByRole("radio")).toHaveCount(2);
+					await expect(dialog.getByRole("radio", {name:"Internal"})).toBeChecked();
+				}
+				for (const width of [1280,390]) {
+					await page.setViewportSize({width,height:844});
+					await page.screenshot({path:info.outputPath(`${capture}-${allowed.length}-${width}.png`)});
+				}
+			}
+		});
+	}
+});

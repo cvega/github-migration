@@ -22,6 +22,7 @@ function ghecProfile(overrides: Partial<TargetProfileView> = {}): TargetProfileV
     organizations: ["engineering", "archive"],
     capabilities: [],
     executionReady: true,
+    visibility: { allowed: ["internal", "private"], preselected: "internal" },
     executionReadySources: [],
     ...overrides,
   };
@@ -37,6 +38,7 @@ function ghesProfile(capabilities: Capability[] = []): TargetProfileView {
     organizations: ["appliance-org"],
     capabilities,
     executionReady: capabilities.some((capability) => capability.status === "ready"),
+    visibility: { allowed: ["internal", "private"], preselected: "internal" },
     executionReadySources: [],
   };
 }

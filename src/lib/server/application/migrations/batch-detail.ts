@@ -1,8 +1,10 @@
 import { error } from "@sveltejs/kit";
 import { parsePaginationParams } from "$lib/migrate/types";
 import { visibleBatch } from "$lib/server/application/self-service/visible-jobs";
+import { targetVisibility } from "$lib/server/core/target-visibility";
 import {
   batchHasSavedTlsOverride,
+  batchRestartTarget,
   getBatchSourceProviderValues,
   getRestartableBatchCount,
 } from "$lib/server/migrate/database/batches";
@@ -24,9 +26,11 @@ export function batchDetail(id: string, queryParams: URLSearchParams, locals: Ap
   }
   const result = getBatchPaginated(id, paging);
   if (!result) throw error(404, "Batch not found");
+  const target = batchRestartTarget(id);
   const providers = getBatchSourceProviderValues(id);
   return {
     scoped: false,
+    visibility: target ? targetVisibility(target) : null,
     savedInsecureSourceTls: batchHasSavedTlsOverride(id),
     batch: result.summary,
     migrations: result.migrations,

@@ -1,6 +1,5 @@
+import type { Visibility } from "$lib/repository-visibility";
 import type { RestartMigrationRequest } from "./types";
-
-type Visibility = "" | "private" | "public" | "internal";
 
 interface MigrationFormState {
   useSavedOptions: boolean;
@@ -8,7 +7,7 @@ interface MigrationFormState {
   migrationMode: "dry-run" | "production";
   directPassthrough: boolean;
   noSslVerify: boolean;
-  targetRepoVisibility: Visibility;
+  targetRepoVisibility: Visibility | undefined;
 }
 
 function clearedInputs(): MigrationFormState {
@@ -18,12 +17,12 @@ function clearedInputs(): MigrationFormState {
     migrationMode: "dry-run",
     directPassthrough: false,
     noSslVerify: false,
-    targetRepoVisibility: "",
+    targetRepoVisibility: undefined,
   };
 }
 
 function buildMigrationPayload(state: MigrationFormState): RestartMigrationRequest {
-  if (state.useSavedOptions) return {};
+  if (state.useSavedOptions) return { targetRepoVisibility: state.targetRepoVisibility };
   const production = state.migrationMode === "production";
   return {
     skipReleases: state.skipReleases,
@@ -31,7 +30,7 @@ function buildMigrationPayload(state: MigrationFormState): RestartMigrationReque
     archiveSource: production,
     directPassthrough: state.directPassthrough,
     noSslVerify: state.noSslVerify,
-    targetRepoVisibility: state.targetRepoVisibility || undefined,
+    targetRepoVisibility: state.targetRepoVisibility,
   };
 }
 
@@ -39,8 +38,8 @@ export function createMigrationForm() {
   const state = $state(clearedInputs());
 
   /** Clear all inputs back to defaults (used when (re)opening a modal), reusing saved options. */
-  function reset() {
-    Object.assign(state, clearedInputs(), { useSavedOptions: true });
+  function reset(targetRepoVisibility?: Visibility) {
+    Object.assign(state, clearedInputs(), { useSavedOptions: true, targetRepoVisibility });
   }
 
   return { state, reset, buildPayload: () => buildMigrationPayload(state) };
