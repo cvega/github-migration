@@ -63,6 +63,11 @@
     "bun.lock",
     ".github/dependabot.yml"
   ]}]}],
+  "area: setup": [{"changed-files": [{"any-glob-to-any-file": ["src/routes/setup/**"]}]}],
+  "area: mappings": [{"changed-files": [{"any-glob-to-any-file": ["src/routes/mannequins/**", "src/lib/server/application/identity-mappings/**"]}]}],
+  "area: config": [{"changed-files": [{"any-glob-to-any-file": ["src/lib/server/core/config/**"]}]}],
+  "needs: fresh data dir": [{"changed-files": [{"any-glob-to-any-file": ["**/database/schema.ts"]}]}],
+  "needs: .env change": [{"changed-files": [{"any-glob-to-any-file": ["src/lib/server/core/config/catalog.ts", ".env.example"]}]}],
   "sensitive": [{"changed-files": [{"any-glob-to-any-file": [
     "src/lib/server/migrate/**",
     "src/lib/server/core/auth/**",
