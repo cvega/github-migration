@@ -32,6 +32,11 @@ export const AUTH_DURABLE_TABLES = [
     notes: "Grants inventory access with a separate migration permission",
   },
   {
+    name: "target_visibility",
+    purpose: "Allowed and preselected repository visibility",
+    notes: "Scoped to one target connection and API instance",
+  },
+  {
     name: "target_organizations",
     purpose: "Administrator-listed migration destinations",
     notes:
@@ -94,6 +99,13 @@ const AUTH_DDL = `
   CREATE INDEX IF NOT EXISTS idx_audit_events_resource
     ON audit_events(resource_type, resource_id, created_at DESC);
 
+  CREATE TABLE IF NOT EXISTS target_visibility (
+    target_profile_id TEXT NOT NULL,
+    target_api_url TEXT NOT NULL,
+    allowed TEXT NOT NULL,
+    preselected TEXT NOT NULL,
+    PRIMARY KEY (target_profile_id,target_api_url)
+  );
   CREATE TABLE IF NOT EXISTS target_organizations (
     target_profile_id TEXT NOT NULL,
     target_api_url TEXT NOT NULL,
@@ -122,7 +134,7 @@ const AUTH_DDL = `
 
 export const authStore: DomainStore = {
   domain: "auth",
-  version: 5,
+  version: 6,
   tables: AUTH_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(AUTH_DDL)).immediate();

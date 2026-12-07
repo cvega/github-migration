@@ -2,6 +2,7 @@
 	import {enhance} from "$app/forms";
 	import Octicon from "$lib/components/Octicon.svelte";
 	import type { SourceEdition } from "$lib/source/editions";
+	import TargetVisibility from "./TargetVisibility.svelte";
 
 	let { data, form } = $props();
 	const canManageOrganizations = $derived(!data.authEnabled || data.currentUser?.role === "admin");
@@ -150,6 +151,7 @@
 						{#if form.error}<p role="alert" class="text-red-400">{form.error}</p>{:else}<p role="status" class="text-green-400">{form.success}</p>{/if}
 					{/if}
 				</section>
+				<TargetVisibility connection={target.key} policy={target.visibility} cloud={target.cloud} feedback={form?.key === `visibility:${target.key}` ? form : undefined} />
 				<table class="w-full table-fixed text-left text-sm">
 					<caption class="border-y border-gray-700 bg-gray-900 px-4 py-2 text-left text-gray-400">From each connected source</caption>
 					<tbody>

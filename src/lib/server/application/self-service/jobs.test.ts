@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import { saveTargetVisibility } from "$lib/server/core/target-visibility";
+import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { insertEvent } from "$lib/server/migrate/database/events";
 import { getMigration, insertMigration } from "$lib/server/migrate/database/migrations";
 import { migrateStore } from "$lib/server/migrate/database/schema";
@@ -247,6 +249,8 @@ test.each([
   "dispatches and restarts %s -> %s using only the owned server route",
   async (source, target) => {
     const { selection, run, grant } = fixture(source, target);
+    const profile = requireMigrationTargetProfile(target);
+    saveTargetVisibility(profile, ["private"], "private");
     const {
       batchId,
       jobIds: [id],
@@ -261,16 +265,23 @@ test.each([
       sourceApiUrl: grant.sourceApiUrl,
       targetProfileId: target,
     });
+    expect(run.mock.calls[0]![0].targetRepoVisibility).toBe("private");
     expect(getMigration(id!)?.ownerUserId).toBe("alice");
     expect(ownJobActions("alice", id!).canRestart).toBe(true);
     expect(getVisibleJob("bob", id!)).toMatchObject({ id, batchId, state: "failed" });
     expect(ownJobActions("bob", id!).canRestart).toBe(false);
     expect(cancelOwnJob("bob", id!)).toBe(false);
     expect(() => restartOwnJob("bob", id!)).toThrow();
+    saveTargetVisibility(profile, ["private", "public"], "public");
     restartOwnJob("alice", id!);
     await Bun.sleep(0);
     expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[1]![0].targetRepoVisibility).toBe("private");
     expect(getVisibleDetail("alice", id!)?.events).toMatchObject([{ eventType: "restart" }]);
+    saveTargetVisibility(profile, ["internal"], "internal");
+    restartOwnJob("alice", id!);
+    await Bun.sleep(0);
+    expect(run.mock.calls[2]![0].targetRepoVisibility).toBe("internal");
   },
 );
 

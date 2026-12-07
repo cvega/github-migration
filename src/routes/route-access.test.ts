@@ -69,7 +69,12 @@ const routes: Record<string, Record<string, Access>> = {
     "actions.cancelAnalysis": "admin",
     "actions.retryAnalysisJob": "admin",
   },
-  "setup/+page.server.ts": { load: "admin", "actions.add": "admin", "actions.remove": "admin" },
+  "setup/+page.server.ts": {
+    load: "admin",
+    "actions.add": "admin",
+    "actions.remove": "admin",
+    "actions.visibility": "admin",
+  },
 };
 
 type HookInput = Parameters<Handle>[0];
