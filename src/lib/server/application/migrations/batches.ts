@@ -1,23 +1,30 @@
-import { parsePaginationParams } from "$lib/migrate/types";
+import type { BatchImportPreview } from "$lib/migrate/batch-import-preview";
+import { type BatchMigrationRequest, parsePaginationParams } from "$lib/migrate/types";
 import { validateAuthAvailable } from "$lib/server/application/migration-policy";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { isKnownFailure } from "$lib/server/core/known-failure";
 import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
 import { targetAdministrationError } from "$lib/server/core/target-organizations";
-import { VisibilityError } from "$lib/server/core/target-visibility";
+import { admittedVisibility, VisibilityError } from "$lib/server/core/target-visibility";
+import { requireMigrationTargetProfile } from "$lib/server/core/targets";
+import { normalizedBatchRequests } from "$lib/server/migrate/batch-requests";
 import { listBatchItemsPaginated } from "$lib/server/migrate/database/batches";
+import { MAX_BYTES, planGhesImports } from "$lib/server/migrate/ghes/import-plan";
 import { startBatch } from "$lib/server/migrate/manager";
+import { resolveEffectiveSourceApiUrl } from "$lib/server/migrate/ports/source-runtime";
 import { batchMigrationSchema, validateBody } from "$lib/server/migrate/schemas";
 import { findMissingProfileProjectPaths } from "$lib/server/profile/database/repos";
 import { findRepositoriesAwaitingAnalysis } from "$lib/server/profile/database/repository-analysis-runs";
 import { getProfileRun } from "$lib/server/profile/database/runs";
 import { profileSelectionError } from "$lib/server/profile/selection";
-import { operationResult } from "../operation-result";
+import { supportsGroupedImports } from "$lib/source-provider";
+import { type OperationResult, operationResult } from "../operation-result";
 
 const defaults = {
   findMissingProfileProjectPaths,
   findRepositoriesAwaitingAnalysis,
   getProfileRun,
+  targetAdministrationError,
 };
 let dependencies = { ...defaults };
 export function __setBatchRouteDependenciesForTests(
@@ -38,33 +45,70 @@ function batchAdmissionError(error: unknown) {
   return null;
 }
 
-export async function submitBatch(locals: App.Locals, input: Record<string, unknown>) {
+function batchRejection(error: string, status = 400) {
+  return { failure: operationResult({ error }, { status }) };
+}
+
+async function prepareBatch(
+  input: Record<string, unknown>,
+): Promise<{ body: BatchMigrationRequest } | { failure: OperationResult<{ error: string }> }> {
   const validated = validateBody(batchMigrationSchema, input);
-  if (!validated.ok) return operationResult({ error: validated.error }, { status: 400 });
+  if (!validated.ok) return batchRejection(validated.error);
   let body = validated.value;
   if (body.profileRunId) {
     const run = dependencies.getProfileRun(body.profileRunId);
-    if (run?.state !== "completed")
-      return operationResult({ error: "Profile run is not completed" }, { status: 400 });
+    if (run?.state !== "completed") return batchRejection("Profile run is not completed");
     if (body.sourceProvider && body.sourceProvider !== run.sourceProvider)
-      return operationResult(
-        { error: "Batch provider does not match the profile run" },
-        { status: 400 },
-      );
+      return batchRejection("Batch provider does not match the profile run");
     if (body.sourceApiUrl && body.sourceApiUrl !== run.sourceApiUrl)
-      return operationResult(
-        { error: "Batch source API URL does not match the profile run" },
-        { status: 400 },
-      );
+      return batchRejection("Batch source API URL does not match the profile run");
     const sourceRepos = body.items?.map((item) => item.sourceRepo) ?? body.repos ?? [];
     const error = profileSelectionError(run, sourceRepos, dependencies);
-    if (error) return operationResult({ error }, { status: 400 });
+    if (error) return batchRejection(error);
     body = { ...body, sourceProvider: run.sourceProvider, sourceApiUrl: run.sourceApiUrl };
   }
   const authError = validateAuthAvailable(body);
-  if (authError) return operationResult({ error: authError }, { status: 400 });
-  const targetError = await targetAdministrationError(body);
-  if (targetError) return operationResult({ error: targetError }, { status: 403 });
+  if (authError) return batchRejection(authError);
+  const targetError = await dependencies.targetAdministrationError(body);
+  if (targetError) return batchRejection(targetError, 403);
+  return { body };
+}
+
+export async function previewBatch(input: Record<string, unknown>) {
+  const prepared = await prepareBatch(input);
+  if ("failure" in prepared) return prepared.failure;
+  const { body } = prepared;
+  const sourceProvider = body.sourceProvider ?? "github";
+  const sourceApiUrl = resolveEffectiveSourceApiUrl(body);
+  const { platform: targetPlatform } = requireMigrationTargetProfile(body.targetProfileId);
+  if (!supportsGroupedImports(sourceProvider, targetPlatform, sourceApiUrl))
+    return operationResult(
+      { error: "Shared imports are unavailable for this migration path." },
+      { status: 400 },
+    );
+  try {
+    admittedVisibility(body.targetProfileId, body.targetRepoVisibility);
+    const items = normalizedBatchRequests(body);
+    const plan =
+      body.groupRepositories !== false
+        ? planGhesImports({ ...body, sourceProvider, sourceApiUrl, targetPlatform, items })
+        : null;
+    return operationResult<BatchImportPreview>({
+      repositoryCount: items.length,
+      imports:
+        plan?.imports.map((entry) => ({ ...entry, oversized: entry.sizeBytes > MAX_BYTES })) ?? [],
+    });
+  } catch (error) {
+    const reason = batchAdmissionError(error);
+    if (reason) return operationResult({ error: reason }, { status: 400 });
+    throw error;
+  }
+}
+
+export async function submitBatch(locals: App.Locals, input: Record<string, unknown>) {
+  const prepared = await prepareBatch(input);
+  if ("failure" in prepared) return prepared.failure;
+  const { body } = prepared;
   try {
     const batch = startBatch(body, undefined, locals?.user?.id ?? null);
     recordOperatorAuditEvent(locals, {

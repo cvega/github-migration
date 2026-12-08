@@ -31,6 +31,7 @@ cancel and restart also require ownership and current migration permission.
 | `GET` | `/api/migrate/activity` | List recent migration activity |
 | `GET` | `/api/migrate/events` | Stream events across all migrations |
 | `POST` | `/api/migrate/batches` | Create a migration batch (201) |
+| `POST` | `/api/migrate/batches/preview` | Preview a GHES import plan without creating a batch |
 | `GET` | `/api/migrate/batches` | List migration batches |
 | `GET` | `/api/migrate/batches/:id` | Read a batch summary and paginated members |
 | `DELETE` | `/api/migrate/batches/:id` | Request cancellation for active batch members |

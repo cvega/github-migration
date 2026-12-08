@@ -1,0 +1,104 @@
+import { expect, type Page, test } from "@playwright/test";
+import { parse, stringify } from "devalue";
+import type { BatchImportPreview } from "../../src/lib/migrate/batch-import-preview";
+
+const targetOrg = "engineering-platform-and-shared-infrastructure";
+const longName = "platform-services-and-shared-developer-infrastructure-for-enterprise-deployments";
+
+async function openWorkflow(page: Page) {
+	const hydrated = page.waitForRequest("**/api/rate-limits");
+	await page.goto("/migrate");
+	await hydrated;
+	await page.route("**/migrate/new/__data.json*", async (route) => {
+		const response = await route.fetch();
+		const payload = await response.json();
+		const node = payload.nodes[0];
+		const data = parse(JSON.stringify(node.data));
+		data.bitbucketSourceAuthReady = true;
+		const target = data.targetProfiles.find((profile: { platform: string }) => profile.platform === "ghes");
+		target.capabilities = [{ sourceProvider: "bitbucket-server", status: "ready", reasons: [] }];
+		target.organizations = [targetOrg];
+		node.data = JSON.parse(stringify(data));
+		await route.fulfill({ response, json: payload });
+	});
+	await page.evaluate(() => {
+		const anchor = document.createElement("a");
+		anchor.href = "/migrate/new";
+		document.body.append(anchor);
+		anchor.click();
+		anchor.remove();
+	});
+	await page.getByText("Bitbucket Server", { exact: true }).click();
+	await page.getByRole("button", { name: /GitHub Enterprise Server/ }).click();
+	await page.getByRole("button", { name: "Continue", exact: true }).click();
+	await page.getByRole("button", { name: "Batch", exact: true }).click();
+	await page.getByRole("button", { name: "Paste a list" }).click();
+}
+
+for (const width of [1440, 390]) {
+	for (const count of [50, 200]) {
+		test(`previews ${count} repositories at ${width}px`, async ({ page }, info) => {
+			await page.setViewportSize({ width, height: 900 });
+			const repos = Array.from({ length: count }, (_, index) =>
+				index % 50 === 0 ? `PLATFORM-${index}/${longName}` : `PLATFORM-${index - index % 50}/service-${index}`,
+			);
+			const imports: BatchImportPreview["imports"] = Array.from({ length: count / 50 }, (_, index) => ({
+				sizeBytes: 12_000_000_000,
+				oversized: false,
+				repositories: repos.slice(index * 50, (index + 1) * 50).map((sourceRepo) => ({
+					sourceRepo, targetRepo: sourceRepo.split("/")[1]!, sizeBytes: 240_000_000,
+				})),
+			}));
+			let refuse = count === 50;
+			await page.route("**/api/migrate/batches/preview", route => {
+				const body = route.request().postDataJSON();
+				expect(body.repos).toEqual(repos);
+				if (refuse) return route.fulfill({ status: 400, json: { error: "Export size is unknown" } });
+				return route.fulfill({ json: { repositoryCount: count, imports: body.groupRepositories ? imports : [] } });
+			});
+			let launched: boolean | undefined;
+			await page.route("**/api/migrate/batches", async route => {
+				launched = route.request().postDataJSON().groupRepositories;
+				await route.fulfill({ status: 409, json: { error: "Fixture stopped launch" } });
+			});
+			await openWorkflow(page);
+			await page.getByRole("textbox", { name: /Repository list/ }).fill(repos.join("\n"));
+			for (const step of ["source access", "target", "options", "readiness"]) {
+				await page.getByRole("button", { name: `Continue to ${step}` }).click();
+			}
+			const launch = page.getByRole("button", { name: "Start batch migration" });
+			if (refuse) {
+				await expect(page.getByRole("alert")).toContainText("Export size is unknown");
+				await expect(launch).toBeDisabled();
+				refuse = false;
+				await page.getByRole("button", { name: "Back", exact: true }).click();
+				await page.getByRole("button", { name: "Continue to readiness" }).click();
+			}
+			const grouping = page.getByRole("switch", { name: "Group repositories into shared imports" });
+			const table = page.getByRole("table");
+			await expect(grouping).toBeChecked();
+			await expect(page.getByText(`${count} repositories in ${count / 50} ${count === 50 ? "import" : "imports"}`)).toBeVisible();
+			await expect(table.getByRole("columnheader", { name: "From" })).toBeVisible();
+			await expect(table.getByText("PLATFORM-0")).toBeVisible();
+			await expect(page.getByRole("button", { name: "Dry run" })).toHaveCount(0);
+			const first = table.getByRole("button", { name: "Import 1", exact: true });
+			await expect(first).toHaveAttribute("aria-expanded", "false");
+			await first.press("Enter");
+			await expect(table.getByRole("listitem")).toHaveCount(5);
+			await expect(table.getByText(`${targetOrg}/${longName}`)).toBeVisible();
+			expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+			await page.screenshot({ path: info.outputPath(`readiness-${count}-${width}.png`), fullPage: true });
+			await table.getByRole("button", { name: "Show all" }).press("Space");
+			await expect(table.getByRole("listitem")).toHaveCount(50);
+			await grouping.press("Space");
+			await expect(table).toHaveCount(0);
+			await expect(page.getByText(`${count} repositories in ${count} imports`)).toBeVisible();
+			await page.getByRole("button", { name: "Back", exact: true }).click();
+			await page.getByRole("button", { name: "Continue to readiness" }).click();
+			await expect(grouping).not.toBeChecked();
+			await launch.click();
+			await expect(page.getByRole("alert")).toContainText("Fixture stopped launch");
+			expect(launched).toBe(false);
+		});
+	}
+}

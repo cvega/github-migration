@@ -1,0 +1,146 @@
+import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { authStore } from "$lib/server/core/auth/schema";
+import { closeStore, initStore } from "$lib/server/core/db";
+import { getMigration } from "$lib/server/migrate/database/migrations";
+import { migrateStore } from "$lib/server/migrate/database/schema";
+import { getRegisteredMigrationExecutor } from "$lib/server/migrate/executors/registry";
+import * as sourceRuntime from "$lib/server/migrate/ports/source-runtime";
+import { setGroupedMemberPolicy } from "$lib/server/migrate/runs/queue";
+import { __setBatchRouteDependenciesForTests, GET, POST as start } from "../+server";
+import { POST as preview } from "./+server";
+
+const request = {
+  sourceProvider: "gitlab",
+  sourceApiUrl: "https://gitlab.example.com/api/v4",
+  targetProfileId: "enterprise",
+  targetOrg: "dest",
+  repos: ["acme/z/two", "acme/a/one", "acme/a/one"],
+} as const;
+const settings = {
+  GITLAB_SOURCE_URL: request.sourceApiUrl,
+  GITLAB_SOURCE_TOKEN: "synthetic-gitlab",
+  GITLAB_SOURCE_GROUPS: "acme",
+  GITLAB_SOURCE_USERNAME: "migration-user",
+  GITLAB_EXPORTER_IMAGE: "gh-migrate/gl-exporter:synthetic",
+  GHES_TARGET_ID: request.targetProfileId,
+  GHES_TARGET_URL: "https://ghes.example.com",
+  GHES_TARGET_ORGS: "dest",
+  GHES_TARGET_USERNAME: "site-admin",
+  GHES_TARGET_TOKEN: "synthetic-admin",
+  GHES_TARGET_SSH_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----",
+  GHES_TARGET_SSH_HOST_KEY_SHA256: "synthetic-fingerprint",
+  EXPORTER_ARCHIVE_VOLUME: "gh-migrate-archives",
+  ARCHIVE_DIR: "/archives",
+};
+const targetCheck = mock(async (): Promise<string | null> => null);
+let restore: () => void;
+let env: typeof process.env;
+
+beforeEach(() => {
+  env = { ...process.env };
+  Object.assign(process.env, settings);
+  initStore(":memory:", [authStore, migrateStore]);
+  targetCheck.mockReset();
+  targetCheck.mockResolvedValue(null);
+  restore = __setBatchRouteDependenciesForTests({ targetAdministrationError: targetCheck });
+});
+
+afterEach(() => {
+  restore();
+  for (const key of Object.keys(settings)) {
+    if (env[key] === undefined) delete process.env[key];
+    else process.env[key] = env[key];
+  }
+  closeStore();
+});
+
+function event(body: unknown, role = "admin") {
+  return {
+    locals: { authEnabled: true, user: { role } },
+    request: new Request("http://localhost/api/migrate/batches/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  } as never;
+}
+
+test("preview matches the admitted grouped order and removes duplicate selections before planning", async () => {
+  using sizes = spyOn(sourceRuntime, "profiledExportBytes").mockReturnValue(4096);
+  const response = await preview(event(request));
+  expect(response.status).toBe(200);
+  const plan = await response.json();
+  const group = plan.imports[0].repositories;
+  expect(plan.repositoryCount).toBe(2);
+  expect(group).toEqual([
+    { sourceRepo: "acme/a/one", targetRepo: "one", sizeBytes: 4096 },
+    { sourceRepo: "acme/z/two", targetRepo: "two", sizeBytes: 4096 },
+  ]);
+  expect(sizes).toHaveBeenCalledTimes(2);
+  const index = await GET({ url: new URL("http://localhost/api/migrate/batches") } as never);
+  expect(await index.json()).toMatchObject({ total: 0 });
+
+  const executor = getRegisteredMigrationExecutor({ ...request, targetPlatform: "ghes" });
+  const executed: string[] = [];
+  using run = spyOn(executor, "run").mockImplementation(async ({ id, claims }) => {
+    for (const { id } of claims!) {
+      const { sourceOrg, sourceRepo, targetRepo } = getMigration(id)!;
+      executed.push(`${sourceOrg}/${sourceRepo} → ${targetRepo}`);
+    }
+    return { ...getMigration(id!)!, state: "succeeded" };
+  });
+  const previous = setGroupedMemberPolicy(() => true);
+  try {
+    const admitted = await start(event(request));
+    expect(admitted.status).toBe(201);
+    await Bun.sleep(0);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(executed).toEqual(
+      group.map(
+        ({ sourceRepo, targetRepo }: { sourceRepo: string; targetRepo: string }) =>
+          `${sourceRepo} → ${targetRepo}`,
+      ),
+    );
+  } finally {
+    setGroupedMemberPolicy(previous);
+  }
+});
+
+test.each([
+  [{ repos: ["acme/z/two", "outside/private"] }, /not configured for server credentials/],
+  [{ targetOrg: "outside" }, /not configured for server credentials/],
+  [{ targetProfileId: "absent" }, /not configured/],
+] as const)(
+  "preview and launch reject the same out-of-scope or unavailable selection %j",
+  async (change, reason) => {
+    using sizes = spyOn(sourceRuntime, "profiledExportBytes");
+    const planned = await preview(event({ ...request, ...change }));
+    const admitted = await start(event({ ...request, ...change }));
+    expect(planned.status).toBe(400);
+    expect(admitted.status).toBe(400);
+    const failure = await planned.json();
+    expect(failure.error).toMatch(reason);
+    expect(await admitted.json()).toEqual(failure);
+    expect(targetCheck).not.toHaveBeenCalled();
+    expect(sizes).not.toHaveBeenCalled();
+  },
+);
+
+test("preview rejects operators and requires administration of the target organization", async () => {
+  await expect(preview(event(request, "operator"))).rejects.toMatchObject({ status: 403 });
+  expect(targetCheck).not.toHaveBeenCalled();
+  targetCheck.mockResolvedValue("Cannot verify target administration");
+  const response = await preview(event(request));
+  expect(response.status).toBe(403);
+  expect(await response.json()).toEqual({ error: "Cannot verify target administration" });
+});
+
+test("disabling grouping skips the planner while preserving the normalized count", async () => {
+  using sizes = spyOn(sourceRuntime, "profiledExportBytes").mockReturnValue(null);
+  const response = await preview(event({ ...request, groupRepositories: false }));
+  expect(await response.json()).toEqual({ repositoryCount: 2, imports: [] });
+  expect(sizes).not.toHaveBeenCalled();
+  const grouped = await preview(event(request));
+  expect(grouped.status).toBe(400);
+  expect((await grouped.json()).error).toContain("export size is unknown");
+});
