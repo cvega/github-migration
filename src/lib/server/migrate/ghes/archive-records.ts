@@ -32,16 +32,18 @@ type Model = keyof typeof models;
 class ManifestError extends Error {}
 export class UnreadableArchive extends Error {}
 
-async function readManifests(
+export async function readManifests(
   path: string,
   ownershipOnly: boolean,
   visit: (name: Model, records: unknown[]) => void,
   signal?: AbortSignal,
+  visitEntry?: (name: string, type: string) => void,
 ) {
   const tar = extract();
   let total = 0;
   const parse = async () => {
     for await (const entry of tar) {
+      visitEntry?.(entry.header.name, entry.header.type ?? "file");
       const name = /^(?:\.\/)?(organizations|repositories|users|teams)_\d+\.json$/.exec(
         entry.header.name,
       )?.[1];
@@ -67,6 +69,7 @@ async function readManifests(
         visit(name as Model, manifest);
       } catch (error) {
         // The archive was readable even if its records cannot be used.
+        if (error instanceof SyntaxError) throw new ManifestError("Invalid mapping manifest JSON");
         throw new ManifestError(error instanceof Error ? error.message : "Invalid manifest");
       }
     }

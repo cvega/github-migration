@@ -18,7 +18,7 @@ export function exportReservation(request: ExporterArchiveRequest, readSize = pr
   )
     throw new TypeError("Invalid shared export repository count");
   const paths = [first, ...request.additionalRepositories];
-  if (new Set(paths).size !== paths.length)
+  if (new Set(paths.map((path) => path.toLowerCase())).size !== paths.length)
     throw new TypeError("Duplicate shared export repository");
   let size = 0;
   const rows = paths.map((path) => {

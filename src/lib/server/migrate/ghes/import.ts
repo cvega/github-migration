@@ -1,4 +1,4 @@
-import { lstat, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { tryParsePersistedRequestOptions } from "$lib/migrate/request-options";
 import type { Migration, Phase } from "$lib/migrate/types";
 import { config } from "$lib/server/core/config";
@@ -30,6 +30,7 @@ import { isMigrationRetirement } from "../runs/retirement";
 import { reportedKey } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
 import { inspectRepositoryArchive, UnreadableArchive } from "./archive-records";
+import { checkArchiveUploadSpace } from "./archive-space";
 import { AFTER_IMPORT_PHASES, type GhesImportJob, type GhesImportJobPhase } from "./job";
 import {
   type ApprovedIdentities,
@@ -511,17 +512,13 @@ async function transferArchive(
   job: GhesImportJob,
   archivePath: string,
 ): Promise<void> {
-  const required = Math.ceil((await lstat(archivePath)).size * 2.5);
-  const available = await appliance.ssh.availableUploadBytes().catch(() => null);
-  if (available === null || available < required) {
-    const { sourceOrg, sourceRepo } = run.migration;
-    throw KnownFailure.applianceSpace(
-      `${sourceOrg}/${sourceRepo}`,
-      run.config.profile.webUrl,
-      required,
-      available,
-    );
-  }
+  const { sourceOrg, sourceRepo } = run.migration;
+  await checkArchiveUploadSpace(
+    archivePath,
+    `${sourceOrg}/${sourceRepo}`,
+    run.config.profile.webUrl,
+    appliance.ssh,
+  );
   run.signal?.throwIfAborted();
   updateGhesImportJobCheckpoint(job.id, "transferring");
   announce(run, "transferring", "Transferring archive to GHES with SCP");
