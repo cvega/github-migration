@@ -28,7 +28,6 @@ Design reference for choosing repositories by project and importing many of them
 - New section "Imports on GitHub Enterprise Server" between Migration path and Repository mappings.
 - Headline "<N> repositories in <K> imports". Help text: the batch is packed into imports of up to 50 repositories and 20 GB, keeping each project's repositories together where they fit; GHES runs one import at a time and each costs about 8 minutes of fixed appliance time however many repositories it holds.
 - Switch "Group repositories into shared imports", on by default. Off: one import per repository, and the list collapses to today's repository list. The choice is saved on the batch.
-- "Fixed appliance time, grouped" (imports x 8 minutes, rounded to 5 minutes; hours above 90 minutes) beside "One repository at a time" (repositories x 8 minutes), with the line "Transfer and import of the data itself come on top, and are about the same either way."
 - Imports are a table: Import, From (the projects or groups in it), Repositories, Size. Rows start collapsed; opening one shows its first 5 repositories (size and target name) and "Show all". A repository alone because of size carries the note "On its own: over the 20 GB import limit".
 - Line under the cards: "Before each import is uploaded, the app checks that every listed repository is in the export. If one is missing, that import stops and names it; nothing from it is uploaded."
 
