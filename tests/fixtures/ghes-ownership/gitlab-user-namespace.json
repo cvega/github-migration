@@ -1,0 +1,27 @@
+{
+  "provenance": {
+    "kind": "serializer-derived",
+    "note": "NOT a live export. Built by following gl-exporter 1.7.17 project_exporter#export_owner_of_project: get_owner_and_kind tries Gitlab.user_by_username first, then dispatches to export_user, so no organization or team record is written. Matches the Phase 2 report: one user and one repository record, no organization. Shape of the user URL and git_url follows the real group fixtures."
+  },
+  "records": {
+    "organizations": [],
+    "repositories": [
+      {
+        "type": "repository",
+        "url": "https://gitlab.example/alice/notes",
+        "owner": "https://gitlab.example/alice",
+        "name": "notes",
+        "private": true,
+        "git_url": "tarball://root/repositories/alice/notes.git"
+      }
+    ],
+    "users": [
+      {
+        "type": "user",
+        "url": "https://gitlab.example/alice",
+        "login": "alice"
+      }
+    ],
+    "teams": []
+  }
+}

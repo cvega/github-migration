@@ -1,0 +1,57 @@
+{
+  "provenance": {
+    "kind": "real-export",
+    "note": "gl-exporter 1.7.17, one project in a top-level group, --lock-projects=false. Hosts and bot logins renamed; only ownership fields kept; first 3 records per type."
+  },
+  "records": {
+    "organizations": [
+      {
+        "type": "organization",
+        "url": "https://gitlab.example/groups/migrate",
+        "login": "migrate",
+        "name": "migrate"
+      }
+    ],
+    "repositories": [
+      {
+        "type": "repository",
+        "url": "https://gitlab.example/migrate/proj01",
+        "owner": "https://gitlab.example/groups/migrate",
+        "name": "proj01",
+        "private": true,
+        "git_url": "tarball://root/repositories/migrate/proj01.git"
+      }
+    ],
+    "users": [
+      {
+        "type": "user",
+        "url": "https://gitlab.example/root",
+        "login": "root"
+      },
+      {
+        "type": "user",
+        "url": "https://gitlab.example/group_bot_1",
+        "login": "group_bot_1"
+      },
+      {
+        "type": "user",
+        "url": "https://gitlab.example/group_bot_2",
+        "login": "group_bot_2"
+      }
+    ],
+    "teams": [
+      {
+        "type": "team",
+        "url": "https://gitlab.example/groups/migrate/teams/migrate-admin-access",
+        "organization": "https://gitlab.example/groups/migrate",
+        "name": "migrate Admin Access"
+      },
+      {
+        "type": "team",
+        "url": "https://gitlab.example/groups/migrate/teams/migrate-read-access",
+        "organization": "https://gitlab.example/groups/migrate",
+        "name": "migrate Read Access"
+      }
+    ]
+  }
+}
