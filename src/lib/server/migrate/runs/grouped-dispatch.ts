@@ -1,0 +1,116 @@
+import type { Migration, MigrationEvent } from "$lib/migrate/types";
+import { isTerminalMigrationState } from "$lib/migration-state";
+import { getDb } from "$lib/server/core/db";
+import { insertEvent } from "../database/events";
+import { getMigration, hasSavedRemoteWork, updateMigrationState } from "../database/migrations";
+import { requestForMigration } from "../validate";
+import { activeMigrationRuns, type Claims } from "./active";
+import { guardDispatch } from "./dispatch-guard";
+import {
+  broadcastMigrationEvent,
+  closeMigrationEventStream,
+  emitGroupedStep,
+  insertLifecycleStep,
+} from "./events";
+import { authorizeGroupedMember, claimNextGroupedImport } from "./queue";
+
+function runGroup(claims: Claims) {
+  const guarded = claims.map(({ id }, index) => {
+    const member = getMigration(id)!;
+    const decision = guardDispatch(member, "group");
+    if (
+      decision.refusal !== null ||
+      (index > 0 && hasSavedRemoteWork(id)) ||
+      member.ownerUserId !== undefined ||
+      !authorizeGroupedMember(member)
+    )
+      throw new Error("Shared import authorization or destination changed");
+    return decision;
+  });
+  const { migration, executor } = guarded[0]!;
+  if (
+    guarded.some(
+      ({ migration: m }) =>
+        m.sourceApiUrl !== migration.sourceApiUrl ||
+        m.sourceProvider !== migration.sourceProvider ||
+        m.targetProfileId !== migration.targetProfileId ||
+        m.targetOrg !== migration.targetOrg,
+    )
+  )
+    throw new Error("Shared import scope changed");
+  return executor.run({
+    ...requestForMigration(migration),
+    id: migration.id,
+    claims,
+    emit: (event) => emitGroupedStep(claims, event),
+  });
+}
+
+function settleGroup(claims: Claims, result?: Migration) {
+  if (!claims.every((c) => activeMigrationRuns.owns(c.id, c.token))) return;
+  if (
+    result?.state !== "succeeded" &&
+    claims.some((c) => activeMigrationRuns.isRetired(c.id, c.token))
+  )
+    return;
+  const uncertain = claims.some((c) => hasSavedRemoteWork(c.id));
+  const cancelled = claims.some((c) => getMigration(c.id)?.state === "cancelling");
+  const fallback = uncertain ? "reconciliation_required" : cancelled ? "cancelled" : "failed";
+  const state =
+    cancelled && result && result.state !== "cancelled"
+      ? "reconciliation_required"
+      : (result?.state ?? fallback);
+  const message =
+    result?.failureReason ??
+    (result
+      ? `Shared import ${state}`
+      : "Shared import dispatch stopped. Check the saved destination, authorization and checkpoints.");
+  const completedAt = new Date().toISOString();
+  const events = getDb()
+    .transaction(() =>
+      claims.map(({ id }) => {
+        const member = getMigration(id)!;
+        // Archive checks already persisted the failing repository's individual diagnostic.
+        const reason = isTerminalMigrationState(member.state)
+          ? (member.failureReason ?? message)
+          : message;
+        updateMigrationState(id, state, {
+          failureReason: state === "succeeded" ? undefined : reason,
+          completedAt,
+          elapsedSeconds: result?.elapsedSeconds ?? undefined,
+        });
+        if (state !== "failed" && state !== "reconciliation_required")
+          return insertLifecycleStep(id, message);
+        const event: MigrationEvent = {
+          migrationId: id,
+          eventType: "failure",
+          phase: "FAILED",
+          payload: { error: reason },
+          createdAt: completedAt,
+        };
+        event.id = insertEvent(event);
+        return event;
+      }),
+    )
+    .immediate();
+  for (const event of events) {
+    broadcastMigrationEvent(event.migrationId, event);
+    closeMigrationEventStream(event.migrationId, state);
+  }
+}
+
+export function launchGroupedImport(drain: () => void) {
+  const claims = claimNextGroupedImport();
+  if (!claims) return;
+  const promise = Promise.resolve()
+    .then(() => runGroup(claims))
+    .then(
+      (result) => settleGroup(claims, result),
+      () => settleGroup(claims),
+    )
+    .finally(() => {
+      for (const claim of claims) activeMigrationRuns.finish(claim.id, claim.token);
+      drain();
+    });
+  for (const claim of claims) activeMigrationRuns.attach(claim.id, claim.token, promise);
+}

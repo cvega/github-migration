@@ -6,6 +6,8 @@ export interface RunRegistration {
   token: symbol;
 }
 
+export type Claims = readonly ({ id: string } & RunRegistration)[];
+
 export class ActiveMigrationRuns {
   readonly #controllers = new Map<string, AbortController>();
   readonly #runTokens = new Map<string, symbol>();

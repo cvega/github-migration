@@ -80,7 +80,7 @@ function failInconsistentSavedDestinations(db: Database, now: string): void {
          target_repo, source_repo, request_options
        FROM migrations
        WHERE state IN ('queued', ${migrationStatesSql(EXECUTING_MIGRATION_STATES)})
-         AND auth_mode IN ('env-app', 'env-pat') AND id NOT LIKE 'seed-%'`,
+         AND auth_mode IN ('env-app', 'env-pat') AND id NOT LIKE 'seed-%' AND NOT EXISTS (SELECT 1 FROM migration_batch_items WHERE migration_id = migrations.id AND import_position IS NOT NULL)`,
     ),
     savedDestinationRowSchema,
   );
@@ -176,10 +176,10 @@ function stopInterruptedGroups(db: Database, active: string, now: string): numbe
         SELECT id, item.batch_id, import_number, state,
           (${UNRESOLVED_REMOTE_WORK_SQL} OR ${CONTRADICTORY_ROUTE_EVIDENCE_SQL}) AS uncertain
         FROM migrations JOIN migration_batch_items item ON item.migration_id = id
-        WHERE item.import_position IS NOT NULL AND ${active}
+        WHERE item.import_position IS NOT NULL AND id NOT LIKE 'seed-%'
       ), interrupted AS (
-        SELECT batch_id, import_number, MAX(uncertain) AS needs_review
-        FROM members GROUP BY batch_id, import_number HAVING MAX(state != 'queued')
+        SELECT batch_id, import_number, MAX(uncertain OR state = 'reconciliation_required') AS needs_review
+        FROM members GROUP BY batch_id, import_number HAVING MAX(state != 'queued') AND MAX(${active})
       )
       UPDATE migrations SET
         state = CASE WHEN needs_review THEN 'reconciliation_required' ELSE 'failed' END,
@@ -188,7 +188,7 @@ function stopInterruptedGroups(db: Database, active: string, now: string): numbe
           ELSE 'Server restarted during shared import before any remote write' END,
         completed_at = ?
       FROM members JOIN interrupted USING (batch_id, import_number)
-      WHERE migrations.id = members.id`,
+      WHERE migrations.id = members.id AND migrations.state IN (${migrationStatesSql(ACTIVE_MIGRATION_STATES)})`,
     )
     .run(now).changes;
 }
@@ -229,6 +229,7 @@ function stopUnrecoverableRuns(db: Database, now: string): number {
            END,
            completed_at = $now
       WHERE state IN (${migrationStatesSql(ACTIVE_MIGRATION_STATES)})
+         AND NOT EXISTS (SELECT 1 FROM migration_batch_items WHERE migration_id = migrations.id AND import_position IS NOT NULL)
          AND source_provider IN (${placeholders})
          AND id NOT LIKE 'seed-%'
          AND NOT (
@@ -259,9 +260,10 @@ export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.
   const now = new Date(nowMs).toISOString();
   const active = `state IN (${migrationStatesSql(ACTIVE_MIGRATION_STATES)}) AND id NOT LIKE 'seed-%'`;
   const groupsStopped = stopInterruptedGroups(db, active, now);
-  stopUnsupportedConnections(db, active, now);
+  const individual = `${active} AND NOT EXISTS (SELECT 1 FROM migration_batch_items WHERE migration_id = migrations.id AND import_position IS NOT NULL)`;
+  stopUnsupportedConnections(db, individual, now);
   failInconsistentSavedDestinations(db, now);
-  quarantineContradictoryRouteEvidence(db, active, now);
+  quarantineContradictoryRouteEvidence(db, individual, now);
   const stopped = groupsStopped + stopUnrecoverableRuns(db, now);
   if (stopped > 0) {
     console.log(

@@ -54,12 +54,13 @@ interface SourceProfileFeatures {
 
 /** How a migration to GitHub Enterprise Server is carried out for this source. */
 type GhesRoute =
-  | { status: "unsupported"; identityOrigin?: never; ownerLabel?: never }
+  | { status: "unsupported"; identityOrigin?: never; archiveBase?: never; ownerLabel?: never }
   | {
       status: "supported";
       executor: MigrationExecutor;
       /** Approved mappings are applied before conflicts are read from the archive. */
       mappingsUpfront: boolean;
+      archiveBase(apiUrl: string): string;
       identityOrigin: "repository" | "configured";
       ownerLabel: "GitLab group" | "Bitbucket project";
       /** A failed sibling holds the rest of its batch until it is resolved. */
@@ -337,6 +338,7 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
       status: "supported",
       executor: "gitlab-ghes",
       mappingsUpfront: false,
+      archiveBase: (apiUrl) => apiWebBaseUrl(apiUrl, "/api/v4"),
       identityOrigin: "repository",
       ownerLabel: "GitLab group",
       serializesBatches: true,
@@ -411,6 +413,7 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
       status: "supported",
       executor: "bitbucket-server-ghes",
       mappingsUpfront: true,
+      archiveBase: (apiUrl) => apiWebBaseUrl(apiUrl, "/rest/api/1.0"),
       identityOrigin: "configured",
       ownerLabel: "Bitbucket project",
       serializesBatches: true,

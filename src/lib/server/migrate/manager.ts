@@ -33,6 +33,7 @@ import {
   hasFreshExportCheckpoint,
   isGroupedImportMember,
   markCheckedExportForRestart,
+  saveGroupedImportPlan,
 } from "./database/grouped-imports";
 import {
   getGhesImportJobByMigrationId,
@@ -50,8 +51,10 @@ import {
   markMigrationReviewed,
   requiresManualImportReview,
   resetMigration,
+  updateMigrationSourceSize,
   updateMigrationState,
 } from "./database/migrations";
+import { planGhesImports } from "./ghes/import-plan";
 import { AFTER_IMPORT_PHASES, MANUAL_IMPORT_REVIEW } from "./ghes/job";
 import { newMigrationRecord } from "./migration-record";
 import { resolveEffectiveSourceApiUrl } from "./ports/source-runtime";
@@ -64,6 +67,7 @@ import {
   insertLifecycleStep,
 } from "./runs/events";
 import { createMigrationRunFinisher } from "./runs/finish";
+import { launchGroupedImport } from "./runs/grouped-dispatch";
 import {
   authorizeGroupedMember,
   drainMigrationQueue,
@@ -83,8 +87,9 @@ import {
   serializeRequestOptions,
 } from "./validate";
 
-function drainQueue(): void {
+export function drainQueue(): void {
   if (activeMigrationRuns.retiring) return;
+  launchGroupedImport(drainQueue);
   drainMigrationQueue(launchPipeline);
 }
 
@@ -254,11 +259,7 @@ function newMigration(request: CreateMigrationRequest, batchId?: string): Migrat
 }
 
 /** Commit the complete batch and its ownership before making any item runnable. */
-export function enqueueOwnedBatch(
-  ownerUserId: string,
-  requests: CreateMigrationRequest[],
-  groupRepositories?: boolean,
-) {
+export function enqueueOwnedBatch(ownerUserId: string, requests: CreateMigrationRequest[]) {
   requireAdmission();
   if (!ownerUserId || !requests.length) throw new Error("Empty operator batch");
   const batchId = Bun.randomUUIDv7();
@@ -274,7 +275,7 @@ export function enqueueOwnedBatch(
       migration.state = "queued";
       migration.authMode = determineAuthModeFromRequest(request);
       migration.requestOptions = serializeRequestOptions(request);
-      insertMigration(migration, groupRepositories);
+      insertMigration(migration, false);
       recordGhesQueueHold(migration);
       return { id: migration.id, request };
     }),
@@ -284,6 +285,17 @@ export function enqueueOwnedBatch(
   return { batchId, jobIds: queued.map(({ id }) => id) };
 }
 
+function admittedMigration(input: CreateMigrationRequest, batchId?: string) {
+  const migration = newMigration(input, batchId);
+  const request = {
+    ...input,
+    targetRepoVisibility: admittedVisibility(migration.targetProfileId, input.targetRepoVisibility),
+  };
+  migration.requestOptions = serializeRequestOptions(requestForMigration(migration, request));
+  migration.authMode = determineAuthModeFromRequest(request);
+  return { migration, request };
+}
+
 export function start(
   request: CreateMigrationRequest,
   batchId?: string,
@@ -291,16 +303,9 @@ export function start(
   groupRepositories?: boolean,
 ): Migration {
   requireAdmission();
-  const migration = newMigration(request, batchId);
-  request = {
-    ...request,
-    targetRepoVisibility: admittedVisibility(
-      migration.targetProfileId,
-      request.targetRepoVisibility,
-    ),
-  };
-  migration.requestOptions = serializeRequestOptions(requestForMigration(migration, request));
-  migration.authMode = determineAuthModeFromRequest(request);
+  const admitted = admittedMigration(request, batchId);
+  const { migration } = admitted;
+  request = admitted.request;
   let queued = false;
   let existing: Migration | null = null;
   getDb().transaction(() => {
@@ -539,6 +544,7 @@ function restartGroup(id: string, options: RestartMigrationRequest, withoutMissi
     })
     .immediate();
   for (const event of events) broadcastMigrationEvent(event.migrationId, event);
+  drainQueue();
   return events.length;
 }
 
@@ -607,6 +613,8 @@ export function confirmRestart(migrationId: string, confirmation: string): Migra
       existing.sourceApiUrl,
     ) && !hasContradictoryRouteEvidence(migrationId);
   const expected = `${existing.targetOrg}/${existing.targetRepo}`;
+  if (isGroupedImportMember(migrationId))
+    throw new MigrationRestartConflict("Review the whole shared import on the appliance");
   if (confirmation !== expected)
     throw new MigrationRestartConflict(`Confirmation must exactly match "${expected}"`);
   const event: MigrationEvent = {
@@ -643,37 +651,76 @@ export function confirmRestart(migrationId: string, confirmation: string): Migra
   return getMigration(migrationId) as Migration;
 }
 
+function normalizedBatchRequests(request: BatchMigrationRequest, batchId: string) {
+  const sourceProvider = request.sourceProvider ?? "github";
+  const { items, repos, groupRepositories: _group, ...options } = request;
+  const keys = getBatchItemKeys(batchId);
+  const selected: (CreateMigrationRequest & { targetRepo: string })[] = [];
+  for (const item of items ??
+    repos?.map((sourceRepo) => ({ sourceRepo, targetRepo: undefined })) ??
+    []) {
+    const sourceRepo = item.sourceRepo.trim();
+    if (!sourceRepo) continue;
+    const targetRepo = item.targetRepo || getSourceProjectIdentity(sourceProvider, sourceRepo).name;
+    const key = `${sourceRepo}\0${targetRepo}`.toLowerCase();
+    if (keys.has(key)) continue;
+    keys.add(key);
+    selected.push({ ...options, sourceProvider, sourceRepo, targetRepo });
+  }
+  return selected;
+}
+
+function admitSharedBatch(
+  batchId: string,
+  groups: NonNullable<ReturnType<typeof planGhesImports>>["imports"],
+  options: CreateMigrationRequest,
+  actor?: string | null,
+) {
+  getDb()
+    .transaction(() => {
+      const plan = groups.map((group) =>
+        group.repositories.map(({ sourceRepo, targetRepo, sizeBytes }) => {
+          const { migration } = admittedMigration({ ...options, sourceRepo, targetRepo }, batchId);
+          migration.state = "queued";
+          if (!authorizeGroupedMember(migration))
+            throw new TypeError("Shared import member is no longer authorized");
+          insertMigration(migration, true);
+          updateMigrationSourceSize(migration.id, Math.ceil(sizeBytes / 1024));
+          recordGhesQueueHold(migration);
+          if (options.noSslVerify) auditSourceTlsOverride(migration, "start", "admitted", actor);
+          return migration.id;
+        }),
+      );
+      saveGroupedImportPlan(batchId, plan);
+    })
+    .immediate();
+  drainQueue();
+}
+
 export function startBatch(
   request: BatchMigrationRequest,
   requestedBatchId?: string,
   actorUserId?: string | null,
 ): BatchSummary {
-  const sourceProvider = request.sourceProvider ?? "github";
+  requireAdmission();
   if (!request.targetProfileId?.trim()) throw new TypeError("Choose a destination for this batch.");
-  requireStartRoute(request);
+  const { target, sourceApiUrl } = requireStartRoute(request);
   const scopeError = validateCredentialScope(request);
   if (scopeError) throw new TypeError(scopeError);
   const batchId = requestedBatchId ?? Bun.randomUUIDv7();
-  const items =
-    request.items ??
-    request.repos?.map((sourceRepo) => ({ sourceRepo, targetRepo: undefined })) ??
-    [];
-  const { groupRepositories, ...options } = request;
-  const existingItems = getBatchItemKeys(batchId);
-  for (const item of items) {
-    const sourceRepo = item.sourceRepo.trim();
-    if (!sourceRepo) continue;
-    const targetRepo = item.targetRepo || getSourceProjectIdentity(sourceProvider, sourceRepo).name;
-    const key = `${sourceRepo}\0${targetRepo}`.toLowerCase();
-    if (existingItems.has(key)) continue;
-    existingItems.add(key);
-    start(
-      { ...options, sourceProvider, sourceRepo, targetRepo },
-      batchId,
-      actorUserId,
-      groupRepositories,
-    );
-  }
+  const items = normalizedBatchRequests(request, batchId);
+  const plan =
+    request.groupRepositories !== false &&
+    items.length &&
+    planGhesImports({
+      ...request,
+      sourceProvider: request.sourceProvider ?? "github",
+      sourceApiUrl,
+      targetPlatform: target.platform,
+      items,
+    });
+  if (plan) admitSharedBatch(batchId, plan.imports, items[0]!, actorUserId);
+  else for (const item of items) start(item, batchId, actorUserId, request.groupRepositories);
   const summary = getBatchSummary(batchId);
   if (!summary) throw new Error("Batch contains no migrations");
   return summary;

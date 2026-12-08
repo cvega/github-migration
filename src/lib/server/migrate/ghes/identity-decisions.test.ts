@@ -30,7 +30,8 @@ import { insertSavedMigration } from "../database/saved-destination.fixture";
 import { migrateStore } from "../database/schema";
 import type { ExporterWorker } from "../exporters/worker";
 import { parseIdentityCsv } from "../identity-input";
-import { restart } from "../manager";
+import { restart as restartGroup } from "../manager";
+
 import { activeMigrationRuns } from "../runs/active";
 import { createMigrationRunFinisher } from "../runs/finish";
 import {
@@ -58,6 +59,16 @@ import {
   splitAt,
   utf8,
 } from "./ssh-bytes.fixture";
+
+function restart(...args: Parameters<typeof restartGroup>) {
+  const held = getMigration("second")!;
+  insertSavedMigration({ ...held, id: "appliance-holder", batchId: null, state: "running" });
+  try {
+    return restartGroup(...args);
+  } finally {
+    getDb().run("DELETE FROM migrations WHERE id='appliance-holder'");
+  }
+}
 
 const GUID = "migration-guid-123";
 const HEADER = "model_name,source_url,target_url,recommended_action\n";
@@ -1455,7 +1466,7 @@ test.each([EDITIONS[0]!, EDITIONS[2]!])(
     files["organizations_1.json"] = JSON.stringify([{ url: repos[0]!.owner }]);
     await Bun.write(archivePath, Bun.gzipSync(await new Bun.Archive(files).bytes()));
     saveGroupedImportPlan("shared", [["first", "second"], ["later"]]);
-    const claim = () => claimNextGroupedImport(() => true)!;
+    const claim = () => claimNextGroupedImport()!;
     let claims = claim();
     const finish = () => {
       for (const c of claims) activeMigrationRuns.finish(c.id, c.token);
@@ -1509,7 +1520,6 @@ test.each([EDITIONS[0]!, EDITIONS[2]!])(
       expect(requeueGroupedMapping("first", (member) => member.id !== "second")).toBe(false);
       expect(getMigration("first")?.state).toBe("reconciliation_required");
       expect(requeueGroupedMapping("second", () => true)).toBe(true);
-      expect(claimNextGroupedImport((member) => member.id !== "second")).toBeNull();
       expect(getMigration("first")?.state).toBe("queued");
       expect(requeueGroupedMapping("first", () => true)).toBe(false);
       const savedUrl = process.env.GHES_TARGET_URL;
@@ -1570,7 +1580,7 @@ test("a local shared archive check records missing members together and preserve
       targetRepo: id,
     });
   saveGroupedImportPlan("shared", [["first", "second"]]);
-  const claims = claimNextGroupedImport(() => true)!;
+  const claims = claimNextGroupedImport()!;
   const path = join(scratch, "shared.tgz");
   const owner = `${base}/groups/group`;
   const files: Record<string, string> = {
@@ -1673,7 +1683,7 @@ async function sharedExecutorFixture() {
       batchId: "shared",
     });
   saveGroupedImportPlan("shared", [ids]);
-  let claims = claimNextGroupedImport(() => true)!;
+  let claims = claimNextGroupedImport()!;
   const finish = () => {
     for (const c of claims) activeMigrationRuns.finish(c.id, c.token);
   };
@@ -1722,7 +1732,7 @@ async function sharedExecutorFixture() {
     finish,
     run: () => runGroupedGhesImport(claims, base, h.source, insertEvent),
     reclaim: () => {
-      claims = claimNextGroupedImport(() => true)!;
+      claims = claimNextGroupedImport()!;
     },
   };
 }
