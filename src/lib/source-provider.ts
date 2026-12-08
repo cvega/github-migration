@@ -520,3 +520,18 @@ export function getSourceProjectIdentity(
     name,
   };
 }
+
+export const groupedArchiveIdentity = {
+  gitlab(base: string, namespace: string, name: string) {
+    const group = namespace.replaceAll("/", "-");
+    return {
+      bare: `${group}/${name}`,
+      repository: `${base}/${group}/${name}`,
+      owner: `${base}/groups/${group}`,
+    };
+  },
+  "bitbucket-server"(base: string, namespace: string, name: string) {
+    const owner = `${base}/projects/${namespace}`;
+    return { bare: `${namespace}/${name}`, repository: `${owner}/repos/${name}`, owner };
+  },
+};
