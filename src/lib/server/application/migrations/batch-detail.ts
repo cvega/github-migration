@@ -11,6 +11,7 @@ import {
 import { getBatchPaginated } from "$lib/server/migrate/manager";
 import { isSourceProvider } from "$lib/source-provider";
 
+import { groupedImportCards } from "./grouped-import-cards";
 import { mappingReviewCards } from "./grouped-review";
 
 export function batchDetail(id: string, queryParams: URLSearchParams, locals: App.Locals) {
@@ -30,9 +31,12 @@ export function batchDetail(id: string, queryParams: URLSearchParams, locals: Ap
   if (!result) throw error(404, "Batch not found");
   const target = batchRestartTarget(id);
   const providers = getBatchSourceProviderValues(id);
+  const mappingReviews = mappingReviewCards(id, locals);
+  const imports = groupedImportCards(id, mappingReviews);
   return {
     scoped: false,
-    mappingReviews: mappingReviewCards(id, locals),
+    mappingReviews,
+    ...(imports.length ? { imports } : {}),
     visibility: target ? targetVisibility(target) : null,
     savedInsecureSourceTls: batchHasSavedTlsOverride(id),
     batch: result.summary,

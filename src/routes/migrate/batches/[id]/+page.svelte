@@ -27,6 +27,7 @@
 		watchScopedPage: pollScopedPage,
 	});
 	const batch = $derived(controller.batch);
+	const groupedMembers = $derived(new Set([...(imports ?? []), ...(data.mappingReviews ?? [])].flatMap((entry) => entry.repositories.map((row) => row.migrationId))));
 	const migrationsResult = $derived(controller.migrations);
 	const restartableCount = $derived(controller.restartableCount);
 	const activeCount = $derived(controller.activeCount);
@@ -151,14 +152,15 @@
 				{/each}
 			</section>
 		{/key}
-	{:else}
+	{/if}
+	{#if !imports || groupedMembers.size < batch.totalCount}
 		<section aria-labelledby="batch-repositories-title">
 			<div class="mb-3 flex flex-wrap items-center justify-between gap-2">
 				<h2 id="batch-repositories-title" class="flex items-center gap-2 text-lg font-semibold text-gray-100"><Octicon name="repo" size={16} />Repository migrations</h2>
 				<span class="text-xs text-gray-500">{migrationsResult.total.toLocaleString()} total</span>
 			</div>
 			<div class="space-y-3">
-				{#each controller.sortedMigrations as migration (migration.id)}
+				{#each controller.sortedMigrations.filter((row) => !imports || !groupedMembers.has(row.id)) as migration (migration.id)}
 					<MigrationCard migration={migration} live={liveById[migration.id]} now={controller.now} />
 				{:else}
 					<div class="rounded-md border border-gray-700 bg-gray-900 px-5 py-10 text-center text-sm text-gray-500">No migrations on this page.</div>

@@ -280,9 +280,9 @@
 
 <ConfirmDialog
 	bind:open={detail.cancel.open}
-	title="Cancel this migration?"
+	title={data.groupedRepositoryCount ? "Cancel import?" : "Cancel this migration?"}
 	confirmPhrase={detail.cancelPhrase}
-	submitLabel="Cancel Migration"
+	submitLabel={data.groupedRepositoryCount ? "Cancel import" : "Cancel Migration"}
 	cancelLabel="Keep running"
 	submitting={detail.cancel.submitting}
 	error={detail.cancel.error}
@@ -291,8 +291,12 @@
 >
 	{#snippet body()}
 		<p class="text-sm text-gray-300">
-			This stops the migration of <span class="font-medium text-gray-50">{detail.cancelPhrase}</span>.
-			You can restart it afterwards from this page.
+			{#if data.groupedRepositoryCount}
+				This cancels the whole import ({data.groupedRepositoryCount} {data.groupedRepositoryCount === 1 ? "repository" : "repositories"}).
+			{:else}
+				This stops the migration of <span class="font-medium text-gray-50">{detail.cancelPhrase}</span>.
+				You can restart it afterwards from this page.
+			{/if}
 		</p>
 	{/snippet}
 </ConfirmDialog>

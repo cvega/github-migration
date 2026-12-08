@@ -146,6 +146,7 @@ for (const width of [390, 1440]) {
 		const queued = page.getByRole("article", { name: "Import 4", exact: true });
 		await expect(page.getByText("200 repositories in 4 imports")).toBeVisible();
 		await expect(stopped).toContainText("18 of 50 repositories exist there and stay locked.");
+		await expect(stopped.getByRole("button", { name: /Restart/ })).toHaveCount(0);
 		await expect(stopped.getByRole("button", { name: "Locked 18" })).toHaveAttribute("aria-pressed", "true");
 		await stopped.getByRole("button", { name: "Not created 32" }).click();
 		await expect(stopped.getByRole("listitem").first()).toContainText("Not created");
@@ -174,3 +175,83 @@ test("shows uncreated repositories when no repository was locked and keeps compl
 	await expect(failedCard.getByRole("listitem")).toHaveCount(5);
 	await expect(page.getByRole("article", { name: "Import 2", exact: true }).getByRole("button")).toHaveAttribute("aria-expanded", "false");
 });
+
+for (const width of [390, 1440]) {
+	test(`confirms whole-import actions with the keyboard at ${width}px`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		const target = beforeUpload.repositories[0]!;
+		const actions = { member: target.migrationId, canRestart: true, canCancel: false };
+		const checked = {
+			...beforeUpload, actions,
+			repositories: [{ ...target, status: "Missing from export" as const }, ...beforeUpload.repositories.slice(1)],
+			failures: [{ kind: "missing", repositories: [target.source] }],
+		} satisfies BatchImport;
+		const active = { ...running, actions: { ...actions, canRestart: false, canCancel: true } };
+		const unknown = {
+			...makeImport(6, "Needs an administrator", pending, "Failed"),
+			failureMessage: "Its outcome requires manual verification.",
+		};
+		let omitMissing: boolean | undefined;
+		let cancelled = false;
+		await page.route(`**/api/migrate/${target.migrationId}/restart`, async (route) => {
+			expect(route.request().method()).toBe("POST");
+			omitMissing = route.request().postDataJSON().withoutMissing;
+			await route.fulfill({ status: 409, json: { error: "The import changed. Reload and try again." } });
+		});
+		await page.route(`**/api/migrate/${target.migrationId}`, async (route) => {
+			expect(route.request().method()).toBe("DELETE");
+			cancelled = true;
+			await route.fulfill({ json: { status: "cancelled" } });
+		});
+		await showImports(page, [checked, active, unknown, waiting]);
+		const card = page.getByRole("article", { name: "Import 1", exact: true });
+		const unknownCard = page.getByRole("article", { name: "Import 6", exact: true });
+		await expect(unknownCard).toContainText("Needs an administrator");
+		await expect(unknownCard.getByRole("button", { name: /Restart|Continue/ })).toHaveCount(0);
+		await expect(unknownCard.getByRole("listitem")).toHaveCount(0);
+		await verifyLayout(page, width, "grouped-actions");
+		const restart = card.getByRole("button", { name: "Restart import" });
+		await restart.focus();
+		await page.keyboard.press("Enter");
+		const dialog = page.getByRole("dialog");
+		await expect(dialog).toContainText("whole import (50 repositories)");
+		await expect(dialog.getByRole("button", { name: "Restart import" })).toBeDisabled();
+		await page.keyboard.press("Escape");
+		await expect(page.locator("dialog")).toHaveCount(0);
+		await expect(restart).toBeFocused();
+		await page.keyboard.press("Tab");
+		await expect(card.getByRole("button", { name: "Restart without build-tools" })).toBeFocused();
+		await page.keyboard.press("Enter");
+		await expect(dialog).toContainText("49 repositories export again");
+		await verifyLayout(page, width, "restart-without-confirmation");
+		await page.keyboard.press("Tab");
+		await expect(dialog.getByRole("textbox")).toBeFocused();
+		await page.keyboard.type("restart");
+		await page.keyboard.press("Tab");
+		await page.keyboard.press("Tab");
+		await page.keyboard.press("Enter");
+		await expect(dialog.getByRole("alert")).toContainText("The import changed.");
+		expect(omitMissing).toBe(true);
+		await page.keyboard.press("Escape");
+		await expect(page.locator("dialog")).toHaveCount(0);
+
+		await restart.focus();
+		await page.keyboard.press("Enter");
+		await dialog.getByRole("textbox").fill("restart");
+		await dialog.getByRole("button", { name: "Restart import" }).click();
+		await expect(dialog.getByRole("alert")).toContainText("The import changed.");
+		expect(omitMissing).toBe(false);
+		await page.keyboard.press("Escape");
+		await expect(page.locator("dialog")).toHaveCount(0);
+
+		await page.getByRole("button", { name: "Cancel import" }).click();
+		await expect(dialog).toContainText("This cancels the whole import (50 repositories).");
+		await verifyLayout(page, width, "cancel-import-confirmation");
+		await dialog.getByRole("textbox").fill("cancel");
+		const refreshed = page.waitForResponse((response) => response.url().includes(`${batchPath}/__data.json`));
+		await dialog.getByRole("button", { name: "Cancel import" }).click();
+		await (await refreshed).finished();
+		await expect(dialog).toBeHidden();
+		expect(cancelled).toBe(true);
+	});
+}

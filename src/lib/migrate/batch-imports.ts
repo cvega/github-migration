@@ -1,6 +1,13 @@
 export const IMPORT_STEPS = ["Export", "Check", "Upload", "Map", "Import", "Unlock"] as const;
 
-type ImportStatus = "Waiting" | "Running" | "Needs review" | "Succeeded" | "Failed";
+type ImportStatus =
+  | "Waiting"
+  | "Running"
+  | "Needs review"
+  | "Needs an administrator"
+  | "Succeeded"
+  | "Failed"
+  | "Cancelled";
 type StepStatus = "Pending" | "Complete" | "Running" | "Needs review" | "Failed";
 
 type ImportFailure =
@@ -19,6 +26,8 @@ export type BatchImportRepository = {
     | "Waiting"
     | "In export"
     | "Uploaded"
+    | "Running"
+    | "Cancelled"
     | "Importing"
     | "Succeeded"
     | "Missing from export"
@@ -39,6 +48,8 @@ export type BatchImport = {
   repositories: readonly BatchImportRepository[];
   mappingReview?: { message: string; continueMember: string | null };
   waitsFor?: number;
+  failureMessage?: string;
+  actions?: { member: string; canCancel: boolean; canRestart: boolean };
   failures?: readonly ImportFailure[];
 };
 

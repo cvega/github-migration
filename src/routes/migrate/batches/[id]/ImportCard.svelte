@@ -4,14 +4,18 @@
 	import { formatRepoSize } from "$lib/format";
 	import { type BatchImport, type BatchImportRepository, IMPORT_STEPS, importFailureMessage } from "$lib/migrate/batch-imports";
 
+	import ImportActions from "./ImportActions.svelte";
+
 	let { entry }: { entry: BatchImport } = $props();
 	type Filter = "All" | "Failed" | "Problems" | "Locked" | "Not created";
 	const statusColors = {
 		Waiting: "text-violet-400",
 		Running: "text-blue-400",
 		"Needs review": "text-orange-400",
+		"Needs an administrator": "text-orange-400",
 		Succeeded: "text-green-400",
 		Failed: "text-red-400",
+		Cancelled: "text-gray-400",
 	};
 	const stepIcons = { Complete: "check", Running: "sync", "Needs review": "alert", Failed: "x" } as const;
 
@@ -26,7 +30,7 @@
 	}
 
 	let openOverride = $state<boolean>();
-	const open = $derived(openOverride ?? ["Running", "Failed", "Needs review"].includes(entry.status));
+	const open = $derived(openOverride ?? ["Running", "Failed", "Needs review", "Needs an administrator", "Cancelled"].includes(entry.status));
 	let selected = $state<Filter>();
 	let showAll = $state(false);
 	const all = $derived(entry.repositories);
@@ -47,7 +51,7 @@
 
 <article aria-labelledby={titleId} class={["min-w-0 overflow-hidden rounded-md border border-gray-700 bg-gray-900", {
 		"border-t-red-500": entry.status === "Failed",
-		"border-t-orange-500": entry.status === "Needs review",
+		"border-t-orange-500": entry.status === "Needs review" || entry.status === "Needs an administrator",
 		"border-t-blue-500": entry.status === "Running",
 	}]}>
 	<button
@@ -94,7 +98,7 @@
 				Starts when import {entry.waitsFor} finishes. {entry.host} runs one import at a time.
 			</p>
 		{/if}
-		{#if !entry.mappingReview}
+		{#if entry.status !== "Needs an administrator" && !entry.mappingReview}
 			<fieldset aria-label="Repository filters" class="flex flex-wrap gap-2 border-t border-gray-700 px-4 py-2">
 				{#each filters as option (option)}
 					<CompactButton aria-pressed={filter === option} onclick={() => { selected = option; showAll = false; }}>
@@ -103,6 +107,7 @@
 				{/each}
 			</fieldset>
 		{/if}
+		{#if entry.status !== "Needs an administrator"}
 		<ul class="bg-gray-950/40">
 			{#each visible as repository (repository.migrationId)}
 				<li class="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 border-t border-gray-700 px-4 py-2 text-xs sm:grid-cols-[minmax(0,1fr)_5rem_minmax(0,1fr)_8rem]">
@@ -122,14 +127,18 @@
 				<li class="border-t border-gray-700 px-4 py-3 text-sm text-gray-400">No repositories match this filter.</li>
 			{/each}
 		</ul>
-		{#if results[filter].length > 5}
+		{/if}
+		{#if entry.status !== "Needs an administrator" && results[filter].length > 5}
 			<div class="flex flex-wrap items-center justify-between gap-2 border-t border-gray-700 px-4 py-2 text-xs text-gray-400">
 				<span>Showing {visible.length} of {results[filter].length} repositories</span>
 				<CompactButton onclick={() => (showAll = !showAll)}>{showAll ? "Show fewer" : "Show all"}</CompactButton>
 			</div>
 		{/if}
-		{#if entry.failures?.length || entry.mappingReview}
+		{#if entry.failures?.length || entry.mappingReview || entry.failureMessage || entry.actions?.canRestart || entry.actions?.canCancel}
 			<div class="space-y-2 border-t border-gray-700 px-4 py-3 text-sm [overflow-wrap:anywhere] {entry.status === "Failed" ? "bg-red-500/10" : "bg-orange-500/10"}">
+				{#if entry.failureMessage}
+					<p class="flex gap-2"><Octicon name="alert" size={16} class="mt-0.5 shrink-0 {color}" /><span>{entry.failureMessage}</span></p>
+				{/if}
 				{#each entry.failures ?? [] as failure (failure)}
 					<p class="flex gap-2">
 						<Octicon name="alert" size={16} class="mt-0.5 shrink-0 {color}" />
@@ -145,6 +154,7 @@
 				{:else if entry.failures?.some((failure) => failure.kind === "mapping")}
 					<CompactButton href="/mannequins">Open Mappings</CompactButton>
 				{/if}
+				{#if entry.actions?.canRestart || entry.actions?.canCancel}<ImportActions {entry} />{/if}
 				{#if locked.length}
 					<p class="text-xs text-gray-400">Restart isn’t offered while repositories from this import are locked on GHES. Other imports in the batch keep their own status.</p>
 				{/if}

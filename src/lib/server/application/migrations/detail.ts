@@ -6,6 +6,10 @@ import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
 import { targetVisibility } from "$lib/server/core/target-visibility";
 import { getEvents } from "$lib/server/migrate/database/events";
 import {
+  groupedImportMembers,
+  isGroupedImportMember,
+} from "$lib/server/migrate/database/grouped-imports";
+import {
   getMigration,
   ghesQueueBlockers,
   requiresManualImportReview,
@@ -35,6 +39,7 @@ export function migrationDetail(id: string, locals: App.Locals) {
   if (!migration) throw error(404, "Migration not found");
 
   const migrationEvents = getEvents(id);
+  const grouped = isGroupedImportMember(id);
 
   return {
     scoped: false,
@@ -42,7 +47,8 @@ export function migrationDetail(id: string, locals: App.Locals) {
     manualReview: requiresManualImportReview(id),
     blockers: ghesQueueBlockers(migration),
     canCancel: true,
-    canRestart: true,
+    canRestart: !grouped,
+    ...(grouped ? { groupedRepositoryCount: groupedImportMembers(id).length } : {}),
     migration,
     events: migrationEvents,
     eventCursor: migrationEvents.at(-1)?.id ?? 0,
