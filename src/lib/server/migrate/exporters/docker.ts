@@ -4,7 +4,9 @@ import { lstat, rm, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { childProcessEnvironment, config } from "$lib/server/core/config";
 import type { ExporterSandboxPolicy } from "$lib/server/core/exporter-sandbox";
+import { profiledExportBytes } from "../ports/source-runtime";
 import { exporterHostOverride } from "./source-host";
+import { releaseStaging, reserveStaging } from "./staging";
 import type {
   ExporterArchiveRequest,
   ExporterJobStatus,
@@ -26,6 +28,13 @@ interface CommandResult {
   stderr: string;
 }
 export interface DockerExporterDependencies {
+  staging(
+    directory: string,
+    jobId: string,
+    request: ExporterArchiveRequest,
+    owner: { uid: number; gid: number },
+  ): Promise<string>;
+  releaseStaging: typeof releaseStaging;
   resolveSourceHost(url: string): Promise<string | null>;
   run(
     args: string[],
@@ -125,6 +134,19 @@ async function hash(path: string, signal?: AbortSignal): Promise<string> {
 function defaults(): DockerExporterDependencies {
   return {
     resolveSourceHost: exporterHostOverride,
+    staging: (directory, jobId, request, owner) =>
+      reserveStaging(
+        directory,
+        jobId,
+        request,
+        owner,
+        profiledExportBytes(
+          request.sourceProvider,
+          request.sourceApiUrl,
+          `${request.sourceOrg}/${request.sourceRepo}`,
+        ),
+      ),
+    releaseStaging,
     run,
     hash,
     stat: lstat,
@@ -167,6 +189,10 @@ export class DockerExporterWorker implements ExporterWorker {
     return `${this.definition.jobPrefix}-${normalized}`;
   }
   async submit(request: ExporterArchiveRequest, signal?: AbortSignal): Promise<{ jobId: string }> {
+    return (await this.prepare(request))(signal);
+  }
+
+  async prepare(request: ExporterArchiveRequest) {
     if (request.sourceProvider !== this.definition.provider)
       throw new TypeError(`${this.definition.displayName} source mismatch`);
     this.definition.validate?.(request);
@@ -181,22 +207,31 @@ export class DockerExporterWorker implements ExporterWorker {
       request.sourceHostOverride === undefined
         ? await this.resolveSourceHost(request.sourceApiUrl)
         : request.sourceHostOverride;
-    const createArgs = this.createArguments(
-      override,
-      request,
+    const staging = await this.dependencies.staging(
+      this.config.archiveDirectory,
       jobId,
+      request,
       archiveDirectory,
-      environment,
-      command,
     );
-    try {
-      await this.createAndStart(createArgs, archiveName, environment, signal);
-    } catch (error) {
-      // Remove only a container this migration owns; a failed create may leave none.
-      await this.cleanup(jobId, request.migrationId);
-      throw error;
-    }
-    return { jobId };
+    environment.TMPDIR = `/workspace/${staging}`;
+    return async (signal?: AbortSignal) => {
+      try {
+        const createArgs = this.createArguments(
+          override,
+          request,
+          jobId,
+          archiveDirectory,
+          environment,
+          command,
+        );
+        await this.createAndStart(createArgs, archiveName, environment, signal);
+      } catch (error) {
+        // Remove only a container this migration owns; a failed create may leave none.
+        await this.cleanup(jobId, request.migrationId);
+        throw error;
+      }
+      return { jobId };
+    };
   }
   /**
    * The sandboxed create command. Secrets travel in the child environment and
@@ -223,7 +258,7 @@ export class DockerExporterWorker implements ExporterWorker {
       "--user",
       `${archiveDirectory.uid}:${archiveDirectory.gid}`,
       "--tmpfs",
-      `/tmp:rw,noexec,nosuid,nodev,size=${sandbox.tmpfsSize}`,
+      "/tmp:rw,noexec,nosuid,nodev,size=16m",
       "--cap-drop",
       "ALL",
       "--security-opt",
@@ -337,12 +372,14 @@ export class DockerExporterWorker implements ExporterWorker {
   async cleanup(jobId: string, migrationId: string): Promise<void> {
     const signal = AbortSignal.timeout(45_000);
     const container = await this.ownedContainer(jobId, migrationId, signal);
-    if (!container) return;
+    if (!container)
+      return this.dependencies.releaseStaging(this.config.archiveDirectory, migrationId);
     const result = await this.dependencies.run(
       [this.config.exporterRuntime, "rm", "--force", container.id],
       signal,
     );
     if (result.exitCode !== 0 && !noSuchContainer(result, container.id))
       throw failure(this.definition.displayName, "cleanup", result);
+    await this.dependencies.releaseStaging(this.config.archiveDirectory, migrationId);
   }
 }

@@ -109,13 +109,11 @@ describe("configuration defaults", () => {
       memory: config.exporter.memory(),
       cpus: config.exporter.cpus(),
       pidsLimit: config.exporter.pidsLimit(),
-      tmpfsSize: config.exporter.tmpfsSize(),
     }).toEqual({
       runtime: "docker",
       memory: "2g",
       cpus: 2,
       pidsLimit: 256,
-      tmpfsSize: "1g",
     });
     expect(config.timeouts.ghesExportMs()).toBe(6 * 60 * 60 * 1_000);
     expect(config.timeouts.ghesSshCommandMs()).toBe(6 * 60 * 60 * 1_000);
@@ -212,7 +210,6 @@ const INVALID: ReadonlyArray<[SettingName, string, (config: AppConfig) => unknow
   ["EXPORTER_MEMORY", "lots", (c) => c.exporter.memory(), "docker-size"],
   ["EXPORTER_PIDS_LIMIT", "8", (c) => c.exporter.pidsLimit(), "pids-limit"],
   ["EXPORTER_RUNTIME", "docker run", (c) => c.exporter.runtime(), "exporter-runtime"],
-  ["EXPORTER_TMPFS_SIZE", "0g", (c) => c.exporter.tmpfsSize(), "docker-size"],
   ["GHES_TARGET_TOKEN", " ", (c) => c.targets.ghes.adminToken(), "required"],
   ["GHES_TARGET_USERNAME", "", (c) => c.targets.ghes.adminUsername(), "required"],
   ["GHES_TARGET_REMOTE_DIR", "tmp", (c) => c.targets.ghes.remoteDirectory(), "absolute-path"],

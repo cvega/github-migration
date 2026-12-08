@@ -44,7 +44,6 @@ const LOCAL_CONFIGURATION_KEYS = [
   "EXPORTER_MEMORY",
   "EXPORTER_CPUS",
   "EXPORTER_PIDS_LIMIT",
-  "EXPORTER_TMPFS_SIZE",
 ] as const;
 
 for (const key of LOCAL_CONFIGURATION_KEYS) delete process.env[key];

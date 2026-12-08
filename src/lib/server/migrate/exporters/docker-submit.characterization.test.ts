@@ -32,6 +32,10 @@ function harness(
   const operations: string[] = [];
   const calls: Array<{ args: string[]; environment?: Record<string, string> }> = [];
   const dependencies: DockerExporterDependencies = {
+    staging: async () => "fixture-stage",
+    releaseStaging: async (_directory, owner) => {
+      operations.push(`release:${owner}`);
+    },
     resolveSourceHost: options.resolveSourceHost ?? (async () => null),
     run: async (args, _signal, environment) => {
       calls.push({ args, environment });
@@ -75,7 +79,6 @@ function harness(
         cpus: 1.5,
         memory: "1g",
         pidsLimit: 64,
-        tmpfsSize: "32m",
       },
     },
     {
@@ -114,7 +117,7 @@ test("submit creates the sandboxed container, clears a stale archive, then start
       "--user",
       "7:8",
       "--tmpfs",
-      "/tmp:rw,noexec,nosuid,nodev,size=32m",
+      "/tmp:rw,noexec,nosuid,nodev,size=16m",
       "--cap-drop",
       "ALL",
       "--security-opt",
@@ -131,12 +134,14 @@ test("submit creates the sandboxed container, clears a stale archive, then start
       "SOURCE_TOKEN",
       "-e",
       "EMPTY",
+      "-e",
+      "TMPDIR",
       "example/exporter:2",
       "export",
       "--output",
       "/workspace/gh-migrate-gl-migration-7.tar.gz",
     ],
-    environment: { SOURCE_TOKEN: "inert=value", EMPTY: "" },
+    environment: { SOURCE_TOKEN: "inert=value", EMPTY: "", TMPDIR: "/workspace/fixture-stage" },
   });
   expect(calls[1]?.args).toEqual(["podman", "start", CONTAINER]);
 });
@@ -200,7 +205,13 @@ test.each([
 ])("submit cleans up the owned container after $name", async ({ create, start, error, writes }) => {
   const { worker, operations } = harness({ create, start });
   await expect(worker.submit(request)).rejects.toThrow(error);
-  expect(operations).toEqual(["stat:/srv/archives", ...writes, "inspect", "rm"]);
+  expect(operations).toEqual([
+    "stat:/srv/archives",
+    ...writes,
+    "inspect",
+    "rm",
+    "release:Migration 7",
+  ]);
 });
 
 for (const provider of ["gitlab", "bitbucket-server"] as const) {

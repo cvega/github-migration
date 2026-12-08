@@ -370,7 +370,7 @@ describe("GHES import recovery from each checkpoint", () => {
       guid: null,
       state: "succeeded",
       finalPhase: "succeeded",
-      calls: AFTER_ARCHIVE_READY,
+      calls: ["worker.cleanup old-export@archive_ready", ...AFTER_ARCHIVE_READY],
     },
     {
       phase: "transferring",
@@ -679,7 +679,11 @@ describe("GHES import retirement versus cancellation", () => {
       "cancelled",
       "cancelled",
       "GHES import reached exporting. Operation aborted",
-      ["worker.cancel new-export@exporting", "source.unlock"],
+      [
+        "worker.cancel new-export@exporting",
+        "worker.cleanup new-export@exporting",
+        "source.unlock",
+      ],
     ],
     [
       "transferring",
@@ -1099,4 +1103,19 @@ describe("GHES import entry guards", () => {
       ),
     ).toThrow("Only GitLab-to-GHES migrations can use this recovery path");
   });
+});
+
+test("an archive preflight refusal keeps the approved reason and does not unlock the source", async () => {
+  const h = harness("capacity-refusal");
+  h.worker.prepare = async () => {
+    throw KnownFailure.exportSizeUnknown("group/project");
+  };
+  const result = await h.run();
+  expect(result.state).toBe("failed");
+  expect(result.failureReason).toBe(
+    "group/project hasn't been profiled, so its export size is unknown. Profile it, then restart.",
+  );
+  expect(job(h)?.sourceWasArchived).toBeNull();
+  expect(h.calls).not.toContain("source.unlock");
+  expect(h.calls.some((call) => call.startsWith("ssh."))).toBe(false);
 });

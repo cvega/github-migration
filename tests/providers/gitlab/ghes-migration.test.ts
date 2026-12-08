@@ -1,3 +1,4 @@
+import { releaseStaging, reserveStaging } from "$lib/server/migrate/exporters/staging";
 import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -328,6 +329,8 @@ function containerRuntime(
     }
   };
   const dependencies: DockerExporterDependencies = {
+    staging: (directory, id, request, owner) => reserveStaging(directory, id, request, owner, archive.byteLength),
+    releaseStaging,
     resolveSourceHost: async () => null,
     run,
     hash: async (path) => {
@@ -628,6 +631,7 @@ for (const tier of ghesTiers) {
         GITLAB_API_ENDPOINT: `${tier.origin}/api/v4`,
         GITLAB_USERNAME: "migration-user",
         GITLAB_API_PRIVATE_TOKEN: sourceToken,
+        TMPDIR: expect.stringMatching(/^\/workspace\/\.export-/),
       });
 
       // GitLab saw only the lock-state read and the final unlock, at its own origin.

@@ -6,7 +6,7 @@ const worker = new GitLabExporterWorker({
   exporterImage: "local/gl-exporter:test",
   exporterArchiveVolume: "test-archives",
   archiveDirectory: "/archives",
-  sandbox: { memory: "1g", cpus: 1, pidsLimit: 128, tmpfsSize: "64m" },
+  sandbox: { memory: "1g", cpus: 1, pidsLimit: 128 },
   gitlabUsername: "test-user",
   gitlabToken: "test-token",
 });

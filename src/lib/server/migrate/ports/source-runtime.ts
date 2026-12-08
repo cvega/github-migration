@@ -42,6 +42,7 @@ export interface BitbucketMigrationSourceClient {
 }
 
 export interface MigrationSourceRuntime {
+  profiledExportBytes(provider: SourceProvider, apiUrl: string, path: string): number | null;
   buildCloudArchive(workspace: string, slug: string, signal?: AbortSignal): Promise<string>;
   migrationConnectionError(provider: SourceProvider, apiUrl: string): string | null;
   resolveEffectiveSourceApiUrl(input: SourceUrlInput): string;
@@ -97,6 +98,10 @@ export function getBitbucketMigrationSourceClient(): BitbucketMigrationSourceCli
 
 export function getBitbucketMigrationSourceConfig(): { apiUrl: string; authAvailable: boolean } {
   return getRuntime().getBitbucketMigrationSourceConfig();
+}
+
+export function profiledExportBytes(provider: SourceProvider, apiUrl: string, path: string) {
+  return getRuntime().profiledExportBytes(provider, apiUrl, path);
 }
 
 export function buildCloudArchive(workspace: string, slug: string, signal?: AbortSignal) {

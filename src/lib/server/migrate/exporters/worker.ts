@@ -51,6 +51,9 @@ export class ExporterOwnershipError extends Error {
 export interface ExporterWorker {
   resolveSourceHost?(url: string): Promise<string | null>;
   identify?(request: ExporterArchiveRequest): string;
+  prepare?(
+    request: ExporterArchiveRequest,
+  ): Promise<(signal?: AbortSignal) => Promise<{ jobId: string }>>;
   submit(request: ExporterArchiveRequest, signal?: AbortSignal): Promise<{ jobId: string }>;
   inspect(jobId: string, migrationId: string, signal?: AbortSignal): Promise<ExporterJobStatus>;
   cancel(jobId: string, migrationId: string, signal?: AbortSignal): Promise<void>;
@@ -107,7 +110,7 @@ export async function submitExporterArchive(
     archivePath: null,
     archiveSha256: null,
     ghesImportId: null,
-    sourceWasArchived,
+    sourceWasArchived: null,
     failureReason: null,
     createdAt: now,
     updatedAt: now,
@@ -123,9 +126,14 @@ export async function submitExporterArchive(
   };
   const expectedJobId = worker.identify?.(request);
   if (expectedJobId) assertJobId(expectedJobId);
-  updateGhesImportJobCheckpoint(jobId, "exporting", { exporterJobId: expectedJobId });
-
-  const submission = await worker.submit(request, signal);
+  // Recovery can clean staging by its durable identity, even if preflight was interrupted.
+  updateGhesImportJobCheckpoint(jobId, "pending", { exporterJobId: expectedJobId });
+  const start = await worker.prepare?.(request);
+  // Only a launched exporter can lock the source. A refusal must re-read lock state on restart.
+  updateGhesImportJobCheckpoint(jobId, "exporting", {
+    sourceWasArchived: sourceWasArchived ?? undefined,
+  });
+  const submission = start ? await start(signal) : await worker.submit(request, signal);
   assertJobId(submission.jobId);
   if (expectedJobId && submission.jobId !== expectedJobId) {
     throw new Error("Exporter submitted a different job than the durable identifier");

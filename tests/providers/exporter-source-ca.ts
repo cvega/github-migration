@@ -1,6 +1,6 @@
 // Run with bun --no-env-file tests/providers/exporter-source-ca.ts on the Docker host.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { config } from "$lib/server/core/config";
@@ -11,7 +11,15 @@ import { getExporterSandboxPolicy } from "$lib/server/core/exporter-sandbox";
 import { sourceFetch } from "$lib/server/core/source-ca";
 import { DockerExporterWorker } from "$lib/server/migrate/exporters/docker";
 
+import { createMigrationSourceRuntime } from "$lib/server/application/adapters/source-runtime";
+import { configureMigrationSourceRuntime } from "$lib/server/migrate/ports/source-runtime";
+
+configureMigrationSourceRuntime({
+  ...createMigrationSourceRuntime(),
+  profiledExportBytes: () => 1024,
+});
 const directory = mkdtempSync(join(tmpdir(), "source-ca-"));
+const archives = join(directory, "archives");
 const volume = `source-ca-${crypto.randomUUID()}`;
 const hostname = "source-ca.invalid";
 const ca = join(directory, "ca.pem");
@@ -30,7 +38,7 @@ async function exerciseImages(url: string, trusted: boolean) {
       {
         exporterRuntime: "docker",
         exporterImage: image,
-        archiveDirectory: directory,
+        archiveDirectory: archives,
         exporterArchiveVolume: volume,
         sandbox: getExporterSandboxPolicy(),
       },
@@ -166,6 +174,8 @@ try {
         : Response.json({ fixture: true }),
   });
   try {
+    mkdirSync(archives);
+    run("docker", "volume", "create", "--opt", "type=none", "--opt", "o=bind", "--opt", `device=${archives}`, volume);
     const local = `https://${gateway}:${server.port}`;
     const remote = `https://${hostname}:${server.port}`;
     await assert.rejects(sourceFetch(local)(local), /certificate/i);
