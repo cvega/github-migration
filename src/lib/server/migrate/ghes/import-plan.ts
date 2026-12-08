@@ -1,9 +1,9 @@
 import type { BatchMigrationRequest } from "$lib/migrate/types";
 import { KnownFailure } from "$lib/server/core/known-failure";
 import {
-  getMigrationExecutor,
   getSourceProjectIdentity,
   type SourceProvider,
+  supportsGroupedImports,
 } from "$lib/source-provider";
 import type { TargetPlatform } from "$lib/target-platform";
 import { profiledExportBytes } from "../ports/source-runtime";
@@ -33,8 +33,7 @@ function fitsImport(count: number, bytes: number) {
 // Callers supply the exact admitted selection, including each destination name.
 export function planGhesImports(batch: AdmittedBatch, readSize = profiledExportBytes) {
   const { sourceProvider, sourceApiUrl, targetPlatform } = batch;
-  const executor = getMigrationExecutor(sourceProvider, targetPlatform, sourceApiUrl);
-  if (executor !== "gitlab-ghes" && executor !== "bitbucket-server-ghes") return null;
+  if (!supportsGroupedImports(sourceProvider, targetPlatform, sourceApiUrl)) return null;
 
   const projects = new Map<string, PlannedImport["repositories"]>();
   for (const { sourceRepo, targetRepo } of batch.items) {

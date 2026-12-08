@@ -1,5 +1,7 @@
+import { z } from "zod";
 import type { CreateMigrationRequest, Migration } from "$lib/migrate/types";
 import { isCancellableMigrationState } from "$lib/migration-state";
+import { MAX_PROFILE_PLAN_REPOS } from "$lib/profile/migration-plan";
 import type { Visibility } from "$lib/repository-visibility";
 import { checkMigrationAdmission } from "$lib/server/application/migration-policy";
 import { recordAuditEvent } from "$lib/server/core/auth/audit";
@@ -74,39 +76,32 @@ export function ownJobActions(userId: string, id: string) {
   };
 }
 
-export function submitOwnBatch(
-  userId: string,
-  selection: {
-    grantId: string;
-    repos: string[];
-  },
-) {
-  if (
-    !selection ||
-    Object.keys(selection).some((k) => !["repos", "grantId"].includes(k)) ||
-    typeof selection.grantId !== "string" ||
-    !Array.isArray(selection.repos) ||
-    selection.repos.length < 1 ||
-    selection.repos.length > 500
-  )
-    throw denied();
+export const ownBatchSelection = z.strictObject({
+  grantId: z.string(),
+  repos: z
+    .array(
+      z
+        .string()
+        .regex(/^[a-zA-Z0-9._-]{1,100}$/)
+        .refine((name) => name !== "." && name !== ".."),
+    )
+    .min(1)
+    .max(MAX_PROFILE_PLAN_REPOS),
+  groupRepositories: z.boolean().optional(),
+});
+
+export function submitOwnBatch(userId: string, selection: z.infer<typeof ownBatchSelection>) {
+  if (!ownBatchSelection.safeParse(selection).success) throw denied();
   const grant = listGrants(userId).find((g) => g.id === selection.grantId);
   if (!grant?.canMigrate) throw denied();
   const targets = new Set<string>();
   const requests = selection.repos.map((repo) => {
     // Match exactly; do not normalize user input into an authorized name.
-    if (
-      typeof repo !== "string" ||
-      !/^[a-zA-Z0-9._-]{1,100}$/.test(repo) ||
-      repo === "." ||
-      repo === ".." ||
-      targets.has(repo.toLowerCase())
-    )
-      throw denied();
+    if (targets.has(repo.toLowerCase())) throw denied();
     targets.add(repo.toLowerCase());
     return requestFor(grant, repo);
   });
-  const batch = enqueueOwnedBatch(userId, requests);
+  const batch = enqueueOwnedBatch(userId, requests, selection.groupRepositories);
   recordAuditEvent({
     actorUserId: userId,
     action: "operator.batch.submitted",
