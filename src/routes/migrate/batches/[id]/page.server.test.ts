@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { Migration } from "$lib/migrate/types";
+import { migrationDetail } from "$lib/server/application/migrations/detail";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { saveGroupedImportPlan } from "$lib/server/migrate/database/grouped-imports";
@@ -237,7 +238,15 @@ test("projects administrator archive failures and withholds restart for unknown 
   );
 
   getDb().run("UPDATE migration_batch_items SET import_position = NULL WHERE migration_id = 'two'");
+  url.searchParams.set("limit", "10");
   const after = await load({ locals, params, url } as never);
+  expect(after?.migrations.data).toContainEqual(
+    expect.objectContaining({ id: "two", state: "failed" }),
+  );
+  expect(migrationDetail("one", locals as App.Locals)).toMatchObject({
+    groupedRepositoryCount: 1,
+    canRestart: false,
+  });
   expect(after?.imports?.[0]?.repositories).toMatchObject([{ migrationId: "one" }]);
   expect(after?.imports?.[0]?.repositories).toHaveLength(1);
 });

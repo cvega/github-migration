@@ -1,9 +1,5 @@
 import { z } from "zod";
-import {
-  type BatchImport,
-  type BatchImportRepository,
-  IMPORT_STEPS,
-} from "$lib/migrate/batch-imports";
+import type { BatchImport, BatchImportRepository } from "$lib/migrate/batch-imports";
 import type { Migration } from "$lib/migrate/types";
 import { isExecutingMigrationState, isRestartableMigrationState } from "$lib/migration-state";
 import { getDb, queryAll } from "$lib/server/core/db";
@@ -18,7 +14,6 @@ import {
   hasContradictoryRouteEvidence,
   hasUnresolvedRemoteWork,
 } from "$lib/server/migrate/database/migrations";
-import type { GhesImportJobPhase } from "$lib/server/migrate/ghes/job";
 import { activeMigrationRuns } from "$lib/server/migrate/runs/active";
 
 const importHead = z
@@ -64,35 +59,15 @@ function repositoryStatus(
   return "Running";
 }
 
-function importSteps(
-  status: BatchImport["status"],
-  phase: GhesImportJobPhase | undefined,
-  checked: boolean,
-): BatchImport["steps"] {
-  const running: Partial<Record<GhesImportJobPhase, (typeof IMPORT_STEPS)[number]>> = {
-    exporting: "Export",
-    archive_ready: "Check",
-    transferring: "Upload",
-    preparing: "Upload",
-    mapping: "Map",
-    importing: "Import",
-    auditing: "Import",
-    unlocking: "Unlock",
-  };
-  const current = checked ? "Check" : status === "Running" && phase ? running[phase] : undefined;
-  const position = current ? IMPORT_STEPS.indexOf(current) : -1;
-  const state = (step: (typeof IMPORT_STEPS)[number]): BatchImport["steps"]["Export"] => {
-    if (status === "Succeeded" || IMPORT_STEPS.indexOf(step) < position) return "Complete";
-    if (step === current) return checked ? "Failed" : "Running";
-    return "Pending";
-  };
+function importSteps(status: BatchImport["status"], checked: boolean): BatchImport["steps"] {
+  const step = status === "Succeeded" ? "Complete" : "Pending";
   return {
-    Export: state("Export"),
-    Check: state("Check"),
-    Upload: state("Upload"),
-    Map: state("Map"),
-    Import: state("Import"),
-    Unlock: state("Unlock"),
+    Export: checked ? "Complete" : step,
+    Check: checked ? "Failed" : step,
+    Upload: step,
+    Map: step,
+    Import: step,
+    Unlock: step,
   };
 }
 
@@ -133,7 +108,7 @@ function importCard(head: z.infer<typeof importHead>): BatchImport[] {
     {
       number,
       status: unknown ? "Needs an administrator" : status,
-      steps: importSteps(status, job?.phase, checked),
+      steps: importSteps(status, checked),
       projects: [...new Set(members.map((m) => m.sourceOrg))],
       host: new URL(first.targetApiUrl).host,
       targetOrganization: first.targetOrg,
