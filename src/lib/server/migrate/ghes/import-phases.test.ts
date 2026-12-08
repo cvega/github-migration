@@ -1159,3 +1159,19 @@ test.each([false, true])(
     );
   },
 );
+
+test("a confirmed release on failure cannot authorize unlocking a later operator lock", async () => {
+  const h = harness("released-before-retry");
+  withSourceUnlock(h);
+  const inspect = h.worker.inspect;
+  h.worker.inspect = async () => {
+    throw new Error("fixture failure");
+  };
+  expect((await h.run()).state).toBe("failed");
+  expect(h.calls).toContain("source.unlock");
+  h.calls.length = 0;
+  h.source.sourceWasLocked = async () => true;
+  h.worker.inspect = inspect;
+  expect((await h.run()).state).toBe("succeeded");
+  expect(h.calls).not.toContain("source.unlock");
+});

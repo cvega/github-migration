@@ -84,6 +84,14 @@ export function getGhesImportJobByMigrationId(migrationId: string): GhesImportJo
   return row ? rowToGhesImportJob(row) : null;
 }
 
+export function clearReleasedSourceLock(migrationId: string): void {
+  getDb()
+    .prepare(
+      "UPDATE ghes_import_jobs SET source_was_archived = NULL WHERE migration_id = ? AND source_was_archived = 0",
+    )
+    .run(migrationId);
+}
+
 export function deleteGhesImportJob(id: string): boolean {
   return getDb().prepare("DELETE FROM ghes_import_jobs WHERE id = ?").run(id).changes === 1;
 }

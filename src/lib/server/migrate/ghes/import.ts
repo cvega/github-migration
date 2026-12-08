@@ -10,6 +10,7 @@ import { assertExporterHostname, LoopbackSourceError } from "$lib/source/url";
 import { getSourceProviderAdapter } from "$lib/source-provider";
 import { discoverIdentityMapping, listIdentityMappings } from "../database/identity-mappings";
 import {
+  clearReleasedSourceLock,
   getGhesImportJobByMigrationId,
   updateGhesImportJobCheckpoint,
 } from "../database/import-jobs";
@@ -1029,6 +1030,7 @@ async function releaseSourceLock(
     return result;
   try {
     await run.source.unlockSource(run.migration);
+    clearReleasedSourceLock(run.migration.id);
     return result;
   } catch (error) {
     const current = getGhesImportJobByMigrationId(run.migration.id);
@@ -1052,6 +1054,7 @@ async function finishSucceededCheckpoint(run: StartedImport): Promise<Migration>
   if (run.sourceUnlockRequired) {
     run.sourceUnlockRequired = false;
     await run.source.unlockSource?.(run.migration);
+    clearReleasedSourceLock(run.migration.id);
   }
   return completeGhesMigration(run.migration, run.source, run.emit);
 }
