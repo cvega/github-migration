@@ -29,15 +29,16 @@ These appear on the import card on the batch page; a repository's own message al
 - Unrequested repository in the export: "The export for this import contains <repo>, which wasn't requested, so nothing was uploaded. Restart the import. If this repeats, the export is incomplete; report it."
 - Any other refusal before upload: "Nothing from this import was uploaded because <count> of its repositories can't be imported. Each one's reason is on its row." The row shows that repository's message from the sections above.
 - People or teams not mapped: "<count> people in this import aren't mapped on <host>: <names>. Nothing has been imported. Map them, then continue the import." Name at most five, then "and <k> more". Teams use the same sentence with "teams".
-- Failed after the import started: "This import stopped after it started on <host>. <k> of <count> repositories exist there and stay locked. Ask an administrator to check the import on <host> before continuing." Rows read "On GHES, locked" or "Not created".
+- Failed after the import started: "This import stopped after it started on <host>. Its repositories stay locked there. An administrator needs to check the import on <host> before it can go further." Under it: "No resume and no restart while it's locked. Other imports in the batch keep their own status." Status pill: "Needs an administrator".
 - Waiting: "Starts when import <n> finishes. <host> runs one import at a time."
 - Readiness, repository over the size limit: "On its own: over the 20 GB import limit".
 
-- Assigned user, import needs an administrator: "This import stopped after it started on <host>. <k> of <count> repositories exist there and stay locked. An administrator needs to check the import on <host> before it can go further." Under it: "No action here until they do. Your other imports carry on."
-- Assigned user, people not mapped: "<count> people in this import aren't mapped on <host> yet: <names>. Nothing has been imported. An administrator maps people; once they're mapped, continue the import." Under the disabled button: "Available once everyone in this import is mapped."
+- Assigned user, import needs an administrator (release 2): same text as above.
+- Assigned user, people not mapped (release 2): "<count> people in this import aren't mapped on <host> yet: <names>. Nothing has been imported. An administrator maps people; once they're mapped, continue the import." Under the disabled button: "Available once everyone in this import is mapped."
 
-- Dry run, target name already taken: "<target>/<repo> already exists on <host>; rename or remove it there, or leave <repo> out." Row status: "Name taken on GHES".
-- Dry run summary: "<n> of <count> repositories are ready" with one line naming what's left ("<k> have problems, and <p> people need mapping before import <i> can finish."). All ready: "All <count> repositories are ready."
+- Dry run, source repository can't be read (release 2): "<repo> can't be read with the source credential." Row status: "Can't be read".
+- Dry run, target name already taken (release 2): "<target>/<repo> already exists on <host>; rename or remove it there, or leave <repo> out." Row status: "Name taken on GHES".
+- Dry run summary (release 2): "<n> of <count> repositories are ready" with one line naming what's left ("<k> have problems, and <p> people need mapping before import <i> can finish."). All ready: "All <count> repositories are ready."
 
 ## Rules
 - Preflight refusals write nothing to the target; the migration can be restarted as is.

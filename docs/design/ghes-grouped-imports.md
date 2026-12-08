@@ -4,6 +4,8 @@ Design reference for choosing repositories by project and importing many of them
 
 ## Scope
 
+- Release 1 (administrators): grouping, the readiness section, the batch page and failure handling below. Release 2: assigned users, the remaining project-picker work for them, and dry run, marked as such below.
+
 - Operators are usually assigned one or more Bitbucket projects or GitLab groups. A batch may be a whole project, some repositories from one project, or repositories from several projects. All three are supported.
 - Choosing repositories by project applies to every batch, any target. Grouped imports apply to batches to GitHub Enterprise Server from Bitbucket Data Center and GitLab (gitlab.com and self-managed). Bitbucket Cloud, GitHub sources, GHEC targets and single migrations keep today's import behavior.
 - No new settings. The only control is a per-batch switch on the readiness step.
@@ -45,20 +47,20 @@ Failures belong to one import; the other imports in the batch carry on.
 
 - Check (before upload): the archive must contain exactly the requested repositories, each with a repository record and `repositories/<owner>/<repo>.git`. The exporters exit 0 with a requested repository missing, so this check is the only guard. Missing or extra repositories stop the import before upload. The existing per-repository checks (visibility, owning organization, profiled size, disk space) run on every repository; any failure stops the whole import before upload and shows its message on that repository's row. Actions: "Restart import" (new export, same checks) and, when repositories are missing, "Restart without <repo>" (with several, "Restart without these <k>"): the rest export again and the missing ones are marked Failed with their message, so one unreadable repository doesn't hold up the other 49.
 - Map: unmapped people or teams put the whole import in Needs review, using today's review state. Actions: "Open Mappings" and the existing continue action for the import.
-- After import starts: no resume. The app checks each target repository on GHES and marks the rows "On GHES, locked" or "Not created". Restart is not offered while any repository from the import is locked on GHES; an administrator checks the import on the appliance first. A "start over" action is deferred.
+- After import starts: no resume and no per-repository inventory. The import shows "Needs an administrator" and stays locked; restart is not offered. An administrator checks the import on the appliance directly. A "start over" action is deferred.
 
-## Dry run
+## Dry run (release 2)
 
 - Readiness has two actions: "Dry run" and "Start migration", with the line "A dry run exports and checks everything, without changing GHES or the source." Administrators and assigned users both have it.
-- A dry run does everything the real migration does before import, for every import in the batch: export, the archive check (every requested repository present), the visibility, owner, size and disk checks, a read-only check that no target name is already taken on GHES, and the mapping check. Then it deletes the archives. It never uploads, imports, locks or archives anything, and it doesn't use the GHES appliance slot, so it can run while real imports are going.
+- A dry run checks through the source and GHES APIs, with no export: the source credential can read each repository, no target name is already taken on GHES, visibility from the profile is allowed for the target, and everyone is mapped. It never exports, uploads, imports, locks or archives anything, uses no archive disk, and doesn't use the GHES appliance slot, so it can run while real imports are going.
 - Results show on the batch page with a "Dry run" label: a summary ("141 of 144 repositories are ready", with what's wrong in one line), then the imports with problems first. Each repository row shows Ready or its problem; each import shows Ready, "<k> problems" or "People to map".
-- Actions on the results: "Dry run again", "Migrate the <n> ready" (starts the real migration with only the ready repositories) and "Migrate all <n>" (enabled once nothing has a problem). Starting from a dry run exports again; dry-run archives are never reused.
-- Under the summary: "A dry run can't catch everything: anything that only GHES checks during the import itself still shows in the real run."
+- Actions on the results: "Dry run again", "Migrate the <n> ready" (starts the real migration with only the ready repositories) and "Migrate all <n>" (enabled once nothing has a problem). Starting from a dry run runs the normal migration, including its export and archive check.
+- Under the summary: "A dry run doesn't export, so a problem that only shows while exporting or importing still shows in the real run, which checks the archive before upload."
 - The existing "Keep source unlocked" option is unchanged: it is a real migration that leaves the source alone. It is not a dry run; rename its internal value so the code doesn't call it one.
 
 ![Dry run results](mockups/imports/imports-dry-run.png)
 
-## Assigned users
+## Assigned users (release 2)
 
 This is a self-service tool: assigned users run their own migrations, and administrators step in only when the appliance itself needs attention.
 
