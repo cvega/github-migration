@@ -370,7 +370,7 @@ describe("GHES import recovery from each checkpoint", () => {
       guid: null,
       state: "succeeded",
       finalPhase: "succeeded",
-      calls: AFTER_ARCHIVE_READY,
+      calls: ["worker.cleanup old-export@archive_ready", ...AFTER_ARCHIVE_READY],
     },
     {
       phase: "transferring",
@@ -679,7 +679,11 @@ describe("GHES import retirement versus cancellation", () => {
       "cancelled",
       "cancelled",
       "GHES import reached exporting. Operation aborted",
-      ["worker.cancel new-export@exporting", "source.unlock"],
+      [
+        "worker.cancel new-export@exporting",
+        "worker.cleanup new-export@exporting",
+        "source.unlock",
+      ],
     ],
     [
       "transferring",
@@ -1099,4 +1103,75 @@ describe("GHES import entry guards", () => {
       ),
     ).toThrow("Only GitLab-to-GHES migrations can use this recovery path");
   });
+});
+
+test("an archive preflight refusal keeps the approved reason and does not unlock the source", async () => {
+  const h = harness("capacity-refusal");
+  withSourceUnlock(h);
+  h.worker.prepare = async () => {
+    throw KnownFailure.exportSizeUnknown("group/project");
+  };
+  const result = await h.run();
+  expect(result.state).toBe("failed");
+  expect(result.failureReason).toBe(
+    "group/project hasn't been profiled, so its export size is unknown. Profile it, then restart.",
+  );
+  expect(job(h)?.sourceWasArchived).toBeNull();
+  expect(h.calls).not.toContain("source.unlock");
+  expect(h.calls.some((call) => call.startsWith("ssh."))).toBe(false);
+  // An operator locks the source while the dashboard waits for a new profile.
+  h.source.sourceWasLocked = async () => true;
+  delete h.worker.prepare;
+  expect((await h.run()).state).toBe("succeeded");
+  expect(job(h)?.sourceWasArchived).toBe(true);
+  expect(h.calls).not.toContain("source.unlock");
+});
+
+test.each([false, true])(
+  "restart preserves archived-before-export=%s through a refusal and interrupted preflight",
+  async (sourceWasArchived) => {
+    const h = harness("preflight-retry");
+    withSourceUnlock(h);
+    seedJob(h, "reconciliation_required", { sourceWasArchived });
+    // GitLab now reports locked in both cases. Only the saved observation distinguishes ownership.
+    h.source.sourceWasLocked = async () => {
+      h.calls.push("source.sourceWasLocked");
+      return true;
+    };
+    h.worker.prepare = async () => {
+      throw KnownFailure.exportSizeUnknown("group/project");
+    };
+    expect((await h.run()).state).toBe("failed");
+    expect(job(h)?.sourceWasArchived).toBe(sourceWasArchived);
+
+    const shutdown = new AbortController();
+    h.worker.prepare = async () => {
+      shutdown.abort(new MigrationRetired());
+      throw shutdown.signal.reason;
+    };
+    expect((await h.run(shutdown.signal)).state).toBe("reconciliation_required");
+    expect(job(h)).toMatchObject({ phase: "pending", sourceWasArchived });
+    delete h.worker.prepare;
+    expect((await h.resume()).state).toBe("succeeded");
+    expect(h.calls).not.toContain("source.sourceWasLocked");
+    expect(h.calls.filter((call) => call === "source.unlock")).toHaveLength(
+      sourceWasArchived ? 0 : 1,
+    );
+  },
+);
+
+test("a confirmed release on failure cannot authorize unlocking a later operator lock", async () => {
+  const h = harness("released-before-retry");
+  withSourceUnlock(h);
+  const inspect = h.worker.inspect;
+  h.worker.inspect = async () => {
+    throw new Error("fixture failure");
+  };
+  expect((await h.run()).state).toBe("failed");
+  expect(h.calls).toContain("source.unlock");
+  h.calls.length = 0;
+  h.source.sourceWasLocked = async () => true;
+  h.worker.inspect = inspect;
+  expect((await h.run()).state).toBe("succeeded");
+  expect(h.calls).not.toContain("source.unlock");
 });

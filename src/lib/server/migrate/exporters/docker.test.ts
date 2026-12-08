@@ -12,6 +12,8 @@ test.each([0, 1, null])("inspects the sandboxed exporter with exit code %s", asy
   let owner: string | null = "Migration 1";
   let inspectedId = id;
   const dependencies: DockerExporterDependencies = {
+    staging: async () => "fixture-stage",
+    releaseStaging: async () => {},
     resolveSourceHost: async () => null,
     run: async (args, _signal, environment) => {
       calls.push({ args, environment });
@@ -48,7 +50,6 @@ test.each([0, 1, null])("inspects the sandboxed exporter with exit code %s", asy
         cpus: 2,
         memory: "2g",
         pidsLimit: 128,
-        tmpfsSize: "64m",
       },
     },
     {
@@ -86,7 +87,10 @@ test.each([0, 1, null])("inspects the sandboxed exporter with exit code %s", asy
   expect(calls[0]?.args).not.toContain("--network");
   expect(calls[0]?.args).toContain("EXPORT_TOKEN");
   expect(calls[0]?.args).not.toContain("secret-value");
-  expect(calls[0]?.environment).toEqual({ EXPORT_TOKEN: "secret-value" });
+  expect(calls[0]?.environment).toEqual({
+    EXPORT_TOKEN: "secret-value",
+    TMPDIR: "/workspace/fixture-stage",
+  });
   expect(status).toEqual(
     exitCode === null
       ? {

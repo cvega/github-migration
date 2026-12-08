@@ -25,7 +25,6 @@ const KEYS = [
   "EXPORTER_MEMORY",
   "EXPORTER_CPUS",
   "EXPORTER_PIDS_LIMIT",
-  "EXPORTER_TMPFS_SIZE",
   "ARCHIVE_DIR",
   "GITLAB_SOURCE_USERNAME",
   "GITLAB_SOURCE_TOKEN",
@@ -84,7 +83,6 @@ describe("GHES target execution configuration", () => {
         memory: "2g",
         cpus: 2,
         pidsLimit: 256,
-        tmpfsSize: "1g",
       },
       gitlabUsername: "gitlab-admin",
       gitlabToken: "gitlab-token",
@@ -206,12 +204,10 @@ describe("GHES target execution configuration", () => {
     process.env.EXPORTER_MEMORY = "4g";
     process.env.EXPORTER_CPUS = "1.5";
     process.env.EXPORTER_PIDS_LIMIT = "128";
-    process.env.EXPORTER_TMPFS_SIZE = "512m";
     expect(getGhesTargetExecutionConfig().sandbox).toEqual({
       memory: "4g",
       cpus: 1.5,
       pidsLimit: 128,
-      tmpfsSize: "512m",
     });
 
     process.env.EXPORTER_MEMORY = "unbounded";

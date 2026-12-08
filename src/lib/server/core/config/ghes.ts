@@ -32,7 +32,7 @@ export function ghesTargetSettings(read: SettingReader) {
   };
 }
 
-function dockerSize(read: SettingReader, name: "EXPORTER_MEMORY" | "EXPORTER_TMPFS_SIZE") {
+function dockerSize(read: SettingReader, name: "EXPORTER_MEMORY") {
   const normalized = read.raw(name)?.trim().toLowerCase() || catalogDefault(name);
   if (!/^[1-9]\d*(?:[kmgt]i?b?|b)?$/.test(normalized)) {
     throw new ConfigIssueError(name, "docker-size");
@@ -56,7 +56,6 @@ export function exporterSettings(read: SettingReader) {
     gitlabImage: (): string => read.required("GITLAB_EXPORTER_IMAGE"),
     bitbucketImage: (): string => read.required("BITBUCKET_EXPORTER_IMAGE"),
     memory: (): string => dockerSize(read, "EXPORTER_MEMORY"),
-    tmpfsSize: (): string => dockerSize(read, "EXPORTER_TMPFS_SIZE"),
     cpus(): number {
       const value = valueOrDefault("EXPORTER_CPUS");
       const parsed = Number(value);

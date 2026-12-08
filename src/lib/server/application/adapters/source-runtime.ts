@@ -4,6 +4,7 @@ import {
   isDefinitiveExportRejection,
   type MigrationSourceRuntime,
 } from "$lib/server/migrate/ports/source-runtime";
+import { profiledExportBytes } from "$lib/server/profile/database/inventories";
 import { downloadBitbucketArchive } from "$lib/server/source/bitbucket/archive";
 import { BitbucketServerApiError } from "$lib/server/source/bitbucket/client";
 import { buildCloudArchive } from "$lib/server/source/bitbucket/cloud-archive";
@@ -27,6 +28,7 @@ function gitlabClient(url?: string) {
 
 export function createMigrationSourceRuntime(): MigrationSourceRuntime {
   return {
+    profiledExportBytes,
     buildCloudArchive,
     migrationConnectionError,
     resolveEffectiveSourceApiUrl: (input) => {

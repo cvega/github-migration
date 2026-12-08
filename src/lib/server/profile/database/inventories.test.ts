@@ -19,6 +19,7 @@ import {
   getProfileInventorySummary,
   getProfileRepositoryIdentities,
   getScopedInventorySummary,
+  profiledExportBytes,
   saveProfileInventory,
   settleProfileInventoryRun,
 } from "./inventories";
@@ -538,3 +539,22 @@ describe("profile source inventories", () => {
     });
   });
 });
+
+test.each(["exact", "at-least", "unavailable"] as const)(
+  "archive capacity resolves only completed exact profiles (%s)",
+  (kind) => {
+    createRun();
+    const input = inventory();
+    input.projects[0]!.repositorySizeBytes =
+      kind === "unavailable" ? unavailable : { kind, value: 0 };
+    const lookup = () => profiledExportBytes("gitlab", input.sourceApiUrl, "platform/api");
+    saveProfileInventory("run", input);
+    expect(lookup()).toBeNull();
+    settleProfileInventoryRun("run", input, 1);
+    expect(lookup()).toBe(kind === "exact" ? 0 : null);
+    expect(
+      profiledExportBytes("gitlab", "https://other.example/api/v4", "platform/api"),
+    ).toBeNull();
+    expect(profiledExportBytes("gitlab", input.sourceApiUrl, "other/api")).toBeNull();
+  },
+);

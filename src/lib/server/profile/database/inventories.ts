@@ -32,6 +32,23 @@ import { saveTargetNameExceptions } from "./target-names";
 const inventoryCountRow = z
   .object({ project_count: z.string(), identity_counts: z.string().nullable() })
   .describe("profile inventory project count");
+export function profiledExportBytes(provider: SourceProvider, apiUrl: string, path: string) {
+  const row = queryOne(
+    getDb().query(`SELECT CASE WHEN json_extract(i.payload, '$.repositorySizeBytes.kind') = 'exact'
+    THEN json_extract(i.payload, '$.repositorySizeBytes.value') END AS bytes
+    FROM profile_source_inventory_projects i JOIN profile_runs r ON r.id = i.run_id
+    WHERE r.state = 'completed' AND r.source_provider = ? AND r.source_api_url = ? AND i.path = ?
+    ORDER BY r.completed_at DESC, r.id DESC LIMIT 1`),
+    z
+      .object({ bytes: z.number().int().nonnegative().nullable() })
+      .describe("profiled repository size"),
+    provider,
+    apiUrl,
+    path,
+  );
+  return row?.bytes ?? null;
+}
+
 const storedPayloadRow = z.object({ payload: z.string() }).describe("profile project payload");
 const inventorySummaryRow = z.object({ summary: z.string() }).describe("profile inventory summary");
 const lfsCoverageRow = z

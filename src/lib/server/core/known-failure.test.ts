@@ -156,3 +156,11 @@ describe("KnownFailure", () => {
     }
   });
 });
+
+test("archive refusal rounds required GB up and available GB down", () => {
+  expect(
+    KnownFailure.exportSpace("group/sub/project", 10_000_000_001, 9_999_999_999).message,
+  ).toContain("about 11 GB free on the archive volume and 9.9 GB is available");
+  for (const invalid of [TOKEN, SIGNED_URL])
+    expect(() => KnownFailure.exportSizeUnknown(invalid)).toThrow(TypeError);
+});

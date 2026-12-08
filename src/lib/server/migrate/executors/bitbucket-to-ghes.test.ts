@@ -14,6 +14,7 @@ import { getGhesImportJobByMigrationId, insertGhesImportJob } from "../database/
 import { insertMigration } from "../database/migrations";
 import { migrateStore } from "../database/schema";
 import { BitbucketExporterWorker } from "../exporters/bitbucket";
+import { reserveStaging } from "../exporters/staging";
 import { GhesSshClient } from "../ghes/ssh";
 import { targetCountDependencies } from "../target-counts";
 import {
@@ -147,7 +148,6 @@ test.each(["import", "audit"] as const)(
         cpus: 1,
         memory: "1g",
         pidsLimit: 32,
-        tmpfsSize: "32m",
       },
     };
     const jobName = "gh-migrate-bbs-bitbucket-ghes";
@@ -158,6 +158,8 @@ test.each(["import", "audit"] as const)(
     const trace: string[] = [];
     const mark = (operation: string) => trace.push(`${operation}@${checkpoint()?.phase}`);
     const worker = new BitbucketExporterWorker(settings);
+    worker.dependencies.staging = (directory, id, request, owner) =>
+      reserveStaging(directory, id, request, owner, archive.byteLength);
     worker.dependencies.resolveSourceHost = async () => "bitbucket.example:192.0.2.3";
     worker.dependencies.run = async (args, _signal, env) => {
       const operation = args[1]!;
@@ -169,6 +171,10 @@ test.each(["import", "audit"] as const)(
           "--add-host",
           "bitbucket.example:192.0.2.3",
         ]);
+        expect(env?.TMPDIR).toMatch(/^\/workspace\/\.export-/);
+        expect(
+          await Bun.file(join(dir, env!.TMPDIR!.slice("/workspace/".length))).stat(),
+        ).toHaveProperty("uid");
         expect(env?.BITBUCKET_SERVER_URL).toBe("https://bitbucket.example");
         expect(args.slice(args.indexOf("bbs-exporter"))).toEqual([
           "bbs-exporter",

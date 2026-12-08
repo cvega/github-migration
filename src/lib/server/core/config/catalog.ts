@@ -129,7 +129,6 @@ export const CONFIG_CATALOG = {
   EXPORTER_MEMORY: { section: "exporter", default: "2g" },
   EXPORTER_CPUS: { section: "exporter", default: "2" },
   EXPORTER_PIDS_LIMIT: { section: "exporter", default: "256" },
-  EXPORTER_TMPFS_SIZE: { section: "exporter", default: "1g" },
 
   ARCHIVE_DIR: { section: "archive" },
 

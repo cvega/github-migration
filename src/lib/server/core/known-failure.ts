@@ -11,7 +11,7 @@ import type { SettingName } from "./setting-names";
  * (`isKnownFailure`, `knownFailureMessage`) instead of trusting `instanceof` or
  * the writable `message` of whatever object they were handed, and instances are
  * frozen. The factories accept only supported setting names, closed provider
- * labels and integers, and there is no `cause`, so provider text cannot enter.
+ * labels, admitted repository paths and integers, and there is no `cause`, so provider text cannot enter.
  */
 export type KnownFailureCode =
   | "setting-missing"
@@ -20,7 +20,8 @@ export type KnownFailureCode =
   | "provider-status"
   | "filesystem-missing"
   | "docker-unavailable"
-  | "exporter-exited";
+  | "exporter-exited"
+  | "export-preflight";
 
 /** Closed set so a caller cannot pass provider-supplied text as a provider name. */
 const PROVIDER_LABELS = [
@@ -36,6 +37,14 @@ function requireInteger(value: unknown, min: number, max: number, what: string):
     throw new TypeError(`${what} must be an integer between ${min} and ${max}`);
   }
   return value;
+}
+
+// Only the admitted source path belongs in a capacity diagnostic. In particular,
+// a provider response or a signed URL must never become operator-visible text.
+function exportRepository(repo: string) {
+  if (!/^[\p{L}\p{N}._~-]+(?:\/[\p{L}\p{N}._~-]+)+$/u.test(repo))
+    throw new TypeError("Invalid export repository path");
+  return repo;
 }
 
 const CONSTRUCTION_TOKEN = Symbol("KnownFailure");
@@ -101,6 +110,27 @@ export class KnownFailure extends Error {
       CONSTRUCTION_TOKEN,
       "filesystem-missing",
       `The path configured in ${variable} does not exist`,
+    );
+  }
+
+  static exportSizeUnknown(repo: string): KnownFailure {
+    return new KnownFailure(
+      CONSTRUCTION_TOKEN,
+      "export-preflight",
+      `${exportRepository(repo)} hasn't been profiled, so its export size is unknown. Profile it, then restart.`,
+    );
+  }
+
+  static exportSpace(repo: string, required: number, available: number): KnownFailure {
+    function gb(bytes: number, round: (n: number) => number) {
+      requireInteger(bytes, 0, Number.MAX_SAFE_INTEGER, "Bytes");
+      if (bytes < 10e9) return (round(bytes / 1e8) / 10).toFixed(1);
+      return String(round(bytes / 1e9));
+    }
+    return new KnownFailure(
+      CONSTRUCTION_TOKEN,
+      "export-preflight",
+      `Not enough space to export ${exportRepository(repo)}. It needs about ${gb(required, Math.ceil)} GB free on the archive volume and ${gb(available, Math.floor)} GB is available. Free up space or wait for running exports to finish, then restart.`,
     );
   }
 

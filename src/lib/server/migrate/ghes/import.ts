@@ -10,7 +10,7 @@ import { assertExporterHostname, LoopbackSourceError } from "$lib/source/url";
 import { getSourceProviderAdapter } from "$lib/source-provider";
 import { discoverIdentityMapping, listIdentityMappings } from "../database/identity-mappings";
 import {
-  deleteGhesImportJob,
+  clearReleasedSourceLock,
   getGhesImportJobByMigrationId,
   updateGhesImportJobCheckpoint,
 } from "../database/import-jobs";
@@ -251,11 +251,7 @@ function rethrowOwnershipError(error: unknown): void {
   if (error instanceof ExporterOwnershipError) throw error;
 }
 
-async function removeFailedExporter(
-  worker: ExporterWorker,
-  containerId: string,
-  migrationId: string,
-) {
+async function removeExporter(worker: ExporterWorker, containerId: string, migrationId: string) {
   try {
     await worker.cleanup?.(containerId, migrationId);
   } catch (error) {
@@ -300,16 +296,14 @@ function restartsFromExport(job: GhesImportJob, recovering: boolean): boolean {
   return job.phase === "pending" || (!recovering && TERMINAL_PHASES.includes(job.phase));
 }
 
-async function discardCheckpoint(run: StartedImport, job: GhesImportJob): Promise<void> {
-  if (job.exporterJobId) await removeFailedExporter(run.worker, job.exporterJobId, job.migrationId);
+async function removePriorExportFiles(run: StartedImport, job: GhesImportJob): Promise<void> {
+  if (job.exporterJobId) await removeExporter(run.worker, job.exporterJobId, job.migrationId);
   if (job.archivePath) await rm(job.archivePath, { force: true }).catch(() => {});
-  deleteGhesImportJob(job.id);
 }
 
 /** The saved checkpoint to continue from, or a new one after submitting the export. */
 async function openImportJob(run: StartedImport): Promise<GhesImportJob> {
   const saved = getGhesImportJobByMigrationId(run.migration.id);
-  const priorSourceWasLocked = saved?.sourceWasArchived ?? null;
   run.sourceUnlockRequired = Boolean(run.source.unlockSource && saved?.sourceWasArchived === false);
   if (saved?.phase === "succeeded") return saved;
   if (saved?.ghesImportId && TERMINAL_PHASES.includes(saved.phase)) {
@@ -318,18 +312,20 @@ async function openImportJob(run: StartedImport): Promise<GhesImportJob> {
     );
   }
   if (saved && !restartsFromExport(saved, run.recovering)) return saved;
-  if (saved) await discardCheckpoint(run, saved);
-  return exportSource(run, priorSourceWasLocked);
+  if (saved) await removePriorExportFiles(run, saved);
+  return exportSource(run, saved);
 }
 
 async function exportSource(
   run: StartedImport,
-  priorSourceWasLocked: boolean | null,
+  previous: GhesImportJob | null,
 ): Promise<GhesImportJob> {
   updateCheckpoint(run.migration.id, "source_export", { authMode: "env-pat" });
   const sourceHostOverride = await run.worker.resolveSourceHost?.(run.migration.sourceApiUrl);
   const sourceWasLocked =
-    priorSourceWasLocked ?? (await run.source.sourceWasLocked?.(run.migration, run.signal)) ?? null;
+    previous?.sourceWasArchived ??
+    (await run.source.sourceWasLocked?.(run.migration, run.signal)) ??
+    null;
   run.sourceUnlockRequired = Boolean(run.source.unlockSource && sourceWasLocked === false);
   announce(
     run,
@@ -343,6 +339,7 @@ async function exportSource(
     run.signal,
     sourceWasLocked,
     sourceHostOverride,
+    previous,
   );
 }
 
@@ -410,7 +407,6 @@ async function inspectExporter(
 async function pollExporter(
   run: StartedImport,
   saved: GhesImportJob,
-  containerId: string,
   deadline: ExportDeadline,
 ): Promise<GhesImportJob> {
   let job = saved;
@@ -418,7 +414,6 @@ async function pollExporter(
     deadline.signal.throwIfAborted();
     job = await inspectExporter(run, job, deadline);
     if (job.phase === "failed") {
-      await removeFailedExporter(run.worker, containerId, run.migration.id);
       throw new ExportFailedError(
         `${run.source.displayName} export failed: ${exporterFailureReason(job.failureReason)}`,
       );
@@ -447,15 +442,18 @@ async function exportInterruption(
   if (error instanceof ReconciliationRequiredError || error instanceof ExporterOwnershipError)
     return error;
   run.signal?.throwIfAborted();
-  if (!deadline.timeout.signal.aborted) return error;
+  if (!deadline.timeout.signal.aborted) {
+    await removeExporter(run.worker, containerId, run.migration.id);
+    return error;
+  }
   await run.worker
     .cancel(containerId, run.migration.id, AbortSignal.timeout(EXPORTER_STOP_TIMEOUT_MS))
     .catch(rethrowOwnershipError);
-  await removeFailedExporter(run.worker, containerId, run.migration.id);
+  await removeExporter(run.worker, containerId, run.migration.id);
   return new ExportFailedError("GHES exporter timed out");
 }
 
-async function releaseExporter(run: StartedImport, job: GhesImportJob): Promise<GhesImportJob> {
+async function releaseExporter(run: StartedImport, job: GhesImportJob): Promise<void> {
   if (job.phase !== "archive_ready" || !job.archivePath || !job.archiveSha256) {
     throw new Error(`Unexpected GHES import phase '${job.phase}' after export`);
   }
@@ -468,8 +466,7 @@ async function releaseExporter(run: StartedImport, job: GhesImportJob): Promise<
     `${run.source.displayName} archive ready (${job.archiveSha256.slice(0, 12)})`,
     "EXPORTING",
   );
-  await run.worker.cleanup?.(exporterJobId, run.migration.id).catch(rethrowOwnershipError);
-  return job;
+  await removeExporter(run.worker, exporterJobId, run.migration.id);
 }
 
 async function awaitArchive(run: StartedImport): Promise<GhesImportJob> {
@@ -481,13 +478,13 @@ async function awaitArchive(run: StartedImport): Promise<GhesImportJob> {
   const deadline = exportDeadline(saved.createdAt, run);
   let job: GhesImportJob;
   try {
-    job = await pollExporter(run, saved, containerId, deadline);
+    job = await pollExporter(run, saved, deadline);
   } catch (error) {
     throw await exportInterruption(run, containerId, deadline, error);
   } finally {
     deadline.dispose();
   }
-  return releaseExporter(run, job);
+  return job;
 }
 
 // ── Appliance phases ───────────────────────────────────────────────────────
@@ -878,6 +875,7 @@ async function importFromCheckpoint(run: StartedImport, opened: GhesImportJob): 
   if (job.phase === "exporting") job = await awaitArchive(run);
   const archivePath = job.archivePath;
   if (!archivePath) throw new Error("GHES import archive checkpoint is missing");
+  if (job.phase === "archive_ready") await releaseExporter(run, job);
   const appliance = await connectAppliance(run, archivePath);
   if (job.phase === "archive_ready" || job.phase === "transferring") {
     await transferArchive(run, appliance, job, archivePath);
@@ -927,6 +925,7 @@ function uncertainApplianceStep(error: unknown, current: GhesImportJob | null): 
  * it, the cause. Any other error's text stays hidden behind a generic word.
  */
 function failureReason(error: unknown, current: GhesImportJob | null, aborted: boolean): string {
+  if (isKnownFailure(error) && error.code === "export-preflight") return error.message;
   if (error instanceof ExporterSourceResolutionError || error instanceof LoopbackSourceError)
     return error.message;
   const phase = current?.phase ?? "initialization";
@@ -980,8 +979,13 @@ async function stopCancelledExporter(
     return error;
   try {
     await run.worker?.cancel(current.exporterJobId, run.migration.id);
+    if (run.worker) await removeExporter(run.worker, current.exporterJobId, run.migration.id);
   } catch (cancelError) {
-    if (cancelError instanceof ExporterOwnershipError) return cancelError;
+    if (
+      cancelError instanceof ExporterOwnershipError ||
+      cancelError instanceof ReconciliationRequiredError
+    )
+      return cancelError;
   }
   return error;
 }
@@ -998,7 +1002,8 @@ async function settleInterruptedImport(run: ImportRun, error: unknown): Promise<
   // The prepared archive is the export a restart from mapping imports, so a
   // source lock this run owns stays until that import finishes or fails for
   // another reason. Ownership is the saved observation; nothing else changes.
-  if (error instanceof KnownPreImportStop) run.sourceUnlockRequired = false;
+  if (error instanceof KnownPreImportStop || current?.phase === "pending")
+    run.sourceUnlockRequired = false;
   const cause = await stopCancelledExporter(run, current, error);
   const failure = classifyImportFailure(cause, current, run.signal?.aborted === true);
   if (current) {
@@ -1025,6 +1030,7 @@ async function releaseSourceLock(
     return result;
   try {
     await run.source.unlockSource(run.migration);
+    clearReleasedSourceLock(run.migration.id);
     return result;
   } catch (error) {
     const current = getGhesImportJobByMigrationId(run.migration.id);
@@ -1048,6 +1054,7 @@ async function finishSucceededCheckpoint(run: StartedImport): Promise<Migration>
   if (run.sourceUnlockRequired) {
     run.sourceUnlockRequired = false;
     await run.source.unlockSource?.(run.migration);
+    clearReleasedSourceLock(run.migration.id);
   }
   return completeGhesMigration(run.migration, run.source, run.emit);
 }

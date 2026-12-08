@@ -188,11 +188,10 @@ credentials are never passed to exporters.
 | `EXPORTER_MEMORY` | Exporter memory limit. Default `2g` |
 | `EXPORTER_CPUS` | Exporter CPU limit. Default `2` |
 | `EXPORTER_PIDS_LIMIT` | Exporter process limit. Default `256` |
-| `EXPORTER_TMPFS_SIZE` | Exporter temporary filesystem. Default `1g` |
 | `GHES_TARGET_EXPORT_TIMEOUT_MS` | Wait for a local exporter, measured from durable job creation across restarts. Default six hours, also used for an invalid value |
 | `GHES_TARGET_SSH_TIMEOUT_MS` | Deadline for each GHES SSH command or SCP transfer, 1–2147483647. Default six hours |
 
-Exporters run without target credentials and with bounded resources.
+The GitLab and Bitbucket Data Center exporters stage clones and write the archive on this volume. Profile the repository before export. The launcher requires 2.2 times its profiled repository size in available space after accounting for active exports. Each job has a private temporary directory on the volume and a fixed 16 MiB incidental `/tmp`.
 
 ### Build from a private release path
 
