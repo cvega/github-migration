@@ -9,6 +9,9 @@ These messages appear where a migration's failure reason already shows (batch ro
 ## Before upload (lfqn)
 - Appliance too small: "Not enough space on <host> to import <repo>. It needs about <N> GB free and <M> GB is available. Free up space on the appliance, then restart."
 
+## Before upload (GHES visibility safety)
+- Source visibility too open: "<repo> is <Public> at the source, and GHES imports keep the source's visibility, so it would be readable on <host> before it could be made <Option>. Choose Public, or make it private at the source, then restart."
+
 ## Before upload (item 4)
 - No owning organization: "<repo> belongs to a personal namespace, and GHES imports need a repository owned by a <GitLab group | Bitbucket project>. Move it into one, profile it again, then restart."
 
