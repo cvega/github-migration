@@ -79,3 +79,20 @@ test.each([
   expect(planGhesImports({ ...route, items: [repo("apps/one")] }, read)).toBeNull();
   expect(read).not.toHaveBeenCalled();
 });
+
+test.each([
+  { limit: "count", first: 45, second: 10, bytes: 1 },
+  { limit: "size", first: 9, second: 2, bytes: 2e9 },
+])(
+  "keeps a project together when the current import lacks room by $limit",
+  ({ first, second, bytes }) => {
+    const paths = (project: string, count: number) =>
+      Array.from({ length: count }, (_, i) => `${project}/r${count - i}`);
+    const a = paths("a", first);
+    const b = paths("b", second);
+    const plan = planGhesImports({ ...gitlab, items: [...b, ...a].map(repo) }, () => bytes);
+    expect(plan?.imports.map((group) => group.repositories.map((item) => item.sourceRepo))).toEqual(
+      [a, b],
+    );
+  },
+);

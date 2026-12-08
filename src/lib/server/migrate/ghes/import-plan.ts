@@ -26,6 +26,10 @@ interface PlannedImport {
   repositories: (BatchItem & { sizeBytes: number })[];
 }
 
+function fitsImport(count: number, bytes: number) {
+  return count <= MAX_REPOSITORIES && bytes <= MAX_BYTES;
+}
+
 // Callers supply the exact admitted selection, including each destination name.
 export function planGhesImports(batch: AdmittedBatch, readSize = profiledExportBytes) {
   const { sourceProvider, sourceApiUrl, targetPlatform } = batch;
@@ -44,12 +48,20 @@ export function planGhesImports(batch: AdmittedBatch, readSize = profiledExportB
 
   const imports: PlannedImport[] = [];
   for (const project of Array.from(projects.keys()).sort()) {
-    for (const repository of projects.get(project)!) {
-      let group = imports.at(-1);
+    const members = projects.get(project)!;
+    const projectBytes = members.reduce((total, member) => total + member.sizeBytes, 0);
+    let group = imports.at(-1);
+    if (
+      group &&
+      fitsImport(members.length, projectBytes) &&
+      !fitsImport(group.repositories.length + members.length, group.sizeBytes + projectBytes)
+    ) {
+      group = undefined;
+    }
+    for (const repository of members) {
       if (
         !group ||
-        group.repositories.length === MAX_REPOSITORIES ||
-        group.sizeBytes + repository.sizeBytes > MAX_BYTES
+        !fitsImport(group.repositories.length + 1, group.sizeBytes + repository.sizeBytes)
       ) {
         group = { sizeBytes: 0, repositories: [] };
         imports.push(group);
