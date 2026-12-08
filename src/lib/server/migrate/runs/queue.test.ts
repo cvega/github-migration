@@ -960,3 +960,52 @@ test("cancelling a claimed member aborts all runs only after the whole import wa
     for (const claim of claims) activeMigrationRuns.finish(claim.id, claim.token);
   }
 });
+
+describe("interrupted shared imports", () => {
+  function seedGroup() {
+    for (const id of ["01", "02", "03", "04"])
+      insertMigration({
+        ...enterprise(id, "batch", "queued"),
+        sourceApiUrl: "https://bitbucket.example",
+        authMode: "env-pat",
+      });
+    saveGroupedImportPlan("batch", [["01", "02", "03"], ["04"]]);
+    getDb().run(
+      "UPDATE migration_batch_items SET import_position = NULL, archive_missing = 1 WHERE migration_id = '03'",
+    );
+    updateMigrationState("03", "failed", {
+      failureReason: "Missing from export",
+      completedAt: new Date().toISOString(),
+    });
+    updateMigrationState("01", "running");
+    updateMigrationState("02", "pending");
+  }
+
+  test.each(["exporting", "importing", "auditing", "unlocking"] as const)(
+    "keeps the entire interrupted %s import stopped with its original checkpoint",
+    (phase) => {
+      seedGroup();
+      seedJob(getMigration("01")!, phase, phase === "exporting" ? null : "saved-guid");
+      const job = getGhesImportJobByMigrationId("01");
+      migrateStore.onInit!(getDb());
+      for (const id of ["01", "02"])
+        expect(getMigration(id)?.state).toBe("reconciliation_required");
+      if (phase !== "exporting") expect(isGhesSlotHeld()).toBe(true);
+      expect(getMigration("03")?.failureReason).toBe("Missing from export");
+      expect(getMigration("04")?.state).toBe("queued");
+      expect(getGhesImportJobByMigrationId("01")).toEqual(job);
+    },
+  );
+
+  test("settles a local interruption together and rolls back on a follower write failure", () => {
+    seedGroup();
+    getDb().run(`CREATE TRIGGER refuse_settlement BEFORE UPDATE OF state ON migrations
+      WHEN OLD.id = '02' BEGIN SELECT RAISE(ABORT, 'write interrupted'); END`);
+    expect(() => recoverInterruptedMigrations(getDb())).toThrow("write interrupted");
+    expect(getMigration("01")?.state).toBe("running");
+    expect(getMigration("02")?.state).toBe("pending");
+    getDb().run("DROP TRIGGER refuse_settlement");
+    recoverInterruptedMigrations(getDb());
+    for (const id of ["01", "02"]) expect(getMigration(id)?.state).toBe("failed");
+  });
+});
