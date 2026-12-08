@@ -1830,6 +1830,77 @@ describe("shared export restart", () => {
     },
   );
 
+  test.each([
+    "Check cancellation",
+    "capacity",
+    "export failure",
+    "timeout",
+    "stop failure",
+    "upload",
+  ])("%s permits fresh export only after confirmed local cleanup", async (scenario) => {
+    const h = await sharedExecutorFixture();
+    const previous = setGroupedMemberPolicy(() => true);
+    const timeout = process.env.GHES_TARGET_EXPORT_TIMEOUT_MS;
+    const inspect = h.worker.inspect;
+    const space = h.ssh.availableUploadBytes;
+    const stops: string[] = [];
+    const cleanups: string[] = [];
+    h.worker.cleanup = async (job, owner) => {
+      cleanups.push(job + "/" + owner);
+      if (scenario === "Check cancellation") activeMigrationRuns.abort("second");
+    };
+    h.worker.cancel = async (job, owner) => {
+      stops.push(job + "/" + owner);
+      if (scenario === "stop failure") throw new Error("stop unconfirmed");
+    };
+    if (scenario === "capacity") h.ssh.availableUploadBytes = async () => 0;
+    if (scenario === "export failure")
+      h.worker.inspect = async (jobId) => ({ jobId, state: "failed", failureReason: "failed" });
+    if (scenario === "timeout" || scenario === "stop failure") {
+      process.env.GHES_TARGET_EXPORT_TIMEOUT_MS = "1";
+      h.worker.inspect = async (jobId) => ({ jobId, state: "running" });
+      h.source.wait = (_ms, signal) => Bun.sleep(5).then(() => signal?.throwIfAborted());
+    }
+    if (scenario === "upload")
+      h.ssh.uploadArchive = async () => {
+        throw new Error("lost response");
+      };
+    try {
+      const result = await h.run();
+      h.finish();
+      for (const id of ["first", "second"]) updateMigrationState(id, result.state);
+      if (scenario === "upload" || scenario === "stop failure") {
+        expect(result.state).toBe("reconciliation_required");
+        expect(getGhesImportJobByMigrationId("first")?.phase).toBe(
+          scenario === "upload" ? "transferring" : "exporting",
+        );
+        expect(() => restart("second", {})).toThrow();
+      } else {
+        expect(result.state).toBe(scenario === "Check cancellation" ? "cancelled" : "failed");
+        expect(cleanups).toContain("export/first");
+        if (scenario === "timeout") expect(stops).toEqual(["export/first"]);
+        expect(h.calls.some((call) => call.startsWith("ssh.upload"))).toBe(false);
+        expect(restart("second", {}).state).toBe("queued");
+        h.reclaim();
+        delete process.env.GHES_TARGET_EXPORT_TIMEOUT_MS;
+        h.worker.inspect = inspect;
+        h.worker.cleanup = async () => {};
+        h.ssh.availableUploadBytes = space;
+        h.worker.submit = async (request) => {
+          expect(request.additionalRepositories).toEqual(["group/second"]);
+          await h.archive(["first", "second"]);
+          return { jobId: "fresh" };
+        };
+        expect((await h.run()).state).toBe("succeeded");
+      }
+    } finally {
+      if (timeout === undefined) delete process.env.GHES_TARGET_EXPORT_TIMEOUT_MS;
+      else process.env.GHES_TARGET_EXPORT_TIMEOUT_MS = timeout;
+      h.finish();
+      setGroupedMemberPolicy(previous);
+    }
+  });
+
   test("restart without the original leader cleans its staging and archive before the new export", async () => {
     const h = await sharedExecutorFixture();
     const previous = setGroupedMemberPolicy(() => true);

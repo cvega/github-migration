@@ -513,7 +513,7 @@ async function releaseExporter(run: StartedImport, job: GhesImportJob): Promise<
   await removeExporter(run.worker, exporterJobId, run.migration.id);
 }
 
-async function awaitArchive(run: StartedImport): Promise<GhesImportJob> {
+async function awaitArchive(run: StartedImport, shared = false): Promise<GhesImportJob> {
   const saved = getGhesImportJobByMigrationId(run.migration.id);
   if (!saved?.exporterJobId) {
     throw new ReconciliationRequiredError("Exporter container identifier is missing");
@@ -524,6 +524,16 @@ async function awaitArchive(run: StartedImport): Promise<GhesImportJob> {
   try {
     job = await pollExporter(run, saved, deadline);
   } catch (error) {
+    if (shared) {
+      // Shared settlement checks ownership and confirms cleanup before releasing the checkpoint.
+      if (
+        deadline.timeout.signal.aborted &&
+        !(error instanceof ExporterOwnershipError) &&
+        !(error instanceof ReconciliationRequiredError)
+      )
+        throw new ExportFailedError("GHES exporter timed out");
+      throw error;
+    }
     throw await exportInterruption(run, containerId, deadline, error);
   } finally {
     deadline.dispose();
@@ -955,7 +965,7 @@ async function openGroupArchive(
   if (saved) await cleanGroupExport(run, saved);
   run.signal?.throwIfAborted();
   await exportSource(run, saved, members);
-  const job = await awaitArchive(run);
+  const job = await awaitArchive(run, true);
   await releaseExporter(run, job);
   return job;
 }
@@ -1078,30 +1088,53 @@ export async function runGroupedGhesImport(
   }
 }
 
+function stoppedBeforeGroupUpload(job: GhesImportJob, error: unknown, signal?: AbortSignal) {
+  if (error instanceof ReconciliationRequiredError || error instanceof ExporterOwnershipError)
+    return false;
+  if (job.phase === "archive_ready")
+    return signal?.aborted || (isKnownFailure(error) && error.code === "appliance-capacity");
+  if (job.phase === "exporting") return signal?.aborted || error instanceof ExportFailedError;
+  return (
+    (job.phase === "failed" && error instanceof ExportFailedError) ||
+    (job.phase === "cancelled" && error instanceof DOMException && error.name === "AbortError")
+  );
+}
+
+async function settleLocalGroupExport(run: StartedImport, job: GhesImportJob, error: unknown) {
+  const cancelled = run.signal?.aborted === true || job.phase === "cancelled";
+  try {
+    if (job.phase === "exporting") {
+      if (!job.exporterJobId) throw new ExporterOwnershipError();
+      await run.worker.cancel(
+        job.exporterJobId,
+        run.migration.id,
+        AbortSignal.timeout(EXPORTER_STOP_TIMEOUT_MS),
+      );
+    }
+    await cleanGroupExport(run, job);
+    clearStoppedGroupExport(job.id, run.migration.id, job.phase);
+    const reason = cancelled
+      ? "Shared export cancelled"
+      : isKnownFailure(error)
+        ? error.message
+        : failureReason(error, job, false);
+    return settled(run.migration, cancelled ? "cancelled" : "failed", reason);
+  } catch {
+    return settled(
+      run.migration,
+      "reconciliation_required",
+      "Shared exporter cleanup requires administrator verification",
+    );
+  }
+}
+
 async function settleShared(run: StartedImport, error: unknown) {
   const { migration, signal } = run;
   const job = getGhesImportJobByMigrationId(migration.id);
   if (isMigrationRetirement(signal))
     return settled(migration, "reconciliation_required", RETIRED_REASON);
-  if (job?.phase === "exporting" && signal?.aborted) {
-    try {
-      if (!job.exporterJobId) throw new ExporterOwnershipError();
-      await run.worker.cancel(
-        job.exporterJobId,
-        migration.id,
-        AbortSignal.timeout(EXPORTER_STOP_TIMEOUT_MS),
-      );
-      await cleanGroupExport(run, job);
-      clearStoppedGroupExport(job.id, migration.id);
-      return settled(migration, "cancelled", "Shared export cancelled");
-    } catch {
-      return settled(
-        migration,
-        "reconciliation_required",
-        "Shared exporter cleanup requires administrator verification",
-      );
-    }
-  }
+  if (job && stoppedBeforeGroupUpload(job, error, signal))
+    return settleLocalGroupExport(run, job, error);
   if (job && (job.phase === "importing" || AFTER_IMPORT_PHASES.includes(job.phase))) {
     const host = new URL(run.config.profile.webUrl).host;
     const reason = `This import stopped after it started on ${host}. Its repositories stay locked there. An administrator needs to check the import on ${host} before it can go further.`;
