@@ -86,6 +86,7 @@ function adapter(worker: ExporterWorker): ExporterGhesSourceAdapter {
       connect: async () => {},
       disconnect: () => {},
       remoteArchivePath: () => "/remote/archive.tar.gz",
+      availableUploadBytes: async () => 1e9,
       uploadArchive: async () => "/remote/archive.tar.gz",
       prepare: async () => "migration-guid-123",
       conflicts: async () => ({ stdout: "", stderr: "" }),

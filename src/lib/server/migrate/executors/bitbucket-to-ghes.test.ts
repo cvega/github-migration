@@ -236,6 +236,8 @@ test.each(["import", "audit", "public source"] as const)(
           stderr: new EventEmitter(),
           end(input?: string) {
             mark(command);
+            if (command === "LC_ALL=C df -B1 --output=avail -- '/remote'")
+              channel.emit("data", Buffer.from("Avail\n1000000\n"));
             if (input) mapping = input;
             if (!dropped && command.startsWith(`ghe-migrator ${lost} `)) {
               dropped = true;
@@ -309,6 +311,7 @@ test.each(["import", "audit", "public source"] as const)(
         "inspect@exporting",
         "inspect@archive_ready",
         "rm@archive_ready",
+        "LC_ALL=C df -B1 --output=avail -- '/remote'@archive_ready",
         "scp@transferring",
         `ghe-migrator prepare ${remote}@preparing`,
         `ghe-migrator map -i /dev/stdin -g ${guid}@mapping`,

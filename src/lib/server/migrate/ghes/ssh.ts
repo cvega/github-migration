@@ -272,6 +272,16 @@ export class GhesSshClient {
     return `${this.#config.remoteDirectory}/${name}`;
   }
 
+  async availableUploadBytes(): Promise<number> {
+    const { stdout } = await this.#exec(
+      `LC_ALL=C df -B1 --output=avail -- ${quote(this.#config.remoteDirectory)}`,
+    );
+    const match = /^Avail\s*\n[ \t]*(\d+)$/.exec(stdout.trim());
+    const bytes = Number(match?.[1]);
+    if (!Number.isSafeInteger(bytes)) throw new Error("Invalid GHES free space measurement");
+    return bytes;
+  }
+
   async uploadArchive(localPath: string, signal?: AbortSignal): Promise<string> {
     return this.#bounded(() => this.#uploadArchive(localPath, signal), signal);
   }

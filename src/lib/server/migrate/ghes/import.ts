@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises";
+import { lstat, rm } from "node:fs/promises";
 import { tryParsePersistedRequestOptions } from "$lib/migrate/request-options";
 import type { Migration, Phase } from "$lib/migrate/types";
 import { config } from "$lib/server/core/config";
@@ -158,6 +158,7 @@ export type GhesImportClient = Pick<
   | "connect"
   | "disconnect"
   | "remoteArchivePath"
+  | "availableUploadBytes"
   | "uploadArchive"
   | "prepare"
   | "conflicts"
@@ -504,6 +505,18 @@ async function transferArchive(
   job: GhesImportJob,
   archivePath: string,
 ): Promise<void> {
+  const required = Math.ceil((await lstat(archivePath)).size * 2.5);
+  const available = await appliance.ssh.availableUploadBytes().catch(() => null);
+  if (available === null || available < required) {
+    const { sourceOrg, sourceRepo } = run.migration;
+    throw KnownFailure.applianceSpace(
+      `${sourceOrg}/${sourceRepo}`,
+      run.config.profile.webUrl,
+      required,
+      available,
+    );
+  }
+  run.signal?.throwIfAborted();
   updateGhesImportJobCheckpoint(job.id, "transferring");
   announce(run, "transferring", "Transferring archive to GHES with SCP");
   appliance.remoteArchivePath = await appliance.ssh.uploadArchive(archivePath, run.signal);
@@ -985,6 +998,15 @@ function classifyImportFailure(
   current: GhesImportJob | null,
   aborted: boolean,
 ): ImportFailure {
+  if (isKnownFailure(error) && error.code === "appliance-capacity") {
+    // A prior SCP may already have written a partial archive. Keep it and its source lock for review.
+    const priorTransfer = current?.phase === "transferring";
+    return {
+      state: priorTransfer ? "reconciliation_required" : aborted ? "cancelled" : "failed",
+      reason: error.message,
+      keepsPhase: priorTransfer,
+    };
+  }
   if (error instanceof KnownPreImportStop) {
     // A proven pre-import stop, not an uncertain write: the mapping checkpoint
     // and GUID stay so an explicit restart re-reads conflicts for the same

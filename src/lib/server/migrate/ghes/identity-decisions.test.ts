@@ -187,6 +187,7 @@ function harness(edition: Edition, id: string): Harness {
     connect: async () => {},
     disconnect: () => {},
     remoteArchivePath: () => "/remote/archive.tar.gz",
+    availableUploadBytes: async () => 1e9,
     uploadArchive: async () => {
       log("ssh.upload");
       return "/remote/archive.tar.gz";
