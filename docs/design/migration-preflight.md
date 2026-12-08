@@ -36,6 +36,9 @@ These appear on the import card on the batch page; a repository's own message al
 - Assigned user, import needs an administrator: "This import stopped after it started on <host>. <k> of <count> repositories exist there and stay locked. An administrator needs to check the import on <host> before it can go further." Under it: "No action here until they do. Your other imports carry on."
 - Assigned user, people not mapped: "<count> people in this import aren't mapped on <host> yet: <names>. Nothing has been imported. An administrator maps people; once they're mapped, continue the import." Under the disabled button: "Available once everyone in this import is mapped."
 
+- Dry run, target name already taken: "<target>/<repo> already exists on <host>; rename or remove it there, or leave <repo> out." Row status: "Name taken on GHES".
+- Dry run summary: "<n> of <count> repositories are ready" with one line naming what's left ("<k> have problems, and <p> people need mapping before import <i> can finish."). All ready: "All <count> repositories are ready."
+
 ## Rules
 - Preflight refusals write nothing to the target; the migration can be restarted as is.
 - After-import failures never unlock the repository.

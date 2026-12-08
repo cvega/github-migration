@@ -12,7 +12,7 @@ Design reference for choosing repositories by project and importing many of them
 
 - Two ways in: "Choose from projects" (new, the default when the source has profiles) and "Paste a list" (today's text box and file drop, unchanged).
 - "Your projects" ("Your groups" for GitLab, subgroups by full path): the source projects the operator may migrate, with search. Each shows its repository count and size from its latest profile. A project that hasn't been profiled is listed but can't be picked: "Not profiled yet. Profile it to choose its repositories."
-- Each project has a checkbox for all of it and opens to pick some repositories: filter, "Select all", "Clear", and a partial state ("93 of 94 repositories").
+- Each project has a checkbox for all of it and opens to pick some repositories, for bulk migrations that aren't the whole project. Typing part of a name filters the list, and "Select <k> matching" / "Clear <k> matching" act on everything the filter matches, not only the rows shown. The project shows a partial state ("23 of 94 repositories").
 - "Selected" panel: total repositories, project count and size, and one line per project ("All 120", "93 of 94"). Note: "Lists come from each project's latest profile (<date>). Repositories created since then aren't listed; profile again to include them."
 - A whole-project pick is the list at launch, not a live rule.
 
@@ -46,6 +46,17 @@ Failures belong to one import; the other imports in the batch carry on.
 - Check (before upload): the archive must contain exactly the requested repositories, each with a repository record and `repositories/<owner>/<repo>.git`. The exporters exit 0 with a requested repository missing, so this check is the only guard. Missing or extra repositories stop the import before upload. The existing per-repository checks (visibility, owning organization, profiled size, disk space) run on every repository; any failure stops the whole import before upload and shows its message on that repository's row. Actions: "Restart import" (new export, same checks) and, when repositories are missing, "Restart without <repo>" (with several, "Restart without these <k>"): the rest export again and the missing ones are marked Failed with their message, so one unreadable repository doesn't hold up the other 49.
 - Map: unmapped people or teams put the whole import in Needs review, using today's review state. Actions: "Open Mappings" and the existing continue action for the import.
 - After import starts: no resume. The app checks each target repository on GHES and marks the rows "On GHES, locked" or "Not created". Restart is not offered while any repository from the import is locked on GHES; an administrator checks the import on the appliance first. A "start over" action is deferred.
+
+## Dry run
+
+- Readiness has two actions: "Dry run" and "Start migration", with the line "A dry run exports and checks everything, without changing GHES or the source." Administrators and assigned users both have it.
+- A dry run does everything the real migration does before import, for every import in the batch: export, the archive check (every requested repository present), the visibility, owner, size and disk checks, a read-only check that no target name is already taken on GHES, and the mapping check. Then it deletes the archives. It never uploads, imports, locks or archives anything, and it doesn't use the GHES appliance slot, so it can run while real imports are going.
+- Results show on the batch page with a "Dry run" label: a summary ("141 of 144 repositories are ready", with what's wrong in one line), then the imports with problems first. Each repository row shows Ready or its problem; each import shows Ready, "<k> problems" or "People to map".
+- Actions on the results: "Dry run again", "Migrate the <n> ready" (starts the real migration with only the ready repositories) and "Migrate all <n>" (enabled once nothing has a problem). Starting from a dry run exports again; dry-run archives are never reused.
+- Under the summary: "A dry run can't catch everything: anything that only GHES checks during the import itself still shows in the real run."
+- The existing "Keep source unlocked" option is unchanged: it is a real migration that leaves the source alone. It is not a dry run; rename its internal value so the code doesn't call it one.
+
+![Dry run results](mockups/imports/imports-dry-run.png)
 
 ## Assigned users
 
