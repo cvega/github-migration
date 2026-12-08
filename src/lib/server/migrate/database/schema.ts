@@ -41,7 +41,7 @@ export const MIGRATE_DURABLE_TABLES = [
     name: "migration_batch_items",
     purpose: "Durable batch membership",
     notes:
-      "Enforces unique source and target identities per batch and records ordered shared GHES import membership",
+      "Enforces unique source and target identities per batch and records ordered shared GHES import membership and per-member pre-upload archive check results",
   },
   {
     name: "migration_identity_mappings",
@@ -154,6 +154,8 @@ const MIGRATE_DDL = `
     migration_id TEXT NOT NULL UNIQUE REFERENCES migrations(id) ON DELETE CASCADE,
     import_number INTEGER,
     import_position INTEGER,
+    archive_missing INTEGER CHECK (archive_missing IN (0, 1)),
+    archive_problem TEXT,
     CHECK ((import_number IS NULL) = (import_position IS NULL)),
     UNIQUE (batch_id, import_number, import_position),
     PRIMARY KEY (batch_id, source_org, source_repo, target_repo)
@@ -223,7 +225,7 @@ export function pruneTerminalMigrationHistory(
 /** Migrate domain store descriptor — see `$lib/server/schemas`. */
 export const migrateStore: DomainStore = {
   domain: "migrate",
-  version: 22,
+  version: 23,
   tables: MIGRATE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(MIGRATE_DDL)).immediate();
