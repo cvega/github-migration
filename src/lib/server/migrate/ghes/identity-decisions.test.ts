@@ -9,30 +9,36 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Migration, MigrationEvent } from "$lib/migrate/types";
-import { closeStore, initStore } from "$lib/server/core/db";
+import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { mappingKey, mappingSource } from "$lib/source/mapping-key";
 import { getEvents, insertEvent } from "../database/events";
+import { saveGroupedImportPlan } from "../database/grouped-imports";
 import { listIdentityMappings, saveIdentityMappings } from "../database/identity-mappings";
 import { saveApprovedMapping } from "../database/identity-mappings.fixture";
-import { getGhesImportJobByMigrationId } from "../database/import-jobs";
+import { getGhesImportJobByMigrationId, insertGhesImportJob } from "../database/import-jobs";
 import {
   getMigration,
   hasUnreconciledGhesImport,
   insertMigration,
   isGhesSlotHeld,
   requiresManualImportReview,
+  updateMigrationState,
 } from "../database/migrations";
+import { insertSavedMigration } from "../database/saved-destination.fixture";
 import { migrateStore } from "../database/schema";
 import type { ExporterWorker } from "../exporters/worker";
 import { parseIdentityCsv } from "../identity-input";
 import { activeMigrationRuns } from "../runs/active";
 import { createMigrationRunFinisher } from "../runs/finish";
+import { claimNextGroupedImport, requeueGroupedMapping } from "../runs/queue";
+import { recoverInterruptedMigrations } from "../runs/startup-recovery";
 import { importedRepository, ownedArchive } from "./archive.fixture";
 import { bitbucketArchiveRecords } from "./archive-records";
 import {
   type ExporterGhesSourceAdapter,
   type GhesImportClient,
+  mapPreparedGroupedImport,
   runExporterGhesMigration,
 } from "./import";
 import { GhesSshClient } from "./ssh";
@@ -1397,3 +1403,135 @@ test("the public GitLab hostname from the prepared repository resolves an approv
   expect((await h.run()).state).toBe("succeeded");
   expect(sent).toContain(`user,${reported},https://ghes.example/chosen,map`);
 });
+
+test.each([EDITIONS[0]!, EDITIONS[2]!])(
+  "$name: a shared GUID holds every member for one decision, then maps both destinations in one call",
+  async (edition) => {
+    const h = harness(edition, "single");
+    const base = new URL(edition.apiUrl).origin;
+    const archivePath = join(scratch, "shared.tgz");
+    const files: Record<string, string> = {};
+    const owner = edition.upfront ? `${base}/projects/group` : `${base}/groups/group`;
+    const repository = (repo: string) =>
+      edition.upfront ? `${owner}/repos/${repo}` : `${base}/group/${repo}`;
+    const repos = ["first", "second"].map((repo) => {
+      insertSavedMigration({
+        ...h.record,
+        id: repo,
+        state: "queued",
+        batchId: "shared",
+        sourceRepo: repo,
+        targetRepo: `dst-${repo}`,
+      });
+      files[`repositories/group/${repo}.git/HEAD`] = "ref: refs/heads/main";
+      return {
+        url: repository(repo),
+        owner,
+        private: true,
+        git_url: `tarball://root/repositories/group/${repo}.git`,
+      };
+    });
+    h.ssh.mappingRecords = async () => ({
+      stdout: HEADER + repos.map(({ url }) => `repository,${url},,rename\n`).join(""),
+      stderr: "",
+    });
+    insertSavedMigration({
+      ...h.record,
+      id: "later",
+      sourceRepo: "later",
+      targetRepo: "later",
+      state: "queued",
+      batchId: "shared",
+    });
+    updateMigrationState("single", "succeeded");
+    files["repositories_1.json"] = JSON.stringify(repos);
+    files["organizations_1.json"] = JSON.stringify([{ url: repos[0]!.owner }]);
+    await Bun.write(archivePath, Bun.gzipSync(await new Bun.Archive(files).bytes()));
+    saveGroupedImportPlan("shared", [["first", "second"], ["later"]]);
+    const claim = () => claimNextGroupedImport()!;
+    let claims = claim();
+    const finish = () => {
+      for (const c of claims) activeMigrationRuns.finish(c.id, c.token);
+    };
+    insertGhesImportJob({
+      id: "shared-job",
+      migrationId: "first",
+      phase: "preparing",
+      exporterJobId: "exp",
+      archivePath,
+      archiveSha256: "hash",
+      ghesImportId: GUID,
+      sourceWasArchived: false,
+      failureReason: null,
+      createdAt: h.record.startedAt,
+      updatedAt: h.record.startedAt,
+    });
+    getDb().run("UPDATE migrations SET pipeline_step = 'source_export' WHERE id = 'first'");
+    const map = () => mapPreparedGroupedImport(claims, base, h.source, insertEvent);
+    try {
+      h.conflicts.push(HEADER + conflictRow(edition, "user"));
+      expect(await map()).toBe("needs_review");
+      for (const id of ["first", "second"])
+        expect(getMigration(id)).toMatchObject({
+          state: "reconciliation_required",
+          failureReason: expect.stringContaining("jsmith"),
+        });
+      expect(h.calls.some((call) => call.startsWith("ssh.map@"))).toBe(false);
+      expect(requeueGroupedMapping("second")).toBe(false);
+      finish();
+      const checkpoint = getGhesImportJobByMigrationId("first");
+      expect(checkpoint).toMatchObject({
+        phase: "mapping_review",
+        ghesImportId: GUID,
+        archivePath,
+        sourceWasArchived: false,
+      });
+      expect(isGhesSlotHeld()).toBe(false);
+      const later = claim();
+      expect(later.map((member) => member.id)).toEqual(["later"]);
+      updateMigrationState("later", "succeeded");
+      for (const member of later) activeMigrationRuns.finish(member.id, member.token);
+      expect(requeueGroupedMapping("second")).toBe(true);
+      expect(requeueGroupedMapping("first")).toBe(false);
+      const savedUrl = process.env.GHES_TARGET_URL;
+      const savedId = process.env.GHES_TARGET_ID;
+      try {
+        process.env.GHES_TARGET_URL = h.record.targetApiUrl;
+        process.env.GHES_TARGET_ID = h.record.targetProfileId;
+        recoverInterruptedMigrations(getDb());
+      } finally {
+        if (savedUrl === undefined) delete process.env.GHES_TARGET_URL;
+        else process.env.GHES_TARGET_URL = savedUrl;
+        if (savedId === undefined) delete process.env.GHES_TARGET_ID;
+        else process.env.GHES_TARGET_ID = savedId;
+      }
+      expect(
+        [getMigration("first"), getMigration("second")].map((m) => [m?.state, m?.failureReason]),
+      ).toEqual([
+        ["queued", null],
+        ["queued", null],
+      ]);
+      claims = claim();
+      expect(getGhesImportJobByMigrationId("first")).toEqual(checkpoint);
+      approve(h, edition, "user", "approved-login");
+      h.conflicts.push(HEADER + conflictRow(edition, "user"));
+      const maps: string[] = [];
+      h.ssh.map = async (guid, csv) => {
+        expect(guid).toBe(GUID);
+        maps.push(csv);
+        return EMPTY;
+      };
+      expect(await map()).toBe("mapped");
+      expect(maps).toHaveLength(1);
+      for (const repo of ["first", "second"])
+        expect(maps[0]).toContain(
+          `repository,${repository(repo)},https://ghes.example/target/dst-${repo},rename`,
+        );
+      expect(maps[0]).toContain("approved-login");
+      expect(h.calls.some((call) => call.startsWith("ssh.import@"))).toBe(false);
+      expect(requeueGroupedMapping("first")).toBe(false);
+    } finally {
+      finish();
+    }
+  },
+);

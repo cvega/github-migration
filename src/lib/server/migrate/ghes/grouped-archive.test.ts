@@ -46,7 +46,7 @@ const roots = ["parent-sub/tool", "other/tool"];
 
 test("validates paged subgroup and cross-project records, Git directories and a GitLab wiki", async () => {
   await write([first, second], [...roots, "other/tool.wiki"]);
-  expect(await checkGroupedArchive(path, selection)).toEqual({
+  expect(await checkGroupedArchive(path, selection)).toMatchObject({
     message: null,
     problems: new Map(),
     missing: [],

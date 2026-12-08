@@ -1,7 +1,7 @@
 import type { CreateMigrationRequest, Migration, MigrationEvent } from "$lib/migrate/types";
 import { getDb } from "$lib/server/core/db";
 import { hasStepSinceRestart, insertEvent, insertQueuedGhesWaitSteps } from "../database/events";
-import { groupedImportMembers } from "../database/grouped-imports";
+import { groupedImportMembers, hasGroupedMappingCheckpoint } from "../database/grouped-imports";
 import {
   getMigration,
   getNextQueuedMigration,
@@ -161,7 +161,7 @@ export function claimNextGroupedImport() {
           const member = getMigration(id);
           if (
             member?.state !== "queued" ||
-            hasSavedRemoteWork(id) ||
+            (hasSavedRemoteWork(id) && !(id === ids[0] && hasGroupedMappingCheckpoint(id))) ||
             isBatchAdmissionBlocked(member)
           )
             return false;
@@ -178,4 +178,30 @@ export function claimNextGroupedImport() {
     // SQLite rollback cannot release in-memory run tokens.
     if (!committed) for (const member of owned) activeMigrationRuns.finish(member.id, member.token);
   }
+}
+
+// The caller authorizes every member. No executor is started by this transition.
+export function requeueGroupedMapping(memberId: string): boolean {
+  const db = getDb();
+  return db
+    .transaction(() => {
+      const ids = groupedImportMembers(memberId);
+      const leader = ids[0];
+      if (
+        !leader ||
+        !hasGroupedMappingCheckpoint(leader) ||
+        ids.some(
+          (id) =>
+            activeMigrationRuns.hasClaim(id) ||
+            getMigration(id)?.state !== "reconciliation_required",
+        )
+      )
+        return false;
+      for (const id of ids)
+        db.query(
+          "UPDATE migrations SET state = 'queued', failure_reason = NULL, completed_at = NULL WHERE id = ?",
+        ).run(id);
+      return true;
+    })
+    .immediate();
 }

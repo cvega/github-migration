@@ -313,12 +313,11 @@ function preparedRows(
   if (!bindings) return rows;
   for (const row of rows) {
     if (row.model_name !== "organization" && row.model_name !== "repository") continue;
-    if (
-      !bindings.rows.some(
-        (bound) => bound.model_name === row.model_name && bound.source_url === row.source_url,
-      )
-    )
-      throw new Error("Prepared GHES records disagree with the archive ownership");
+    const binding = bindings.rows.find(
+      (bound) => bound.model_name === row.model_name && bound.source_url === row.source_url,
+    );
+    if (!binding) throw new Error("Prepared GHES records disagree with the archive ownership");
+    row.target_url = binding.target_url;
   }
   return bindings.firstPass ? [...rows, ...bindings.rows] : rows;
 }
@@ -354,7 +353,7 @@ export function buildGhesMigrationMap(
       row.target_url = targetUrl(webUrl, targetOrg);
       row[actionColumn] = "map";
     } else if (row.model_name === "repository") {
-      row.target_url = targetUrl(webUrl, targetOrg, targetRepo);
+      if (!bindings) row.target_url = targetUrl(webUrl, targetOrg, targetRepo);
       row[actionColumn] = "rename";
     }
     if (!row.target_url) {

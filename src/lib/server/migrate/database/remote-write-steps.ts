@@ -22,6 +22,7 @@ const appliance = {
   archive_ready: "exporter",
   transferring: "exporter",
   preparing: "guid",
+  mapping_review: "review",
   mapping: "review",
   importing: "review",
   auditing: "guid",
