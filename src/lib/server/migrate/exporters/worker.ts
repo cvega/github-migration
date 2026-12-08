@@ -17,6 +17,8 @@ export interface ExporterArchiveRequest {
   sourceHostOverride?: string | null;
   sourceOrg: string;
   sourceRepo: string;
+  /** Exact source paths following the first sourceOrg/sourceRepo in a shared export. */
+  additionalRepositories?: readonly string[];
   lockSource: boolean;
 }
 

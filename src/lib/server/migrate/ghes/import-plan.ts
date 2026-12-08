@@ -8,8 +8,8 @@ import {
 import type { TargetPlatform } from "$lib/target-platform";
 import { profiledExportBytes } from "../ports/source-runtime";
 
-const MAX_REPOSITORIES = 50;
-const MAX_BYTES = 20_000_000_000;
+export const MAX_REPOSITORIES = 50;
+export const MAX_BYTES = 20_000_000_000;
 
 type BatchItem = NonNullable<BatchMigrationRequest["items"]>[number];
 

@@ -4,9 +4,8 @@ import { lstat, rm, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { childProcessEnvironment, config } from "$lib/server/core/config";
 import type { ExporterSandboxPolicy } from "$lib/server/core/exporter-sandbox";
-import { profiledExportBytes } from "../ports/source-runtime";
 import { exporterHostOverride } from "./source-host";
-import { releaseStaging, reserveStaging } from "./staging";
+import { exportReservation, releaseStaging, reserveStaging } from "./staging";
 import type {
   ExporterArchiveRequest,
   ExporterJobStatus,
@@ -134,18 +133,10 @@ async function hash(path: string, signal?: AbortSignal): Promise<string> {
 function defaults(): DockerExporterDependencies {
   return {
     resolveSourceHost: exporterHostOverride,
-    staging: (directory, jobId, request, owner) =>
-      reserveStaging(
-        directory,
-        jobId,
-        request,
-        owner,
-        profiledExportBytes(
-          request.sourceProvider,
-          request.sourceApiUrl,
-          `${request.sourceOrg}/${request.sourceRepo}`,
-        ),
-      ),
+    staging: (directory, jobId, request, owner) => {
+      const { size, manifest } = exportReservation(request);
+      return reserveStaging(directory, jobId, request, owner, size, undefined, manifest);
+    },
     releaseStaging,
     run,
     hash,
@@ -195,6 +186,9 @@ export class DockerExporterWorker implements ExporterWorker {
   async prepare(request: ExporterArchiveRequest) {
     if (request.sourceProvider !== this.definition.provider)
       throw new TypeError(`${this.definition.displayName} source mismatch`);
+    // One checkpoint records unlock responsibility for just one repository.
+    if (request.additionalRepositories && request.lockSource)
+      throw new TypeError("Shared exports cannot lock source repositories");
     this.definition.validate?.(request);
     const jobId = this.identify(request);
     const archiveName = `${jobId}.tar.gz`;
@@ -214,6 +208,8 @@ export class DockerExporterWorker implements ExporterWorker {
       archiveDirectory,
     );
     environment.TMPDIR = `/workspace/${staging}`;
+    if (request.additionalRepositories)
+      command.arguments.push("--manifest", `${environment.TMPDIR}/repositories.csv`);
     return async (signal?: AbortSignal) => {
       try {
         const createArgs = this.createArguments(

@@ -274,3 +274,35 @@ for (const provider of ["gitlab", "bitbucket-server"] as const) {
     },
   );
 }
+
+test.each(["gitlab", "bitbucket-server"] as const)(
+  "%s launches a manifest and rejects a shared source lock",
+  async (provider) => {
+    const { worker, calls } = harness();
+    const exporter =
+      provider === "gitlab"
+        ? new GitLabExporterWorker(
+            { ...worker.config, gitlabUsername: "", gitlabToken: "" },
+            worker.dependencies,
+          )
+        : new BitbucketExporterWorker(
+            { ...worker.config, bitbucketUsername: "", bitbucketPassword: "" },
+            worker.dependencies,
+          );
+    const group = {
+      ...request,
+      sourceProvider: provider,
+      sourceApiUrl:
+        provider === "gitlab" ? request.sourceApiUrl : "https://bitbucket.example/rest/api/1.0",
+      additionalRepositories: ["other/service"],
+    };
+    await expect(exporter.submit({ ...group, lockSource: true })).rejects.toThrow("cannot lock");
+    expect(calls).toEqual([]);
+    await exporter.submit(group);
+    const args = calls[0]!.args;
+    expect(args.slice(-2)).toEqual(["--manifest", "/workspace/fixture-stage/repositories.csv"]);
+    expect(args).not.toContain("--repository");
+    expect(args).not.toContain("--namespace");
+    if (provider === "gitlab") expect(args).toContain("--lock-projects=false");
+  },
+);
