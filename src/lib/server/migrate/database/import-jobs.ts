@@ -61,6 +61,15 @@ export function insertGhesImportJob(job: GhesImportJob): void {
     );
 }
 
+/** Keep the old lock attribution durable until its replacement pending row exists. */
+export function beginGhesImportJob(job: GhesImportJob, previousId?: string): void {
+  getDb().transaction(() => {
+    if (previousId && !deleteGhesImportJob(previousId))
+      throw new Error("Prior GHES export checkpoint is missing");
+    insertGhesImportJob(job);
+  })();
+}
+
 export function getGhesImportJob(id: string): GhesImportJob | null {
   const row = getDb()
     .prepare(`SELECT ${IMPORT_JOB_COLS} FROM ghes_import_jobs WHERE id = ?`)

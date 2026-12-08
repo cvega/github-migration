@@ -2,8 +2,8 @@ import { isAbsolute } from "node:path";
 import type { Migration } from "$lib/migrate/types";
 import { findSourceProviderAdapter } from "$lib/source-provider";
 import {
+  beginGhesImportJob,
   getGhesImportJob,
-  insertGhesImportJob,
   updateGhesImportJobCheckpoint,
 } from "../database/import-jobs";
 import type { GhesImportJob } from "../ghes/job";
@@ -98,23 +98,27 @@ export async function submitExporterArchive(
   signal?: AbortSignal,
   sourceWasArchived: boolean | null = false,
   sourceHostOverride?: string | null,
+  previous?: GhesImportJob | null,
 ): Promise<GhesImportJob> {
   assertExporterMigration(migration);
   const now = new Date().toISOString();
   const jobId = Bun.randomUUIDv7();
-  insertGhesImportJob({
-    id: jobId,
-    migrationId: migration.id,
-    phase: "pending",
-    exporterJobId: null,
-    archivePath: null,
-    archiveSha256: null,
-    ghesImportId: null,
-    sourceWasArchived: null,
-    failureReason: null,
-    createdAt: now,
-    updatedAt: now,
-  });
+  beginGhesImportJob(
+    {
+      id: jobId,
+      migrationId: migration.id,
+      phase: "pending",
+      exporterJobId: null,
+      archivePath: null,
+      archiveSha256: null,
+      ghesImportId: null,
+      sourceWasArchived: previous?.sourceWasArchived ?? null,
+      failureReason: null,
+      createdAt: now,
+      updatedAt: now,
+    },
+    previous?.id,
+  );
   const request = {
     migrationId: migration.id,
     sourceProvider: migration.sourceProvider,
@@ -129,7 +133,7 @@ export async function submitExporterArchive(
   // Recovery can clean staging by its durable identity, even if preflight was interrupted.
   updateGhesImportJobCheckpoint(jobId, "pending", { exporterJobId: expectedJobId });
   const start = await worker.prepare?.(request);
-  // Only a launched exporter can lock the source. A refusal must re-read lock state on restart.
+  // A fresh observation only establishes unlock responsibility once the exporter may start.
   updateGhesImportJobCheckpoint(jobId, "exporting", {
     sourceWasArchived: sourceWasArchived ?? undefined,
   });

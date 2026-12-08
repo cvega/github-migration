@@ -10,7 +10,6 @@ import { assertExporterHostname, LoopbackSourceError } from "$lib/source/url";
 import { getSourceProviderAdapter } from "$lib/source-provider";
 import { discoverIdentityMapping, listIdentityMappings } from "../database/identity-mappings";
 import {
-  deleteGhesImportJob,
   getGhesImportJobByMigrationId,
   updateGhesImportJobCheckpoint,
 } from "../database/import-jobs";
@@ -296,16 +295,14 @@ function restartsFromExport(job: GhesImportJob, recovering: boolean): boolean {
   return job.phase === "pending" || (!recovering && TERMINAL_PHASES.includes(job.phase));
 }
 
-async function discardCheckpoint(run: StartedImport, job: GhesImportJob): Promise<void> {
+async function removePriorExportFiles(run: StartedImport, job: GhesImportJob): Promise<void> {
   if (job.exporterJobId) await removeExporter(run.worker, job.exporterJobId, job.migrationId);
   if (job.archivePath) await rm(job.archivePath, { force: true }).catch(() => {});
-  deleteGhesImportJob(job.id);
 }
 
 /** The saved checkpoint to continue from, or a new one after submitting the export. */
 async function openImportJob(run: StartedImport): Promise<GhesImportJob> {
   const saved = getGhesImportJobByMigrationId(run.migration.id);
-  const priorSourceWasLocked = saved?.sourceWasArchived ?? null;
   run.sourceUnlockRequired = Boolean(run.source.unlockSource && saved?.sourceWasArchived === false);
   if (saved?.phase === "succeeded") return saved;
   if (saved?.ghesImportId && TERMINAL_PHASES.includes(saved.phase)) {
@@ -314,18 +311,20 @@ async function openImportJob(run: StartedImport): Promise<GhesImportJob> {
     );
   }
   if (saved && !restartsFromExport(saved, run.recovering)) return saved;
-  if (saved) await discardCheckpoint(run, saved);
-  return exportSource(run, priorSourceWasLocked);
+  if (saved) await removePriorExportFiles(run, saved);
+  return exportSource(run, saved);
 }
 
 async function exportSource(
   run: StartedImport,
-  priorSourceWasLocked: boolean | null,
+  previous: GhesImportJob | null,
 ): Promise<GhesImportJob> {
   updateCheckpoint(run.migration.id, "source_export", { authMode: "env-pat" });
   const sourceHostOverride = await run.worker.resolveSourceHost?.(run.migration.sourceApiUrl);
   const sourceWasLocked =
-    priorSourceWasLocked ?? (await run.source.sourceWasLocked?.(run.migration, run.signal)) ?? null;
+    previous?.sourceWasArchived ??
+    (await run.source.sourceWasLocked?.(run.migration, run.signal)) ??
+    null;
   run.sourceUnlockRequired = Boolean(run.source.unlockSource && sourceWasLocked === false);
   announce(
     run,
@@ -339,6 +338,7 @@ async function exportSource(
     run.signal,
     sourceWasLocked,
     sourceHostOverride,
+    previous,
   );
 }
 
