@@ -125,10 +125,13 @@
 				<CompactButton onclick={() => (showAll = !showAll)}>{showAll ? "Show fewer" : "Show all"}</CompactButton>
 			</div>
 		{/if}
-		{#if entry.failures?.length || entry.mappingReview || entry.failureMessage || showActions}
+		{#if needsAdmin || entry.failures?.length || entry.mappingReview || entry.failureMessage || showActions}
 			<div class="space-y-2 border-t border-gray-700 px-4 py-3 text-sm [overflow-wrap:anywhere] {entry.status === "Failed" || needsAdmin ? "bg-red-500/10" : "bg-orange-500/10"}">
 				{#if entry.failureMessage}
 					<p class="flex gap-2"><Octicon name="alert" size={16} class="mt-0.5 shrink-0 {color}" /><span>{entry.failureMessage}</span></p>
+				{/if}
+				{#if needsAdmin}
+					<p class="pl-6 text-gray-300">Later imports in this batch wait until an administrator resolves this one.</p>
 				{/if}
 				{#each entry.failures ?? [] as failure (failure)}
 					<p class="flex gap-2">
