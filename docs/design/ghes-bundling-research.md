@@ -132,3 +132,39 @@ Before widening the production unit, establish a staged-size allowance with head
 ### Cleanup
 
 Authenticated reads returned 404 for both spike organizations after their ID-checked deletions. All fourteen uploaded archive paths were absent on the pinned SSH host. The source fixture was absent by numeric GitLab project ID. The unexpected private repository in the GHES user's personal namespace remains pending separate owner authorization for deletion. Its numeric ID, exact full name, saved GUID and matching source Git ref are recorded in private scratch for reconciliation.
+
+## Visibility while an import is locked
+
+**Neither guarantee held: the locked repository was readable over REST, and REST would not change its visibility.** Do not build visibility enforcement on setting visibility between import and unlock. An archive rewrite or another mechanism needs an owner decision.
+
+### Setup
+
+The disposable target reported GHES 3.22.5 with built-in password authentication and private mode on. The fixture was an existing public Bitbucket Server repository in a normal project, so no source write or lock was needed. The exporter recorded `private: false` and an organization record. Preparation reported one repository, one organization, two teams and one user. The map, post-map conflicts, import and failure audit succeeded with zero failed records. The experiment did not unlock. The repository landed in the spike organization with Public visibility.
+
+One disposable non-admin account with one token was a member of that organization, and the organization's base permission was Read, so the lock was the only expected denial. A control read of an ordinary public repository returned 200 for that account. No instance setting changed. Token, GUID, repository ID and tenant name stayed in private scratch.
+
+### Results while locked
+
+| Request | Site admin | Non-admin member | Anonymous |
+| --- | ---: | ---: | ---: |
+| REST repository by name | 200 | 200 | 401 |
+| REST repository by numeric ID | 200 | 200 | 401 |
+| REST commits | not run | 200 | not run |
+| Git `info/refs` upload-pack | 403 | 403 | 401 |
+| Web repository page | not run | not run | 302 to login |
+
+Git answered 403 for everyone, including the site administrator, with a message that the repository is disabled. REST returned the repository record as `public`, with the non-admin account holding pull permission, and served its commits and branches. A 250 ms Git poll during the update attempts never saw a success.
+
+A site-admin REST update to `private`, by name, by numeric ID and as `{"private": true}`, returned **403 "Repository has been locked for migration."** The same lock message came back for `internal`. Readback by name and by ID, three times two seconds apart, stayed `public` and `private: false`. The organization's private listing did not include the repository.
+
+### Anonymous access is inferred
+
+Private mode was on for every anonymous request. An existing public repository also returned 401 to anonymous REST and Git and a login redirect on web. The anonymous column therefore shows private mode, not the lock. By inference only, anonymous access has fewer rights than the signed-in account, so the lock's Git denial would cover it. No public-mode observation was made.
+
+### Not tested
+
+Unlock behavior was not exercised, because a failed safety check must not unlock. GraphQL, administrative shell commands and archive rewrite were not tried. Whether a non-member account differs from a member on REST was not tested.
+
+### Cleanup
+
+The disposable account and token, the uploaded archive and the spike organization were removed, and authenticated reads of the account, the organization and the repository by ID returned 404. The GHES private repository noted under the earlier cleanup is a separate item.
