@@ -47,6 +47,22 @@ Failures belong to one import; the other imports in the batch carry on.
 - Map: unmapped people or teams put the whole import in Needs review, using today's review state. Actions: "Open Mappings" and the existing continue action for the import.
 - After import starts: no resume. The app checks each target repository on GHES and marks the rows "On GHES, locked" or "Not created". Restart is not offered while any repository from the import is locked on GHES; an administrator checks the import on the appliance first. A "start over" action is deferred.
 
+## Assigned users
+
+This is a self-service tool: assigned users run their own migrations, and administrators step in only when the appliance itself needs attention.
+
+- Assigned users get the same New migration flow and the same batch page, limited to their assignments. Today they start only from a profile page; the profile page's Plan panel stays as a quick way to pick from one project and launches through the same grouping.
+- Repositories step: "Your projects" lists only the projects assigned to them. Each project shows where the assignment sends it ("to engineering"). One migration goes to one organization: projects assigned to a different organization are shown with "Goes to a different organization: start a separate migration for it." and can't be added. View-only assignments show "View only: you can profile it but not migrate it."
+- Target step: the destination comes from the assignment and is shown, not asked. Visibility follows the target's allowed options, as today.
+- Readiness: the same section as administrators, including the import plan and the grouping switch.
+- Batch page, for batches they started: the same import cards and actions as administrators. They can restart an import, restart without missing repositories, cancel, and continue an import once everyone is mapped. Mapping stays with administrators; each person is mapped once and covers every later import.
+- Needs an administrator: only when repositories from an import are locked on the appliance (failed after import started) or the outcome on GHES is unknown. The card says "Needs an administrator", explains why, and says nothing is expected of the user. Their other imports carry on.
+- The server allows each action only for the batch's owner, within their current assignments, as it does for single migrations today.
+
+![Assigned user: choose from your projects](mockups/imports/imports-operator-select.png)
+
+![Assigned user: their own batch](mockups/imports/imports-operator-batch.png)
+
 Messages are in [migration-preflight.md](migration-preflight.md), section "Grouped imports".
 
 ![Choosing repositories](mockups/imports/imports-select.png)
