@@ -29,6 +29,9 @@ function manifestText(chunks: readonly Buffer[], name: string): string {
 
 type Model = keyof typeof models;
 
+class ManifestError extends Error {}
+export class UnreadableArchive extends Error {}
+
 async function readManifests(
   path: string,
   repositoryOnly: boolean,
@@ -52,15 +55,20 @@ async function readManifests(
         entry.header.size > 8 * 1024 ** 2 ||
         total > 64 * 1024 ** 2
       )
-        throw new Error("Unsupported Bitbucket mapping manifest size or type");
+        throw new ManifestError("Unsupported Bitbucket mapping manifest size or type");
       const chunks: Buffer[] = [];
       for await (const chunk of entry) {
         if (!Buffer.isBuffer(chunk)) throw new Error("Unexpected non-binary archive data");
         chunks.push(chunk);
       }
-      const manifest: unknown = JSON.parse(manifestText(chunks, name));
-      if (!Array.isArray(manifest)) throw new Error("Invalid Bitbucket mapping manifest");
-      visit(name as Model, manifest);
+      try {
+        const manifest: unknown = JSON.parse(manifestText(chunks, name));
+        if (!Array.isArray(manifest)) throw new Error("Invalid Bitbucket mapping manifest");
+        visit(name as Model, manifest);
+      } catch (error) {
+        // The archive was readable even if its records cannot be used.
+        throw new ManifestError(error instanceof Error ? error.message : "Invalid manifest");
+      }
     }
   };
   await Promise.all([
@@ -93,7 +101,11 @@ export async function allRepositoriesPrivate(path: string, signal?: AbortSignal)
       }
     },
     signal,
-  );
+  ).catch((error) => {
+    signal?.throwIfAborted();
+    if (error instanceof ManifestError) throw error;
+    throw new UnreadableArchive("Local archive could not be read");
+  });
   if (!seen) throw new Error("Missing repository manifest");
   return allPrivate;
 }

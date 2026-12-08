@@ -143,6 +143,15 @@ export class KnownFailure extends Error {
     );
   }
 
+  static uploadedArchiveUnreadable(repo: string, webUrl: string): KnownFailure {
+    const host = new URL(webUrl).hostname;
+    return new KnownFailure(
+      CONSTRUCTION_TOKEN,
+      "export-preflight",
+      `${exportRepository(repo)}'s archive was sent to ${host}, but its visibility can't be confirmed because the local copy can't be read. The import was stopped before it ran, so nothing was imported. Ask an administrator to discard this migration, then start a new one.`,
+    );
+  }
+
   static archiveTooOpen(
     repo: string,
     webUrl: string,

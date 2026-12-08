@@ -1181,22 +1181,42 @@ test("a confirmed release on failure cannot authorize unlocking a later operator
   expect(h.calls).not.toContain("source.unlock");
 });
 
-test.each(["transferring", "preparing"] as const)(
-  "keeps saved %s appliance work for review on visibility refusal",
-  async (phase) => {
+const uploadedArchiveUnreadable = `GHES import ${GUID} reached preparing. group/project's archive was sent to ghes.example, but its visibility can't be confirmed because the local copy can't be read. The import was stopped before it ran, so nothing was imported. Ask an administrator to discard this migration, then start a new one.`;
+
+test.each([
+  ["transferring", "corrupt"],
+  ["preparing", "corrupt"],
+  ["preparing", "missing"],
+  ["preparing", "public"],
+  ["preparing", "unknown visibility"],
+] as const)(
+  "keeps saved %s appliance work for review when the archive is %s",
+  async (phase, archive) => {
     const h = harness("saved-visibility");
     const guid = phase === "preparing" ? GUID : null;
     withSourceUnlock(h);
     seedJob(h, phase, { ghesImportId: guid, sourceWasArchived: false });
-    writeFileSync(h.archivePath, "unreadable");
+    if (archive === "missing") rmSync(h.archivePath);
+    else if (archive === "corrupt") writeFileSync(h.archivePath, "unreadable");
+    else
+      await Bun.write(
+        h.archivePath,
+        Bun.gzipSync(
+          await new Bun.Archive({
+            "repositories_1.json": JSON.stringify([archive === "public" ? { private: false } : {}]),
+          }).bytes(),
+        ),
+      );
     const refusal = await h.resume();
     expect(refusal.state).toBe("reconciliation_required");
-    expect(refusal.failureReason).toContain("Inspect the archive on GHES before continuing.");
+    if (guid && (archive === "missing" || archive === "corrupt"))
+      expect(refusal.failureReason).toBe(uploadedArchiveUnreadable);
+    else expect(refusal.failureReason).toContain("Inspect the archive on GHES before continuing.");
     expect(job(h)).toMatchObject({ phase, ghesImportId: guid, sourceWasArchived: false });
     expect(h.calls).toEqual([]);
 
     // Confirmation and the restart transaction keep this job. The executor
-    // rechecks its saved file, which is still unreadable, without re-exporting.
+    // rechecks the saved archive without re-exporting.
     updateMigrationState(h.record.id, refusal.state);
     expect(confirmRestart(h.record.id, "target/project").state).toBe("failed");
     expect(resetMigration(h.record.id, "pending", "env-pat", "{}")).toBe(true);

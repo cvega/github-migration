@@ -29,7 +29,7 @@ import type { MigrationEventEmitter } from "../github/monitor";
 import { isMigrationRetirement } from "../runs/retirement";
 import { reportedKey } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
-import { allRepositoriesPrivate } from "./archive-records";
+import { allRepositoriesPrivate, UnreadableArchive } from "./archive-records";
 import { AFTER_IMPORT_PHASES, type GhesImportJob, type GhesImportJobPhase } from "./job";
 import {
   type ApprovedIdentities,
@@ -875,7 +875,12 @@ async function checkArchiveVisibility(run: StartedImport, job: GhesImportJob, pa
   const { sourceOrg, sourceRepo, requestOptions } = run.migration;
   const repo = `${sourceOrg}/${sourceRepo}`;
   const choice = tryParsePersistedRequestOptions(requestOptions)?.targetRepoVisibility ?? "private";
-  const allPrivate = await allRepositoriesPrivate(path, run.signal).catch(() => {
+  const allPrivate = await allRepositoriesPrivate(path, run.signal).catch((error) => {
+    if (job.phase === "preparing" && job.ghesImportId && error instanceof UnreadableArchive) {
+      throw new SavedArchiveReview(
+        KnownFailure.uploadedArchiveUnreadable(repo, run.config.profile.webUrl),
+      );
+    }
     if (job.phase !== "archive_ready") throw new SavedArchiveReview();
     run.signal?.throwIfAborted();
     throw KnownFailure.archiveVisibilityUnknown(repo);
@@ -888,9 +893,10 @@ async function checkArchiveVisibility(run: StartedImport, job: GhesImportJob, pa
 
 // A prior transfer or prepare may already have written to the appliance.
 class SavedArchiveReview extends ReconciliationRequiredError {
-  constructor() {
+  constructor(detail?: KnownFailure) {
     super(
-      "Archive visibility could not be approved for saved appliance work. Inspect the archive on GHES before continuing.",
+      detail?.message ??
+        "Archive visibility could not be approved for saved appliance work. Inspect the archive on GHES before continuing.",
     );
   }
 }
