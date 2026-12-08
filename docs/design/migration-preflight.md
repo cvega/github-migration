@@ -29,7 +29,7 @@ These appear on the import card on the batch page; a repository's own message al
 - Unrequested repository in the export: "The export for this import contains <repo>, which wasn't requested, so nothing was uploaded. Restart the import. If this repeats, the export is incomplete; report it."
 - Any other refusal before upload: "Nothing from this import was uploaded because <count> of its repositories can't be imported. Each one's reason is on its row." The row shows that repository's message from the sections above.
 - People or teams not mapped: "<count> people in this import aren't mapped on <host>: <names>. Nothing has been imported. Map them, then continue the import." Name at most five, then "and <k> more". Teams use the same sentence with "teams".
-- Failed after the import started: "This import stopped after it started on <host>. Its repositories stay locked there. An administrator needs to check the import on <host> before it can go further." Under it: "No resume and no restart while it's locked. Other imports in the batch keep their own status." Status pill: "Needs an administrator".
+- Failed after the import started: "This import stopped after it started on <host>. Its repositories stay locked there. An administrator needs to check the import on <host> before it can go further." Under it: "Later imports in this batch wait until an administrator resolves this one." Status pill: "Needs an administrator".
 - Waiting: "Starts when import <n> finishes. <host> runs one import at a time."
 - Readiness, repository over the size limit: "On its own: over the 20 GB import limit".
 
