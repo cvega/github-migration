@@ -167,6 +167,32 @@ function quarantineContradictoryRouteEvidence(db: Database, active: string, now:
   ).run(CONTRADICTORY_ROUTE_EVIDENCE_REASON, now);
 }
 
+// A shared export, upload, or import may have a checkpoint only on its leader.
+// Classify retained members together before single-run recovery can resume that job.
+function stopInterruptedGroups(db: Database, active: string, now: string): number {
+  return db
+    .prepare(
+      `WITH members AS MATERIALIZED (
+        SELECT id, item.batch_id, import_number, state,
+          (${UNRESOLVED_REMOTE_WORK_SQL} OR ${CONTRADICTORY_ROUTE_EVIDENCE_SQL}) AS uncertain
+        FROM migrations JOIN migration_batch_items item ON item.migration_id = id
+        WHERE item.import_position IS NOT NULL AND ${active}
+      ), interrupted AS (
+        SELECT batch_id, import_number, MAX(uncertain) AS needs_review
+        FROM members GROUP BY batch_id, import_number HAVING MAX(state != 'queued')
+      )
+      UPDATE migrations SET
+        state = CASE WHEN needs_review THEN 'reconciliation_required' ELSE 'failed' END,
+        failure_reason = CASE WHEN needs_review
+          THEN 'Server restarted with an unresolved shared import. An administrator must check the import before continuing.'
+          ELSE 'Server restarted during shared import before any remote write' END,
+        completed_at = ?
+      FROM members JOIN interrupted USING (batch_id, import_number)
+      WHERE migrations.id = members.id`,
+    )
+    .run(now).changes;
+}
+
 /** Named SQLite bindings for every known source provider, plus `$now`. */
 function knownProviderBindings(now: string): {
   bindings: Record<string, string>;
@@ -232,10 +258,11 @@ function stopUnrecoverableRuns(db: Database, now: string): number {
 export function recoverInterruptedMigrations(db: Database, nowMs: number = Date.now()): void {
   const now = new Date(nowMs).toISOString();
   const active = `state IN (${migrationStatesSql(ACTIVE_MIGRATION_STATES)}) AND id NOT LIKE 'seed-%'`;
+  const groupsStopped = stopInterruptedGroups(db, active, now);
   stopUnsupportedConnections(db, active, now);
   failInconsistentSavedDestinations(db, now);
   quarantineContradictoryRouteEvidence(db, active, now);
-  const stopped = stopUnrecoverableRuns(db, now);
+  const stopped = groupsStopped + stopUnrecoverableRuns(db, now);
   if (stopped > 0) {
     console.log(
       `[migrate] Stopped ${stopped} interrupted migration(s); check Failed and Needs review before restarting`,
