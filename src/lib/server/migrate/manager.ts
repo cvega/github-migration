@@ -16,7 +16,8 @@ import { getDb } from "$lib/server/core/db";
 import { safeErrorReason } from "$lib/server/core/safe-error";
 import { admittedVisibility, VisibilityError } from "$lib/server/core/target-visibility";
 import { getMigrationTargetProfile, requireMigrationTargetProfile } from "$lib/server/core/targets";
-import { getSourceProjectIdentity, getSourceProviderAdapter } from "$lib/source-provider";
+import { getSourceProviderAdapter } from "$lib/source-provider";
+import { normalizedBatchRequests } from "./batch-requests";
 import {
   getBatchItemKeys,
   getBatchListItem,
@@ -651,25 +652,6 @@ export function confirmRestart(migrationId: string, confirmation: string): Migra
   return getMigration(migrationId) as Migration;
 }
 
-function normalizedBatchRequests(request: BatchMigrationRequest, batchId: string) {
-  const sourceProvider = request.sourceProvider ?? "github";
-  const { items, repos, groupRepositories: _group, ...options } = request;
-  const keys = getBatchItemKeys(batchId);
-  const selected: (CreateMigrationRequest & { targetRepo: string })[] = [];
-  for (const item of items ??
-    repos?.map((sourceRepo) => ({ sourceRepo, targetRepo: undefined })) ??
-    []) {
-    const sourceRepo = item.sourceRepo.trim();
-    if (!sourceRepo) continue;
-    const targetRepo = item.targetRepo || getSourceProjectIdentity(sourceProvider, sourceRepo).name;
-    const key = `${sourceRepo}\0${targetRepo}`.toLowerCase();
-    if (keys.has(key)) continue;
-    keys.add(key);
-    selected.push({ ...options, sourceProvider, sourceRepo, targetRepo });
-  }
-  return selected;
-}
-
 function admitSharedBatch(
   batchId: string,
   groups: NonNullable<ReturnType<typeof planGhesImports>>["imports"],
@@ -708,7 +690,7 @@ export function startBatch(
   const scopeError = validateCredentialScope(request);
   if (scopeError) throw new TypeError(scopeError);
   const batchId = requestedBatchId ?? Bun.randomUUIDv7();
-  const items = normalizedBatchRequests(request, batchId);
+  const items = normalizedBatchRequests(request, getBatchItemKeys(batchId));
   const plan =
     request.groupRepositories !== false &&
     items.length &&
