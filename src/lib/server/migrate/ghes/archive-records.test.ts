@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "csv-parse/sync";
-import { allRepositoriesPrivate, bitbucketArchiveRecords } from "./archive-records";
+import { bitbucketArchiveRecords, inspectRepositoryArchive } from "./archive-records";
 import { bytesOf, INVALID_UTF8, utf8 } from "./ssh-bytes.fixture";
 
 let dir: string;
@@ -147,7 +147,7 @@ test.each(["[]", "null", "[null]", "[{}]", '[{"private":"false"}]', '[{"private"
       "repositories_1.json": '[{"private":false}]',
       "repositories_2.json": records,
     });
-    await expect(allRepositoriesPrivate(path)).rejects.toThrow();
+    await expect(inspectRepositoryArchive(path)).rejects.toThrow();
   },
 );
 
@@ -159,5 +159,5 @@ test("requires a root repository manifest", async () => {
       await new Bun.Archive({ "nested/repositories_1.json": '[{"private":true}]' }).bytes(),
     ),
   );
-  await expect(allRepositoriesPrivate(path)).rejects.toThrow("Missing repository manifest");
+  await expect(inspectRepositoryArchive(path)).rejects.toThrow("Missing repository manifest");
 });

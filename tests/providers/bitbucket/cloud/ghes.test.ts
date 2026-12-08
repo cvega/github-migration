@@ -65,8 +65,11 @@ test.each(["success", "lost import reply", "public source", "public chosen"])(
     });
     const ssh = GhesSshClient.prototype;
     const reply = { stdout: "", stderr: "" };
-    using network = spyOn(globalThis, "fetch").mockRejectedValue(
-      new Error("offline"),
+    using network = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(async (input: RequestInfo | URL) => {
+        if (String(input) !== "https://ghes.invalid/api/v3/repos/landing/renamed") throw new Error("Unexpected network request");
+        return Response.json({ owner: { login: "landing", type: "Organization" }, name: "renamed" });
+      }, { preconnect: fetch.preconnect }),
     );
     using connect = spyOn(ssh, "connect").mockResolvedValue();
     using capacity = spyOn(ssh, "availableUploadBytes").mockResolvedValue(1e9);
@@ -89,6 +92,10 @@ test.each(["success", "lost import reply", "public source", "public chosen"])(
     using submit = spyOn(ssh, "import").mockImplementation(async () => {
       if (!success) throw new Error("fixture disconnect");
       return reply;
+    });
+    using owner = spyOn(ssh, "repositoryAudit").mockResolvedValue({
+      stdout: "model_name,source_url,target_url,state\nrepository,https://bitbucket.org/example/widget,https://ghes.invalid/landing/renamed,renamed\n",
+      stderr: "",
     });
     using audit = spyOn(ssh, "auditFailures").mockResolvedValue(reply);
     using unlock = spyOn(ssh, "unlock").mockResolvedValue(reply);
@@ -148,7 +155,7 @@ test.each(["success", "lost import reply", "public source", "public chosen"])(
       }
       expect(conflicts).toHaveBeenCalledTimes(1);
       const completed = success ? 1 : 0;
-      for (const command of [audit, unlock, cleanup, counts])
+      for (const command of [audit, owner, unlock, cleanup, counts])
         expect(command).toHaveBeenCalledTimes(completed);
       if (success) {
         // Model shutdown just after the import acknowledgement and before the audit.
@@ -169,7 +176,7 @@ test.each(["success", "lost import reply", "public source", "public chosen"])(
         expect(prepare).toHaveBeenCalledTimes(1);
         expect(submit).toHaveBeenCalledTimes(1);
       }
-      expect(network).not.toHaveBeenCalled();
+      expect(network).toHaveBeenCalledTimes(success ? 2 : 0);
     } finally {
       configureMigrationSourceRuntime(previous!);
       closeStore();

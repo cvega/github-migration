@@ -1,0 +1,47 @@
+{
+  "provenance": {
+    "kind": "real-export",
+    "note": "bbs-exporter 1.13.0, one repository in a normal project, releases excluded. Hosts renamed; only ownership fields kept."
+  },
+  "records": {
+    "organizations": [
+      {
+        "type": "organization",
+        "url": "https://bitbucket.example/projects/PROF01",
+        "login": "PROF01",
+        "name": "Profile Lab 01"
+      }
+    ],
+    "repositories": [
+      {
+        "type": "repository",
+        "url": "https://bitbucket.example/projects/PROF01/repos/service-01",
+        "owner": "https://bitbucket.example/projects/PROF01",
+        "name": "service-01",
+        "private": true,
+        "git_url": "tarball://root/repositories/PROF01/service-01.git"
+      }
+    ],
+    "users": [
+      {
+        "type": "user",
+        "url": "https://bitbucket.example/users/admin",
+        "login": "admin"
+      }
+    ],
+    "teams": [
+      {
+        "type": "team",
+        "url": "https://bitbucket.example/admin/groups/view?name=profile-fixture-01#PROF01",
+        "organization": "https://bitbucket.example/projects/PROF01",
+        "name": "profile-fixture-01"
+      },
+      {
+        "type": "team",
+        "url": "https://bitbucket.example/admin/groups/view?name=project_admin_access#PROF01",
+        "organization": "https://bitbucket.example/projects/PROF01",
+        "name": "project_admin_access"
+      }
+    ]
+  }
+}

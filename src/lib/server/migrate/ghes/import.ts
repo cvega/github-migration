@@ -29,12 +29,14 @@ import type { MigrationEventEmitter } from "../github/monitor";
 import { isMigrationRetirement } from "../runs/retirement";
 import { reportedKey } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
-import { allRepositoriesPrivate, UnreadableArchive } from "./archive-records";
+import { inspectRepositoryArchive, UnreadableArchive } from "./archive-records";
 import { AFTER_IMPORT_PHASES, type GhesImportJob, type GhesImportJobPhase } from "./job";
 import {
   type ApprovedIdentities,
   type ApprovedIdentity,
   approvedBitbucketRecords,
+  archiveDestinationRows,
+  auditedRepository,
   buildGhesMigrationMap,
   checkGhesRows,
   countGhesAuditFailures,
@@ -150,6 +152,7 @@ class UnreadableOutputStop extends KnownPreImportStop {
   }
 }
 class ReconciliationRequiredError extends GhesImportDiagnostic {}
+class ImportedOwnerUnconfirmed extends ReconciliationRequiredError {}
 /** The admitted route no longer matches configuration; saved checkpoints stay exactly as they are. */
 class RouteConfigurationChangedError extends ReconciliationRequiredError {}
 
@@ -165,6 +168,7 @@ export type GhesImportClient = Pick<
   | "mappingRecords"
   | "map"
   | "import"
+  | "repositoryAudit"
   | "auditFailures"
   | "unlock"
   | "removeArchive"
@@ -181,6 +185,7 @@ export interface ExporterGhesSourceAdapter {
   /** Whether a user login already exists on GHES. */
   targetLoginExists?(config: GhesTargetConnectionConfig, login: string): Promise<boolean>;
   localMappingRecords?(archivePath: string, signal?: AbortSignal): Promise<string>;
+  readImportedRepository?: typeof readImportedRepository;
   fetchTargetCounts?: typeof fetchMigrationTargetCounts;
   sourceWasLocked?(migration: Migration, signal?: AbortSignal): Promise<boolean>;
   unlockSource?(migration: Migration): Promise<void>;
@@ -209,6 +214,7 @@ interface ImportRun {
 /** A run whose target configuration and source were validated. */
 interface StartedImport extends ImportRun {
   config: GhesTargetConnectionConfig;
+  archiveRows?: ReturnType<typeof archiveDestinationRows>;
   worker: ExporterWorker;
 }
 
@@ -804,6 +810,7 @@ async function applyMappings(
   const { users, teams, pending, verifyDecisions } = mappingDecisions(run, sourceKind, records);
   if (upfront) records = approvedBitbucketRecords(records, users, teams);
   const applied = new Set<string>();
+  let previousConflicts: string | undefined;
   for (;;) {
     stopForMissingDecisions(run, guid, pending(conflicts, records));
     const taken = await verifyDecisions(reportedUsers(conflicts, records));
@@ -819,9 +826,14 @@ async function applyMappings(
       targetRepo,
       users,
       teams,
+      run.archiveRows && { rows: run.archiveRows, firstPass: applied.size === 0 },
     );
     if (!mapping) return;
-    if (applied.size >= MAX_MAPPING_PASSES || applied.has(mapping)) {
+    if (
+      applied.size >= MAX_MAPPING_PASSES ||
+      applied.has(mapping) ||
+      conflicts === previousConflicts
+    ) {
       throw new GhesImportDiagnostic(
         "GHES conflicts remain after applying target mappings; resolve them before importing",
       );
@@ -829,6 +841,7 @@ async function applyMappings(
     if (applied.size > 0)
       announce(run, "mapping", "Resolving conflicts revealed by GHES target mappings");
     applied.add(mapping);
+    previousConflicts = conflicts;
     conflicts = await applyMappingPass(run, appliance, job, guid, mapping, upfront);
     records = "";
   }
@@ -851,15 +864,60 @@ async function importArchive(
 async function auditImport(
   run: StartedImport,
   appliance: Appliance,
-  job: GhesImportJob,
   guid: string,
 ): Promise<GhesImportJob> {
   announce(run, "auditing", "Checking for GHES import errors");
   const failures = countGhesAuditFailures((await appliance.ssh.auditFailures(guid)).stdout);
   if (failures > 0)
     throw new GhesImportDiagnostic(`GHES import audit found ${failures} failed record(s)`);
-  updateGhesImportJobCheckpoint(job.id, "unlocking");
   return reloadJob(run.migration.id);
+}
+
+async function readImportedRepository(
+  config: GhesTargetConnectionConfig,
+  owner: string,
+  repo: string,
+  signal?: AbortSignal,
+) {
+  const client = createSingleClient({ token: config.siteAdminToken }, config.profile.apiUrl, {
+    fetch,
+  });
+  const { data } = await client.repos.get({ owner, repo, request: { signal, redirect: "manual" } });
+  return { owner: data.owner.login, type: data.owner.type, name: data.name };
+}
+
+async function confirmImportedOwner(run: StartedImport, ssh: GhesImportClient, guid: string) {
+  const { sourceOrg, sourceRepo, targetOrg, targetRepo } = run.migration;
+  const read = run.source.readImportedRepository ?? readImportedRepository;
+  const audit = await ssh
+    .repositoryAudit(guid)
+    .then((result) => auditedRepository(result.stdout, run.config.profile.webUrl))
+    .catch(() => null);
+  const matches =
+    audit?.owner?.toLowerCase() === targetOrg.toLowerCase() &&
+    audit.name?.toLowerCase() === targetRepo.toLowerCase();
+  const found = matches
+    ? await read(run.config, targetOrg, targetRepo, run.signal).catch(() => null)
+    : null;
+  const actualOwner = matches ? found?.owner : audit?.owner;
+  const host = new URL(run.config.profile.webUrl).hostname;
+  if (
+    actualOwner &&
+    actualOwner.toLowerCase() !== targetOrg.toLowerCase() &&
+    /^[a-z0-9-]+$/i.test(actualOwner)
+  ) {
+    throw new ImportedOwnerUnconfirmed(
+      `${sourceOrg}/${sourceRepo} was imported to ${actualOwner} instead of ${targetOrg} and stays locked. Ask an administrator to check the import on ${host} before continuing.`,
+    );
+  }
+  if (
+    found?.type !== "Organization" ||
+    found.owner.toLowerCase() !== targetOrg.toLowerCase() ||
+    found.name.toLowerCase() !== targetRepo.toLowerCase()
+  )
+    throw new ImportedOwnerUnconfirmed(
+      `${sourceOrg}/${sourceRepo} was imported, but ${host} didn't confirm it as ${targetOrg}/${targetRepo}, so it stays locked. Ask an administrator to check the import on ${host} before continuing.`,
+    );
 }
 
 async function unlockRepository(
@@ -868,11 +926,14 @@ async function unlockRepository(
   job: GhesImportJob,
   guid: string,
 ): Promise<void> {
-  if (job.phase !== "unlocking") {
+  if (job.phase !== "unlocking" && job.phase !== "auditing") {
     throw new ReconciliationRequiredError(
       `GHES import job reached unexpected completion phase '${job.phase}'`,
     );
   }
+  await confirmImportedOwner(run, appliance.ssh, guid);
+  run.signal?.throwIfAborted();
+  updateGhesImportJobCheckpoint(job.id, "unlocking");
   announce(run, "unlocking", "Unlocking imported GHES repository");
   await appliance.ssh.unlock(guid);
   updateGhesImportJobCheckpoint(job.id, "succeeded");
@@ -884,11 +945,14 @@ async function removeArchives(appliance: Appliance, archivePath: string): Promis
   await rm(archivePath, { force: true }).catch(() => {});
 }
 
-async function checkArchiveVisibility(run: StartedImport, job: GhesImportJob, path: string) {
+async function checkArchivePreflight(run: StartedImport, job: GhesImportJob, path: string) {
   const { sourceOrg, sourceRepo, requestOptions } = run.migration;
   const repo = `${sourceOrg}/${sourceRepo}`;
   const choice = tryParsePersistedRequestOptions(requestOptions)?.targetRepoVisibility ?? "private";
-  const allPrivate = await allRepositoriesPrivate(path, run.signal).catch((error) => {
+  const { allPrivate, ownership, noOrganization } = await inspectRepositoryArchive(
+    path,
+    run.signal,
+  ).catch((error) => {
     if (job.phase === "preparing" && job.ghesImportId && error instanceof UnreadableArchive) {
       throw new SavedArchiveReview(
         KnownFailure.uploadedArchiveUnreadable(repo, run.config.profile.webUrl),
@@ -902,6 +966,24 @@ async function checkArchiveVisibility(run: StartedImport, job: GhesImportJob, pa
     if (job.phase !== "archive_ready") throw new SavedArchiveReview();
     throw KnownFailure.archiveTooOpen(repo, run.config.profile.webUrl, choice);
   }
+  const slug = sourceRepo.split("/").at(-1);
+  if (
+    !ownership ||
+    (ownership.name !== slug && new URL(ownership.repository).pathname.split("/").at(-1) !== slug)
+  ) {
+    const detail = KnownFailure.archiveOwnerMissing(
+      repo,
+      noOrganization ? getSourceProviderAdapter(run.source.provider).ghes.ownerLabel : undefined,
+    );
+    if (job.phase !== "archive_ready") throw new SavedArchiveReview(detail);
+    throw detail;
+  }
+  run.archiveRows = archiveDestinationRows(
+    ownership,
+    run.config.profile.webUrl,
+    run.migration.targetOrg,
+    run.migration.targetRepo,
+  );
 }
 
 // A prior transfer or prepare may already have written to the appliance.
@@ -925,7 +1007,7 @@ async function importFromCheckpoint(run: StartedImport, opened: GhesImportJob): 
   }
   if (job.phase === "archive_ready") await releaseExporter(run, job);
   if (["archive_ready", "transferring", "preparing"].includes(job.phase))
-    await checkArchiveVisibility(run, job, archivePath);
+    await checkArchivePreflight(run, job, archivePath);
   const appliance = await connectAppliance(run, archivePath);
   if (job.phase === "archive_ready" || job.phase === "transferring") {
     await transferArchive(run, appliance, job, archivePath);
@@ -937,7 +1019,7 @@ async function importFromCheckpoint(run: StartedImport, opened: GhesImportJob): 
     await applyMappings(run, appliance, archivePath, guid, job);
     job = await importArchive(run, appliance, job, guid);
   }
-  if (job.phase === "auditing") job = await auditImport(run, appliance, job, guid);
+  if (job.phase === "auditing") job = await auditImport(run, appliance, guid);
   await unlockRepository(run, appliance, job, guid);
   await removeArchives(appliance, archivePath);
 }
@@ -975,7 +1057,11 @@ function uncertainApplianceStep(error: unknown, current: GhesImportJob | null): 
  * it, the cause. Any other error's text stays hidden behind a generic word.
  */
 function failureReason(error: unknown, current: GhesImportJob | null, aborted: boolean): string {
-  if (isKnownFailure(error) && error.code === "export-preflight") return error.message;
+  if (
+    error instanceof ImportedOwnerUnconfirmed ||
+    (isKnownFailure(error) && error.code === "export-preflight")
+  )
+    return error.message;
   if (error instanceof ExporterSourceResolutionError || error instanceof LoopbackSourceError)
     return error.message;
   const phase = current?.phase ?? "initialization";

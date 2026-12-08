@@ -34,7 +34,7 @@ export class UnreadableArchive extends Error {}
 
 async function readManifests(
   path: string,
-  repositoryOnly: boolean,
+  ownershipOnly: boolean,
   visit: (name: Model, records: unknown[]) => void,
   signal?: AbortSignal,
 ) {
@@ -45,7 +45,7 @@ async function readManifests(
       const name = /^(?:\.\/)?(organizations|repositories|users|teams)_\d+\.json$/.exec(
         entry.header.name,
       )?.[1];
-      if (!name || (repositoryOnly && name !== "repositories")) {
+      if (!name || (ownershipOnly && name !== "repositories" && name !== "organizations")) {
         entry.resume();
         continue;
       }
@@ -80,13 +80,19 @@ async function readManifests(
   ]);
 }
 
-export async function allRepositoriesPrivate(path: string, signal?: AbortSignal) {
-  let seen = false;
+export async function inspectRepositoryArchive(path: string, signal?: AbortSignal) {
+  const organizations: unknown[] = [];
+  const repositories: { owner: unknown; url: unknown; name: unknown }[] = [];
   let allPrivate = true;
   await readManifests(
     path,
     true,
-    (_name, records) => {
+    (name, records) => {
+      if (name === "organizations") {
+        for (const row of records)
+          organizations.push(row && typeof row === "object" && "url" in row ? row.url : null);
+        return;
+      }
       if (!records.length) throw new Error("Empty repository manifest");
       for (const item of records) {
         if (
@@ -96,7 +102,11 @@ export async function allRepositoriesPrivate(path: string, signal?: AbortSignal)
           typeof item.private !== "boolean"
         )
           throw new Error("Missing repository visibility");
-        seen = true;
+        repositories.push({
+          owner: "owner" in item ? item.owner : null,
+          url: "url" in item ? item.url : null,
+          name: "name" in item ? item.name : null,
+        });
         if (!item.private) allPrivate = false;
       }
     },
@@ -106,8 +116,23 @@ export async function allRepositoriesPrivate(path: string, signal?: AbortSignal)
     if (error instanceof ManifestError) throw error;
     throw new UnreadableArchive("Local archive could not be read");
   });
-  if (!seen) throw new Error("Missing repository manifest");
-  return allPrivate;
+  if (!repositories.length) throw new Error("Missing repository manifest");
+  const [organization] = organizations;
+  const [repo] = repositories;
+  const repository = repo?.url;
+  const owned =
+    organizations.length === 1 &&
+    repositories.length === 1 &&
+    typeof organization === "string" &&
+    URL.canParse(organization) &&
+    repo?.owner === organization &&
+    typeof repository === "string" &&
+    URL.canParse(repository);
+  return {
+    allPrivate,
+    noOrganization: organizations.length === 0,
+    ownership: owned ? { organization, repository, name: repo.name } : null,
+  };
 }
 
 export async function bitbucketArchiveRecords(path: string, signal?: AbortSignal): Promise<string> {

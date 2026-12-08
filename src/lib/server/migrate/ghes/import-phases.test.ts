@@ -22,7 +22,7 @@ import { exporterHostOverride } from "../exporters/source-host";
 import { ExporterOwnershipError, type ExporterWorker } from "../exporters/worker";
 import { confirmRestart } from "../manager";
 import { MigrationRetired } from "../runs/retirement";
-import { privateArchive } from "./archive.fixture";
+import { importedRepository, privateArchive } from "./archive.fixture";
 import {
   type ExporterGhesSourceAdapter,
   type GhesImportClient,
@@ -83,8 +83,15 @@ interface Harness {
  * import-job phase at the moment of the call, so tests can assert that each
  * checkpoint was written before the remote step it protects.
  */
-function harness(id: string, options = {}): Harness {
+function harness(
+  id: string,
+  options = {},
+  sourceRepo = "project",
+  provider: ExporterGhesSourceAdapter["provider"] = "gitlab",
+): Harness {
   const record = migration(id);
+  record.sourceProvider = provider;
+  record.sourceRepo = sourceRepo;
   record.requestOptions = JSON.stringify(options);
   insertMigration(record);
   const calls: string[] = [];
@@ -145,6 +152,7 @@ function harness(id: string, options = {}): Harness {
       log("ssh.import");
       return EMPTY;
     },
+    repositoryAudit: async () => importedRepository,
     auditFailures: async () => {
       log("ssh.auditFailures");
       return EMPTY;
@@ -159,7 +167,7 @@ function harness(id: string, options = {}): Harness {
     },
   };
   const source: ExporterGhesSourceAdapter = {
-    provider: "gitlab",
+    provider,
     displayName: "GitLab",
     getConfig: () =>
       ({
@@ -171,6 +179,7 @@ function harness(id: string, options = {}): Harness {
     verifyTargetUser: async (_config, login) => {
       log(`source.verify ${login}`);
     },
+    readImportedRepository: async (_config, owner, name) => ({ owner, name, type: "Organization" }),
     fetchTargetCounts: async () => ({
       commits: 0,
       branches: 0,
@@ -249,6 +258,8 @@ const AFTER_ARCHIVE_READY = [
   `ssh.prepare guid=null@preparing`,
   "ssh.conflicts@preparing",
   "ssh.mappingRecords@preparing",
+  "ssh.map@mapping",
+  "ssh.conflicts@mapping",
   "ssh.import@importing",
   "ssh.auditFailures@auditing",
   "ssh.unlock@unlocking",
@@ -333,7 +344,7 @@ describe("GHES import phase transitions", () => {
     };
     await h.run();
     expect(h.calls).toContain("ssh.prepare guid=null@preparing");
-    expect(seen).toEqual([GUID]);
+    expect(seen).toEqual([GUID, GUID]);
   });
 });
 
@@ -425,14 +436,14 @@ describe("GHES import recovery from each checkpoint", () => {
       guid: GUID,
       state: "succeeded",
       finalPhase: "succeeded",
-      calls: ["ssh.connect@auditing", ...AFTER_ARCHIVE_READY.slice(6)],
+      calls: ["ssh.connect@auditing", ...AFTER_ARCHIVE_READY.slice(8)],
     },
     {
       phase: "unlocking",
       guid: GUID,
       state: "succeeded",
       finalPhase: "succeeded",
-      calls: ["ssh.connect@unlocking", ...AFTER_ARCHIVE_READY.slice(7)],
+      calls: ["ssh.connect@unlocking", ...AFTER_ARCHIVE_READY.slice(9)],
     },
     {
       phase: "succeeded",
@@ -1301,3 +1312,150 @@ test.each(["archive_ready", "transferring", "preparing"] as const)(
     expect(h.calls.includes("ssh.upload@transferring")).toBe(!prepared);
   },
 );
+
+test.each([
+  "gitlab-user-namespace",
+  "bitbucket-personal",
+  "gitlab-subgroup",
+  "gitlab-group",
+  "bitbucket-project",
+])("checks archive ownership before appliance contact with %s records", async (fixture) => {
+  const { records } = await Bun.file(`tests/fixtures/ghes-ownership/${fixture}.json`).json();
+  const repo = records.repositories[0];
+  const bitbucket = fixture.startsWith("bitbucket");
+  const h = harness(fixture, {}, repo.name, bitbucket ? "bitbucket-server" : "gitlab");
+  h.ssh.mappingRecords = async () => ({
+    stdout: `model_name,source_url,target_url,state\nrepository,${repo.url},,exported\n`,
+    stderr: "",
+  });
+  let mapping = "";
+  h.ssh.map = async (_guid, csv) => {
+    mapping = csv;
+    return EMPTY;
+  };
+  await Bun.write(
+    h.archivePath,
+    Bun.gzipSync(
+      await new Bun.Archive({
+        "repositories_1.json": JSON.stringify([repo]),
+        "organizations_1.json": JSON.stringify(records.organizations),
+      }).bytes(),
+    ),
+  );
+  seedJob(h, "archive_ready");
+  const result = await h.resume();
+  if (records.organizations.length) {
+    expect(result.state).toBe("succeeded");
+    expect(mapping).toContain(`organization,${repo.owner},https://ghes.example/target,map`);
+    expect(mapping).toContain(`repository,${repo.url},https://ghes.example/target/project,rename`);
+  } else {
+    expect(result.failureReason).toContain(
+      `belongs to a personal namespace, and GHES imports need a repository owned by a ${bitbucket ? "Bitbucket project" : "GitLab group"}.`,
+    );
+    expect(h.calls).not.toContain("ssh.connect@archive_ready");
+  }
+});
+
+test.each(["auditing", "unlocking"] as const)(
+  "keeps the %s checkpoint and target lock when owner readback disagrees",
+  async (phase) => {
+    const h = harness("wrong-owner");
+    seedJob(h, phase, { ghesImportId: GUID });
+    h.source.readImportedRepository = async () => ({
+      owner: "alice",
+      name: "project",
+      type: "User",
+    });
+    const result = await h.resume();
+    expect(result.state).toBe("reconciliation_required");
+    expect(result.failureReason).toBe(
+      "group/project was imported to alice instead of target and stays locked. Ask an administrator to check the import on ghes.example before continuing.",
+    );
+    expect(job(h)).toMatchObject({ phase, ghesImportId: GUID });
+    expect(h.calls.some((call) => call.startsWith("ssh.unlock"))).toBe(false);
+  },
+);
+
+test.each(["unrelated organization", "extra repository", "wrong repository"])(
+  "rejects %s before upload",
+  async (scenario) => {
+    const h = harness("mismatch");
+    const repo = {
+      private: true,
+      name: "project",
+      url: "https://gitlab.example/group/project",
+      owner: "https://gitlab.example/group",
+    };
+    if (scenario === "wrong repository") {
+      repo.name = "other";
+      repo.url += "-other";
+    }
+    await Bun.write(
+      h.archivePath,
+      Bun.gzipSync(
+        await new Bun.Archive({
+          "repositories_1.json": JSON.stringify(
+            scenario === "extra repository" ? [repo, repo] : [repo],
+          ),
+          "organizations_1.json": JSON.stringify([
+            {
+              url:
+                scenario === "unrelated organization" ? "https://gitlab.example/other" : repo.owner,
+            },
+          ]),
+        }).bytes(),
+      ),
+    );
+    seedJob(h, "archive_ready");
+    expect(await h.resume()).toMatchObject({
+      state: "failed",
+      failureReason:
+        "group/project's export doesn't show which organization owns it, so it wasn't uploaded. Export it again, then restart. If this repeats, the export is incomplete; report it.",
+    });
+    expect(h.calls).not.toContain("ssh.connect@archive_ready");
+  },
+);
+
+test.each(["unrelated URL", "pending rename", "404"])(
+  "keeps the GUID and lock on %s after import",
+  async (scenario) => {
+    const h = harness("unconfirmed", {}, "source-project");
+    seedJob(h, "auditing", { ghesImportId: GUID });
+    if (scenario === "404")
+      h.source.readImportedRepository = async () => {
+        throw new Error("untrusted response");
+      };
+    else
+      h.ssh.repositoryAudit = async () => ({
+        ...importedRepository,
+        stdout: importedRepository.stdout.replace(
+          scenario === "pending rename" ? ",renamed" : "/target/project",
+          scenario === "pending rename" ? ",rename" : "/personal/project",
+        ),
+      });
+    const result = await h.resume();
+    expect(result.state).toBe("reconciliation_required");
+    expect(result.failureReason).toBe(
+      scenario === "unrelated URL"
+        ? "group/source-project was imported to personal instead of target and stays locked. Ask an administrator to check the import on ghes.example before continuing."
+        : "group/source-project was imported, but ghes.example didn't confirm it as target/project, so it stays locked. Ask an administrator to check the import on ghes.example before continuing.",
+    );
+    expect(job(h)).toMatchObject({ phase: "auditing", ghesImportId: GUID });
+    expect(h.calls.some((call) => call.startsWith("ssh.unlock"))).toBe(false);
+  },
+);
+
+test("stops before mapping or importing when the prepared owner differs from the local archive", async () => {
+  const h = harness("different-owner");
+  seedJob(h, "preparing", { ghesImportId: GUID });
+  h.ssh.mappingRecords = async () => ({
+    stdout:
+      "model_name,source_url,target_url,state\norganization,https://gitlab.example/other,,exported\n",
+    stderr: "",
+  });
+  expect((await h.resume()).state).toBe("failed");
+  expect(
+    h.calls.some((call) => call.startsWith("ssh.map@") || call.startsWith("ssh.import@")),
+  ).toBe(false);
+  expect(job(h)).toMatchObject({ phase: "preparing", ghesImportId: GUID });
+});

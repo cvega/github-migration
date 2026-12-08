@@ -1,0 +1,27 @@
+{
+  "provenance": {
+    "kind": "serializer-derived-unverified",
+    "note": "NOT a live export and UNVERIFIED against a running Bitbucket Server. Built from bbs-exporter 1.13.0 repository_exporter (user_project? is key.start_with?(\"~\"): serializes only the project owner as a user and skips export_project), repository_serializer git_url (project key + slug) and the owner URL taken from the project's links.self. The real owner URL for a personal project (assumed /users/<slug>) was not observed because no ~user repository exists on the dev source and this task was read-only."
+  },
+  "records": {
+    "organizations": [],
+    "repositories": [
+      {
+        "type": "repository",
+        "url": "https://bitbucket.example/users/alice/repos/notes",
+        "owner": "https://bitbucket.example/users/alice",
+        "name": "notes",
+        "private": true,
+        "git_url": "tarball://root/repositories/~ALICE/notes.git"
+      }
+    ],
+    "users": [
+      {
+        "type": "user",
+        "url": "https://bitbucket.example/users/alice",
+        "login": "alice"
+      }
+    ],
+    "teams": []
+  }
+}

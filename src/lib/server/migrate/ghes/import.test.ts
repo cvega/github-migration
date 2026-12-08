@@ -19,7 +19,7 @@ import { activeMigrationRuns } from "../runs/active";
 import { createMigrationRunFinisher } from "../runs/finish";
 import { drainMigrationQueue, shouldQueueMigration } from "../runs/queue";
 import { MigrationRetired } from "../runs/retirement";
-import { privateArchive } from "./archive.fixture";
+import { importedRepository, ownedArchive, privateArchive } from "./archive.fixture";
 import {
   defaultGhesWait,
   type ExporterGhesSourceAdapter,
@@ -81,6 +81,7 @@ function adapter(worker: ExporterWorker): ExporterGhesSourceAdapter {
     assertSource: () => {},
     createWorker: () => worker,
     verifyTargetUser: async () => {},
+    readImportedRepository: async (_config, owner, name) => ({ owner, name, type: "Organization" }),
     fetchTargetCounts: async () => targetCounts,
     createSshClient: () => ({
       connect: async () => {},
@@ -93,6 +94,7 @@ function adapter(worker: ExporterWorker): ExporterGhesSourceAdapter {
       mappingRecords: async () => ({ stdout: "", stderr: "" }),
       map: async () => ({ stdout: "", stderr: "" }),
       import: async () => ({ stdout: "", stderr: "" }),
+      repositoryAudit: async () => importedRepository,
       auditFailures: async () => ({ stdout: "", stderr: "" }),
       unlock: async () => ({ stdout: "", stderr: "" }),
       removeArchive: async () => ({ stdout: "", stderr: "" }),
@@ -343,7 +345,7 @@ describe("GHES import execution", () => {
       });
       source.provider = record.sourceProvider;
       source.localMappingRecords = async () =>
-        "model_name,source_url,target_url,state\nrepository,https://bb.example/project,,exported\n";
+        "model_name,source_url,target_url,state\nrepository,https://gitlab.example/group/project,,exported\n";
       source.wait = async () => {
         throw new Error("Expired recovery must not poll again");
       };
@@ -407,6 +409,7 @@ describe("GHES import execution", () => {
   test.each([false, true])(
     "Bitbucket sends approved archive mappings upfront; remaining conflict: %s",
     async (blocked) => {
+      writeFileSync(archivePath, await ownedArchive("https://bb/org", "https://bb/project"));
       const record = migration("bitbucket-upfront");
       record.sourceProvider = "bitbucket-server";
       record.sourceApiUrl = "https://bb/rest/api/1.0";
@@ -443,7 +446,7 @@ describe("GHES import execution", () => {
       const ssh = source.createSshClient({} as never);
       const calls: string[] = [];
       const csv =
-        "model_name,source_url,target_url,state\nrepository,https://bb/repo,,exported\nteam,https://bb/admin/groups/view?name=known#PROJ,,exported\nteam,https://bb/admin/groups/view?name=unknown#PROJ,,exported\n";
+        "model_name,source_url,target_url,state\nrepository,https://bb/project,,exported\nteam,https://bb/admin/groups/view?name=known#PROJ,,exported\nteam,https://bb/admin/groups/view?name=unknown#PROJ,,exported\n";
       source.localMappingRecords = async (path) => {
         expect(path).toBe(archivePath);
         calls.push("local");
@@ -731,6 +734,7 @@ describe("GHES import execution", () => {
   );
 
   test("preserves successful Bitbucket imports when resource counts are unavailable", async () => {
+    writeFileSync(archivePath, await ownedArchive("https://bb/org", "https://bb/project"));
     const record = {
       ...migration("ghes-counts-unavailable"),
       sourceProvider: "bitbucket-server" as const,
@@ -1040,7 +1044,7 @@ describe("GHES import execution", () => {
       });
       source.provider = record.sourceProvider;
       source.localMappingRecords = async () =>
-        "model_name,source_url,target_url,state\nrepository,https://bb.example/project,,exported\n";
+        "model_name,source_url,target_url,state\nrepository,https://gitlab.example/group/project,,exported\n";
       const ssh = source.createSshClient({} as never);
       source.createSshClient = () => ssh;
       const cancel = new AbortController();

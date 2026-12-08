@@ -119,7 +119,7 @@ test.each(["import", "audit", "public source"] as const)(
       await new Bun.Archive({
         "organizations_1.json": JSON.stringify([{ url: sourceOrg }]),
         "repositories_1.json": JSON.stringify([
-          { url: sourceRepo, private: lost !== "public source" },
+          { url: sourceRepo, owner: sourceOrg, private: lost !== "public source" },
         ]),
         "teams_1.json": JSON.stringify([{ url: sourceTeam }, { url: `${sourceOrg}/groups/other` }]),
       }).bytes(),
@@ -134,7 +134,7 @@ test.each(["import", "audit", "public source"] as const)(
         organizations: ["target"],
       },
       siteAdminUsername: "fixture",
-      siteAdminToken: "",
+      siteAdminToken: "fixture",
       sshHost: "ghes.example",
       sshPort: 122,
       sshUsername: "admin",
@@ -244,6 +244,13 @@ test.each(["import", "audit", "public source"] as const)(
               channel.emit("close");
               return;
             }
+            if (command.startsWith("ghe-migrator audit -m repository "))
+              channel.emit(
+                "data",
+                Buffer.from(
+                  `model_name,source_url,target_url,state\nrepository,${sourceRepo},https://ghes.example/target/renamed-service,renamed\n`,
+                ),
+              );
             if (command.startsWith("ghe-migrator prepare "))
               channel.emit("data", Buffer.from(`Migration GUID: ${guid}`));
             channel.emit("exit", 0);
@@ -257,6 +264,9 @@ test.each(["import", "audit", "public source"] as const)(
     const profileId = spyOn(config.targets.ghes, "id").mockReturnValue("ghes");
     const api = spyOn(config.targets.ghes, "apiUrl").mockReturnValue(record.targetApiUrl);
     const auth = spyOn(config.targets.ghes, "configuredAdminToken").mockReturnValue("fixture");
+    using targetRead = spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json({ owner: { login: "target", type: "Organization" }, name: "renamed-service" }),
+    );
     const counts = {
       commits: 5,
       branches: 2,
@@ -316,7 +326,7 @@ test.each(["import", "audit", "public source"] as const)(
         `ghe-migrator prepare ${remote}@preparing`,
         `ghe-migrator map -i /dev/stdin -g ${guid}@mapping`,
         `ghe-migrator conflicts -g ${guid}@mapping`,
-        `ghe-migrator import ${remote} -g ${guid} -u 'fixture' -p ''@importing`,
+        `ghe-migrator import ${remote} -g ${guid} -u 'fixture' -p 'fixture'@importing`,
         ...(lost === "audit" ? [audit] : []),
       ]);
       expect(header).toBe(`C0644 ${archive.length} ${file}\n`);
@@ -351,12 +361,16 @@ test.each(["import", "audit", "public source"] as const)(
       } else {
         expect(trace).toEqual([
           audit,
+          `ghe-migrator audit -m repository -g ${guid}@auditing`,
           `ghe-migrator unlock -g ${guid}@unlocking`,
           `rm -f -- ${remote}@succeeded`,
         ]);
         expect(resumed.state).toBe("succeeded");
         expect(readCounts.mock.calls[0]?.slice(2)).toEqual(["target", "renamed-service"]);
         expect(resumed.targetCounts).toEqual(counts);
+        expect(String(targetRead.mock.calls[0]?.[0])).toBe(
+          `${record.targetApiUrl}/repos/target/renamed-service`,
+        );
       }
     } finally {
       readCounts.mockRestore();
