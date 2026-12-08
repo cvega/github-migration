@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   parseValidatedBody,
   validateAuthAvailable,
@@ -20,14 +21,15 @@ export async function restartMigration(locals: App.Locals, id: string, request: 
   requireAdminIfAuthEnabled(locals);
   const existing = getMigration(id);
   const parsed = await parseValidatedBody(request, (data) =>
-    validateBody(restartMigrationSchema, data),
+    validateBody(restartMigrationSchema.extend({ withoutMissing: z.boolean().optional() }), data),
   );
   if ("failure" in parsed) return parsed.failure;
   if (!existing) return operationResult({ error: "Migration not found" }, { status: 404 });
-  const authError = validateAuthAvailable(restartValidationInput(existing, parsed.body));
+  const { withoutMissing, ...options } = parsed.body;
+  const authError = validateAuthAvailable(restartValidationInput(existing, options));
   if (authError) return operationResult({ error: authError }, { status: 400 });
   try {
-    const migration = restart(id, parsed.body, locals?.user?.id ?? null);
+    const migration = restart(id, options, locals?.user?.id ?? null, withoutMissing);
     recordOperatorAuditEvent(locals, {
       action: "migration.restarted",
       resourceType: "migration",

@@ -50,7 +50,7 @@ export function groupedImportMembers(memberId: string): string[] {
   return queryAll(
     getDb().query(`SELECT migration_id FROM migration_batch_items WHERE
     (batch_id, import_number) = (SELECT batch_id, import_number FROM migration_batch_items WHERE migration_id = ?)
-    ORDER BY import_position`),
+    AND import_position IS NOT NULL ORDER BY import_position`),
     z.object({ migration_id: z.string() }).describe("shared import member"),
     memberId,
   ).map((row) => row.migration_id);
@@ -111,5 +111,31 @@ export function groupedArchiveFailures(memberId: string) {
       })
       .describe("shared archive check result"),
     memberId,
+  );
+}
+
+/** Only a completed pre-upload check proves the prior export can be replaced.
+ * Keep its job for source-lock attribution and exporter cleanup on the fresh attempt. */
+const CHECKED_EXPORT = `FROM migration_batch_items item JOIN ghes_import_jobs job USING (migration_id)
+  JOIN migrations m ON m.id = item.migration_id WHERE m.id = ? AND job.phase = 'failed'
+  AND job.ghes_import_id IS NULL AND job.archive_path IS NOT NULL
+  AND m.github_migration_id IS NULL AND m.source_export_id IS NULL
+  AND (m.pipeline_step IS NULL OR m.pipeline_step IN ('preflight','source_export','source_export_ready'))`;
+
+export function hasFreshExportCheckpoint(id: string): boolean {
+  return !!getDb()
+    .query(
+      `SELECT 1 ${CHECKED_EXPORT} AND item.fresh_export_job_id = job.id AND m.pipeline_step IS NULL`,
+    )
+    .get(id);
+}
+
+export function markCheckedExportForRestart(id: string): boolean {
+  return (
+    getDb()
+      .query(`UPDATE migration_batch_items SET fresh_export_job_id =
+    (SELECT id FROM ghes_import_jobs WHERE migration_id = ?) WHERE migration_id = ?
+    AND EXISTS (SELECT 1 ${CHECKED_EXPORT} AND item.archive_missing IS NOT NULL)`)
+      .run(id, id, id).changes === 1
   );
 }

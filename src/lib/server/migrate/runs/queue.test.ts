@@ -5,7 +5,7 @@ import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { saveTargetVisibility } from "$lib/server/core/target-visibility";
 import { getRestartableBatchCount } from "../database/batches";
 import { getEvents, insertEvent } from "../database/events";
-import { saveGroupedImportPlan } from "../database/grouped-imports";
+import { groupedArchiveFailures, saveGroupedImportPlan } from "../database/grouped-imports";
 import { getGhesImportJobByMigrationId, insertGhesImportJob } from "../database/import-jobs";
 import {
   getMigration,
@@ -18,7 +18,7 @@ import { insertSavedMigration as insertMigration } from "../database/saved-desti
 import { migrateStore } from "../database/schema";
 import { getRegisteredMigrationExecutor } from "../executors/registry";
 import type { GhesImportJobPhase } from "../ghes/job";
-import { cancel, confirmRestart, restart, restartBatch, start } from "../manager";
+import { cancel, cancelBatch, confirmRestart, restart, restartBatch, start } from "../manager";
 import { activeMigrationRuns } from "./active";
 import { subscribeToGlobalMigrationEvents, subscribeToMigrationEvents } from "./events";
 import { createMigrationRunFinisher } from "./finish";
@@ -28,6 +28,7 @@ import {
   getCapacityUsage,
   MAX_CONCURRENT_MIGRATIONS,
   recordExistingGhesQueueHold,
+  setGroupedMemberPolicy,
   shouldQueueMigration,
 } from "./queue";
 import { recoverMigrationRuns } from "./recovery";
@@ -858,4 +859,104 @@ test("the whole import waits for global capacity and for any saved remote work",
   expect(claimNextGroupedImport(() => true)).toBeNull();
   expect(getMigration("01")?.state).toBe("queued");
   expect(getGhesImportJobByMigrationId("02")?.ghesImportId).toBe("saved-guid");
+});
+
+test("a member action cancels its whole import and batch counts each retry once", () => {
+  for (const id of ["01", "02"]) insertMigration(enterprise(id, "grouped", "queued"));
+  saveGroupedImportPlan("grouped", [["01", "02"]]);
+  const previous = setGroupedMemberPolicy(() => true);
+  try {
+    expect(cancel("02")).toBe(true);
+    expect(getMigration("01")?.state).toBe("cancelled");
+    expect(restartBatch("grouped", {})).toEqual({ restarted: 2, errors: [] });
+    expect(getNextQueuedMigration()).toBeNull();
+  } finally {
+    setGroupedMemberPolicy(previous);
+  }
+});
+
+function failedGroup(missing: string) {
+  for (const id of ["01", "02", "03"]) insertMigration(enterprise(id, "grouped", "queued"));
+  saveGroupedImportPlan("grouped", [["01", "02", "03"]]);
+  for (const id of ["01", "02", "03"])
+    updateMigrationState(id, "failed", { failureReason: "Archive check failed" });
+  seedJob(enterprise("01", "grouped", "failed"), "failed", null);
+  getDb().run("UPDATE ghes_import_jobs SET archive_path='completed.tgz'");
+  getDb()
+    .query(
+      "UPDATE migration_batch_items SET archive_missing = migration_id = ?, archive_problem = 'Archive check failed'",
+    )
+    .run(missing);
+}
+
+test.each(["01", "02"])(
+  "exclude missing %s and claim the remaining repositories for fresh export",
+  (missing) => {
+    failedGroup(missing);
+    const previous = setGroupedMemberPolicy(() => true);
+    try {
+      const retained = ["01", "02", "03"].filter((id) => id !== missing);
+      restart("03", {}, null, true);
+      expect(groupedArchiveFailures("03")).toEqual([
+        { id: missing, missing: true, problem: "Archive check failed" },
+      ]);
+      expect(getMigration(missing)).toMatchObject({
+        state: "failed",
+        failureReason: "Archive check failed",
+      });
+      expect(() => restart(missing, {})).toThrow("excluded");
+      expect(getRestartableBatchCount("grouped")).toBe(0);
+      expect(getNextQueuedMigration()).toBeNull();
+      const claims = claimNextGroupedImport(() => true)!;
+      try {
+        expect(claims.map((c) => c.id)).toEqual(retained);
+      } finally {
+        for (const claim of claims ?? []) activeMigrationRuns.finish(claim.id, claim.token);
+      }
+      expect(getGhesImportJobByMigrationId("01")?.sourceWasArchived).toBe(true);
+    } finally {
+      setGroupedMemberPolicy(previous);
+    }
+  },
+);
+
+test("an uncertain sibling checkpoint or settling token refuses the whole fresh restart", () => {
+  failedGroup("02");
+  const previous = setGroupedMemberPolicy(() => true);
+  try {
+    const claim = activeMigrationRuns.claim("03")!;
+    try {
+      expect(() => restart("01", {}, null, true)).toThrow("stopped");
+    } finally {
+      activeMigrationRuns.finish("03", claim.token);
+    }
+    getDb().run("UPDATE ghes_import_jobs SET phase='preparing', ghes_import_id='guid'");
+    expect(() => restart("02", {}, null, true)).toThrow("unresolved checkpoint");
+    expect(getGhesImportJobByMigrationId("01")?.ghesImportId).toBe("guid");
+    expect(groupedArchiveFailures("02")).toHaveLength(3);
+    expect(getEvents("01")).toEqual([]);
+    expect(getMigration("03")?.state).toBe("failed");
+  } finally {
+    setGroupedMemberPolicy(previous);
+  }
+});
+
+test("cancelling a claimed member aborts all runs only after the whole import was updated", () => {
+  for (const id of ["01", "02"]) insertMigration(enterprise(id, "grouped", "queued"));
+  saveGroupedImportPlan("grouped", [["01", "02"]]);
+  const claims = claimNextGroupedImport(() => true)!;
+  try {
+    getDb().run(
+      "CREATE TRIGGER interrupted BEFORE UPDATE OF state ON migrations WHEN OLD.id='02' BEGIN SELECT RAISE(ABORT,'interrupted'); END",
+    );
+    expect(() => cancel("01")).toThrow("interrupted");
+    expect(claims.some((claim) => claim.signal.aborted)).toBe(false);
+    expect(getMigration("01")?.state).toBe("pending");
+    getDb().run("DROP TRIGGER interrupted");
+    expect(cancelBatch("grouped")).toBe(2);
+    expect(claims.every((claim) => claim.signal.aborted)).toBe(true);
+    expect(getMigration("01")?.state).toBe("cancelling");
+  } finally {
+    for (const claim of claims) activeMigrationRuns.finish(claim.id, claim.token);
+  }
 });

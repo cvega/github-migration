@@ -20,7 +20,11 @@ import {
 } from "$lib/server/core/db";
 import { getSourceProviderAdapter, isSourceProvider } from "$lib/source-provider";
 import type { TargetPlatform } from "$lib/target-platform";
-import { CONTRADICTORY_ROUTE_EVIDENCE_SQL, MANUAL_GHES_IMPORT_SQL } from "./columns";
+import {
+  CONTRADICTORY_ROUTE_EVIDENCE_SQL,
+  EXCLUDED_GROUP_MEMBER_SQL,
+  MANUAL_GHES_IMPORT_SQL,
+} from "./columns";
 import {
   EXECUTABLE_PROVIDER_SQL,
   likePattern,
@@ -116,7 +120,7 @@ const batchItemKeyRow = z
   .object({ source_org: z.string(), source_repo: z.string(), target_repo: z.string() })
   .describe("batch item key");
 
-const RESTART_CANDIDATE = `state IN ('failed', 'cancelled') AND NOT ${MANUAL_GHES_IMPORT_SQL}`;
+const RESTART_CANDIDATE = `state IN ('failed', 'cancelled') AND NOT ${MANUAL_GHES_IMPORT_SQL} AND NOT ${EXCLUDED_GROUP_MEMBER_SQL}`;
 
 export function getBatchMigrations(
   batchId: string,

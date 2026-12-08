@@ -28,6 +28,13 @@ import {
 import { CONTRADICTORY_ROUTE_EVIDENCE_REASON } from "./database/columns";
 import { insertEvent } from "./database/events";
 import {
+  groupedArchiveFailures,
+  groupedImportMembers,
+  hasFreshExportCheckpoint,
+  isGroupedImportMember,
+  markCheckedExportForRestart,
+} from "./database/grouped-imports";
+import {
   getGhesImportJobByMigrationId,
   updateGhesImportJobCheckpoint,
 } from "./database/import-jobs";
@@ -38,6 +45,7 @@ import {
   getMigration,
   hasContradictoryRouteEvidence,
   hasUnexpectedDispatchCheckpoint,
+  hasUnresolvedRemoteWork,
   insertMigration,
   markMigrationReviewed,
   requiresManualImportReview,
@@ -57,6 +65,7 @@ import {
 } from "./runs/events";
 import { createMigrationRunFinisher } from "./runs/finish";
 import {
+  authorizeGroupedMember,
   drainMigrationQueue,
   launchClaimedMigration,
   recordGhesQueueHold,
@@ -324,35 +333,59 @@ export function start(
 }
 
 export function cancel(migrationId: string): boolean {
-  const migration = getMigration(migrationId);
-  if (!migration) return false;
-  if (
-    !supportsMigrationTarget(
-      migration.sourceProvider,
-      migration.targetPlatform,
-      migration.sourceApiUrl,
-    )
-  )
-    return false;
-  const queued = migration.state === "queued";
-  if (!queued && !isExecutingMigrationState(migration.state)) return false;
-  const event = getDb().transaction(() => {
-    const claim = queued ? claimQueuedMigrationCancellation : claimMigrationCancellation;
-    if (!claim(migrationId)) return null;
-    return insertLifecycleStep(
-      migrationId,
-      queued ? "Queued migration cancelled before execution" : "Migration cancellation requested",
-    );
-  })();
-  if (!event) return false;
-  broadcastMigrationEvent(migrationId, event);
-  if (queued) {
-    activeMigrationRuns.dropQueued(migrationId);
-    closeMigrationEventStream(migrationId, "cancelled");
-    return true;
+  return cancelMembers(migrationId) > 0;
+}
+
+function cancelMembers(id: string): number {
+  const db = getDb();
+  const cancelled = db
+    .transaction(() => {
+      const grouped = isGroupedImportMember(id);
+      const ids = grouped ? groupedImportMembers(id) : [id];
+      if (!ids.includes(id)) return [];
+      const members = ids.map(getMigration);
+      for (const member of members) {
+        if (
+          !member ||
+          !supportsMigrationTarget(
+            member.sourceProvider,
+            member.targetPlatform,
+            member.sourceApiUrl,
+          )
+        )
+          return [];
+        const queued = member.state === "queued";
+        if (!queued && !isExecutingMigrationState(member.state)) return [];
+        if (
+          grouped &&
+          (activeMigrationRuns.hasClaim(member.id) === queued ||
+            (queued && hasUnresolvedRemoteWork(member.id) && !hasFreshExportCheckpoint(member.id)))
+        )
+          return [];
+      }
+      return members.map((member) => {
+        const migrationId = member!.id;
+        const queued = member!.state === "queued";
+        const claim = queued ? claimQueuedMigrationCancellation : claimMigrationCancellation;
+        if (!claim(migrationId)) throw new Error("Migration cancellation claim changed");
+        const event = insertLifecycleStep(
+          migrationId,
+          queued
+            ? "Queued migration cancelled before execution"
+            : "Migration cancellation requested",
+        );
+        return { migrationId, queued, event };
+      });
+    })
+    .immediate();
+  for (const { migrationId, queued, event } of cancelled) {
+    broadcastMigrationEvent(migrationId, event);
+    if (queued) {
+      activeMigrationRuns.dropQueued(migrationId);
+      closeMigrationEventStream(migrationId, "cancelled");
+    } else activeMigrationRuns.abort(migrationId);
   }
-  activeMigrationRuns.abort(migrationId);
-  return true;
+  return cancelled.length;
 }
 
 export class MigrationRestartConflict extends Error {}
@@ -424,12 +457,103 @@ function requireRestartableMigration(migrationId: string) {
   return { existing, previousState: existing.state } as const;
 }
 
+function groupedRestartRequest(id: string, options: RestartMigrationRequest) {
+  const member = getMigration(id);
+  if (
+    !member ||
+    (member.state !== "failed" && member.state !== "cancelled") ||
+    activeMigrationRuns.hasClaim(id)
+  )
+    throw new MigrationRestartConflict("The whole import must be stopped before restarting");
+  if (
+    hasContradictoryRouteEvidence(id) ||
+    (hasUnresolvedRemoteWork(id) &&
+      !markCheckedExportForRestart(id) &&
+      !hasFreshExportCheckpoint(id))
+  )
+    throw new MigrationRestartConflict("The shared import has an unresolved checkpoint");
+  const request = restartRequest(member, options);
+  request.targetRepoVisibility = restartVisibility(member, options.targetRepoVisibility);
+  const saved = serializeRequestOptions(request);
+  if (
+    !authorizeGroupedMember(member) ||
+    !authorizeGroupedMember({ ...member, requestOptions: saved })
+  )
+    throw new MigrationRestartConflict("A shared import member is no longer authorized");
+  return {
+    member,
+    previousState: member.state,
+    saved,
+    authMode: determineAuthModeFromRequest(request),
+  } as const;
+}
+
+function restartGroup(id: string, options: RestartMigrationRequest, withoutMissing: boolean) {
+  requireAdmission();
+  const db = getDb();
+  const events = db
+    .transaction(() => {
+      const ids = groupedImportMembers(id);
+      if (!ids.includes(id))
+        throw new MigrationRestartConflict("Repository excluded from this import");
+      const missing = new Set(
+        withoutMissing
+          ? groupedArchiveFailures(id)
+              .filter((r) => r.missing)
+              .map((r) => r.id)
+          : [],
+      );
+      const retained = ids.filter((member) => !missing.has(member));
+      if (!retained.length || (withoutMissing && retained.length === ids.length))
+        throw new MigrationRestartConflict(
+          "Choose a shared import with both missing and remaining repositories",
+        );
+      const attempts = ids.map((member) => groupedRestartRequest(member, options));
+      const updatePosition = db.query(
+        "UPDATE migration_batch_items SET import_position = ? WHERE migration_id = ?",
+      );
+      for (const member of ids) if (missing.has(member)) updatePosition.run(null, member);
+      const restarted: MigrationEvent[] = [];
+      for (const { member, previousState, saved, authMode } of attempts) {
+        if (missing.has(member.id)) continue;
+        updatePosition.run(restarted.length, member.id);
+        db.query(
+          "UPDATE migration_batch_items SET archive_missing = NULL, archive_problem = NULL WHERE migration_id = ?",
+        ).run(member.id);
+        if (!resetMigration(member.id, "queued", authMode, saved))
+          throw new MigrationRestartConflict("A shared import member changed during restart");
+        const event: MigrationEvent = {
+          migrationId: member.id,
+          eventType: "restart",
+          phase: null,
+          payload: {
+            message: "Shared import queued for a fresh export",
+            previousState,
+          },
+          createdAt: new Date().toISOString(),
+        };
+        event.id = insertEvent(event);
+        restarted.push(event);
+      }
+      return restarted;
+    })
+    .immediate();
+  for (const event of events) broadcastMigrationEvent(event.migrationId, event);
+  return events.length;
+}
+
 export function restart(
   migrationId: string,
   credentials: RestartMigrationRequest,
   actorUserId?: string | null,
+  withoutMissing = false,
 ): Migration {
   requireAdmission();
+  if (isGroupedImportMember(migrationId)) {
+    restartGroup(migrationId, credentials, withoutMissing);
+    return getMigration(migrationId)!;
+  }
+  if (withoutMissing) throw new MigrationRestartConflict("This repository has no shared import");
   const { existing, previousState } = requireRestartableMigration(migrationId);
   const request =
     existing.ownerUserId !== undefined
@@ -564,7 +688,7 @@ export function cancelBatch(batchId: string): number {
       `Batch cancellation stopped: stored migration ${id} is unreadable`,
     );
   })) {
-    if (cancel(migration.id)) count += 1;
+    count += cancelMembers(migration.id);
   }
   return count;
 }
@@ -580,11 +704,19 @@ export function restartBatch(
       throw new TypeError(`Migration restart is unavailable for source provider '${provider}'`);
     }
   }
+  const visited = new Set<string>();
   const results = { restarted: 0, errors: [] as Array<{ id: string; error: string }> };
   for (const migration of getBatchMigrations(batchId, "restart", (id) => {
     results.errors.push({ id, error: "Stored migration data is unreadable" });
   })) {
+    if (visited.has(migration.id)) continue;
     try {
+      const group = groupedImportMembers(migration.id);
+      if (group.length) {
+        for (const id of group) visited.add(id);
+        results.restarted += restartGroup(migration.id, credentials, false);
+        continue;
+      }
       const authError = validate?.(restartRequest(migration, credentials));
       if (authError) {
         results.errors.push({ id: migration.id, error: authError });
