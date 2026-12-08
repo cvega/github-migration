@@ -88,6 +88,11 @@ function batchRepositoryIssues(state: MigrationValidationState): MigrationFormIs
 }
 
 export function validateRepositoriesStep(state: MigrationValidationState): MigrationFormIssue[] {
+  if (state.choosingProjects) {
+    return state.validRepositories.length
+      ? []
+      : [formIssue("repositories", "repositoryInput", "Select at least one repository.")];
+  }
   const issues: MigrationFormIssue[] = [];
   if (state.hasSourceNamespaces && !state.sourceNamespace.trim()) {
     issues.push(

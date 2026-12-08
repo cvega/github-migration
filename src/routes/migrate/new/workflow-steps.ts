@@ -35,6 +35,7 @@ export interface MigrationValidationState {
   sourceRepository: string;
   sourceRepositoryName: string;
   repositoryInput: string;
+  choosingProjects?: boolean;
   validRepositories: string[];
   invalidRepositories: string[];
   sourceApiUrl: string;

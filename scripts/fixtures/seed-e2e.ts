@@ -941,6 +941,34 @@ for (const [position, project] of bitbucketProjects.entries()) {
   );
 }
 
+// A picker-sized inventory with no dependencies on the profile detail fixtures.
+const pickerProfile = "seed-e2e-batch-picker";
+db.prepare(
+  `INSERT INTO profile_runs
+     (id, source_provider, source_api_url, org, state, total_repos, profiled_repos, started_at, completed_at)
+   VALUES (?, 'bitbucket-server', ?, 'COMPONENTS', 'completed', 199, 199, ?, ?)`,
+).run(pickerProfile, "https://bitbucket.invalid/rest/api/1.0", startedAt, completedAt);
+db.prepare(`INSERT INTO profile_source_inventories (run_id, project_count, summary, fetched_at)
+  VALUES (?, ?, ?, ?)`).run(
+  pickerProfile,
+  JSON.stringify(exactCount(199)),
+  JSON.stringify({ ...bitbucketSummary, projectCount: exactCount(199), projectsCaptured: 199 }),
+  completedAt,
+);
+for (let index = 0; index < 199; index++) {
+  const name = `service-${String(index).padStart(3, "0")}-with-a-long-repository-name-for-mobile-layout`;
+  const path = `COMPONENTS/${name}`;
+  const sourceId = String(1000 + index);
+  insertInventoryProject.run(
+    pickerProfile,
+    index,
+    sourceId,
+    path,
+    JSON.stringify({ ...bitbucketProjects[0], sourceId, path, name }),
+    null,
+  );
+}
+
 db.run(`
   INSERT INTO profile_runs
     (id, source_provider, source_api_url, org, state, total_repos, profiled_repos, started_at, completed_at)

@@ -59,6 +59,7 @@ const routes: Record<string, Record<string, Access>> = {
     "actions.approve": "admin",
   },
   "migrate/+page.server.ts": { load: "operator" },
+  "migrate/new/+page.server.ts": { load: "admin" },
   "migrate/[id]/+page.server.ts": { load: "operator", "actions.refreshCounts": "admin" },
   "migrate/batches/[id]/+page.server.ts": { load: "operator" },
   "migrate/stats/+page.server.ts": { load: "admin" },
