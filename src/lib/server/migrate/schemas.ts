@@ -125,6 +125,7 @@ const batchItems = z
 
 export const batchMigrationSchema = z
   .object({
+    groupRepositories: z.boolean().optional(),
     ...optionFields,
     profileRunId: boundedString().optional(),
     sourceProvider: z.enum(SOURCE_PROVIDERS).optional(),

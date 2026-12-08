@@ -31,6 +31,7 @@ import {
 
 export const BATCH_AGG_COLS = `
 	batch_id,
+  (SELECT enabled FROM ghes_batch_grouping WHERE id = batch_id) AS group_repositories,
 	COUNT(*) AS total,
 	SUM(CASE WHEN state = 'queued' THEN 1 ELSE 0 END) AS queued,
 	SUM(CASE WHEN state = 'pending' THEN 1 ELSE 0 END) AS pending,
@@ -53,6 +54,7 @@ const batchPathRow = z.object({
 });
 const batchCountsRow = z.object({
   batch_id: z.string(),
+  group_repositories: z.union([z.literal(0), z.literal(1)]).nullable(),
   route_count: storedNumber,
   total: storedNumber,
   queued: storedNumber,
@@ -83,6 +85,7 @@ export function rowToBatchListItem(row: unknown): BatchListItem {
   const batch = parseBatchPart(row, batchCountsRow, batchId, "invalid member counts");
   return {
     id: batch.batch_id,
+    ...(batch.group_repositories !== null && { groupRepositories: batch.group_repositories === 1 }),
     sourceProvider: identity.source_provider,
     sourceApiUrl: path.source_api_url,
     targetPlatform: path.target_platform,

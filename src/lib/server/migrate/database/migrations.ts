@@ -40,6 +40,7 @@ import {
   getSourceProviderAdapter,
   isSourceProvider,
   SOURCE_PROVIDERS,
+  supportsGroupedImports,
 } from "$lib/source-provider";
 import { logEntrySchema } from "../failure-log";
 import {
@@ -342,7 +343,22 @@ function migrationFromKnownProvider(row: unknown): Migration | null {
   return rowToMigration(row);
 }
 
-export function insertMigration(migration: Migration): void {
+function insertBatchGrouping(migration: Migration, groupRepositories: boolean) {
+  if (
+    !supportsGroupedImports(
+      migration.sourceProvider,
+      migration.targetPlatform,
+      migration.sourceApiUrl,
+    )
+  )
+    return;
+  getDb()
+    .query(`INSERT INTO ghes_batch_grouping (id, enabled) VALUES (?, ?)
+    ON CONFLICT (id) DO NOTHING`)
+    .run(migration.batchId, Number(groupRepositories));
+}
+
+export function insertMigration(migration: Migration, groupRepositories = true): void {
   assertMigrationSourceApiUrl(migration.sourceApiUrl, migration.sourceProvider);
   const targetProfileId = migration.targetProfileId || "ghec";
   const targetPlatform = migration.targetPlatform || "ghec";
@@ -379,6 +395,7 @@ export function insertMigration(migration: Migration): void {
         migration.ownerUserId ?? null,
       );
     if (migration.batchId) {
+      insertBatchGrouping(migration, groupRepositories);
       getDb()
         .prepare(
           `INSERT INTO migration_batch_items

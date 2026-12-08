@@ -467,6 +467,7 @@ interface BatchMigrationItem {
 }
 
 export interface BatchMigrationRequest extends MigrationOptions {
+  groupRepositories?: boolean;
   profileRunId?: string;
   sourceProvider?: SourceProvider;
   sourceApiUrl?: string;
@@ -477,6 +478,7 @@ export interface BatchMigrationRequest extends MigrationOptions {
 }
 
 export interface BatchListItem {
+  groupRepositories?: boolean;
   id: string;
   sourceProvider: SourceProvider;
   sourceApiUrl: string;

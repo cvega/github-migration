@@ -207,6 +207,44 @@ test("shows a held queue reason without disclosing another route to operators", 
 });
 
 test.each(["admin", "operator"] as const)(
+  "%s batch submission saves the grouping opt-out",
+  async (role) => {
+    const { selection, run } = fixture("bitbucket-server", "enterprise");
+    const scoped = role === "operator";
+    const body = scoped
+      ? selection
+      : {
+          profileRunId: "profile",
+          items: [{ sourceRepo: "SRC/repo", targetRepo: "renamed" }],
+          targetProfileId: "enterprise",
+          targetOrg: "dest",
+        };
+    spyOn(globalThis, "fetch").mockImplementation((async (url) =>
+      Response.json(
+        String(url).endsWith("/user") ? { site_admin: true } : { login: "dest" },
+      )) as typeof fetch);
+    const response = await (scoped ? operatorProfileBatch : adminProfileBatch)({
+      params: { id: "profile" },
+      locals: { user: { id: scoped ? "alice" : "admin", role } },
+      request: new Request("https://fixture.invalid", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...body, groupRepositories: false }),
+      }),
+    } as never);
+    const result = await response.json();
+    expect(typeof result.id).toBe("string");
+    expect(response.status).toBe(201);
+    expect(
+      visibleBatch("alice", result.id, { page: 1, limit: 10 })?.summary.groupRepositories,
+    ).toBe(false);
+    await Bun.sleep(0);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]?.[0].targetRepo).toBe(scoped ? "repo" : "renamed");
+  },
+);
+
+test.each(["admin", "operator"] as const)(
   "%s cannot admit a partial batch with a flagged, unanalyzed repo",
   async (role) => {
     const { run, selection } = fixture();
@@ -254,7 +292,10 @@ test.each([
     const {
       batchId,
       jobIds: [id],
-    } = submitOwnBatch("alice", selection);
+    } = submitOwnBatch("alice", { ...selection, groupRepositories: false });
+    expect(visibleBatch("alice", batchId, { page: 1, limit: 10 })?.summary.groupRepositories).toBe(
+      target === "enterprise" ? false : undefined,
+    );
     await Bun.sleep(0);
     expect(run).toHaveBeenCalledTimes(1);
     expect(run.mock.calls[0]![0]).toMatchObject({

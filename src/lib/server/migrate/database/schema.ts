@@ -33,6 +33,11 @@ export const MIGRATE_DURABLE_TABLES = [
       "Stores exporter identity, archive path and hash, ghe-migrator GUID, source lock state, phase, and failure reason",
   },
   {
+    name: "ghes_batch_grouping",
+    purpose: "Grouping choice for eligible GHES batches",
+    notes: "Saved with the first admitted member and retained until the last member is deleted",
+  },
+  {
     name: "migration_batch_items",
     purpose: "Durable batch membership",
     notes: "Enforces unique source and target identities per batch",
@@ -132,6 +137,14 @@ const MIGRATE_DDL = `
     ON migration_identity_mappings (target_api_url, target_org, source_identity)
     WHERE source_kind = 'mannequin-id' AND status = 'approved';
 
+  CREATE TABLE IF NOT EXISTS ghes_batch_grouping (
+    id TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
+  );
+  CREATE TRIGGER IF NOT EXISTS delete_empty_batch_grouping AFTER DELETE ON migrations
+    WHEN OLD.batch_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM migrations WHERE batch_id = OLD.batch_id)
+    BEGIN DELETE FROM ghes_batch_grouping WHERE id = OLD.batch_id; END;
+
   CREATE TABLE IF NOT EXISTS migration_batch_items (
     batch_id TEXT NOT NULL,
     source_org TEXT NOT NULL COLLATE NOCASE,
@@ -205,7 +218,7 @@ export function pruneTerminalMigrationHistory(
 /** Migrate domain store descriptor — see `$lib/server/schemas`. */
 export const migrateStore: DomainStore = {
   domain: "migrate",
-  version: 19,
+  version: 20,
   tables: MIGRATE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(MIGRATE_DDL)).immediate();

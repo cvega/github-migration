@@ -1,6 +1,5 @@
-import { MAX_PROFILE_PLAN_REPOS } from "$lib/profile/migration-plan";
 import { parseJsonBody } from "$lib/server/application/request-body";
-import { submitOwnBatch } from "$lib/server/application/self-service/jobs";
+import { ownBatchSelection, submitOwnBatch } from "$lib/server/application/self-service/jobs";
 import {
   getOwnProfileDetail,
   getScopedProfileStatus,
@@ -109,42 +108,27 @@ export async function submitProfileSelection(id: string, request: Request, local
   if ("error" in body) return operationResult({ error: body.error }, { status: body.status });
   const own = resolveOwnProfile(locals.user.id, id);
   if (!own) return operationResult({ error: "Profile run not found" }, { status: 404 });
-  const { repos, grantId } = body.data;
+  const { grantId } = body.data;
   if (typeof grantId !== "string" || !grantId)
     return operationResult(
       { error: "Choose a destination for this source. Refresh the report if needed." },
       { status: 400 },
     );
-  if (
-    Object.keys(body.data).some((key) => key !== "repos" && key !== "grantId") ||
-    !Array.isArray(repos) ||
-    !repos.length ||
-    repos.length > MAX_PROFILE_PLAN_REPOS ||
-    !repos.every(
-      (name) =>
-        typeof name === "string" &&
-        /^[a-zA-Z0-9._-]{1,100}$/.test(name) &&
-        name !== "." &&
-        name !== "..",
-    )
-  ) {
+  const selection = ownBatchSelection.safeParse(body.data);
+  if (!selection.success)
     return operationResult({ error: "Invalid repository selection" }, { status: 400 });
-  }
   const grant = own.grants.find((g) => g.id === grantId);
   if (!grant?.canMigrate)
     return operationResult({ error: "Migration not permitted" }, { status: 403 });
   const selectionError = profileSelectionError(
     own.run,
-    repos.map((name) => `${own.run.org}/${name}`),
+    selection.data.repos.map((name) => `${own.run.org}/${name}`),
   );
   if (selectionError) return operationResult({ error: selectionError }, { status: 400 });
   const targetError = await targetAdministrationError(grant);
   if (targetError) return operationResult({ error: targetError }, { status: 403 });
   try {
-    const batch = submitOwnBatch(locals.user.id, {
-      grantId: grant.id,
-      repos,
-    });
+    const batch = submitOwnBatch(locals.user.id, selection.data);
     return operationResult({ id: batch.batchId }, { status: 201 });
   } catch {
     return operationResult(

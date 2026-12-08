@@ -72,7 +72,7 @@ function expectInitializedStore(path: string) {
     database.query("SELECT domain, version FROM app_schema_versions ORDER BY domain").values(),
   ).toEqual([
     ["auth", 6],
-    ["migrate", 19],
+    ["migrate", 20],
     ["profile", 5],
   ]);
   expect(database.query("PRAGMA journal_mode").values()).toEqual([["wal"]]);
@@ -114,6 +114,7 @@ test("repeated concurrent starts on fresh stores all succeed", async () => {
 test.each([
   "CREATE TABLE profile_source_inventories (payload TEXT)",
   "CREATE TABLE app_schema_versions (domain TEXT PRIMARY KEY, version INTEGER); INSERT INTO app_schema_versions VALUES ('auth', 4), ('migrate', 10)",
+  "CREATE TABLE app_schema_versions (domain TEXT PRIMARY KEY, version INTEGER); INSERT INTO app_schema_versions VALUES ('auth', 6), ('migrate', 19), ('profile', 5)",
   "CREATE TABLE app_schema_versions (wrong TEXT)",
 ])("rejects a pre-cutover database before creating tables: %s", (ddl) => {
   using database = new Database(":memory:");

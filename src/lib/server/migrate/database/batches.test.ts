@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { Migration } from "$lib/migrate/types";
-import { closeStore, initStore } from "$lib/server/core/db";
+import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import {
   getBatchListItem,
   getBatchMigrationsPaginated,
@@ -48,6 +48,32 @@ function migration(overrides: Partial<Migration>): Migration {
 }
 
 describe("migration batch persistence", () => {
+  test.each([
+    ["gitlab", "https://gitlab.com/api/v4", "ghes", true],
+    ["gitlab", "https://gitlab.example/api/v4", "ghes", true],
+    ["bitbucket-server", "https://bitbucket.example", "ghes", true],
+    ["bitbucket-server", "https://api.bitbucket.org/2.0", "ghes", false],
+    ["gitlab", "https://gitlab.com/api/v4", "ghec", false],
+    ["github", "https://api.github.com", "ghec", false],
+  ] as const)(
+    "saves grouping only on eligible batches from %s at %s to %s",
+    (sourceProvider, sourceApiUrl, targetPlatform, eligible) => {
+      const route = { sourceProvider, sourceApiUrl, targetPlatform };
+      for (const choice of [undefined, false, true]) {
+        const batchId = String(choice);
+        insertMigration(migration({ ...route, batchId, id: batchId }), choice);
+        insertMigration(migration({ ...route, batchId, id: batchId + "-next" }), !choice);
+        getDb().query("DELETE FROM migrations WHERE id = ?").run(batchId);
+        expect(getBatchSummary(batchId)?.groupRepositories).toBe(
+          eligible ? (choice ?? true) : undefined,
+        );
+      }
+      insertMigration(migration({ ...route, batchId: null, id: "single" }));
+      getDb().run("DELETE FROM migrations");
+      expect(getDb().query("SELECT * FROM ghes_batch_grouping").all()).toEqual([]);
+    },
+  );
+
   test("aggregates every durable state including reconciliation", () => {
     insertMigration(migration({ id: "alpha", state: "succeeded" }));
     insertMigration(migration({ id: "beta", state: "reconciliation_required" }));

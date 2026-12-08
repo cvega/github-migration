@@ -245,7 +245,11 @@ function newMigration(request: CreateMigrationRequest, batchId?: string): Migrat
 }
 
 /** Commit the complete batch and its ownership before making any item runnable. */
-export function enqueueOwnedBatch(ownerUserId: string, requests: CreateMigrationRequest[]) {
+export function enqueueOwnedBatch(
+  ownerUserId: string,
+  requests: CreateMigrationRequest[],
+  groupRepositories?: boolean,
+) {
   requireAdmission();
   if (!ownerUserId || !requests.length) throw new Error("Empty operator batch");
   const batchId = Bun.randomUUIDv7();
@@ -261,7 +265,7 @@ export function enqueueOwnedBatch(ownerUserId: string, requests: CreateMigration
       migration.state = "queued";
       migration.authMode = determineAuthModeFromRequest(request);
       migration.requestOptions = serializeRequestOptions(request);
-      insertMigration(migration);
+      insertMigration(migration, groupRepositories);
       recordGhesQueueHold(migration);
       return { id: migration.id, request };
     }),
@@ -275,6 +279,7 @@ export function start(
   request: CreateMigrationRequest,
   batchId?: string,
   actorUserId?: string | null,
+  groupRepositories?: boolean,
 ): Migration {
   requireAdmission();
   const migration = newMigration(request, batchId);
@@ -295,7 +300,7 @@ export function start(
       migration.state = "queued";
     }
     try {
-      insertMigration(migration);
+      insertMigration(migration, groupRepositories);
     } catch (error) {
       existing = batchId
         ? getBatchMigrationByItem(
@@ -529,6 +534,7 @@ export function startBatch(
     request.items ??
     request.repos?.map((sourceRepo) => ({ sourceRepo, targetRepo: undefined })) ??
     [];
+  const { groupRepositories, ...options } = request;
   const existingItems = getBatchItemKeys(batchId);
   for (const item of items) {
     const sourceRepo = item.sourceRepo.trim();
@@ -537,7 +543,12 @@ export function startBatch(
     const key = `${sourceRepo}\0${targetRepo}`.toLowerCase();
     if (existingItems.has(key)) continue;
     existingItems.add(key);
-    start({ ...request, sourceProvider, sourceRepo, targetRepo }, batchId, actorUserId);
+    start(
+      { ...options, sourceProvider, sourceRepo, targetRepo },
+      batchId,
+      actorUserId,
+      groupRepositories,
+    );
   }
   const summary = getBatchSummary(batchId);
   if (!summary) throw new Error("Batch contains no migrations");
