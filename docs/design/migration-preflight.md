@@ -25,13 +25,13 @@ These messages appear where a migration's failure reason already shows (batch ro
 
 ## Grouped imports (several repositories in one GHES import)
 These appear on the import card on the batch page; a repository's own message also shows on its row. <n> is the import's number in the batch.
-- Repository missing from the export: "<repo> was requested but isn't in the export, so nothing from this import was uploaded. Check that the source credential can read <repo>, then restart the import."
+- Repository missing from the export: "<repo> was requested but isn't in the export, so nothing from this import was uploaded. Check that the source credential can read <repo>, then restart the import, or restart it without <repo>." With several missing: "<k> requested repositories aren't in the export, so nothing from this import was uploaded. Check that the source credential can read them, then restart the import, or restart it without them."
 - Unrequested repository in the export: "The export for this import contains <repo>, which wasn't requested, so nothing was uploaded. Restart the import. If this repeats, the export is incomplete; report it."
 - Any other refusal before upload: "Nothing from this import was uploaded because <count> of its repositories can't be imported. Each one's reason is on its row." The row shows that repository's message from the sections above.
 - People or teams not mapped: "<count> people in this import aren't mapped on <host>: <names>. Nothing has been imported. Map them, then continue the import." Name at most five, then "and <k> more". Teams use the same sentence with "teams".
 - Failed after the import started: "This import stopped after it started on <host>. <k> of <count> repositories exist there and stay locked. Ask an administrator to check the import on <host> before continuing." Rows read "On GHES, locked" or "Not created".
 - Waiting: "Starts when import <n> finishes. <host> runs one import at a time."
-- Readiness, repository over the size limit: "Imported on its own: larger than the 10 GB import limit."
+- Readiness, repository over the size limit: "On its own: over the 20 GB import limit".
 
 ## Rules
 - Preflight refusals write nothing to the target; the migration can be restarted as is.
