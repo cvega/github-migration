@@ -729,6 +729,22 @@ const [hosted] = ghesTiers;
 const premium = ghesTiers.find(({ name }) => name === "self-managed EE Premium");
 const ultimate = ghesTiers.find(({ name }) => name === "self-managed EE Ultimate");
 
+test("GitLab refuses a later public repository before connecting and releases its source lock", async () => {
+  if (!hosted) throw new Error("Missing GitLab.com fixture");
+  await using directory = await mkdtempDisposable(join(tmpdir(), "gitlab-ghes-"));
+  using migration = await setup({
+    ...hosted,
+    archiveExtra: { "repositories_000002.json": [{ private: true }, { private: false }] },
+  }, directory.path);
+  const result = await migration.run();
+  expect(result.state).toBe("failed");
+  expect(result.failureReason).toContain("is Public at the source");
+  expect(migration.appliance.connections).toEqual([]);
+  expect(migration.appliance.commands).toEqual([]);
+  expect(migration.appliance.uploads).toEqual([]);
+  expect(migration.exchanges.filter(({ method }) => method === "POST")).toHaveLength(1);
+});
+
 test("synthetic GitLab.com source unlock with a lost response resumes only the unlock", async () => {
   if (!hosted) throw new Error("Missing hosted tier");
   await using directory = await mkdtempDisposable(join(tmpdir(), "gitlab-ghes-"));

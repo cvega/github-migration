@@ -1,3 +1,4 @@
+import { type Visibility, visibilityLabel } from "$lib/repository-visibility";
 import { assertSettingName, type ConfigRule, configIssueText } from "./config-issue";
 import type { SettingName } from "./setting-names";
 
@@ -131,6 +132,37 @@ export class KnownFailure extends Error {
       CONSTRUCTION_TOKEN,
       "export-preflight",
       `Not enough space to export ${exportRepository(repo)}. It needs about ${gb(required, Math.ceil)} GB free on the archive volume and ${gb(available, Math.floor)} GB is available. Free up space or wait for running exports to finish, then restart.`,
+    );
+  }
+
+  static archiveVisibilityUnknown(repo: string): KnownFailure {
+    return new KnownFailure(
+      CONSTRUCTION_TOKEN,
+      "export-preflight",
+      `${exportRepository(repo)}'s export doesn't show the repository's visibility, so it wasn't uploaded. Export it again, then restart. If this repeats, the export is incomplete; report it.`,
+    );
+  }
+
+  static uploadedArchiveUnreadable(repo: string, webUrl: string): KnownFailure {
+    const host = new URL(webUrl).hostname;
+    return new KnownFailure(
+      CONSTRUCTION_TOKEN,
+      "export-preflight",
+      `${exportRepository(repo)}'s archive was sent to ${host}, but its visibility can't be confirmed because the local copy can't be read. The import was stopped before it ran, so nothing was imported. Ask an administrator to discard this migration, then start a new one.`,
+    );
+  }
+
+  static archiveTooOpen(
+    repo: string,
+    webUrl: string,
+    choice: Exclude<Visibility, "public">,
+  ): KnownFailure {
+    if (choice !== "internal" && choice !== "private") throw new TypeError("Invalid visibility");
+    const host = new URL(webUrl).hostname;
+    return new KnownFailure(
+      CONSTRUCTION_TOKEN,
+      "export-preflight",
+      `${exportRepository(repo)} is Public at the source, and GHES imports keep the source's visibility, so it would be readable on ${host} before it could be made ${visibilityLabel(choice)}. Choose Public, or make it private at the source, then restart.`,
     );
   }
 

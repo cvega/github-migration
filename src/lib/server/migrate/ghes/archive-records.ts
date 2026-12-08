@@ -27,17 +27,25 @@ function manifestText(chunks: readonly Buffer[], name: string): string {
   }
 }
 
-/** Read only this export's root mapping manifests; never extract or buffer Git objects. */
-export async function bitbucketArchiveRecords(path: string, signal?: AbortSignal): Promise<string> {
+type Model = keyof typeof models;
+
+class ManifestError extends Error {}
+export class UnreadableArchive extends Error {}
+
+async function readManifests(
+  path: string,
+  repositoryOnly: boolean,
+  visit: (name: Model, records: unknown[]) => void,
+  signal?: AbortSignal,
+) {
   const tar = extract();
-  const rows: { model_name: string; source_url: string; target_url: string; state: string }[] = [];
   let total = 0;
   const parse = async () => {
     for await (const entry of tar) {
       const name = /^(?:\.\/)?(organizations|repositories|users|teams)_\d+\.json$/.exec(
         entry.header.name,
       )?.[1];
-      if (!name) {
+      if (!name || (repositoryOnly && name !== "repositories")) {
         entry.resume();
         continue;
       }
@@ -47,30 +55,19 @@ export async function bitbucketArchiveRecords(path: string, signal?: AbortSignal
         entry.header.size > 8 * 1024 ** 2 ||
         total > 64 * 1024 ** 2
       )
-        throw new Error("Unsupported Bitbucket mapping manifest size or type");
+        throw new ManifestError("Unsupported Bitbucket mapping manifest size or type");
       const chunks: Buffer[] = [];
       for await (const chunk of entry) {
         if (!Buffer.isBuffer(chunk)) throw new Error("Unexpected non-binary archive data");
         chunks.push(chunk);
       }
-      const manifest: unknown = JSON.parse(manifestText(chunks, name));
-      if (!Array.isArray(manifest)) throw new Error("Invalid Bitbucket mapping manifest");
-      for (const item of manifest) {
-        if (typeof item?.url !== "string")
-          throw new Error("Missing source URL in Bitbucket mapping manifest");
-        // JSON.parse turns a "\ud800" escape into a lone surrogate, which URL
-        // parsing, SQLite and the map CSV would each turn into U+FFFD. The URL
-        // is the exact key, so it is refused before any parsing or matching.
-        if (!item.url.isWellFormed())
-          throw new Error(`Bitbucket ${name} mapping manifest has a malformed Unicode source URL`);
-        if (!URL.canParse(item.url))
-          throw new Error("Missing source URL in Bitbucket mapping manifest");
-        rows.push({
-          model_name: models[name as keyof typeof models],
-          source_url: item.url,
-          target_url: "",
-          state: "exported",
-        });
+      try {
+        const manifest: unknown = JSON.parse(manifestText(chunks, name));
+        if (!Array.isArray(manifest)) throw new Error("Invalid Bitbucket mapping manifest");
+        visit(name as Model, manifest);
+      } catch (error) {
+        // The archive was readable even if its records cannot be used.
+        throw new ManifestError(error instanceof Error ? error.message : "Invalid manifest");
       }
     }
   };
@@ -81,6 +78,64 @@ export async function bitbucketArchiveRecords(path: string, signal?: AbortSignal
       throw error;
     }),
   ]);
+}
+
+export async function allRepositoriesPrivate(path: string, signal?: AbortSignal) {
+  let seen = false;
+  let allPrivate = true;
+  await readManifests(
+    path,
+    true,
+    (_name, records) => {
+      if (!records.length) throw new Error("Empty repository manifest");
+      for (const item of records) {
+        if (
+          !item ||
+          typeof item !== "object" ||
+          !("private" in item) ||
+          typeof item.private !== "boolean"
+        )
+          throw new Error("Missing repository visibility");
+        seen = true;
+        if (!item.private) allPrivate = false;
+      }
+    },
+    signal,
+  ).catch((error) => {
+    signal?.throwIfAborted();
+    if (error instanceof ManifestError) throw error;
+    throw new UnreadableArchive("Local archive could not be read");
+  });
+  if (!seen) throw new Error("Missing repository manifest");
+  return allPrivate;
+}
+
+export async function bitbucketArchiveRecords(path: string, signal?: AbortSignal): Promise<string> {
+  const rows: { model_name: string; source_url: string; target_url: string; state: string }[] = [];
+  await readManifests(
+    path,
+    false,
+    (name, records) => {
+      for (const item of records) {
+        if (!item || typeof item !== "object" || !("url" in item) || typeof item.url !== "string")
+          throw new Error("Missing source URL in Bitbucket mapping manifest");
+        // JSON.parse turns a "\ud800" escape into a lone surrogate, which URL
+        // parsing, SQLite and the map CSV would each turn into U+FFFD. The URL
+        // is the exact key, so it is refused before any parsing or matching.
+        if (!item.url.isWellFormed())
+          throw new Error(`Bitbucket ${name} mapping manifest has a malformed Unicode source URL`);
+        if (!URL.canParse(item.url))
+          throw new Error("Missing source URL in Bitbucket mapping manifest");
+        rows.push({
+          model_name: models[name],
+          source_url: item.url,
+          target_url: "",
+          state: "exported",
+        });
+      }
+    },
+    signal,
+  );
   for (const type of ["organization", "repository"])
     if (rows.filter((row) => row.model_name === type).length !== 1)
       throw new Error(`Expected one Bitbucket ${type} in mapping manifests`);

@@ -160,7 +160,7 @@ export async function ghesArchive(tier: GhesTier, bundle: Buffer): Promise<Uint8
       { type: "user", url: `${tier.origin}/fixture-author`, login: "fixture-author" },
     ]),
     "repositories_000001.json": json([
-      { type: "repository", url: web, owner: group, name: tier.project, default_branch: "main" },
+      { private: true, type: "repository", url: web, owner: group, name: tier.project, default_branch: "main" },
     ]),
     "issues_000001.json": json([
       { type: "issue", url: `${web}/-/issues/1`, repository: web, title: "Fixture issue" },

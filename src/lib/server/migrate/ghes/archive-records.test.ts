@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "csv-parse/sync";
-import { bitbucketArchiveRecords } from "./archive-records";
+import { allRepositoriesPrivate, bitbucketArchiveRecords } from "./archive-records";
 import { bytesOf, INVALID_UTF8, utf8 } from "./ssh-bytes.fixture";
 
 let dir: string;
@@ -138,4 +138,26 @@ describe("manifest escapes", () => {
       `https://bitbucket.example/users/j${decoded}rg`,
     );
   });
+});
+
+test.each(["[]", "null", "[null]", "[{}]", '[{"private":"false"}]', '[{"private":true},'])(
+  "refuses unverifiable visibility in a later manifest",
+  async (records) => {
+    const path = await archive({
+      "repositories_1.json": '[{"private":false}]',
+      "repositories_2.json": records,
+    });
+    await expect(allRepositoriesPrivate(path)).rejects.toThrow();
+  },
+);
+
+test("requires a root repository manifest", async () => {
+  const path = join(dir, "missing.tar.gz");
+  await Bun.write(
+    path,
+    Bun.gzipSync(
+      await new Bun.Archive({ "nested/repositories_1.json": '[{"private":true}]' }).bytes(),
+    ),
+  );
+  await expect(allRepositoriesPrivate(path)).rejects.toThrow("Missing repository manifest");
 });
