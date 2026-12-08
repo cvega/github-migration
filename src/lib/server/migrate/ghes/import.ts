@@ -907,7 +907,7 @@ async function confirmImportedOwner(run: StartedImport, ssh: GhesImportClient, g
     /^[a-z0-9-]+$/i.test(actualOwner)
   ) {
     throw new ImportedOwnerUnconfirmed(
-      `${sourceOrg}/${sourceRepo} was imported to ${actualOwner} instead of ${targetOrg} and stays locked. Move or delete it on ${host} before restarting.`,
+      `${sourceOrg}/${sourceRepo} was imported to ${actualOwner} instead of ${targetOrg} and stays locked. Ask an administrator to check the import on ${host} before continuing.`,
     );
   }
   if (
@@ -916,7 +916,7 @@ async function confirmImportedOwner(run: StartedImport, ssh: GhesImportClient, g
     found.name.toLowerCase() !== targetRepo.toLowerCase()
   )
     throw new ImportedOwnerUnconfirmed(
-      `GHES could not confirm ${targetOrg}/${targetRepo} on ${host}. Inspect the locked import before restarting.`,
+      `${sourceOrg}/${sourceRepo} was imported, but ${host} didn't confirm it as ${targetOrg}/${targetRepo}, so it stays locked. Ask an administrator to check the import on ${host} before continuing.`,
     );
 }
 

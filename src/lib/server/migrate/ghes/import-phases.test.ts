@@ -1368,8 +1368,8 @@ test.each(["auditing", "unlocking"] as const)(
     });
     const result = await h.resume();
     expect(result.state).toBe("reconciliation_required");
-    expect(result.failureReason).toContain(
-      "was imported to alice instead of target and stays locked",
+    expect(result.failureReason).toBe(
+      "group/project was imported to alice instead of target and stays locked. Ask an administrator to check the import on ghes.example before continuing.",
     );
     expect(job(h)).toMatchObject({ phase, ghesImportId: GUID });
     expect(h.calls.some((call) => call.startsWith("ssh.unlock"))).toBe(false);
@@ -1407,7 +1407,11 @@ test.each(["unrelated organization", "extra repository", "wrong repository"])(
       ),
     );
     seedJob(h, "archive_ready");
-    expect((await h.resume()).state).toBe("failed");
+    expect(await h.resume()).toMatchObject({
+      state: "failed",
+      failureReason:
+        "group/project's export doesn't show which organization owns it, so it wasn't uploaded. Export it again, then restart. If this repeats, the export is incomplete; report it.",
+    });
     expect(h.calls).not.toContain("ssh.connect@archive_ready");
   },
 );
@@ -1415,7 +1419,7 @@ test.each(["unrelated organization", "extra repository", "wrong repository"])(
 test.each(["unrelated URL", "pending rename", "404"])(
   "keeps the GUID and lock on %s after import",
   async (scenario) => {
-    const h = harness("unconfirmed");
+    const h = harness("unconfirmed", {}, "source-project");
     seedJob(h, "auditing", { ghesImportId: GUID });
     if (scenario === "404")
       h.source.readImportedRepository = async () => {
@@ -1431,8 +1435,10 @@ test.each(["unrelated URL", "pending rename", "404"])(
       });
     const result = await h.resume();
     expect(result.state).toBe("reconciliation_required");
-    expect(result.failureReason).toContain(
-      scenario === "unrelated URL" ? "imported to personal" : "could not confirm",
+    expect(result.failureReason).toBe(
+      scenario === "unrelated URL"
+        ? "group/source-project was imported to personal instead of target and stays locked. Ask an administrator to check the import on ghes.example before continuing."
+        : "group/source-project was imported, but ghes.example didn't confirm it as target/project, so it stays locked. Ask an administrator to check the import on ghes.example before continuing.",
     );
     expect(job(h)).toMatchObject({ phase: "auditing", ghesImportId: GUID });
     expect(h.calls.some((call) => call.startsWith("ssh.unlock"))).toBe(false);

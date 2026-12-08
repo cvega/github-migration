@@ -164,7 +164,7 @@ export class KnownFailure extends Error {
       CONSTRUCTION_TOKEN,
       "export-preflight",
       !kind
-        ? `${exportRepository(repo)} could not be matched to its owning organization in the export. Check the source and export it again before restarting.`
+        ? `${exportRepository(repo)}'s export doesn't show which organization owns it, so it wasn't uploaded. Export it again, then restart. If this repeats, the export is incomplete; report it.`
         : `${exportRepository(repo)} belongs to a personal namespace, and GHES imports need a repository owned by a ${kind}. Move it into one, profile it again, then restart.`,
     );
   }
