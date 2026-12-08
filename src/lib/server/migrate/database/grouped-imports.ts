@@ -153,21 +153,22 @@ export function excludedExportOwners(memberId: string) {
   );
 }
 
-// A confirmed, ownership-checked local cleanup is the only cancellation that permits a fresh export.
-export function clearStoppedGroupExport(jobId: string, migrationId: string) {
+// Drop only the local checkpoint observed before ownership-checked exporter cleanup.
+export function clearStoppedGroupExport(jobId: string, migrationId: string, phase: string) {
   const db = getDb();
   db.transaction(() => {
     const removed = db
       .query(`DELETE FROM ghes_import_jobs WHERE id = ? AND migration_id = ?
-      AND phase = 'exporting' AND ghes_import_id IS NULL AND source_was_archived IS NOT 0`)
-      .run(jobId, migrationId);
+      AND phase = ? AND phase IN ('exporting','archive_ready','failed','cancelled')
+      AND ghes_import_id IS NULL AND source_was_archived IS NOT 0`)
+      .run(jobId, migrationId, phase);
     if (
       removed.changes !== 1 ||
       db
         .query(`UPDATE migrations SET pipeline_step = NULL WHERE id = ?
-      AND pipeline_step = 'source_export' AND github_migration_id IS NULL AND source_export_id IS NULL`)
+      AND pipeline_step IN ('source_export','source_export_ready') AND github_migration_id IS NULL AND source_export_id IS NULL`)
         .run(migrationId).changes !== 1
     )
-      throw new Error("Shared export checkpoint changed during cancellation");
+      throw new Error("Shared export checkpoint changed during cleanup");
   }).immediate();
 }
