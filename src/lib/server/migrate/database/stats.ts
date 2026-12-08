@@ -59,14 +59,19 @@ function buildStatisticsWhere(
   return { sql: clauses.join(" AND "), parameters };
 }
 
-export function getActiveMigrationCount(): number {
+export function getActiveMigrationCount(registeredIds: string[] = []): number {
   return queryAggregate(
     getDb().prepare(
-      `SELECT COUNT(*) AS count FROM migrations
-			 WHERE source_provider IN (${EXECUTABLE_PROVIDER_SQL})
-				 AND state IN (${migrationStatesSql(CAPACITY_MIGRATION_STATES)})`,
+      `SELECT COUNT(*) AS count FROM (
+       SELECT 1 FROM migrations m LEFT JOIN migration_batch_items b ON b.migration_id = m.id
+       WHERE (source_provider IN (${EXECUTABLE_PROVIDER_SQL})
+         AND state IN (${migrationStatesSql(CAPACITY_MIGRATION_STATES)}))
+         OR (state IN (${migrationStatesSql(TERMINAL_MIGRATION_STATES)}) AND m.id IN (SELECT value FROM json_each(?)))
+       GROUP BY b.batch_id, b.import_number, CASE WHEN b.import_number IS NULL THEN m.id END
+       )`,
     ),
     countRow,
+    JSON.stringify(registeredIds),
   ).count;
 }
 
