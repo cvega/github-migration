@@ -25,10 +25,9 @@ export class GitLabExporterWorker extends DockerExporterWorker {
           ],
           arguments: [
             "gl_exporter",
-            "--namespace",
-            request.sourceOrg,
-            "--project",
-            request.sourceRepo,
+            ...(request.additionalRepositories
+              ? []
+              : ["--namespace", request.sourceOrg, "--project", request.sourceRepo]),
             "--out-file",
             output,
             `--lock-projects=${request.lockSource ? "true" : "false"}`,

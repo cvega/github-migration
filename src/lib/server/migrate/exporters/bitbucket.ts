@@ -40,8 +40,9 @@ export class BitbucketExporterWorker extends DockerExporterWorker {
           ],
           arguments: [
             "bbs-exporter",
-            "--repository",
-            `${request.sourceOrg}/${request.sourceRepo}`,
+            ...(request.additionalRepositories
+              ? []
+              : ["--repository", `${request.sourceOrg}/${request.sourceRepo}`]),
             "--except",
             "releases",
             "--out-file",

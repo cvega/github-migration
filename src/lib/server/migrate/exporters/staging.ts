@@ -1,7 +1,36 @@
 import { createHash } from "node:crypto";
-import { chown, lstat, mkdir, readdir, rm, statfs } from "node:fs/promises";
+import { chown, lstat, mkdir, readdir, rm, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { stringify } from "csv-stringify/sync";
 import { KnownFailure } from "$lib/server/core/known-failure";
+import { getSourceProjectIdentity } from "$lib/source-provider";
+import { MAX_BYTES, MAX_REPOSITORIES } from "../ghes/import-plan";
+import { profiledExportBytes } from "../ports/source-runtime";
+import type { ExporterArchiveRequest } from "./worker";
+
+export function exportReservation(request: ExporterArchiveRequest, readSize = profiledExportBytes) {
+  const first = `${request.sourceOrg}/${request.sourceRepo}`;
+  if (!request.additionalRepositories)
+    return { size: readSize(request.sourceProvider, request.sourceApiUrl, first) };
+  if (
+    !request.additionalRepositories.length ||
+    request.additionalRepositories.length >= MAX_REPOSITORIES
+  )
+    throw new TypeError("Invalid shared export repository count");
+  const paths = [first, ...request.additionalRepositories];
+  if (new Set(paths).size !== paths.length)
+    throw new TypeError("Duplicate shared export repository");
+  let size = 0;
+  const rows = paths.map((path) => {
+    const { namespace, name } = getSourceProjectIdentity(request.sourceProvider, path);
+    const bytes = readSize(request.sourceProvider, request.sourceApiUrl, path);
+    if (bytes === null) throw KnownFailure.exportSizeUnknown(path);
+    size += bytes;
+    return [namespace, name];
+  });
+  if (size > MAX_BYTES) throw new TypeError("Shared export exceeds the import size limit");
+  return { size, manifest: stringify(rows) };
+}
 
 function prefix(migrationId: string) {
   return `.export-${createHash("sha256").update(migrationId).digest("hex")}-`;
@@ -38,6 +67,7 @@ export function reserveStaging(
   owner: { uid: number; gid: number },
   size: number | null,
   availableBytes: (directory: string) => number | Promise<number> = freeBytes,
+  manifest?: string,
 ): Promise<string> {
   const next = admission.then(async () => {
     const repo = `${request.sourceOrg}/${request.sourceRepo}`;
@@ -57,6 +87,11 @@ export function reserveStaging(
         (await availableBytes(directory)) - reserved.reduce((a, b) => a + b, 0),
       );
       if (required > available) throw KnownFailure.exportSpace(repo, required, available);
+      if (manifest) {
+        const file = join(path, "repositories.csv");
+        await writeFile(file, manifest, { flag: "wx", mode: 0o600 });
+        await chown(file, owner.uid, owner.gid);
+      }
       await chown(path, owner.uid, owner.gid);
       return name;
     } catch (error) {
