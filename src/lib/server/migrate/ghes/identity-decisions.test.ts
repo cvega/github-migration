@@ -28,6 +28,7 @@ import type { ExporterWorker } from "../exporters/worker";
 import { parseIdentityCsv } from "../identity-input";
 import { activeMigrationRuns } from "../runs/active";
 import { createMigrationRunFinisher } from "../runs/finish";
+import { privateArchive } from "./archive.fixture";
 import { bitbucketArchiveRecords } from "./archive-records";
 import {
   type ExporterGhesSourceAdapter,
@@ -167,7 +168,7 @@ function harness(edition: Edition, id: string): Harness {
   insertMigration(record);
   const calls: string[] = [];
   const archivePath = join(scratch, `${id}.tar.gz`);
-  writeFileSync(archivePath, "fixture");
+  writeFileSync(archivePath, privateArchive);
   const phase = () => getGhesImportJobByMigrationId(record.id)?.phase ?? "none";
   const log = (name: string) => calls.push(`${name}@${phase()}`);
   const conflicts: string[] = [];
@@ -961,7 +962,7 @@ describe("ghe-migrator output bytes at import", () => {
     approve(h, bitbucket, "team", "project_admin_access");
     const tar = new Bun.Archive({
       "organizations_1.json": JSON.stringify([{ url: bitbucket.organization }]),
-      "repositories_1.json": JSON.stringify([{ url: bitbucket.repository }]),
+      "repositories_1.json": JSON.stringify([{ url: bitbucket.repository, private: true }]),
       "users_1.json": bytesOf('[{"url":"https://bitbucket.example/users/jsmit', [0xff], '"}]'),
     });
     writeFileSync(join(scratch, "invalid-archive.tar.gz"), Bun.gzipSync(await tar.bytes()));
@@ -989,7 +990,7 @@ describe("ghe-migrator output bytes at import", () => {
     approve(h, bitbucket, "team", "project_admin_access");
     const tar = new Bun.Archive({
       "organizations_1.json": JSON.stringify([{ url: bitbucket.organization }]),
-      "repositories_1.json": JSON.stringify([{ url: bitbucket.repository }]),
+      "repositories_1.json": JSON.stringify([{ url: bitbucket.repository, private: true }]),
       // Valid UTF-8 bytes whose JSON escape decodes to an unpaired surrogate.
       "users_1.json": '[{"url":"https://bitbucket.example/users/jsmith\\ud800"}]',
     });

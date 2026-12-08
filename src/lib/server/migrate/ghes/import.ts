@@ -1,9 +1,10 @@
 import { rm } from "node:fs/promises";
+import { tryParsePersistedRequestOptions } from "$lib/migrate/request-options";
 import type { Migration, Phase } from "$lib/migrate/types";
 import { config } from "$lib/server/core/config";
 import type { GhesTargetConnectionConfig } from "$lib/server/core/ghes-target";
 import { createSingleClient } from "$lib/server/core/github";
-import { isKnownFailure } from "$lib/server/core/known-failure";
+import { isKnownFailure, KnownFailure } from "$lib/server/core/known-failure";
 import { sleep } from "$lib/server/core/polling";
 import { safeErrorReason } from "$lib/server/core/safe-error";
 import { assertExporterHostname, LoopbackSourceError } from "$lib/source/url";
@@ -28,6 +29,7 @@ import type { MigrationEventEmitter } from "../github/monitor";
 import { isMigrationRetirement } from "../runs/retirement";
 import { reportedKey } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
+import { allRepositoriesPrivate } from "./archive-records";
 import { AFTER_IMPORT_PHASES, type GhesImportJob, type GhesImportJobPhase } from "./job";
 import {
   type ApprovedIdentities,
@@ -869,13 +871,42 @@ async function removeArchives(appliance: Appliance, archivePath: string): Promis
   await rm(archivePath, { force: true }).catch(() => {});
 }
 
+async function checkArchiveVisibility(run: StartedImport, job: GhesImportJob, path: string) {
+  const { sourceOrg, sourceRepo, requestOptions } = run.migration;
+  const repo = `${sourceOrg}/${sourceRepo}`;
+  const choice = tryParsePersistedRequestOptions(requestOptions)?.targetRepoVisibility ?? "private";
+  const allPrivate = await allRepositoriesPrivate(path, run.signal).catch(() => {
+    if (job.phase !== "archive_ready") throw new SavedArchiveReview();
+    run.signal?.throwIfAborted();
+    throw KnownFailure.archiveVisibilityUnknown(repo);
+  });
+  if (!allPrivate && choice !== "public") {
+    if (job.phase !== "archive_ready") throw new SavedArchiveReview();
+    throw KnownFailure.archiveTooOpen(repo, run.config.profile.webUrl, choice);
+  }
+}
+
+// A prior transfer or prepare may already have written to the appliance.
+class SavedArchiveReview extends ReconciliationRequiredError {
+  constructor() {
+    super(
+      "Archive visibility could not be approved for saved appliance work. Inspect the archive on GHES before continuing.",
+    );
+  }
+}
+
 /** Runs every phase from the saved checkpoint through unlock; each phase writes its own checkpoint. */
 async function importFromCheckpoint(run: StartedImport, opened: GhesImportJob): Promise<void> {
   let job = resolveResumePoint(run, opened);
   if (job.phase === "exporting") job = await awaitArchive(run);
   const archivePath = job.archivePath;
-  if (!archivePath) throw new Error("GHES import archive checkpoint is missing");
+  if (!archivePath) {
+    if (job.phase === "transferring" || job.ghesImportId) throw new SavedArchiveReview();
+    throw new Error("GHES import archive checkpoint is missing");
+  }
   if (job.phase === "archive_ready") await releaseExporter(run, job);
+  if (["archive_ready", "transferring", "preparing"].includes(job.phase))
+    await checkArchiveVisibility(run, job, archivePath);
   const appliance = await connectAppliance(run, archivePath);
   if (job.phase === "archive_ready" || job.phase === "transferring") {
     await transferArchive(run, appliance, job, archivePath);
@@ -965,6 +996,7 @@ function classifyImportFailure(
     keepsPhase:
       Boolean(current?.ghesImportId) ||
       uncertain ||
+      error instanceof SavedArchiveReview ||
       error instanceof RouteConfigurationChangedError,
   };
 }

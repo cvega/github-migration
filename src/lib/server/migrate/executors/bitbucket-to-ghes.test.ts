@@ -97,11 +97,12 @@ test("fails before export when the configured Bitbucket source changed", async (
 
 // Synthetic Data Center archive and appliance replies. Exercise the actual exporter
 // command builder, archive reader, SCP writer and ghe-migrator SSH client offline.
-test.each(["import", "audit"] as const)(
-  "recovers safely after losing the %s reply",
+test.each(["import", "audit", "public source"] as const)(
+  "handles the Data Center archive and appliance outcome: %s",
   async (lost) => {
     const record = migration();
     record.targetRepo = "renamed-service";
+    record.requestOptions = JSON.stringify({ targetRepoVisibility: "internal" });
     insertMigration(record);
     const dir = await mkdtemp(join(tmpdir(), "bbdc-ghes-"));
     const sourceOrg = "https://bitbucket.example/projects/PLATFORM";
@@ -117,7 +118,9 @@ test.each(["import", "audit"] as const)(
     const archive = Bun.gzipSync(
       await new Bun.Archive({
         "organizations_1.json": JSON.stringify([{ url: sourceOrg }]),
-        "repositories_1.json": JSON.stringify([{ url: sourceRepo }]),
+        "repositories_1.json": JSON.stringify([
+          { url: sourceRepo, private: lost !== "public source" },
+        ]),
         "teams_1.json": JSON.stringify([{ url: sourceTeam }, { url: `${sourceOrg}/groups/other` }]),
       }).bytes(),
     );
@@ -276,6 +279,20 @@ test.each(["import", "audit"] as const)(
         sourceProvider: record.sourceProvider,
         emit: () => {},
       });
+      if (lost === "public source") {
+        expect(first.state).toBe("failed");
+        expect(first.failureReason).toBe(
+          "PLATFORM/service is Public at the source, and GHES imports keep the source's visibility, so it would be readable on ghes.example before it could be made Internal. Choose Public, or make it private at the source, then restart.",
+        );
+        expect(trace).toEqual([
+          "create@exporting",
+          "start@exporting",
+          "inspect@exporting",
+          "inspect@archive_ready",
+          "rm@archive_ready",
+        ]);
+        return;
+      }
       expect(first.state).toBe("reconciliation_required");
       expect(checkpoint()).toMatchObject({
         phase: lost === "import" ? "importing" : "auditing",

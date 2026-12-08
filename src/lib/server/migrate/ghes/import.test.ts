@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Counts, Migration, MigrationEvent } from "$lib/migrate/types";
 import { closeStore, initStore } from "$lib/server/core/db";
 import { mappingKey } from "$lib/source/mapping-key";
@@ -16,6 +19,7 @@ import { activeMigrationRuns } from "../runs/active";
 import { createMigrationRunFinisher } from "../runs/finish";
 import { drainMigrationQueue, shouldQueueMigration } from "../runs/queue";
 import { MigrationRetired } from "../runs/retirement";
+import { privateArchive } from "./archive.fixture";
 import {
   defaultGhesWait,
   type ExporterGhesSourceAdapter,
@@ -99,11 +103,17 @@ function adapter(worker: ExporterWorker): ExporterGhesSourceAdapter {
 
 // Queued GHES fixtures dispatch only against a configured destination.
 const priorGhesTarget = process.env.GHES_TARGET_URL;
+let scratch: string;
+let archivePath: string;
 beforeEach(() => {
+  scratch = mkdtempSync(join(tmpdir(), "ghes-import-"));
+  archivePath = join(scratch, "archive.tar.gz");
+  writeFileSync(archivePath, privateArchive);
   process.env.GHES_TARGET_URL = "https://ghes.example";
   initStore(":memory:", [migrateStore]);
 });
 afterEach(() => {
+  rmSync(scratch, { recursive: true, force: true });
   closeStore();
   if (priorGhesTarget === undefined) delete process.env.GHES_TARGET_URL;
   else process.env.GHES_TARGET_URL = priorGhesTarget;
@@ -148,7 +158,7 @@ describe("GHES import execution", () => {
         inspect: async (jobId) => ({
           jobId,
           state: "succeeded",
-          archive: { path: "/tmp/fixture.tar.gz", sha256: "a".repeat(64) },
+          archive: { path: archivePath, sha256: "a".repeat(64) },
         }),
         cancel: async () => {},
       });
@@ -318,7 +328,7 @@ describe("GHES import execution", () => {
             : {
                 jobId: id,
                 state: "succeeded",
-                archive: { path: "/tmp/expired-recovery-fixture.tar.gz", sha256: "a".repeat(64) },
+                archive: { path: archivePath, sha256: "a".repeat(64) },
               };
         },
         cancel: async (id) => {
@@ -424,7 +434,7 @@ describe("GHES import execution", () => {
         inspect: async (jobId) => ({
           jobId,
           state: "succeeded",
-          archive: { path: "/tmp/bitbucket-upfront.tar.gz", sha256: "a".repeat(64) },
+          archive: { path: archivePath, sha256: "a".repeat(64) },
         }),
         cancel: async () => {},
       });
@@ -434,7 +444,7 @@ describe("GHES import execution", () => {
       const csv =
         "model_name,source_url,target_url,state\nrepository,https://bb/repo,,exported\nteam,https://bb/admin/groups/view?name=known#PROJ,,exported\nteam,https://bb/admin/groups/view?name=unknown#PROJ,,exported\n";
       source.localMappingRecords = async (path) => {
-        expect(path).toBe("/tmp/bitbucket-upfront.tar.gz");
+        expect(path).toBe(archivePath);
         calls.push("local");
         if (blocked) throw new Error("Archive manifests not available");
         return csv;
@@ -493,7 +503,7 @@ describe("GHES import execution", () => {
       inspect: async (jobId) => ({
         jobId,
         state: "succeeded",
-        archive: { path: "/tmp/export.tar.gz", sha256: "a".repeat(64) },
+        archive: { path: archivePath, sha256: "a".repeat(64) },
       }),
       cancel: async () => {},
     };
@@ -601,7 +611,7 @@ describe("GHES import execution", () => {
       inspect: async (jobId) => ({
         jobId,
         state: "succeeded",
-        archive: { path: "/tmp/ghes-team-conflict-test.tar.gz", sha256: "a".repeat(64) },
+        archive: { path: archivePath, sha256: "a".repeat(64) },
       }),
       cancel: async () => {},
     });
@@ -676,7 +686,7 @@ describe("GHES import execution", () => {
         inspect: async (jobId) => ({
           jobId,
           state: "succeeded",
-          archive: { path: "/tmp/ghes-persistent-conflict-test.tar.gz", sha256: "a".repeat(64) },
+          archive: { path: archivePath, sha256: "a".repeat(64) },
         }),
         cancel: async () => {},
       });
@@ -730,7 +740,7 @@ describe("GHES import execution", () => {
       inspect: async (jobId) => ({
         jobId,
         state: "succeeded",
-        archive: { path: "/tmp/ghes-counts-unavailable-test.tar.gz", sha256: "a".repeat(64) },
+        archive: { path: archivePath, sha256: "a".repeat(64) },
       }),
       cancel: async () => {},
     });
@@ -770,7 +780,7 @@ describe("GHES import execution", () => {
       inspect: async (jobId) => ({
         jobId,
         state: "succeeded",
-        archive: { path: "/tmp/export.tar.gz", sha256: "a".repeat(64) },
+        archive: { path: archivePath, sha256: "a".repeat(64) },
       }),
       cancel: async () => {},
     };
@@ -807,7 +817,7 @@ describe("GHES import execution", () => {
         inspect: async (jobId) => ({
           jobId,
           state: "succeeded",
-          archive: { path: "/tmp/export.tar.gz", sha256: "a".repeat(64) },
+          archive: { path: archivePath, sha256: "a".repeat(64) },
         }),
         cancel: async () => {},
       };
@@ -906,7 +916,7 @@ describe("GHES import execution", () => {
         inspect: async (jobId) => ({
           jobId,
           state: "succeeded",
-          archive: { path: "/tmp/prepare.tar.gz", sha256: "a".repeat(64) },
+          archive: { path: archivePath, sha256: "a".repeat(64) },
         }),
         cancel: async () => {},
       });
@@ -951,7 +961,7 @@ describe("GHES import execution", () => {
       migrationId: record.id,
       phase: "importing",
       exporterJobId: "export-job",
-      archivePath: "/tmp/export.tar.gz",
+      archivePath: archivePath,
       archiveSha256: "a".repeat(64),
       ghesImportId: "migration-guid-123",
       sourceWasArchived: true,
@@ -981,7 +991,7 @@ describe("GHES import execution", () => {
         migrationId: record.id,
         phase,
         exporterJobId: "export",
-        archivePath: "/tmp/archive",
+        archivePath: archivePath,
         archiveSha256: "a".repeat(64),
         ghesImportId: "already-prepared",
         sourceWasArchived: true,
@@ -1023,7 +1033,7 @@ describe("GHES import execution", () => {
         inspect: async (jobId) => ({
           jobId,
           state: "succeeded",
-          archive: { path: "/tmp/fixture.tar", sha256: "a".repeat(64) },
+          archive: { path: archivePath, sha256: "a".repeat(64) },
         }),
         cancel: async () => {},
       });

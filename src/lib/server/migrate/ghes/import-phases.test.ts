@@ -21,6 +21,7 @@ import { migrateStore } from "../database/schema";
 import { exporterHostOverride } from "../exporters/source-host";
 import { ExporterOwnershipError, type ExporterWorker } from "../exporters/worker";
 import { MigrationRetired } from "../runs/retirement";
+import { privateArchive } from "./archive.fixture";
 import {
   type ExporterGhesSourceAdapter,
   type GhesImportClient,
@@ -81,12 +82,13 @@ interface Harness {
  * import-job phase at the moment of the call, so tests can assert that each
  * checkpoint was written before the remote step it protects.
  */
-function harness(id: string): Harness {
+function harness(id: string, options = {}): Harness {
   const record = migration(id);
+  record.requestOptions = JSON.stringify(options);
   insertMigration(record);
   const calls: string[] = [];
   const archivePath = join(scratch, `${id}.tar.gz`);
-  writeFileSync(archivePath, "fixture");
+  writeFileSync(archivePath, privateArchive);
   const at = () => {
     const job = getGhesImportJobByMigrationId(record.id);
     return job ? job.phase : "none";
@@ -99,6 +101,7 @@ function harness(id: string): Harness {
     },
     inspect: async (jobId) => {
       log(`worker.inspect ${jobId}`);
+      if (!existsSync(archivePath)) writeFileSync(archivePath, privateArchive);
       return { jobId, state: "succeeded", archive: { path: archivePath, sha256: SHA } };
     },
     cancel: async (jobId) => {
@@ -529,6 +532,7 @@ describe("GHES import explicit restart from a checkpoint", () => {
       seedJob(h, phase, { failureReason: "earlier" });
       h.worker.inspect = async (jobId) => {
         h.calls.push(`worker.inspect ${jobId}@${job(h)?.phase}`);
+        writeFileSync(join(scratch, "second.tar.gz"), privateArchive);
         return {
           jobId,
           state: "succeeded",
@@ -1174,4 +1178,39 @@ test("a confirmed release on failure cannot authorize unlocking a later operator
   h.worker.inspect = inspect;
   expect((await h.run()).state).toBe("succeeded");
   expect(h.calls).not.toContain("source.unlock");
+});
+
+test.each(["transferring", "preparing"] as const)(
+  "keeps saved %s appliance work for review on visibility refusal",
+  async (phase) => {
+    const h = harness("saved-visibility");
+    const guid = phase === "preparing" ? GUID : null;
+    withSourceUnlock(h);
+    seedJob(h, phase, { ghesImportId: guid, sourceWasArchived: false });
+    writeFileSync(h.archivePath, "unreadable");
+    expect((await h.resume()).state).toBe("reconciliation_required");
+    expect(job(h)).toMatchObject({ phase, ghesImportId: guid, sourceWasArchived: false });
+    expect(h.calls).toEqual([]);
+  },
+);
+
+test("Public still requires a readable visibility and leaves an operator-owned source lock alone", async () => {
+  const h = harness("malformed-public", { targetRepoVisibility: "public" });
+  withSourceUnlock(h);
+  seedJob(h, "archive_ready", { sourceWasArchived: true });
+  await Bun.write(
+    h.archivePath,
+    Bun.gzipSync(
+      await new Bun.Archive({
+        "repositories_1.json": '[{"private":false},{"private":"false"}]',
+      }).bytes(),
+    ),
+  );
+  const result = await h.resume();
+  expect(result.state).toBe("failed");
+  expect(result.failureReason).toBe(
+    "The export for group/project has no verifiable repository visibility. Check the export, then restart.",
+  );
+  expect(h.calls).toEqual(["worker.cleanup old-export@archive_ready"]);
+  expect(job(h)?.sourceWasArchived).toBe(true);
 });

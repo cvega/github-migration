@@ -17,9 +17,10 @@ import { targetCountDependencies } from "$lib/server/migrate/target-counts";
 import { buildCloudArchive } from "$lib/server/source/bitbucket/cloud-archive";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 
-test.each(["success", "lost import reply"])(
+test.each(["success", "lost import reply", "public source", "public chosen"])(
   "Cloud archive through queued GHES dispatch: %s",
   async (scenario) => {
+    const success = scenario === "success" || scenario === "public chosen";
     const dir = await mkdtemp(join(tmpdir(), "cloud-ghes-"));
     const settings = {
 
@@ -54,7 +55,7 @@ test.each(["success", "lost import reply"])(
                 ? { values: [] }
                 : {
                     full_name: "example/widget",
-                    is_private: true,
+                    is_private: !scenario.startsWith("public"),
                     description: "Fixture",
                     created_on: "2020-01-01T00:00:00Z",
                     mainbranch: { name: "main" },
@@ -85,7 +86,7 @@ test.each(["success", "lost import reply"])(
     using map = spyOn(ssh, "map").mockResolvedValue(reply);
     using conflicts = spyOn(ssh, "conflicts").mockResolvedValue(reply);
     using submit = spyOn(ssh, "import").mockImplementation(async () => {
-      if (scenario !== "success") throw new Error("fixture disconnect");
+      if (!success) throw new Error("fixture disconnect");
       return reply;
     });
     using audit = spyOn(ssh, "auditFailures").mockResolvedValue(reply);
@@ -107,18 +108,26 @@ test.each(["success", "lost import reply"])(
         targetOrg: "landing",
         targetRepo: "renamed",
       };
-      const first = start(request);
+      const first = start({ ...request, targetRepoVisibility: scenario === "public chosen" ? "public" : "private" });
+      if (scenario === "public source") {
+        for (let i = 0; i < 500 && getMigration(first.id)?.state !== "failed"; i++)
+          await Bun.sleep(5);
+        expect(getMigration(first.id)?.failureReason).toBe("example/widget is Public at the source, and GHES imports keep the source's visibility, so it would be readable on ghes.invalid before it could be made Private. Choose Public, or make it private at the source, then restart.");
+        for (const command of [connect, upload, prepare, map, submit, audit, unlock, cleanup, counts])
+          expect(command).not.toHaveBeenCalled();
+        return;
+      }
       const next = start({ ...request, targetRepo: "next" });
       expect(next.state).toBe("queued");
-      if (scenario === "success") expect(cancel(next.id)).toBe(true);
+      if (success) expect(cancel(next.id)).toBe(true);
       const expected =
-        scenario === "success" ? "succeeded" : "reconciliation_required";
+        success ? "succeeded" : "reconciliation_required";
       for (let i = 0; i < 500 && getMigration(first.id)?.state !== expected; i++)
         await Bun.sleep(5);
       expect(getMigration(first.id)?.state).toBe(expected);
       const checkpoint = getGhesImportJobByMigrationId(first.id);
       expect(checkpoint).toMatchObject({
-        phase: scenario === "success" ? "succeeded" : "importing",
+        phase: success ? "succeeded" : "importing",
         ghesImportId: "fixture-guid",
         sourceWasArchived: null,
       });
@@ -130,16 +139,16 @@ test.each(["success", "lost import reply"])(
       expect(upload).toHaveBeenCalledTimes(1);
       expect(prepare).toHaveBeenCalledTimes(1);
       expect(submit).toHaveBeenCalledTimes(1);
-      if (scenario !== "success") {
+      if (!success) {
         expect(() => restart(first.id, {})).toThrow("reconciliation_required");
         expect(getMigration(next.id)?.state).toBe("queued");
         expect(cancel(next.id)).toBe(true);
       }
       expect(conflicts).toHaveBeenCalledTimes(1);
-      const completed = scenario === "success" ? 1 : 0;
+      const completed = success ? 1 : 0;
       for (const command of [audit, unlock, cleanup, counts])
         expect(command).toHaveBeenCalledTimes(completed);
-      if (scenario === "success") {
+      if (success) {
         // Model shutdown just after the import acknowledgement and before the audit.
         getDb().run(
           "UPDATE ghes_import_jobs SET phase='auditing' WHERE migration_id=?",
