@@ -150,7 +150,9 @@
 				>
 				<div>
 					<h2 class="text-base font-semibold text-gray-50">{activeStep.title}</h2>
-					<p class="mt-1 text-sm text-gray-400">{activeStep.description}</p>
+					<p class="mt-1 text-sm text-gray-400">{activeStep.id === "repositories" && controller.choosingProjects
+						? "Pick whole projects, or open a project to pick some of its repositories."
+						: activeStep.description}</p>
 				</div>
 			</header>
 

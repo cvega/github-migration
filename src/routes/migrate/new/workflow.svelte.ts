@@ -108,6 +108,8 @@ export class NewMigrationController {
   targetRepo = $state("");
   overrideSourceOrg = $state(false);
   repoInput = $state("");
+  batchInput = $state<"projects" | "pastedList">();
+  pickedRepos = $state<string[]>([]);
   dragOver = $state(false);
   sourceApiUrl = $state("");
   targetOrg = $state("");
@@ -227,6 +229,22 @@ export class NewMigrationController {
     return this.sourceOrgs.length === 1;
   }
 
+  get batchProjects() {
+    if (!this.sourceProvider || this.sourceApiUrl !== this.defaultSourceApiUrl) return [];
+    return this.data.batchProjects?.[this.sourceProvider] ?? [];
+  }
+
+  get batchProjectsUnavailable(): boolean {
+    return this.data.batchProjects === null;
+  }
+
+  get choosingProjects(): boolean {
+    if (this.mode !== "batch" || this.batchProjectsUnavailable) return false;
+    return this.batchInput
+      ? this.batchInput === "projects"
+      : this.batchProjects.some((project) => project.profiledAt);
+  }
+
   /** The batch list; bare names resolve against the namespace only when namespaces are known. */
   private get parsedRepositories() {
     return parseRepositories(this.repoInput, this.hasSourceOrgs ? this.sourceOrg : "");
@@ -241,7 +259,7 @@ export class NewMigrationController {
   }
 
   get validRepos(): string[] {
-    return this.parsedRepositories.valid;
+    return this.choosingProjects ? this.pickedRepos : this.parsedRepositories.valid;
   }
 
   get invalidRepos(): string[] {
@@ -393,6 +411,7 @@ export class NewMigrationController {
       sourceRepository: this.sourceRepo,
       sourceRepositoryName: this.sourceRepoName,
       repositoryInput: this.repoInput,
+      choosingProjects: this.choosingProjects,
       validRepositories: this.validRepos,
       invalidRepositories: this.invalidRepos,
       sourceApiUrl: this.sourceApiUrl,
@@ -468,6 +487,8 @@ export class NewMigrationController {
   }
 
   selectSourceProvider(provider: SourceProvider): void {
+    this.batchInput = undefined;
+    this.pickedRepos = [];
     this.sourceProvider = provider;
     const compatibleTargets = this.compatibleTargetProfiles(provider);
     if (

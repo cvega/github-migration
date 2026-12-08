@@ -524,6 +524,43 @@ describe("new migration controller: review and submission", () => {
     expect(controller.error).toBe("");
   });
 
+  test("submits the selected paths through the unchanged batch contract", async () => {
+    const repositories = Array.from({ length: 200 }, (_, index) => `group/sub/service-${index}`);
+    const { controller, calls } = controllerFixture(
+      baseData({
+        batchProjects: {
+          gitlab: [
+            {
+              namespace: "group/sub",
+              profiledAt: "2026-12-07T00:00:00Z",
+              repositories: repositories.map((path) => ({ path, sizeKb: null })),
+            },
+          ],
+        },
+      }),
+      () => Response.json({ id: "selected" }, { status: 201 }),
+    );
+    controller.selectSourceProvider("gitlab");
+    controller.selectTargetProfile("ghec");
+    controller.mode = "batch";
+    controller.repoInput = "different/pasted";
+    expect(controller.choosingProjects).toBe(true);
+    expect(controller.validateStep("repositories")[0]?.message).toBe(
+      "Select at least one repository.",
+    );
+    controller.pickedRepos = repositories;
+    expect(controller.validateStep("repositories")).toEqual([]);
+    expect(controller.reviewModel.repositoryCount).toBe(200);
+    await controller.handleSubmit(submitEvent().event);
+    expect(calls[0]?.url).toBe("/api/migrate/batches");
+    const body = JSON.parse(String(calls[0]?.init.body));
+    expect(body.repos).toEqual(repositories);
+    expect(body.profileRunId).toBeUndefined();
+    controller.selectSourceProvider("github");
+    expect(controller.pickedRepos).toEqual([]);
+    expect(controller.validRepos).toEqual(["different/pasted"]);
+  });
+
   test("submits a batch to the batch endpoint", async () => {
     const { controller, calls, navigations } = readyController(
       baseData(),
