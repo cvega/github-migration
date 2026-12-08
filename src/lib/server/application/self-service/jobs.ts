@@ -102,7 +102,7 @@ export function submitOwnBatch(userId: string, selection: z.infer<typeof ownBatc
     targets.add(repo.toLowerCase());
     return requestFor(grant, repo);
   });
-  const batch = enqueueOwnedBatch(userId, requests, selection.groupRepositories);
+  const batch = enqueueOwnedBatch(userId, requests);
   recordAuditEvent({
     actorUserId: userId,
     action: "operator.batch.submitted",

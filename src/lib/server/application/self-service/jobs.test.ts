@@ -229,7 +229,7 @@ test.each(["admin", "operator"] as const)(
       request: new Request("https://fixture.invalid", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...body, groupRepositories: false }),
+        body: JSON.stringify({ ...body, groupRepositories: scoped }),
       }),
     } as never);
     const result = await response.json();

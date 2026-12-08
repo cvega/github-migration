@@ -1,7 +1,12 @@
 import type { Migration } from "$lib/migrate/types";
 import { targetListError } from "$lib/server/core/target-list";
 import { requireMigrationTargetProfile } from "$lib/server/core/targets";
-import { isGroupedImportMember } from "../database/grouped-imports";
+import { supportsGroupedImports } from "$lib/source-provider";
+import {
+  hasFreshExportCheckpoint,
+  hasGroupedMappingCheckpoint,
+  isGroupedImportMember,
+} from "../database/grouped-imports";
 import {
   hasSavedRemoteWork,
   hasUnexpectedDispatchCheckpoint,
@@ -11,7 +16,7 @@ import { getExecutorForMigration, type RegisteredMigrationExecutor } from "../ex
 import { resolveSavedDestination } from "../saved-destination";
 
 /** Where a run is about to start or continue. */
-type DispatchEntry = "queue" | "recovery" | "restart";
+type DispatchEntry = "queue" | "recovery" | "restart" | "group";
 
 type GuardedDispatch =
   | { migration: Migration; executor: RegisteredMigrationExecutor; refusal: null }
@@ -26,6 +31,13 @@ function refusedDispatch(id: string, refusal: string): GuardedDispatch {
   return { migration: null, executor: null, refusal, state: undispatchedState(id) };
 }
 
+function unexpectedCheckpoint(id: string, entry: DispatchEntry) {
+  if (entry !== "group") return hasUnexpectedDispatchCheckpoint(id, entry);
+  return (
+    hasSavedRemoteWork(id) && !hasFreshExportCheckpoint(id) && !hasGroupedMappingCheckpoint(id)
+  );
+}
+
 /**
  * The only entry that selects an executor for a queued, recovered or restarted run
  * (a check rejects any other caller). The saved destination is resolved before
@@ -36,10 +48,15 @@ function refusedDispatch(id: string, refusal: string): GuardedDispatch {
  * never started fresh. A refusal changes nothing; the caller records the outcome.
  */
 export function guardDispatch(stored: Migration, entry: DispatchEntry): GuardedDispatch {
-  if (isGroupedImportMember(stored.id))
-    return refusedDispatch(stored.id, "Shared import dispatch is disabled");
+  if (isGroupedImportMember(stored.id) !== (entry === "group"))
+    return refusedDispatch(stored.id, "Shared import requires a whole-import claim");
+  if (
+    entry === "group" &&
+    !supportsGroupedImports(stored.sourceProvider, stored.targetPlatform, stored.sourceApiUrl)
+  )
+    return refusedDispatch(stored.id, "Unsupported shared import route");
   const resolution = resolveSavedDestination(stored);
-  if (hasUnexpectedDispatchCheckpoint(stored.id, entry))
+  if (unexpectedCheckpoint(stored.id, entry))
     return {
       migration: null,
       executor: null,

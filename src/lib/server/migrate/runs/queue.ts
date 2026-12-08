@@ -1,11 +1,7 @@
 import type { CreateMigrationRequest, Migration, MigrationEvent } from "$lib/migrate/types";
 import { getDb } from "$lib/server/core/db";
 import { hasStepSinceRestart, insertEvent, insertQueuedGhesWaitSteps } from "../database/events";
-import {
-  groupedImportMembers,
-  hasFreshExportCheckpoint,
-  hasGroupedMappingCheckpoint,
-} from "../database/grouped-imports";
+import { groupedImportMembers, hasGroupedMappingCheckpoint } from "../database/grouped-imports";
 import {
   getMigration,
   getNextQueuedMigration,
@@ -158,8 +154,7 @@ export function setGroupedMemberPolicy(policy: GroupMemberPolicy) {
   return previous;
 }
 
-// Reserved for grouped execution. The production drain selects individual jobs only.
-export function claimNextGroupedImport(authorize = authorizeGroupedMember) {
+export function claimNextGroupedImport() {
   const owned: ({ id: string } & RunRegistration)[] = [];
   let committed = false;
   try {
@@ -172,15 +167,7 @@ export function claimNextGroupedImport(authorize = authorizeGroupedMember) {
         if (!ids.length) return false;
         for (const id of ids) {
           const member = getMigration(id);
-          if (
-            member?.state !== "queued" ||
-            !authorize(member) ||
-            (hasSavedRemoteWork(id) &&
-              !hasFreshExportCheckpoint(id) &&
-              !(id === ids[0] && hasGroupedMappingCheckpoint(id))) ||
-            isBatchAdmissionBlocked(member)
-          )
-            return false;
+          if (member?.state !== "queued" || isBatchAdmissionBlocked(member)) return false;
           const run = activeMigrationRuns.claim(id);
           if (!run) return false;
           owned.push({ id, ...run });

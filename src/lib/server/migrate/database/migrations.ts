@@ -46,7 +46,6 @@ import { logEntrySchema } from "../failure-log";
 import {
   CONTRADICTORY_ROUTE_EVIDENCE_SQL,
   EVENTS_THIS_ATTEMPT_SQL,
-  EXCLUDED_GROUP_MEMBER_SQL,
   MANUAL_GHES_IMPORT_SQL,
   PRE_IMPORT_EXPORT_SQL,
   RECOVERABLE_CHECKPOINT_SQL,
@@ -617,7 +616,7 @@ export function getQueuedEnvMigrations(): Migration[] {
   const rows = getDb()
     .prepare(
       `SELECT rowid AS record_id, ${MIGRATION_COLS} FROM migrations
-			 WHERE state = 'queued'
+			 WHERE state = 'queued' AND NOT EXISTS (SELECT 1 FROM migration_batch_items WHERE migration_id = migrations.id AND import_number IS NOT NULL)
 				 AND auth_mode IN ('env-app', 'env-pat')
 				 AND id NOT LIKE 'seed-%'
 			 ORDER BY started_at ASC`,
@@ -825,7 +824,7 @@ const GROUP_MAPPING_REVIEW = `EXISTS (SELECT 1 FROM migration_batch_items member
     AND leader.import_position = 0
   JOIN ghes_import_jobs job ON job.migration_id = leader.migration_id AND job.phase = 'mapping_review'
   WHERE member.migration_id = migrations.id)`;
-const BLOCKS_BATCH = `((state = 'reconciliation_required' AND NOT ${GROUP_MAPPING_REVIEW}) OR (state = 'failed' AND NOT ${EXCLUDED_GROUP_MEMBER_SQL} AND NOT (
+const BLOCKS_BATCH = `((state = 'reconciliation_required' AND NOT ${GROUP_MAPPING_REVIEW}) OR (state = 'failed' AND NOT EXISTS (SELECT 1 FROM migration_batch_items WHERE migration_id = migrations.id AND import_number IS NOT NULL) AND NOT (
   ${MANUAL_GHES_IMPORT_SQL} AND ${HAS_INACTIVE_CONFIRMATION})))`;
 
 export function markMigrationReviewed(id: string): boolean {
@@ -868,24 +867,25 @@ export function isBatchAdmissionBlocked(
 }
 
 // Packed order can differ from repository admission order.
-const EARLIER_QUEUED_IMPORT = `EXISTS (SELECT 1 FROM migration_batch_items member
-  JOIN migration_batch_items earlier ON earlier.batch_id = member.batch_id AND earlier.import_number < member.import_number
-  JOIN migrations queued ON queued.id = earlier.migration_id AND queued.state = 'queued'
-  WHERE member.migration_id = migrations.id)`;
+// Only fully queued imports compete for the appliance. A cancelled member cannot
+// strand later imports, and plan order wins within the oldest runnable batch.
+const READY_IMPORTS = `SELECT item.batch_id, item.import_number, MAX(CASE WHEN import_position = 0 THEN migration_id END) AS leader
+  FROM migration_batch_items item JOIN migrations ON id = migration_id
+  WHERE import_position IS NOT NULL GROUP BY item.batch_id, item.import_number HAVING MIN(state = 'queued')`;
 
 export function getNextQueuedMigration(
   skipGhes = false,
-  includeGrouped = false,
+  groupedOnly = false,
 ): { migration: Migration | null; id: string } | null {
   const row = getDb()
     .prepare(
-      `WITH retries AS MATERIALIZED (
+      `WITH ${groupedOnly ? `ready_imports AS MATERIALIZED (${READY_IMPORTS}),` : ""} retries AS MATERIALIZED (
          SELECT id, batch_id FROM migrations WHERE batch_id IS NOT NULL AND state = 'queued'
            AND ${RETRYING_FAILURE}
        )
        SELECT rowid AS record_id, ${MIGRATION_COLS} FROM migrations
 			 WHERE state = 'queued' AND source_provider IN (${EXECUTABLE_PROVIDER_SQL})
-			 ${includeGrouped ? `AND NOT ${EARLIER_QUEUED_IMPORT}` : "AND NOT EXISTS (SELECT 1 FROM migration_batch_items WHERE migration_id = migrations.id AND import_number IS NOT NULL)"}
+			 ${groupedOnly ? `AND id IN (SELECT leader FROM ready_imports WHERE import_number = (SELECT MIN(r.import_number) FROM ready_imports r WHERE r.batch_id = ready_imports.batch_id))` : "AND NOT EXISTS (SELECT 1 FROM migration_batch_items WHERE migration_id = migrations.id AND import_number IS NOT NULL)"}
        ${skipGhes ? "AND target_platform != 'ghes'" : ""}
 			 AND NOT (batch_id IS NOT NULL AND source_provider IN (${SERIALIZED_GHES_PROVIDER_SQL})
 			   AND target_platform = 'ghes'

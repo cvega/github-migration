@@ -333,7 +333,7 @@ describe("migration manager", () => {
         targetProfileId: "enterprise",
       } as const;
       const direct = start(request);
-      const batch = startBatch({ ...request, repos: ["org/other"] });
+      const batch = startBatch({ ...request, groupRepositories: false, repos: ["org/other"] });
       expect(batch.migrations).toHaveLength(1);
       for (const migration of [direct, ...batch.migrations]) {
         expect(migration).toMatchObject({
@@ -530,3 +530,73 @@ describe("migration retirement", () => {
     });
   });
 });
+
+test.each(["success", "authorization changed", "destination changed"] as const)(
+  "grouped batch admission, dispatch and settlement: %s",
+  async (outcome) => {
+    const request = {
+      sourceProvider: "gitlab",
+      sourceApiUrl: "https://gitlab.example.invalid/api/v4",
+      targetProfileId: "enterprise",
+      targetOrg: "dest",
+      items: [
+        { sourceRepo: "z/two", targetRepo: "second" },
+        { sourceRepo: "a/one", targetRepo: "renamed" },
+        { sourceRepo: "a/one", targetRepo: "renamed" },
+      ],
+    } as const;
+    const env = { ...process.env };
+    process.env.GHES_TARGET_ID = "enterprise";
+    process.env.GHES_TARGET_URL = "https://enterprise.example";
+    const source = await import("./ports/source-runtime");
+    using sizes = spyOn(source, "profiledExportBytes").mockReturnValue(4096);
+    const executor = getRegisteredMigrationExecutor({ ...request, targetPlatform: "ghes" });
+    using run = spyOn(executor, "run").mockImplementation(async ({ id, claims, emit }) => {
+      expect(claims!.map(({ id }) => getMigration(id)?.targetRepo)).toEqual(["renamed", "second"]);
+      emit({
+        migrationId: id!,
+        eventType: "step",
+        phase: "EXPORTING",
+        payload: { message: "Starting export" },
+        createdAt: "now",
+      });
+      return { ...getMigration(id!)!, state: "succeeded" };
+    });
+    const { setGroupedMemberPolicy } = await import("./runs/queue");
+    let blocked = false;
+    const previous = setGroupedMemberPolicy(
+      (member) => !(blocked && member.targetRepo === "second"),
+    );
+    try {
+      const submit = () => startBatch({ ...request, items: [...request.items] }, "group");
+      getDb().run(
+        "CREATE TRIGGER refuse_plan BEFORE UPDATE OF import_position ON migration_batch_items WHEN NEW.import_position = 1 BEGIN SELECT RAISE(ABORT, 'plan interrupted'); END",
+      );
+      expect(submit).toThrow("plan interrupted");
+      expect(getDb().query("SELECT id FROM migrations").all()).toEqual([]);
+      getDb().run("DROP TRIGGER refuse_plan");
+      const batch = submit();
+      expect(batch.migrations).toHaveLength(2);
+      expect(sizes.mock.calls.map((args) => args[2])).toEqual(["z/two", "a/one", "z/two", "a/one"]);
+      if (outcome === "authorization changed") blocked = true;
+      if (outcome === "destination changed")
+        getDb().run("UPDATE migrations SET target_repo='other' WHERE target_repo='second'");
+      await Bun.sleep(0);
+      const success = outcome === "success";
+      expect(run).toHaveBeenCalledTimes(success ? 1 : 0);
+      for (const member of batch.migrations) {
+        expect(getMigration(member.id)).toMatchObject({
+          state: success ? "succeeded" : "failed",
+          sourceSizeKb: 4,
+        });
+        expect(getEvents(member.id).at(-1)?.eventType).toBe(success ? "step" : "failure");
+      }
+    } finally {
+      setGroupedMemberPolicy(previous);
+      for (const key of ["GHES_TARGET_ID", "GHES_TARGET_URL"]) {
+        if (env[key] === undefined) delete process.env[key];
+        else process.env[key] = env[key];
+      }
+    }
+  },
+);

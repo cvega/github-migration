@@ -22,6 +22,7 @@ import { cancel, cancelBatch, confirmRestart, restart, restartBatch, start } fro
 import { activeMigrationRuns } from "./active";
 import { subscribeToGlobalMigrationEvents, subscribeToMigrationEvents } from "./events";
 import { createMigrationRunFinisher } from "./finish";
+import { launchGroupedImport } from "./grouped-dispatch";
 import {
   claimNextGroupedImport,
   drainMigrationQueue,
@@ -798,14 +799,15 @@ test("a shared import claims all queued members in plan order and occupies one s
   drainMigrationQueue(() => {
     throw new Error("group dispatched by production drain");
   });
+  insertMigration(migration("00", "queued"));
   const previous = activeMigrationRuns.claim("02")!;
   try {
-    expect(claimNextGroupedImport(() => true)).toBeNull();
+    expect(claimNextGroupedImport()).toBeNull();
     expect(getMigration("02")?.state).toBe("queued");
   } finally {
     activeMigrationRuns.finish("02", previous.token);
   }
-  const claimed = claimNextGroupedImport(() => true)!;
+  const claimed = claimNextGroupedImport()!;
   try {
     expect(claimed.map((member) => member.id)).toEqual(["03", "02"]);
     for (const member of claimed) {
@@ -813,14 +815,14 @@ test("a shared import claims all queued members in plan order and occupies one s
       expect(activeMigrationRuns.attach(member.id, member.token, Promise.resolve())).toBe(true);
     }
     expect(getCapacityUsage()).toBe(1);
-    expect(claimNextGroupedImport(() => true)).toBeNull();
+    expect(claimNextGroupedImport()).toBeNull();
     for (const member of claimed) updateMigrationState(member.id, "succeeded");
     expect(getCapacityUsage()).toBe(1);
-    expect(claimNextGroupedImport(() => true)).toBeNull();
+    expect(claimNextGroupedImport()).toBeNull();
   } finally {
     for (const member of claimed) activeMigrationRuns.finish(member.id, member.token);
   }
-  const next = claimNextGroupedImport(() => true)!;
+  const next = claimNextGroupedImport()!;
   expect(next.map((member) => member.id)).toEqual(["01"]);
   for (const member of next) activeMigrationRuns.finish(member.id, member.token);
 });
@@ -831,8 +833,20 @@ test("invalid plans roll back and a nonqueued member prevents the whole claim", 
   expect(getNextQueuedMigration()?.id).toBe("01");
   saveGroupedImportPlan("grouped", [["01", "02"]]);
   updateMigrationState("02", "cancelled");
-  expect(claimNextGroupedImport(() => true)).toBeNull();
+  expect(claimNextGroupedImport()).toBeNull();
   expect(getMigration("01")?.state).toBe("queued");
+});
+
+test("an incomplete earlier import does not stall another queued import", () => {
+  for (const id of ["01", "02", "03"]) insertMigration(enterprise(id, "batch", "queued"));
+  saveGroupedImportPlan("batch", [["01", "02"], ["03"]]);
+  updateMigrationState("02", "cancelled");
+  const claims = claimNextGroupedImport()!;
+  try {
+    expect(claims.map((c) => c.id)).toEqual(["03"]);
+  } finally {
+    for (const c of claims) activeMigrationRuns.finish(c.id, c.token);
+  }
 });
 
 test("a write failure rolls back every shared member and releases their tokens", () => {
@@ -840,24 +854,25 @@ test("a write failure rolls back every shared member and releases their tokens",
   saveGroupedImportPlan("grouped", [["01", "02"]]);
   getDb().run(`CREATE TRIGGER stop_group BEFORE UPDATE OF state ON migrations
     WHEN OLD.id = '02' BEGIN SELECT RAISE(ABORT, 'write interrupted'); END`);
-  expect(() => claimNextGroupedImport(() => true)).toThrow("write interrupted");
+  expect(() => claimNextGroupedImport()).toThrow("write interrupted");
   expect(getMigration("01")?.state).toBe("queued");
   getDb().run("DROP TRIGGER stop_group");
-  const members = claimNextGroupedImport(() => true)!;
+  const members = claimNextGroupedImport()!;
   expect(members).toHaveLength(2);
   for (const member of members) activeMigrationRuns.finish(member.id, member.token);
 });
 
-test("the whole import waits for global capacity and for any saved remote work", () => {
+test("the whole import waits for capacity and refuses a follower checkpoint", async () => {
   for (const id of ["01", "02"]) insertMigration(enterprise(id, "grouped", "queued"));
   saveGroupedImportPlan("grouped", [["01", "02"]]);
   for (let index = 0; index < MAX_CONCURRENT_MIGRATIONS; index++)
     insertMigration(migration(String(index + 20), "running"));
-  expect(claimNextGroupedImport(() => true)).toBeNull();
+  expect(claimNextGroupedImport()).toBeNull();
   updateMigrationState("20", "succeeded");
   seedJob(enterprise("02", "grouped", "queued"), "importing", "saved-guid");
-  expect(claimNextGroupedImport(() => true)).toBeNull();
-  expect(getMigration("01")?.state).toBe("queued");
+  launchGroupedImport(() => {});
+  await Bun.sleep(0);
+  for (const id of ["01", "02"]) expect(getMigration(id)?.state).toBe("reconciliation_required");
   expect(getGhesImportJobByMigrationId("02")?.ghesImportId).toBe("saved-guid");
 });
 
@@ -868,6 +883,7 @@ test("a member action cancels its whole import and batch counts each retry once"
   try {
     expect(cancel("02")).toBe(true);
     expect(getMigration("01")?.state).toBe("cancelled");
+    insertMigration(enterprise("busy", "unrelated", "running"));
     expect(restartBatch("grouped", {})).toEqual({ restarted: 2, errors: [] });
     expect(getNextQueuedMigration()).toBeNull();
   } finally {
@@ -896,7 +912,9 @@ test.each(["01", "02"])(
     const previous = setGroupedMemberPolicy(() => true);
     try {
       const retained = ["01", "02", "03"].filter((id) => id !== missing);
+      insertMigration(enterprise("busy", "unrelated", "running"));
       restart("03", {}, null, true);
+      updateMigrationState("busy", "succeeded");
       expect(groupedArchiveFailures("03")).toEqual([
         { id: missing, missing: true, problem: "Archive check failed" },
       ]);
@@ -907,7 +925,7 @@ test.each(["01", "02"])(
       expect(() => restart(missing, {})).toThrow("excluded");
       expect(getRestartableBatchCount("grouped")).toBe(0);
       expect(getNextQueuedMigration()).toBeNull();
-      const claims = claimNextGroupedImport(() => true)!;
+      const claims = claimNextGroupedImport()!;
       try {
         expect(claims.map((c) => c.id)).toEqual(retained);
       } finally {
@@ -944,7 +962,7 @@ test("an uncertain sibling checkpoint or settling token refuses the whole fresh 
 test("cancelling a claimed member aborts all runs only after the whole import was updated", () => {
   for (const id of ["01", "02"]) insertMigration(enterprise(id, "grouped", "queued"));
   saveGroupedImportPlan("grouped", [["01", "02"]]);
-  const claims = claimNextGroupedImport(() => true)!;
+  const claims = claimNextGroupedImport()!;
   try {
     getDb().run(
       "CREATE TRIGGER interrupted BEFORE UPDATE OF state ON migrations WHEN OLD.id='02' BEGIN SELECT RAISE(ABORT,'interrupted'); END",
@@ -996,6 +1014,19 @@ describe("interrupted shared imports", () => {
       expect(getGhesImportJobByMigrationId("01")).toEqual(job);
     },
   );
+
+  test("an already settled leader retains the only remote checkpoint during follower recovery", () => {
+    seedGroup();
+    seedJob(getMigration("01")!, "importing", "saved-guid");
+    updateMigrationState("01", "reconciliation_required", {
+      failureReason: "Check the original GUID",
+    });
+    recoverInterruptedMigrations(getDb());
+    expect(getMigration("01")?.failureReason).toBe("Check the original GUID");
+    expect(getMigration("02")?.state).toBe("reconciliation_required");
+    expect(getMigration("04")?.state).toBe("queued");
+    expect(getGhesImportJobByMigrationId("01")?.ghesImportId).toBe("saved-guid");
+  });
 
   test("settles a local interruption together and rolls back on a follower write failure", () => {
     seedGroup();

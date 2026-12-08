@@ -9,17 +9,17 @@ import {
   groupedImportMembers,
 } from "$lib/server/migrate/database/grouped-imports";
 import { getMigration } from "$lib/server/migrate/database/migrations";
+import { drainQueue } from "$lib/server/migrate/manager";
 import { requeueGroupedMapping } from "$lib/server/migrate/runs/queue";
 import { resolveSavedDestination } from "$lib/server/migrate/saved-destination";
 import { restartValidationInput } from "$lib/server/migrate/validate";
 import { checkMigrationAdmission } from "../migration-policy";
-import { ownedExecutionGrant } from "../self-service/jobs";
 
 export function authorizedGroupedMember(member: Migration) {
   return (
     resolveSavedDestination(member).cause === null &&
     !targetListError(requireMigrationTargetProfile(member.targetProfileId), member.targetOrg) &&
-    (!member.ownerUserId || !!ownedExecutionGrant(member.ownerUserId, member)?.canMigrate) &&
+    member.ownerUserId === undefined &&
     checkMigrationAdmission(restartValidationInput(member, {})).admitted
   );
 }
@@ -76,5 +76,6 @@ export async function continueMappingReview(batchId: string, request: Request, l
     error(404, "Import not found");
   if (!requeueGroupedMapping(member, authorizedGroupedMember))
     return fail(409, { reviewError: "This import is no longer available to continue." });
+  drainQueue();
   return { queued: true };
 }

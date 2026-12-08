@@ -14,12 +14,10 @@ import {
   updateMigrationState,
 } from "../database/migrations";
 import type { ExporterSourceProvider } from "../exporters/worker";
-import { activeMigrationRuns, type RunRegistration } from "../runs/active";
+import { activeMigrationRuns, type Claims } from "../runs/active";
 import { broadcastMigrationEvent } from "../runs/events";
 import { checkGroupedArchive } from "./grouped-archive";
 import type { GhesImportJob } from "./job";
-
-export type Claims = readonly ({ id: string } & RunRegistration)[];
 
 export function claimedGroupMembers(claims: Claims, provider: ExporterSourceProvider) {
   const ids = groupedImportMembers(claims[0]?.id ?? "");

@@ -1,6 +1,7 @@
 import { parsePaginationParams } from "$lib/migrate/types";
 import { validateAuthAvailable } from "$lib/server/application/migration-policy";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
+import { isKnownFailure } from "$lib/server/core/known-failure";
 import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
 import { targetAdministrationError } from "$lib/server/core/target-organizations";
 import { VisibilityError } from "$lib/server/core/target-visibility";
@@ -26,6 +27,15 @@ export function __setBatchRouteDependenciesForTests(
   return () => {
     dependencies = { ...defaults };
   };
+}
+
+function batchAdmissionError(error: unknown) {
+  if (
+    error instanceof VisibilityError ||
+    (isKnownFailure(error) && error.code === "export-preflight")
+  )
+    return error.message;
+  return null;
 }
 
 export async function submitBatch(locals: App.Locals, input: Record<string, unknown>) {
@@ -64,8 +74,8 @@ export async function submitBatch(locals: App.Locals, input: Record<string, unkn
     });
     return operationResult(batch, { status: 201 });
   } catch (error) {
-    if (error instanceof VisibilityError)
-      return operationResult({ error: error.message }, { status: 400 });
+    const reason = batchAdmissionError(error);
+    if (reason) return operationResult({ error: reason }, { status: 400 });
     console.error("[api] POST /api/migrate/batches failed:", safeErrorReason(error));
     return operationResult(
       { error: publicFailureMessage(error, "Internal server error") },

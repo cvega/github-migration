@@ -4,7 +4,7 @@ import { getDb } from "$lib/server/core/db";
 import { insertEvent } from "../database/events";
 import { getMigration, updateMigrationState } from "../database/migrations";
 import type { MigrationEventEmitter } from "../github/monitor";
-import { activeMigrationRuns } from "./active";
+import { activeMigrationRuns, type Claims } from "./active";
 
 export function emitNativeStep(
   emit: MigrationEventEmitter,
@@ -179,6 +179,24 @@ function persistEvent(id: string, event: MigrationEvent): void {
       projectSnapshot(id, state, event.payload);
       break;
   }
+}
+
+export function emitGroupedStep(claims: Claims, event: MigrationEvent) {
+  if (
+    event.eventType !== "step" ||
+    claims.some(
+      (c) =>
+        !activeMigrationRuns.owns(c.id, c.token) || activeMigrationRuns.isRetired(c.id, c.token),
+    )
+  )
+    return;
+  const events = claims.map(({ id }) => ({ ...event, migrationId: id }));
+  getDb()
+    .transaction(() => {
+      for (const step of events) persistEvent(step.migrationId, step);
+    })
+    .immediate();
+  for (const step of events) broadcastMigrationEvent(step.migrationId, step);
 }
 
 export function createMigrationEventHandler(

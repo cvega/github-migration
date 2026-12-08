@@ -35,6 +35,7 @@ import {
   submitExporterArchive,
 } from "../exporters/worker";
 import type { MigrationEventEmitter } from "../github/monitor";
+import type { Claims } from "../runs/active";
 import { isMigrationRetirement } from "../runs/retirement";
 import { reportedKey } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
@@ -42,7 +43,6 @@ import { inspectRepositoryArchive, UnreadableArchive } from "./archive-records";
 import { checkArchiveUploadSpace } from "./archive-space";
 import { checkGroupedArchive } from "./grouped-archive";
 import {
-  type Claims,
   checkGroupedExportBeforeUpload,
   claimedGroupMembers,
   groupedRepositories,
@@ -224,6 +224,7 @@ export interface ExporterGhesSourceAdapter {
 }
 
 export interface GhesMigrationOptions {
+  claims?: Claims;
   id?: string;
   signal?: AbortSignal;
   emit: MigrationEventEmitter;
@@ -1591,6 +1592,13 @@ export async function runExporterGhesMigration(
   if (migration?.targetPlatform !== "ghes" || migration.sourceProvider !== source.provider) {
     throw new TypeError(`Persisted ${source.displayName} GHES migration was not found`);
   }
+  if (options.claims)
+    return runGroupedGhesImport(
+      options.claims,
+      getSourceProviderAdapter(source.provider).ghes.archiveBase!(migration.sourceApiUrl),
+      source,
+      options.emit,
+    );
   return execute(migration, options, false, source);
 }
 

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { Migration } from "$lib/migrate/types";
 import { migrationDetail } from "$lib/server/application/migrations/detail";
+import { authorizedGroupedMember } from "$lib/server/application/migrations/grouped-review";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { saveGroupedImportPlan } from "$lib/server/migrate/database/grouped-imports";
@@ -8,6 +9,8 @@ import { insertGhesImportJob } from "$lib/server/migrate/database/import-jobs";
 import { insertMigration } from "$lib/server/migrate/database/migrations";
 import { insertSavedMigration } from "$lib/server/migrate/database/saved-destination.fixture";
 import { migrateStore } from "$lib/server/migrate/database/schema";
+import { drainQueue } from "$lib/server/migrate/manager";
+import { setGroupedMemberPolicy } from "$lib/server/migrate/runs/queue";
 import { actions, load } from "./+page.server";
 
 function migration(id: string): Migration {
@@ -104,6 +107,7 @@ test("mapping review checks every repository at POST and at claim", async () => 
   const locals = { authEnabled: true, user: { id: "admin", role: "admin" } };
   const url = new URL("http://localhost/migrate/batches/batch-one");
   const params = { id: "batch-one" };
+  const previous = setGroupedMemberPolicy(authorizedGroupedMember);
   const post = (who = locals, id = params.id) =>
     actions.continueImport!({
       locals: who,
@@ -158,15 +162,24 @@ test("mapping review checks every repository at POST and at claim", async () => 
     getDb().run("UPDATE migrations SET target_repo='changed' WHERE id='two'");
     expect(await post()).toMatchObject({ status: 409 });
     getDb().run("UPDATE migrations SET target_repo='two' WHERE id='two'");
+    insertSavedMigration({
+      ...migration("busy"),
+      batchId: null,
+      targetPlatform: "ghes",
+      state: "running",
+    });
     expect(await post()).toEqual({ queued: true });
     expect(await post()).toMatchObject({ status: 409 });
-    const { claimNextGroupedImport } = await import("$lib/server/migrate/runs/queue");
-    const { authorizedGroupedMember } = await import(
-      "$lib/server/application/migrations/grouped-review"
-    );
     getDb().run("UPDATE migrations SET source_org='unassigned' WHERE id='two'");
-    expect(claimNextGroupedImport(authorizedGroupedMember)).toBeNull();
+    getDb().run("DELETE FROM migrations WHERE id='busy'");
+    drainQueue();
+    await Bun.sleep(0);
+    for (const id of ["one", "two"])
+      expect(migrationDetail(id, locals as App.Locals).migration.state).toBe(
+        "reconciliation_required",
+      );
   } finally {
+    setGroupedMemberPolicy(previous);
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
