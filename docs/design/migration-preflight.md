@@ -1,0 +1,22 @@
+# Migration preflight and import failures
+
+These messages appear where a migration's failure reason already shows (batch row and migration detail), through KnownFailure. No new layout. Each says what happened and what to do next. Sizes: GB, one decimal under 10 GB, whole numbers above, always rounded up for "needs" and down for "available". <repo> is the source path as shown elsewhere in the app; <target> is the GHES organization; <host> is the GHES hostname.
+
+## Before export (lfqn)
+- Archive volume too small: "Not enough space to export <repo>. It needs about <N> GB free on the archive volume and <M> GB is available. Free up space or wait for running exports to finish, then restart."
+- No profiled size: "<repo> hasn't been profiled, so its export size is unknown. Profile it, then restart."
+
+## Before upload (lfqn)
+- Appliance too small: "Not enough space on <host> to import <repo>. It needs about <N> GB free and <M> GB is available. Free up space on the appliance, then restart."
+
+## Before upload (item 4)
+- No owning organization: "<repo> belongs to a personal namespace, and GHES imports need a repository owned by a <GitLab group | Bitbucket project>. Move it into one, profile it again, then restart."
+
+## After import (qw74 and item 4)
+- Visibility not applied: "<repo> was imported to <target> but stays locked because its visibility couldn't be set to <Option>: <reason>. Set the visibility on <host>, then unlock it." <reason> is one of: "<target> doesn't allow internal repositories", "GHES didn't confirm the change".
+- Wrong owner after import: "<repo> was imported to <actual owner> instead of <target> and stays locked. Move or delete it on <host> before restarting."
+
+## Rules
+- Preflight refusals write nothing to the target; the migration can be restarted as is.
+- After-import failures never unlock the repository.
+- No provider text in messages; reasons come from the closed set above.
