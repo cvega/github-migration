@@ -207,6 +207,7 @@ export class MigrationDetailController {
   get restartSupported(): boolean {
     const migration = this.migration;
     return (
+      !this.data.groupedRepositoryCount &&
       !this.data.manualReview &&
       getSourceProviderAdapter(migration.sourceProvider).capabilities.restart &&
       supportsMigrationTarget(migration.sourceProvider, migration.targetPlatform)

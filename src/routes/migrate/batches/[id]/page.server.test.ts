@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { Migration } from "$lib/migrate/types";
+import { migrationDetail } from "$lib/server/application/migrations/detail";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { saveGroupedImportPlan } from "$lib/server/migrate/database/grouped-imports";
@@ -171,4 +172,81 @@ test("mapping review checks every repository at POST and at claim", async () => 
       else process.env[key] = value;
     }
   }
+});
+
+test("projects administrator archive failures and withholds restart for unknown outcomes", async () => {
+  const locals = { authEnabled: true, user: { id: "admin", role: "admin" } };
+  const params = { id: "batch-one" };
+  const url = new URL("http://localhost/migrate/batches/batch-one?limit=1");
+  for (const id of ["one", "two", "three", "four"]) {
+    insertSavedMigration({
+      ...migration(id),
+      sourceProvider: "gitlab",
+      sourceApiUrl: "https://gitlab.example/api/v4",
+      targetPlatform: "ghes",
+      targetProfileId: "enterprise",
+      targetApiUrl: "https://ghes.example/api/v3",
+      state: "queued",
+    });
+  }
+  saveGroupedImportPlan(params.id, [["one", "two"], ["three"], ["four"]]);
+  for (const [member, guid] of [
+    ["one", null],
+    ["three", "unknown-guid"],
+  ] as const) {
+    insertGhesImportJob({
+      id: `job-${member}`,
+      migrationId: member,
+      phase: "failed",
+      ghesImportId: guid,
+      archivePath: "/tmp/nonpublic-archive",
+      archiveSha256: "sha",
+      sourceWasArchived: false,
+      exporterJobId: "export",
+      failureReason: "Archive check failed.",
+      createdAt: "now",
+      updatedAt: "now",
+    });
+  }
+  getDb().run("UPDATE migrations SET state = 'failed' WHERE id != 'four'");
+  getDb().run("UPDATE migration_batch_items SET archive_missing = 0 WHERE migration_id = 'one'");
+  getDb().run(`UPDATE migration_batch_items SET archive_missing = 1,
+    archive_problem = 'Missing in archive' WHERE migration_id = 'two'`);
+  const data = await load({ locals, params, url } as never);
+  expect(data?.imports).toMatchObject([
+    {
+      number: 1,
+      steps: { Export: "Complete", Check: "Failed", Upload: "Pending" },
+      repositories: [
+        { migrationId: "one", status: "In export" },
+        { migrationId: "two", status: "Missing from export", failureMessage: "Missing in archive" },
+      ],
+      actions: { member: "one", canRestart: true, canCancel: false },
+    },
+    {
+      number: 2,
+      status: "Needs an administrator",
+      failureMessage: expect.stringContaining("manual verification"),
+      actions: { canRestart: false, canCancel: false },
+    },
+    { number: 3, status: "Waiting", actions: { canRestart: false, canCancel: true } },
+  ]);
+  expect(JSON.stringify(data?.imports)).not.toContain("nonpublic-archive");
+  expect(JSON.stringify(data?.imports)).not.toContain("unknown-guid");
+  expect(() => load({ locals: { authEnabled: true }, params, url } as never)).toThrow(
+    expect.objectContaining({ status: 401 }),
+  );
+
+  getDb().run("UPDATE migration_batch_items SET import_position = NULL WHERE migration_id = 'two'");
+  url.searchParams.set("limit", "10");
+  const after = await load({ locals, params, url } as never);
+  expect(after?.migrations.data).toContainEqual(
+    expect.objectContaining({ id: "two", state: "failed" }),
+  );
+  expect(migrationDetail("one", locals as App.Locals)).toMatchObject({
+    groupedRepositoryCount: 1,
+    canRestart: false,
+  });
+  expect(after?.imports?.[0]?.repositories).toMatchObject([{ migrationId: "one" }]);
+  expect(after?.imports?.[0]?.repositories).toHaveLength(1);
 });

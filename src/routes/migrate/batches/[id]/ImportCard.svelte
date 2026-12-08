@@ -4,49 +4,44 @@
 	import { formatRepoSize } from "$lib/format";
 	import { type BatchImport, type BatchImportRepository, IMPORT_STEPS, importFailureMessage } from "$lib/migrate/batch-imports";
 
+	import ImportActions from "./ImportActions.svelte";
+
 	let { entry }: { entry: BatchImport } = $props();
-	type Filter = "All" | "Failed" | "Problems" | "Locked" | "Not created";
+	type Filter = "All" | "Failed" | "Problems";
 	const statusColors = {
 		Waiting: "text-violet-400",
 		Running: "text-blue-400",
 		"Needs review": "text-orange-400",
+		"Needs an administrator": "text-red-400",
 		Succeeded: "text-green-400",
 		Failed: "text-red-400",
+		Cancelled: "text-gray-400",
 	};
 	const stepIcons = { Complete: "check", Running: "sync", "Needs review": "alert", Failed: "x" } as const;
 
-	function repositoryFilter(repository: BatchImportRepository): Filter {
-		switch (repository.status) {
-			case "Missing from export":
-			case "Failed": return "Failed";
-			case "On GHES, locked": return "Locked";
-			case "Not created": return "Not created";
-			default: return "All";
-		}
+	function hasProblem(repository: BatchImportRepository) {
+		return repository.status === "Missing from export" || repository.status === "Failed";
 	}
 
 	let openOverride = $state<boolean>();
-	const open = $derived(openOverride ?? ["Running", "Failed", "Needs review"].includes(entry.status));
+	const open = $derived(openOverride ?? ["Running", "Failed", "Needs review", "Needs an administrator", "Cancelled"].includes(entry.status));
 	let selected = $state<Filter>();
 	let showAll = $state(false);
 	const all = $derived(entry.repositories);
-	const failed = $derived(all.filter((repository) => repositoryFilter(repository) === "Failed"));
-	const locked = $derived(all.filter((repository) => repositoryFilter(repository) === "Locked"));
-	const notCreated = $derived(all.filter((repository) => repositoryFilter(repository) === "Not created"));
-	const sorted = $derived([...failed, ...locked, ...notCreated, ...all.filter((repository) => repositoryFilter(repository) === "All")]);
-	const results = $derived({ All: sorted, Failed: failed, Problems: failed, Locked: locked, "Not created": notCreated });
-	const filters = $derived<Filter[]>(entry.failures?.some((failure) => failure.kind === "after-start")
-		? ["Locked", "Not created", "All"]
-		: failed.length ? ["Problems", "All"] : ["All", "Failed", "Locked"]);
-	const defaultFilter = $derived(filters[0] === "Locked" && !locked.length ? "Not created" : filters[0]!);
-	const filter = $derived(selected && filters.includes(selected) ? selected : defaultFilter);
+	const failed = $derived(all.filter(hasProblem));
+	const sorted = $derived([...failed, ...all.filter((repository) => !hasProblem(repository))]);
+	const results = $derived({ All: sorted, Failed: failed, Problems: failed });
+	const filters = $derived<readonly Filter[]>(failed.length ? ["Problems", "All"] : ["All", "Failed"]);
+	const filter = $derived(selected && filters.includes(selected) ? selected : filters[0] ?? "All");
+	const needsAdmin = $derived(entry.status === "Needs an administrator");
+	const showActions = $derived(!needsAdmin && (entry.actions?.canRestart || entry.actions?.canCancel));
 	const visible = $derived(showAll ? results[filter] : results[filter].slice(0, 5));
 	const color = $derived(statusColors[entry.status]);
 	const titleId = $props.id();
 </script>
 
 <article aria-labelledby={titleId} class={["min-w-0 overflow-hidden rounded-md border border-gray-700 bg-gray-900", {
-		"border-t-red-500": entry.status === "Failed",
+		"border-t-red-500": entry.status === "Failed" || needsAdmin,
 		"border-t-orange-500": entry.status === "Needs review",
 		"border-t-blue-500": entry.status === "Running",
 	}]}>
@@ -94,7 +89,7 @@
 				Starts when import {entry.waitsFor} finishes. {entry.host} runs one import at a time.
 			</p>
 		{/if}
-		{#if !entry.mappingReview}
+		{#if !needsAdmin && !entry.mappingReview}
 			<fieldset aria-label="Repository filters" class="flex flex-wrap gap-2 border-t border-gray-700 px-4 py-2">
 				{#each filters as option (option)}
 					<CompactButton aria-pressed={filter === option} onclick={() => { selected = option; showAll = false; }}>
@@ -103,6 +98,7 @@
 				{/each}
 			</fieldset>
 		{/if}
+		{#if !needsAdmin}
 		<ul class="bg-gray-950/40">
 			{#each visible as repository (repository.migrationId)}
 				<li class="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 border-t border-gray-700 px-4 py-2 text-xs sm:grid-cols-[minmax(0,1fr)_5rem_minmax(0,1fr)_8rem]">
@@ -111,7 +107,7 @@
 					</a>
 					<span class="tabular-nums text-gray-400 max-sm:order-2">{formatRepoSize(repository.sizeKb)}</span>
 					<span class="font-mono text-gray-300 [overflow-wrap:anywhere] max-sm:order-1 max-sm:col-span-full empty:hidden sm:empty:block">{repository.target ?? ""}</span>
-					<span class={["max-sm:order-2 sm:text-right", repositoryFilter(repository) === "Failed" ? "text-red-400" : repositoryFilter(repository) === "Locked" ? "text-orange-400" : "text-gray-300"]}>
+					<span class={["max-sm:order-2 sm:text-right", hasProblem(repository) ? "text-red-400" : "text-gray-300"]}>
 						{repository.status}
 					</span>
 					{#if repository.failureMessage}
@@ -122,14 +118,18 @@
 				<li class="border-t border-gray-700 px-4 py-3 text-sm text-gray-400">No repositories match this filter.</li>
 			{/each}
 		</ul>
-		{#if results[filter].length > 5}
+		{/if}
+		{#if !needsAdmin && results[filter].length > 5}
 			<div class="flex flex-wrap items-center justify-between gap-2 border-t border-gray-700 px-4 py-2 text-xs text-gray-400">
 				<span>Showing {visible.length} of {results[filter].length} repositories</span>
 				<CompactButton onclick={() => (showAll = !showAll)}>{showAll ? "Show fewer" : "Show all"}</CompactButton>
 			</div>
 		{/if}
-		{#if entry.failures?.length || entry.mappingReview}
-			<div class="space-y-2 border-t border-gray-700 px-4 py-3 text-sm [overflow-wrap:anywhere] {entry.status === "Failed" ? "bg-red-500/10" : "bg-orange-500/10"}">
+		{#if entry.failures?.length || entry.mappingReview || entry.failureMessage || showActions}
+			<div class="space-y-2 border-t border-gray-700 px-4 py-3 text-sm [overflow-wrap:anywhere] {entry.status === "Failed" || needsAdmin ? "bg-red-500/10" : "bg-orange-500/10"}">
+				{#if entry.failureMessage}
+					<p class="flex gap-2"><Octicon name="alert" size={16} class="mt-0.5 shrink-0 {color}" /><span>{entry.failureMessage}</span></p>
+				{/if}
 				{#each entry.failures ?? [] as failure (failure)}
 					<p class="flex gap-2">
 						<Octicon name="alert" size={16} class="mt-0.5 shrink-0 {color}" />
@@ -145,9 +145,7 @@
 				{:else if entry.failures?.some((failure) => failure.kind === "mapping")}
 					<CompactButton href="/mannequins">Open Mappings</CompactButton>
 				{/if}
-				{#if locked.length}
-					<p class="text-xs text-gray-400">Restart isn’t offered while repositories from this import are locked on GHES. Other imports in the batch keep their own status.</p>
-				{/if}
+				{#if showActions}<ImportActions {entry} />{/if}
 			</div>
 		{/if}
 	</div>

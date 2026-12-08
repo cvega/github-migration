@@ -45,7 +45,7 @@ test("reports the offending extra repository or points to preflight errors on ro
   );
 });
 
-test("limits mapping names to five and reports locked repositories from confirmed outcomes", () => {
+test("limits mapping names to five", () => {
   expect(
     importFailureMessage(
       { kind: "mapping", subject: "people", names: ["a", "b", "c", "d", "e", "f"] },
@@ -56,8 +56,5 @@ test("limits mapping names to five and reports locked repositories from confirme
   );
   expect(importFailureMessage({ kind: "mapping", subject: "teams", names: ["ops"] }, entry)).toBe(
     "1 team in this import isn't mapped on ghes.example: ops. Nothing has been imported. Map them, then continue the import.",
-  );
-  expect(importFailureMessage({ kind: "after-start", lockedCount: 1 }, entry)).toBe(
-    "This import stopped after it started on ghes.example. 1 of 2 repositories exist there and stay locked. Ask an administrator to check the import on ghes.example before continuing.",
   );
 });

@@ -1,14 +1,20 @@
 export const IMPORT_STEPS = ["Export", "Check", "Upload", "Map", "Import", "Unlock"] as const;
 
-type ImportStatus = "Waiting" | "Running" | "Needs review" | "Succeeded" | "Failed";
+type ImportStatus =
+  | "Waiting"
+  | "Running"
+  | "Needs review"
+  | "Needs an administrator"
+  | "Succeeded"
+  | "Failed"
+  | "Cancelled";
 type StepStatus = "Pending" | "Complete" | "Running" | "Needs review" | "Failed";
 
 type ImportFailure =
   | { kind: "missing"; repositories: readonly string[] }
   | { kind: "unexpected"; repository: string }
   | { kind: "preflight"; count: number }
-  | { kind: "mapping"; subject: "people" | "teams"; names: readonly string[] }
-  | { kind: "after-start"; lockedCount: number };
+  | { kind: "mapping"; subject: "people" | "teams"; names: readonly string[] };
 
 export type BatchImportRepository = {
   migrationId: string;
@@ -19,12 +25,12 @@ export type BatchImportRepository = {
     | "Waiting"
     | "In export"
     | "Uploaded"
+    | "Running"
+    | "Cancelled"
     | "Importing"
     | "Succeeded"
     | "Missing from export"
-    | "Failed"
-    | "On GHES, locked"
-    | "Not created";
+    | "Failed";
   failureMessage?: string;
 };
 
@@ -39,10 +45,12 @@ export type BatchImport = {
   repositories: readonly BatchImportRepository[];
   mappingReview?: { message: string; continueMember: string | null };
   waitsFor?: number;
+  failureMessage?: string;
+  actions?: { member: string; canCancel: boolean; canRestart: boolean };
   failures?: readonly ImportFailure[];
 };
 
-export function importFailureMessage(failure: ImportFailure, { host, repositories }: BatchImport) {
+export function importFailureMessage(failure: ImportFailure, { host }: BatchImport) {
   switch (failure.kind) {
     case "missing": {
       const [repo] = failure.repositories;
@@ -57,8 +65,6 @@ export function importFailureMessage(failure: ImportFailure, { host, repositorie
     case "mapping": {
       return mappingReviewMessage(failure.subject, failure.names, host);
     }
-    case "after-start":
-      return `This import stopped after it started on ${host}. ${failure.lockedCount} of ${repositories.length} repositories exist there and stay locked. Ask an administrator to check the import on ${host} before continuing.`;
   }
 }
 
