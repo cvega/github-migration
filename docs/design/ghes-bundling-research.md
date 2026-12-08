@@ -168,3 +168,55 @@ Unlock behavior was not exercised, because a failed safety check must not unlock
 ### Cleanup
 
 The disposable account and token, the uploaded archive and the spike organization were removed, and authenticated reads of the account, the organization and the repository by ID returned 404. The GHES private repository noted under the earlier cleanup is a separate item.
+
+## Forbidden manifest member probe
+
+**Inconclusive:** this probe does not establish whether a forbidden member
+causes the exporter to emit four repositories or whether an archive was made.
+
+### GitLab
+
+On 2026-12-08 UTC, a GitLab Self-Managed 19.6.1 development source had five
+existing private projects in one namespace. An external non-admin had direct
+Reporter access to four, with no direct membership on the fifth. Its personal
+token had `read_api` and `read_repository` scopes. An administrator verified
+the account was non-admin, and the token's user ID and username matched that
+account. The token read the four projects with HTTP 200; the fifth returned
+404 by both ID and path. An administrator had verified that all five existed.
+
+The manifest listed all five projects. The local gl-exporter 1.7.17 image
+(`sha256:d01daa964038`) ran with `--lock-projects=false --except hooks`.
+Hooks were excluded because listing project webhooks requires Maintainer or
+Owner, not Reporter. This is not the default full-model export. No source was
+locked and no appliance was contacted.
+
+The output monitor matched a possible authorization failure and attempted to
+stop the container; the stop command returned nonzero. The detector also
+matched the bare word `forbidden`, so the match does not prove an HTTP 403.
+The output was not retained, and neither an exit code nor archive membership
+was captured. No owned exporter container remained when checked afterward.
+The result cannot distinguish a genuine permission failure from a detector
+false positive, or establish whether the manifest was partially exported.
+
+The exporter code also passes the source token as a query parameter on
+attachment HEAD requests, where access logs could record it. An offline test
+with a synthetic value confirmed the HTTP client's query encoding. Before
+this run, the four readable projects' issues, merge requests, notes and
+commit comments were checked for attachment references; none were found.
+This is a precaution for these fixtures, not a guarantee for other sources.
+
+### Bitbucket Data Center
+
+The previous token-creation attempt returned HTTP 401. No scoped credential
+was available, and this probe did not repeat that mechanism or contact the
+Bitbucket source. Its forbidden-member behavior remains untested.
+
+### Cleanup
+
+The first GitLab account and token were removed after an identity-check
+failure before export. A replacement was authorized and used for the run
+above; the two accounts were never active together. Both tokens were revoked
+and verified, both accounts were deleted, and their direct memberships were
+absent on all five projects. A subsequent administrator search found no
+remaining account or token records for either probe. Private scratch and the
+exporter container were removed.
