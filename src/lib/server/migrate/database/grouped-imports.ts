@@ -139,3 +139,35 @@ export function markCheckedExportForRestart(id: string): boolean {
       .run(id, id, id).changes === 1
   );
 }
+
+// The excluded leader still owns its files. Select only the job explicitly marked by restart.
+export function excludedExportOwners(memberId: string) {
+  return queryAll(
+    getDb().query(`SELECT item.migration_id AS id FROM migration_batch_items item
+      JOIN ghes_import_jobs job ON job.id = item.fresh_export_job_id AND job.migration_id = item.migration_id
+      WHERE (item.batch_id, item.import_number) = (SELECT batch_id, import_number FROM migration_batch_items WHERE migration_id = ?)
+      AND item.import_position IS NULL AND item.archive_missing = 1 AND job.phase = 'failed'
+      AND job.ghes_import_id IS NULL`),
+    z.object({ id: z.string() }).describe("excluded shared export owner"),
+    memberId,
+  );
+}
+
+// A confirmed, ownership-checked local cleanup is the only cancellation that permits a fresh export.
+export function clearStoppedGroupExport(jobId: string, migrationId: string) {
+  const db = getDb();
+  db.transaction(() => {
+    const removed = db
+      .query(`DELETE FROM ghes_import_jobs WHERE id = ? AND migration_id = ?
+      AND phase = 'exporting' AND ghes_import_id IS NULL AND source_was_archived IS NOT 0`)
+      .run(jobId, migrationId);
+    if (
+      removed.changes !== 1 ||
+      db
+        .query(`UPDATE migrations SET pipeline_step = NULL WHERE id = ?
+      AND pipeline_step = 'source_export' AND github_migration_id IS NULL AND source_export_id IS NULL`)
+        .run(migrationId).changes !== 1
+    )
+      throw new Error("Shared export checkpoint changed during cancellation");
+  }).immediate();
+}
