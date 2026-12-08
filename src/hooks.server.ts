@@ -2,12 +2,14 @@ import type { HandleServerError } from "@sveltejs/kit/hooks";
 import { building, dev } from "$app/env";
 import { createMigrationSourceRuntime } from "$lib/server/application/adapters/source-runtime";
 import { startDashboardInstance } from "$lib/server/application/dashboard-instance";
+import { authorizedGroupedMember } from "$lib/server/application/migrations/grouped-review";
 import { configureOperatorJobPolicy } from "$lib/server/application/self-service/jobs";
 import { resolveSession, SESSION_COOKIE } from "$lib/server/core/auth/sessions";
 import { config } from "$lib/server/core/config";
 import { createRequestHandler } from "$lib/server/core/request-handler";
 import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
 import { configureMigrationSourceRuntime } from "$lib/server/migrate/ports/source-runtime";
+import { setGroupedMemberPolicy } from "$lib/server/migrate/runs/queue";
 
 if (!building) {
   config.sources.assertHosting();
@@ -15,6 +17,7 @@ if (!building) {
 }
 configureMigrationSourceRuntime(createMigrationSourceRuntime());
 configureOperatorJobPolicy();
+setGroupedMemberPolicy(authorizedGroupedMember);
 // `import.meta.hot` exists only under a development server, never in production.
 const { authEnabled } = await startDashboardInstance({
   dataDirectory: config.instance.dataDirectory(),

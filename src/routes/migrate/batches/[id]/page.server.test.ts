@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { Migration } from "$lib/migrate/types";
 import { authStore } from "$lib/server/core/auth/schema";
-import { closeStore, initStore } from "$lib/server/core/db";
+import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import { saveGroupedImportPlan } from "$lib/server/migrate/database/grouped-imports";
+import { insertGhesImportJob } from "$lib/server/migrate/database/import-jobs";
 import { insertMigration } from "$lib/server/migrate/database/migrations";
+import { insertSavedMigration } from "$lib/server/migrate/database/saved-destination.fixture";
 import { migrateStore } from "$lib/server/migrate/database/schema";
-import { load } from "./+page.server";
+import { actions, load } from "./+page.server";
 
 function migration(id: string): Migration {
   return {
@@ -76,4 +79,96 @@ describe("batch detail loader", () => {
       });
     }
   });
+});
+
+test("mapping review checks every repository at POST and at claim", async () => {
+  const env = {
+    GHES_TARGET_ID: "enterprise",
+    GHES_TARGET_URL: "https://ghes.example",
+    GHES_TARGET_ORGS: "target",
+    GHES_TARGET_USERNAME: "fixture",
+    GHES_TARGET_TOKEN: "fixture",
+    GHES_TARGET_SSH_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----",
+    GHES_TARGET_SSH_HOST_KEY_SHA256: "fixture",
+    GITLAB_SOURCE_URL: "https://gitlab.example",
+    GITLAB_SOURCE_GROUPS: "source",
+    GITLAB_SOURCE_USERNAME: "fixture",
+    GITLAB_SOURCE_TOKEN: "fixture",
+    EXPORTER_ARCHIVE_VOLUME: "archives",
+    ARCHIVE_DIR: "/tmp/archives",
+    GITLAB_EXPORTER_IMAGE: "fixture",
+  };
+  const saved = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  const locals = { authEnabled: true, user: { id: "admin", role: "admin" } };
+  const url = new URL("http://localhost/migrate/batches/batch-one");
+  const params = { id: "batch-one" };
+  const post = (who = locals, id = params.id) =>
+    actions.continueImport!({
+      locals: who,
+      params: { id },
+      request: new Request(url, { method: "POST", body: new URLSearchParams({ member: "one" }) }),
+    } as never);
+  try {
+    for (const id of ["one", "two"])
+      insertSavedMigration({
+        ...migration(id),
+        sourceProvider: "gitlab",
+        sourceApiUrl: "https://gitlab.example/api/v4",
+        targetPlatform: "ghes",
+        targetProfileId: "enterprise",
+        targetApiUrl: "https://ghes.example/api/v3",
+        state: "queued",
+      });
+    saveGroupedImportPlan(params.id, [["one", "two"]]);
+    insertGhesImportJob({
+      id: "job",
+      migrationId: "one",
+      phase: "mapping_review",
+      ghesImportId: "guid",
+      archivePath: "/tmp/archive",
+      archiveSha256: "sha",
+      sourceWasArchived: false,
+      exporterJobId: "export",
+      failureReason: null,
+      createdAt: "now",
+      updatedAt: "now",
+    });
+    getDb().run(
+      "UPDATE migrations SET state='reconciliation_required', failure_reason='Map them, then continue the import.'",
+    );
+    const data = await load({ locals, params, url } as never);
+    expect(data?.mappingReviews?.[0]).toMatchObject({
+      status: "Needs review",
+      sizeKb: null,
+      mappingReview: { continueMember: "one" },
+    });
+    expect(data?.mappingReviews?.[0]?.repositories).toMatchObject([
+      { migrationId: "one" },
+      { migrationId: "two" },
+    ]);
+    await expect(
+      post({ ...locals, user: { id: "operator", role: "operator" } }),
+    ).rejects.toMatchObject({ status: 403 });
+    getDb().run("UPDATE migrations SET owner_user_id='revoked-owner'");
+    expect(await post()).toMatchObject({ status: 409 });
+    getDb().run("UPDATE migrations SET owner_user_id=NULL");
+    await expect(post(locals, "another-batch")).rejects.toMatchObject({ status: 404 });
+    getDb().run("UPDATE migrations SET target_repo='changed' WHERE id='two'");
+    expect(await post()).toMatchObject({ status: 409 });
+    getDb().run("UPDATE migrations SET target_repo='two' WHERE id='two'");
+    expect(await post()).toEqual({ queued: true });
+    expect(await post()).toMatchObject({ status: 409 });
+    const { claimNextGroupedImport } = await import("$lib/server/migrate/runs/queue");
+    const { authorizedGroupedMember } = await import(
+      "$lib/server/application/migrations/grouped-review"
+    );
+    getDb().run("UPDATE migrations SET source_org='unassigned' WHERE id='two'");
+    expect(claimNextGroupedImport(authorizedGroupedMember)).toBeNull();
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });

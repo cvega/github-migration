@@ -11,6 +11,8 @@ import {
 import { getBatchPaginated } from "$lib/server/migrate/manager";
 import { isSourceProvider } from "$lib/source-provider";
 
+import { mappingReviewCards } from "./grouped-review";
+
 export function batchDetail(id: string, queryParams: URLSearchParams, locals: App.Locals) {
   const paging = parsePaginationParams(queryParams);
   if (locals?.user?.role === "operator") {
@@ -30,6 +32,7 @@ export function batchDetail(id: string, queryParams: URLSearchParams, locals: Ap
   const providers = getBatchSourceProviderValues(id);
   return {
     scoped: false,
+    mappingReviews: mappingReviewCards(id, locals),
     visibility: target ? targetVisibility(target) : null,
     savedInsecureSourceTls: batchHasSavedTlsOverride(id),
     batch: result.summary,

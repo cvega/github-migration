@@ -85,3 +85,14 @@ export function hasGroupedMappingCheckpoint(leader: string): boolean {
       .get(leader)
   );
 }
+
+export function batchMappingReviews(batchId: string) {
+  return queryAll(
+    getDb().query(`SELECT import_number AS number, migration_id AS leader FROM migration_batch_items
+      JOIN migrations ON migrations.id = migration_id WHERE migration_batch_items.batch_id = ?
+      AND import_position = 0 AND state = 'reconciliation_required' AND ${GROUP_MAPPING_CHECKPOINT_SQL}
+      ORDER BY import_number`),
+    z.object({ number: z.number(), leader: z.string() }).describe("shared mapping review"),
+    batchId,
+  );
+}

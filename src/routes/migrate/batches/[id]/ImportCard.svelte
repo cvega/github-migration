@@ -94,13 +94,15 @@
 				Starts when import {entry.waitsFor} finishes. {entry.host} runs one import at a time.
 			</p>
 		{/if}
-		<fieldset aria-label="Repository filters" class="flex flex-wrap gap-2 border-t border-gray-700 px-4 py-2">
-			{#each filters as option (option)}
-				<CompactButton aria-pressed={filter === option} onclick={() => { selected = option; showAll = false; }}>
-					{option} {results[option].length}
-				</CompactButton>
-			{/each}
-		</fieldset>
+		{#if !entry.mappingReview}
+			<fieldset aria-label="Repository filters" class="flex flex-wrap gap-2 border-t border-gray-700 px-4 py-2">
+				{#each filters as option (option)}
+					<CompactButton aria-pressed={filter === option} onclick={() => { selected = option; showAll = false; }}>
+						{option} {results[option].length}
+					</CompactButton>
+				{/each}
+			</fieldset>
+		{/if}
 		<ul class="bg-gray-950/40">
 			{#each visible as repository (repository.migrationId)}
 				<li class="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 border-t border-gray-700 px-4 py-2 text-xs sm:grid-cols-[minmax(0,1fr)_5rem_minmax(0,1fr)_8rem]">
@@ -126,15 +128,21 @@
 				<CompactButton onclick={() => (showAll = !showAll)}>{showAll ? "Show fewer" : "Show all"}</CompactButton>
 			</div>
 		{/if}
-		{#if entry.failures?.length}
+		{#if entry.failures?.length || entry.mappingReview}
 			<div class="space-y-2 border-t border-gray-700 px-4 py-3 text-sm [overflow-wrap:anywhere] {entry.status === "Failed" ? "bg-red-500/10" : "bg-orange-500/10"}">
-				{#each entry.failures as failure (failure)}
+				{#each entry.failures ?? [] as failure (failure)}
 					<p class="flex gap-2">
 						<Octicon name="alert" size={16} class="mt-0.5 shrink-0 {color}" />
 						<span>{importFailureMessage(failure, entry)}</span>
 					</p>
 				{/each}
-				{#if entry.failures.some((failure) => failure.kind === "mapping")}
+				{#if entry.mappingReview}
+					<p class="flex gap-2"><Octicon name="alert" size={16} class="mt-0.5 shrink-0 {color}" /><span>{entry.mappingReview.message}</span></p>
+					<form method="POST" action="?/continueImport" class="flex flex-wrap gap-2">
+						<CompactButton href="/mannequins">Open Mappings</CompactButton>
+						<button class="compact-neutral-action continue-import" type="submit" name="member" value={entry.mappingReview.continueMember ?? ""} disabled={!entry.mappingReview.continueMember}>Continue import</button>
+					</form>
+				{:else if entry.failures?.some((failure) => failure.kind === "mapping")}
 					<CompactButton href="/mannequins">Open Mappings</CompactButton>
 				{/if}
 				{#if locked.length}
@@ -146,6 +154,13 @@
 </article>
 
 <style>
+	.continue-import:enabled {
+		color: var(--button-primary-fgColor-rest);
+		border-color: var(--button-primary-borderColor-rest);
+		background: var(--button-primary-bgColor-rest);
+	}
+	.continue-import:enabled:hover { background: var(--button-primary-bgColor-hover); }
+
 	fieldset :global(button[aria-pressed="true"]) {
 		border-color: var(--fgColor-accent);
 		background: var(--bgColor-accent-muted);

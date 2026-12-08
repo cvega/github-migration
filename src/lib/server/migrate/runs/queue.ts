@@ -145,8 +145,15 @@ export function drainMigrationQueue(launchPipeline: PipelineLauncher): void {
   }
 }
 
+// The application installs its current grant, credential and destination checks at startup.
+type GroupMemberPolicy = (member: Migration) => boolean;
+let groupedMemberPolicy: GroupMemberPolicy = () => false;
+export function setGroupedMemberPolicy(policy: GroupMemberPolicy) {
+  groupedMemberPolicy = policy;
+}
+
 // Reserved for grouped execution. The production drain selects individual jobs only.
-export function claimNextGroupedImport() {
+export function claimNextGroupedImport(authorize = groupedMemberPolicy) {
   const owned: ({ id: string } & RunRegistration)[] = [];
   let committed = false;
   try {
@@ -161,6 +168,7 @@ export function claimNextGroupedImport() {
           const member = getMigration(id);
           if (
             member?.state !== "queued" ||
+            !authorize(member) ||
             (hasSavedRemoteWork(id) && !(id === ids[0] && hasGroupedMappingCheckpoint(id))) ||
             isBatchAdmissionBlocked(member)
           )
@@ -181,7 +189,7 @@ export function claimNextGroupedImport() {
 }
 
 // The caller authorizes every member. No executor is started by this transition.
-export function requeueGroupedMapping(memberId: string): boolean {
+export function requeueGroupedMapping(memberId: string, authorize = groupedMemberPolicy): boolean {
   const db = getDb();
   return db
     .transaction(() => {
@@ -190,11 +198,15 @@ export function requeueGroupedMapping(memberId: string): boolean {
       if (
         !leader ||
         !hasGroupedMappingCheckpoint(leader) ||
-        ids.some(
-          (id) =>
+        ids.some((id) => {
+          const member = getMigration(id);
+          return (
             activeMigrationRuns.hasClaim(id) ||
-            getMigration(id)?.state !== "reconciliation_required",
-        )
+            member?.state !== "reconciliation_required" ||
+            !authorize(member) ||
+            (id !== leader && hasSavedRemoteWork(id))
+          );
+        })
       )
         return false;
       for (const id of ids)
