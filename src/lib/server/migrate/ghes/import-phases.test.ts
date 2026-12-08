@@ -16,10 +16,11 @@ import {
   getGhesImportJobByMigrationId,
   insertGhesImportJob,
 } from "../database/import-jobs";
-import { insertMigration } from "../database/migrations";
+import { insertMigration, resetMigration, updateMigrationState } from "../database/migrations";
 import { migrateStore } from "../database/schema";
 import { exporterHostOverride } from "../exporters/source-host";
 import { ExporterOwnershipError, type ExporterWorker } from "../exporters/worker";
+import { confirmRestart } from "../manager";
 import { MigrationRetired } from "../runs/retirement";
 import { privateArchive } from "./archive.fixture";
 import {
@@ -1188,8 +1189,21 @@ test.each(["transferring", "preparing"] as const)(
     withSourceUnlock(h);
     seedJob(h, phase, { ghesImportId: guid, sourceWasArchived: false });
     writeFileSync(h.archivePath, "unreadable");
-    expect((await h.resume()).state).toBe("reconciliation_required");
+    const refusal = await h.resume();
+    expect(refusal.state).toBe("reconciliation_required");
+    expect(refusal.failureReason).toContain("Inspect the archive on GHES before continuing.");
     expect(job(h)).toMatchObject({ phase, ghesImportId: guid, sourceWasArchived: false });
+    expect(h.calls).toEqual([]);
+
+    // Confirmation and the restart transaction keep this job. The executor
+    // rechecks its saved file, which is still unreadable, without re-exporting.
+    updateMigrationState(h.record.id, refusal.state);
+    expect(confirmRestart(h.record.id, "target/project").state).toBe("failed");
+    expect(resetMigration(h.record.id, "pending", "env-pat", "{}")).toBe(true);
+    const restarted = await h.run();
+    expect(restarted.state).toBe("reconciliation_required");
+    expect(restarted.failureReason).toBe(refusal.failureReason);
+    expect(job(h)).toMatchObject({ id: "saved-job", phase, ghesImportId: guid });
     expect(h.calls).toEqual([]);
   },
 );
@@ -1209,7 +1223,7 @@ test("Public still requires a readable visibility and leaves an operator-owned s
   const result = await h.resume();
   expect(result.state).toBe("failed");
   expect(result.failureReason).toBe(
-    "The export for group/project has no verifiable repository visibility. Check the export, then restart.",
+    "group/project's export doesn't show the repository's visibility, so it wasn't uploaded. Export it again, then restart. If this repeats, the export is incomplete; report it.",
   );
   expect(h.calls).toEqual(["worker.cleanup old-export@archive_ready"]);
   expect(job(h)?.sourceWasArchived).toBe(true);

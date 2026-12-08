@@ -139,7 +139,7 @@ export class KnownFailure extends Error {
     return new KnownFailure(
       CONSTRUCTION_TOKEN,
       "export-preflight",
-      `The export for ${exportRepository(repo)} has no verifiable repository visibility. Check the export, then restart.`,
+      `${exportRepository(repo)}'s export doesn't show the repository's visibility, so it wasn't uploaded. Export it again, then restart. If this repeats, the export is incomplete; report it.`,
     );
   }
 
