@@ -21,7 +21,7 @@ import { lookupCurrentRepository } from "./inventory";
 
 const denied = () => new Error("Operator migration is not available");
 
-function ownedExecutionGrant(userId: string, job: Migration): Grant | null {
+export function ownedExecutionGrant(userId: string, job: Migration): Grant | null {
   if (job.ownerUserId !== userId) return null;
   const grant = grantsForSource(userId, job.sourceProvider, job.sourceApiUrl, job.sourceOrg).find(
     (g) => g.targetProfileId === job.targetProfileId && g.targetOrg === job.targetOrg,

@@ -14,7 +14,7 @@ export type BatchImportRepository = {
   migrationId: string;
   source: string;
   target?: string;
-  sizeKb: number;
+  sizeKb: number | null;
   status:
     | "Waiting"
     | "In export"
@@ -35,8 +35,9 @@ export type BatchImport = {
   projects: readonly string[];
   targetOrganization: string;
   host: string;
-  sizeKb: number;
+  sizeKb: number | null;
   repositories: readonly BatchImportRepository[];
+  mappingReview?: { message: string; continueMember: string | null };
   waitsFor?: number;
   failures?: readonly ImportFailure[];
 };
@@ -54,17 +55,25 @@ export function importFailureMessage(failure: ImportFailure, { host, repositorie
     case "preflight":
       return `Nothing from this import was uploaded because ${failure.count} of its repositories can't be imported. Each one's reason is on its row.`;
     case "mapping": {
-      const names = failure.names.slice(0, 5).join(", ");
-      const rest = failure.names.length > 5 ? ` and ${failure.names.length - 5} more` : "";
-      const subject =
-        failure.names.length === 1
-          ? failure.subject === "people"
-            ? "person in this import isn't"
-            : "team in this import isn't"
-          : `${failure.subject} in this import aren't`;
-      return `${failure.names.length} ${subject} mapped on ${host}: ${names}${rest}. Nothing has been imported. Map them, then continue the import.`;
+      return mappingReviewMessage(failure.subject, failure.names, host);
     }
     case "after-start":
       return `This import stopped after it started on ${host}. ${failure.lockedCount} of ${repositories.length} repositories exist there and stay locked. Ask an administrator to check the import on ${host} before continuing.`;
   }
+}
+
+export function mappingReviewMessage(
+  kind: "people" | "teams",
+  namesToMap: readonly string[],
+  host: string,
+) {
+  const names = namesToMap.slice(0, 5).join(", ");
+  const rest = namesToMap.length > 5 ? ` and ${namesToMap.length - 5} more` : "";
+  const subject =
+    namesToMap.length === 1
+      ? kind === "people"
+        ? "person in this import isn't"
+        : "team in this import isn't"
+      : `${kind} in this import aren't`;
+  return `${namesToMap.length} ${subject} mapped on ${host}: ${names}${rest}. Nothing has been imported. Map them, then continue the import.`;
 }

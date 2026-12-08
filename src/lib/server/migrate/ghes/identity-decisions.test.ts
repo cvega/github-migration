@@ -1448,7 +1448,7 @@ test.each([EDITIONS[0]!, EDITIONS[2]!])(
     files["organizations_1.json"] = JSON.stringify([{ url: repos[0]!.owner }]);
     await Bun.write(archivePath, Bun.gzipSync(await new Bun.Archive(files).bytes()));
     saveGroupedImportPlan("shared", [["first", "second"], ["later"]]);
-    const claim = () => claimNextGroupedImport()!;
+    const claim = () => claimNextGroupedImport(() => true)!;
     let claims = claim();
     const finish = () => {
       for (const c of claims) activeMigrationRuns.finish(c.id, c.token);
@@ -1477,7 +1477,7 @@ test.each([EDITIONS[0]!, EDITIONS[2]!])(
           failureReason: expect.stringContaining("jsmith"),
         });
       expect(h.calls.some((call) => call.startsWith("ssh.map@"))).toBe(false);
-      expect(requeueGroupedMapping("second")).toBe(false);
+      expect(requeueGroupedMapping("second", () => true)).toBe(false);
       finish();
       const checkpoint = getGhesImportJobByMigrationId("first");
       expect(checkpoint).toMatchObject({
@@ -1491,8 +1491,12 @@ test.each([EDITIONS[0]!, EDITIONS[2]!])(
       expect(later.map((member) => member.id)).toEqual(["later"]);
       updateMigrationState("later", "succeeded");
       for (const member of later) activeMigrationRuns.finish(member.id, member.token);
-      expect(requeueGroupedMapping("second")).toBe(true);
-      expect(requeueGroupedMapping("first")).toBe(false);
+      expect(requeueGroupedMapping("first", (member) => member.id !== "second")).toBe(false);
+      expect(getMigration("first")?.state).toBe("reconciliation_required");
+      expect(requeueGroupedMapping("second", () => true)).toBe(true);
+      expect(claimNextGroupedImport((member) => member.id !== "second")).toBeNull();
+      expect(getMigration("first")?.state).toBe("queued");
+      expect(requeueGroupedMapping("first", () => true)).toBe(false);
       const savedUrl = process.env.GHES_TARGET_URL;
       const savedId = process.env.GHES_TARGET_ID;
       try {
@@ -1529,7 +1533,7 @@ test.each([EDITIONS[0]!, EDITIONS[2]!])(
         );
       expect(maps[0]).toContain("approved-login");
       expect(h.calls.some((call) => call.startsWith("ssh.import@"))).toBe(false);
-      expect(requeueGroupedMapping("first")).toBe(false);
+      expect(requeueGroupedMapping("first", () => true)).toBe(false);
     } finally {
       finish();
     }

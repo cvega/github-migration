@@ -57,7 +57,7 @@ const review = {
 const running = makeImport(3, "Running", { ...uploaded, Map: "Complete", Import: "Running" }, "Importing");
 const waiting = { ...makeImport(4, "Waiting", pending, "Waiting"), waitsFor: 3 };
 
-async function showImports(page: Page, imports: BatchImport[]) {
+async function showImports(page: Page, imports: BatchImport[], reviewOnly = false) {
 	const hydrated = page.waitForRequest("**/api/rate-limits");
 	await page.goto("/migrate");
 	await hydrated;
@@ -65,13 +65,14 @@ async function showImports(page: Page, imports: BatchImport[]) {
 		const response = await route.fetch();
 		const payload = await response.json();
 		const node = payload.nodes.at(-1);
-		const data: { batch: BatchSummary; imports?: BatchImport[] } = parse(JSON.stringify(node.data));
-		data.imports = imports;
-		data.batch.totalCount = imports.length * 50;
-		data.batch.failedCount = 50;
+		const data: { batch: BatchSummary; imports?: BatchImport[]; mappingReviews?: BatchImport[] } = parse(JSON.stringify(node.data));
+		if (reviewOnly) data.mappingReviews = imports;
+		else data.imports = imports;
+		data.batch.totalCount = imports.length * 50 + (reviewOnly ? 1 : 0);
+		data.batch.failedCount = reviewOnly ? 1 : 50;
 		data.batch.runningCount = imports.length === 4 ? 50 : 0;
 		data.batch.pendingCount = imports.length === 4 ? 50 : 0;
-		data.batch.reconciliationRequiredCount = imports.length === 4 ? 50 : 0;
+		data.batch.reconciliationRequiredCount = reviewOnly || imports.length === 4 ? 50 : 0;
 		node.data = JSON.parse(stringify(data));
 		await route.fulfill({ response, json: payload });
 	});
@@ -83,7 +84,7 @@ async function showImports(page: Page, imports: BatchImport[]) {
 		anchor.click();
 		anchor.remove();
 	}, batchPath);
-	await expect(page.getByRole("heading", { name: "Imports", exact: true })).toBeVisible();
+	await expect(page.getByRole("heading", { name: reviewOnly ? "Imports needing mapping review" : "Imports", exact: true })).toBeVisible();
 }
 
 async function verifyLayout(page: Page, width: number, name: string) {
@@ -94,6 +95,25 @@ async function verifyLayout(page: Page, width: number, name: string) {
 }
 
 for (const width of [390, 1440]) {
+	test(`continues a mapping review from the import card at ${width}px`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		const entry = {
+			...review, failures: [], mappingReview: {
+				message: "7 people in this import aren't mapped on ghes.corp.example: j.doe, ops-bot, a.lee, m.kim, r.patel and 2 more. Nothing has been imported. Map them, then continue the import.",
+				continueMember: "seed-e2e-bitbucket-failed",
+			},
+		};
+		await showImports(page, [entry], true);
+		const card = page.getByRole("article", { name: "Import 2", exact: true });
+		const button = card.getByRole("button", { name: "Continue import" });
+		await card.getByRole("link", { name: "Open Mappings" }).focus();
+		await page.keyboard.press("Tab");
+		await expect(button).toBeFocused();
+		await verifyLayout(page, width, "mapping-review");
+		await page.keyboard.press("Enter");
+		await expect(page.getByRole("alert").filter({hasText:"This import is no longer available to continue."})).toBeVisible();
+	});
+
 	test(`shows grouped Check failure with 50 repositories at ${width}px`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 900 });
 		await showImports(page, [failed]);

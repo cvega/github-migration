@@ -1,4 +1,5 @@
 import { rm } from "node:fs/promises";
+import { mappingReviewMessage } from "$lib/migrate/batch-imports";
 import { tryParsePersistedRequestOptions } from "$lib/migrate/request-options";
 import type { Migration, Phase } from "$lib/migrate/types";
 import { config } from "$lib/server/core/config";
@@ -129,6 +130,19 @@ class IdentityDecisionsNeeded extends KnownPreImportStop {
     super(
       `${count} before GHES import ${guid}: ${named.join("; ")}${more > 0 ? `; and ${more} more` : ""}. Nothing was imported. The prepared archive is kept on GHES.`,
     );
+  }
+
+  groupedReason(host: string) {
+    return (["user", "team"] as const)
+      .flatMap((kind) => {
+        const names = this.decisions
+          .filter((decision) => decision.kind === kind)
+          .map((decision) => decision.name);
+        return names.length
+          ? [mappingReviewMessage(kind === "user" ? "people" : "teams", names, host)]
+          : [];
+      })
+      .join(" ");
   }
 }
 /**
@@ -930,7 +944,8 @@ export async function mapPreparedGroupedImport(
     return "mapped";
   } catch (error) {
     if (!(error instanceof IdentityDecisionsNeeded)) throw error;
-    pauseGroupedMapping(migration.id, job.ghesImportId, error.message);
+    const host = new URL(run.config.profile.webUrl).host;
+    pauseGroupedMapping(migration.id, job.ghesImportId, error.groupedReason(host));
     return "needs_review";
   } finally {
     run.ssh?.disconnect();

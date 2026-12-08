@@ -13,11 +13,11 @@
 	import type { BatchImport } from "$lib/migrate/batch-imports";
 	import { STATE_LABELS } from "$lib/migrate/migration-display";
 	import { pollScopedPage } from "$lib/migrate/scoped-poll";
-	import type { PageData } from "./$types";
+	import type { ActionData, PageData } from "./$types";
 	import { BatchDetailController } from "./batch.svelte";
 	import ImportCard from "./ImportCard.svelte";
 
-	let { data }: { data: PageData & { imports?: readonly BatchImport[] } } = $props();
+	let { data, form }: { form?: ActionData; data: PageData & { imports?: readonly BatchImport[] } } = $props();
 	const imports = $derived(data.scoped ? undefined : data.imports);
 	const controller = new BatchDetailController({
 		getData: () => data,
@@ -44,8 +44,10 @@
 			<div class="flex flex-wrap items-center gap-3">
 				<Octicon name="stack" size={16} class="text-gray-400" />
 				<h1 class="text-2xl font-bold text-gray-50">Batch Migration</h1>
-				{#if controller.queueBlocked && !imports}
+				{#if controller.queueBlocked && !imports && !data.mappingReviews?.length}
 					<span class="text-xs font-medium text-yellow-400">Queue paused</span>
+				{:else if data.mappingReviews?.length}
+					<span class="text-xs font-medium text-orange-400">Needs review</span>
 				{:else if controller.isActive}
 					<span class="inline-flex items-center gap-1.5 text-xs font-medium text-green-400">
 						<span class="relative flex h-2 w-2" aria-hidden="true">
@@ -87,7 +89,7 @@
 			<h2 id="batch-progress-title" class="text-sm font-semibold text-gray-200">Batch progress</h2>
 			<strong class="text-sm tabular-nums text-gray-100">{controller.percentComplete}%</strong>
 		</div>
-		{#if controller.queueBlocked && !imports}
+		{#if controller.queueBlocked && !imports && !data.mappingReviews?.length}
 			<p class="mt-2 text-sm text-yellow-400">
 				Queued repositories in this batch are waiting.
 				{#if batch.reconciliationRequiredCount > 0}Review the migrations marked for reconciliation and confirm they are safe to restart.{/if}
@@ -130,6 +132,16 @@
 		</div>
 	</section>
 
+	{#if form?.reviewError}<p role="alert" class="text-sm text-red-300">{form.reviewError}</p>{/if}
+	{#if form?.queued}<p role="status" class="text-sm text-gray-300">Import queued.</p>{/if}
+	{#if data.mappingReviews?.length}
+		<section aria-label="Imports needing mapping review" class="space-y-2">
+			<h2 class="text-lg font-semibold text-gray-100">Imports needing mapping review</h2>
+			{#each data.mappingReviews as entry (entry.number)}
+				<ImportCard {entry} />
+			{/each}
+		</section>
+	{/if}
 	{#if imports}
 		{#key batch.id}
 			<section aria-labelledby="batch-imports-title" class="space-y-2">

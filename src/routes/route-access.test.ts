@@ -61,7 +61,7 @@ const routes: Record<string, Record<string, Access>> = {
   "migrate/+page.server.ts": { load: "operator" },
   "migrate/new/+page.server.ts": { load: "admin" },
   "migrate/[id]/+page.server.ts": { load: "operator", "actions.refreshCounts": "admin" },
-  "migrate/batches/[id]/+page.server.ts": { load: "operator" },
+  "migrate/batches/[id]/+page.server.ts": { load: "operator", "actions.continueImport": "admin" },
   "migrate/stats/+page.server.ts": { load: "admin" },
   "profile/+page.server.ts": { load: "operator" },
   "profile/[id]/+page.server.ts": {
