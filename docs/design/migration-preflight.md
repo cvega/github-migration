@@ -16,10 +16,12 @@ These messages appear where a migration's failure reason already shows (batch ro
 
 ## Before upload (item 4)
 - No owning organization: "<repo> belongs to a personal namespace, and GHES imports need a repository owned by a <GitLab group | Bitbucket project>. Move it into one, profile it again, then restart."
+- Owner not found in export: "<repo>'s export doesn't show which organization owns it, so it wasn't uploaded. Export it again, then restart. If this repeats, the export is incomplete; report it."
 
 ## After import (qw74 and item 4)
 - Visibility not applied: "<repo> was imported to <target> but stays locked because its visibility couldn't be set to <Option>: <reason>. Set the visibility on <host>, then unlock it." <reason> is one of: "<target> doesn't allow internal repositories", "GHES didn't confirm the change".
-- Wrong owner after import: "<repo> was imported to <actual owner> instead of <target> and stays locked. Move or delete it on <host> before restarting."
+- Repository not confirmed: "<repo> was imported, but <host> didn't confirm it as <target>/<repo>, so it stays locked. Ask an administrator to check the import on <host> before continuing."
+- Wrong owner after import: "<repo> was imported to <actual owner> instead of <target> and stays locked. Ask an administrator to check the import on <host> before continuing."
 
 ## Rules
 - Preflight refusals write nothing to the target; the migration can be restarted as is.
