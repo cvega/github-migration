@@ -860,8 +860,15 @@ export function isBatchAdmissionBlocked(
     });
 }
 
+// Packed order can differ from repository admission order.
+const EARLIER_QUEUED_IMPORT = `EXISTS (SELECT 1 FROM migration_batch_items member
+  JOIN migration_batch_items earlier ON earlier.batch_id = member.batch_id AND earlier.import_number < member.import_number
+  JOIN migrations queued ON queued.id = earlier.migration_id AND queued.state = 'queued'
+  WHERE member.migration_id = migrations.id)`;
+
 export function getNextQueuedMigration(
   skipGhes = false,
+  includeGrouped = false,
 ): { migration: Migration | null; id: string } | null {
   const row = getDb()
     .prepare(
@@ -871,7 +878,8 @@ export function getNextQueuedMigration(
        )
        SELECT rowid AS record_id, ${MIGRATION_COLS} FROM migrations
 			 WHERE state = 'queued' AND source_provider IN (${EXECUTABLE_PROVIDER_SQL})
-			 ${skipGhes ? "AND target_platform != 'ghes'" : ""}
+			 ${includeGrouped ? `AND NOT ${EARLIER_QUEUED_IMPORT}` : "AND NOT EXISTS (SELECT 1 FROM migration_batch_items WHERE migration_id = migrations.id AND import_number IS NOT NULL)"}
+       ${skipGhes ? "AND target_platform != 'ghes'" : ""}
 			 AND NOT (batch_id IS NOT NULL AND source_provider IN (${SERIALIZED_GHES_PROVIDER_SQL})
 			   AND target_platform = 'ghes'
 			   AND (batch_id IN (SELECT batch_id FROM migrations WHERE batch_id IS NOT NULL AND ${BLOCKS_BATCH})

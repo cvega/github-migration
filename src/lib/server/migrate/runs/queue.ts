@@ -1,14 +1,11 @@
-import type {
-  CreateMigrationRequest,
-  Migration,
-  MigrationEvent,
-  MigrationState,
-} from "$lib/migrate/types";
-import { isTerminalMigrationState } from "$lib/migration-state";
+import type { CreateMigrationRequest, Migration, MigrationEvent } from "$lib/migrate/types";
 import { getDb } from "$lib/server/core/db";
 import { hasStepSinceRestart, insertEvent, insertQueuedGhesWaitSteps } from "../database/events";
+import { groupedImportMembers } from "../database/grouped-imports";
 import {
+  getMigration,
   getNextQueuedMigration,
+  hasSavedRemoteWork,
   hasUnreconciledGhesImport,
   isBatchAdmissionBlocked,
   isGhesSlotHeld,
@@ -16,7 +13,7 @@ import {
   updateMigrationState,
 } from "../database/migrations";
 import { getActiveMigrationCount } from "../database/stats";
-import { activeMigrationRuns } from "./active";
+import { activeMigrationRuns, type RunRegistration } from "./active";
 import { guardDispatch } from "./dispatch-guard";
 import { broadcastMigrationEvent, closeMigrationEventStream, insertLifecycleStep } from "./events";
 
@@ -24,23 +21,18 @@ export const MAX_CONCURRENT_MIGRATIONS = 10;
 
 export type PipelineLauncher = (id: string, request: CreateMigrationRequest) => boolean;
 
-// Slot accounting needs only execution state and destination. An unreadable
-// counts snapshot must not stop other jobs while an owned run is settling.
-function registeredRunStates() {
-  const ids = [...activeMigrationRuns.activeIds()];
-  if (ids.length === 0) return [];
-  return getDb()
-    .query<{ state: MigrationState; appliance: number }, [string]>(
-      `SELECT state, (target_platform != 'ghec' OR EXISTS (
-       SELECT 1 FROM ghes_import_jobs WHERE migration_id = migrations.id)) AS appliance
-     FROM migrations WHERE id IN (SELECT value FROM json_each(?))`,
-    )
-    .all(JSON.stringify(ids));
-}
-
-// The configured GHES appliance has one ghe-migrator lock, shared across batches.
+// A terminal row can still own the appliance until its executor settles.
 function ghesBusy(): boolean {
-  return isGhesSlotHeld() || registeredRunStates().some((row) => row.appliance === 1);
+  if (isGhesSlotHeld()) return true;
+  const ids = [...activeMigrationRuns.activeIds()];
+  return (
+    ids.length > 0 &&
+    !!getDb()
+      .query(`SELECT 1 FROM migrations
+    WHERE id IN (SELECT value FROM json_each(?)) AND (target_platform != 'ghec' OR EXISTS (
+      SELECT 1 FROM ghes_import_jobs WHERE migration_id = migrations.id)) LIMIT 1`)
+      .get(JSON.stringify(ids))
+  );
 }
 
 export function shouldQueueMigration(migration: Migration): boolean {
@@ -63,10 +55,7 @@ export function recordExistingGhesQueueHold(blockerId?: string): void {
 }
 
 export function getCapacityUsage(): number {
-  const settling = registeredRunStates().filter((row) =>
-    isTerminalMigrationState(row.state),
-  ).length;
-  return getActiveMigrationCount() + settling;
+  return getActiveMigrationCount([...activeMigrationRuns.activeIds()]);
 }
 
 // Fresh attempts only. The executor runs asynchronously after registration.
@@ -153,5 +142,40 @@ export function drainMigrationQueue(launchPipeline: PipelineLauncher): void {
         insertLifecycleStep(claimed.id, "GHES migration launched after administrator review."),
       );
     }
+  }
+}
+
+// Reserved for grouped execution. The production drain selects individual jobs only.
+export function claimNextGroupedImport() {
+  const owned: ({ id: string } & RunRegistration)[] = [];
+  let committed = false;
+  try {
+    committed = getDb()
+      .transaction(() => {
+        if (ghesBusy() || getCapacityUsage() >= MAX_CONCURRENT_MIGRATIONS) return false;
+        const candidate = getNextQueuedMigration(false, true);
+        if (!candidate?.migration) return false;
+        const ids = groupedImportMembers(candidate.id);
+        if (!ids.length) return false;
+        for (const id of ids) {
+          const member = getMigration(id);
+          if (
+            member?.state !== "queued" ||
+            hasSavedRemoteWork(id) ||
+            isBatchAdmissionBlocked(member)
+          )
+            return false;
+          const run = activeMigrationRuns.claim(id);
+          if (!run) return false;
+          owned.push({ id, ...run });
+        }
+        for (const id of ids) updateMigrationState(id, "pending");
+        return true;
+      })
+      .immediate();
+    return committed ? owned : null;
+  } finally {
+    // SQLite rollback cannot release in-memory run tokens.
+    if (!committed) for (const member of owned) activeMigrationRuns.finish(member.id, member.token);
   }
 }

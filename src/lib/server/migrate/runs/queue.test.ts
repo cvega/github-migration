@@ -5,6 +5,7 @@ import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { saveTargetVisibility } from "$lib/server/core/target-visibility";
 import { getRestartableBatchCount } from "../database/batches";
 import { getEvents, insertEvent } from "../database/events";
+import { saveGroupedImportPlan } from "../database/grouped-imports";
 import { getGhesImportJobByMigrationId, insertGhesImportJob } from "../database/import-jobs";
 import {
   getMigration,
@@ -22,6 +23,7 @@ import { activeMigrationRuns } from "./active";
 import { subscribeToGlobalMigrationEvents, subscribeToMigrationEvents } from "./events";
 import { createMigrationRunFinisher } from "./finish";
 import {
+  claimNextGroupedImport,
   drainMigrationQueue,
   getCapacityUsage,
   MAX_CONCURRENT_MIGRATIONS,
@@ -786,4 +788,74 @@ test("restoring queued GHES runs after scope removal distinguishes fresh work fr
     if (prior === undefined) delete process.env.GHES_TARGET_ORGS;
     else process.env.GHES_TARGET_ORGS = prior;
   }
+});
+
+test("a shared import claims all queued members in plan order and occupies one slot until settlement", () => {
+  for (const id of ["01", "02", "03"]) insertMigration(enterprise(id, "grouped", "queued"));
+  saveGroupedImportPlan("grouped", [["03", "02"], ["01"]]);
+  expect(getNextQueuedMigration()).toBeNull();
+  drainMigrationQueue(() => {
+    throw new Error("group dispatched by production drain");
+  });
+  const previous = activeMigrationRuns.claim("02")!;
+  try {
+    expect(claimNextGroupedImport()).toBeNull();
+    expect(getMigration("02")?.state).toBe("queued");
+  } finally {
+    activeMigrationRuns.finish("02", previous.token);
+  }
+  const claimed = claimNextGroupedImport()!;
+  try {
+    expect(claimed.map((member) => member.id)).toEqual(["03", "02"]);
+    for (const member of claimed) {
+      expect(getMigration(member.id)?.state).toBe("pending");
+      expect(activeMigrationRuns.attach(member.id, member.token, Promise.resolve())).toBe(true);
+    }
+    expect(getCapacityUsage()).toBe(1);
+    expect(claimNextGroupedImport()).toBeNull();
+    for (const member of claimed) updateMigrationState(member.id, "succeeded");
+    expect(getCapacityUsage()).toBe(1);
+    expect(claimNextGroupedImport()).toBeNull();
+  } finally {
+    for (const member of claimed) activeMigrationRuns.finish(member.id, member.token);
+  }
+  const next = claimNextGroupedImport()!;
+  expect(next.map((member) => member.id)).toEqual(["01"]);
+  for (const member of next) activeMigrationRuns.finish(member.id, member.token);
+});
+
+test("invalid plans roll back and a nonqueued member prevents the whole claim", () => {
+  for (const id of ["01", "02"]) insertMigration(enterprise(id, "grouped", "queued"));
+  expect(() => saveGroupedImportPlan("grouped", [["01", "other"]])).toThrow();
+  expect(getNextQueuedMigration()?.id).toBe("01");
+  saveGroupedImportPlan("grouped", [["01", "02"]]);
+  updateMigrationState("02", "cancelled");
+  expect(claimNextGroupedImport()).toBeNull();
+  expect(getMigration("01")?.state).toBe("queued");
+});
+
+test("a write failure rolls back every shared member and releases their tokens", () => {
+  for (const id of ["01", "02"]) insertMigration(enterprise(id, "grouped", "queued"));
+  saveGroupedImportPlan("grouped", [["01", "02"]]);
+  getDb().run(`CREATE TRIGGER stop_group BEFORE UPDATE OF state ON migrations
+    WHEN OLD.id = '02' BEGIN SELECT RAISE(ABORT, 'write interrupted'); END`);
+  expect(claimNextGroupedImport).toThrow("write interrupted");
+  expect(getMigration("01")?.state).toBe("queued");
+  getDb().run("DROP TRIGGER stop_group");
+  const members = claimNextGroupedImport()!;
+  expect(members).toHaveLength(2);
+  for (const member of members) activeMigrationRuns.finish(member.id, member.token);
+});
+
+test("the whole import waits for global capacity and for any saved remote work", () => {
+  for (const id of ["01", "02"]) insertMigration(enterprise(id, "grouped", "queued"));
+  saveGroupedImportPlan("grouped", [["01", "02"]]);
+  for (let index = 0; index < MAX_CONCURRENT_MIGRATIONS; index++)
+    insertMigration(migration(String(index + 20), "running"));
+  expect(claimNextGroupedImport()).toBeNull();
+  updateMigrationState("20", "succeeded");
+  seedJob(enterprise("02", "grouped", "queued"), "importing", "saved-guid");
+  expect(claimNextGroupedImport()).toBeNull();
+  expect(getMigration("01")?.state).toBe("queued");
+  expect(getGhesImportJobByMigrationId("02")?.ghesImportId).toBe("saved-guid");
 });

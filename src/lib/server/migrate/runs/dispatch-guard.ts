@@ -1,6 +1,7 @@
 import type { Migration } from "$lib/migrate/types";
 import { targetListError } from "$lib/server/core/target-list";
 import { requireMigrationTargetProfile } from "$lib/server/core/targets";
+import { isGroupedImportMember } from "../database/grouped-imports";
 import {
   hasSavedRemoteWork,
   hasUnexpectedDispatchCheckpoint,
@@ -35,6 +36,8 @@ function refusedDispatch(id: string, refusal: string): GuardedDispatch {
  * never started fresh. A refusal changes nothing; the caller records the outcome.
  */
 export function guardDispatch(stored: Migration, entry: DispatchEntry): GuardedDispatch {
+  if (isGroupedImportMember(stored.id))
+    return refusedDispatch(stored.id, "Shared import dispatch is disabled");
   const resolution = resolveSavedDestination(stored);
   if (hasUnexpectedDispatchCheckpoint(stored.id, entry))
     return {
