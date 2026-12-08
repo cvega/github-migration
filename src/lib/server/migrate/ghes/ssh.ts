@@ -341,6 +341,13 @@ export class GhesSshClient {
       `ghe-migrator import ${quote(remotePath)} -g ${requireGuid(guid)} -u ${quote(this.#config.siteAdminUsername)} -p ${quote(this.#config.siteAdminToken)}`,
     );
   }
+  repositoryAudit(guid: string): Promise<GhesCommandResult> {
+    return this.#exec(
+      `ghe-migrator audit -m repository -g ${requireGuid(guid)}`,
+      undefined,
+      "mapping records",
+    );
+  }
   auditFailures(guid: string): Promise<GhesCommandResult> {
     return this.#exec(
       `ghe-migrator audit -s failed_import,failed_map,failed_rename,failed_merge -g ${requireGuid(guid)}`,

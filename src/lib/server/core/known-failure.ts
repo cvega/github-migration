@@ -154,6 +154,21 @@ export class KnownFailure extends Error {
     );
   }
 
+  static archiveOwnerMissing(
+    repo: string,
+    kind?: "GitLab group" | "Bitbucket project",
+  ): KnownFailure {
+    if (kind !== undefined && kind !== "GitLab group" && kind !== "Bitbucket project")
+      throw new TypeError("Invalid organization label");
+    return new KnownFailure(
+      CONSTRUCTION_TOKEN,
+      "export-preflight",
+      !kind
+        ? `${exportRepository(repo)} could not be matched to its owning organization in the export. Check the source and export it again before restarting.`
+        : `${exportRepository(repo)} belongs to a personal namespace, and GHES imports need a repository owned by a ${kind}. Move it into one, profile it again, then restart.`,
+    );
+  }
+
   static archiveVisibilityUnknown(repo: string): KnownFailure {
     return new KnownFailure(
       CONSTRUCTION_TOKEN,

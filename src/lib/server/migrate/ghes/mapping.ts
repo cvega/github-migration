@@ -265,6 +265,64 @@ function mergedTeam(row: MappingRow, teams: ApprovedIdentities): string {
   return team.target;
 }
 
+/** The archive owner and its repository are mandatory in the first mapping pass. */
+export function archiveDestinationRows(
+  ownership: { organization: string; repository: string },
+  webUrl: string,
+  org: string,
+  repo: string,
+) {
+  return [
+    {
+      model_name: "organization",
+      source_url: ownership.organization,
+      target_url: targetUrl(webUrl, org),
+      recommended_action: "map",
+    },
+    {
+      model_name: "repository",
+      source_url: ownership.repository,
+      target_url: targetUrl(webUrl, org, repo),
+      recommended_action: "rename",
+    },
+  ];
+}
+
+/** The GUID audit identifies the actual destination even when the admitted REST path is occupied. */
+export function auditedRepository(csv: string, webUrl: string) {
+  const rows = parseRows(csv);
+  const row = rows[0];
+  if (
+    rows.length !== 1 ||
+    row?.model_name !== "repository" ||
+    !["renamed", "imported"].includes(row.state ?? "")
+  )
+    return null;
+  const base = `${webUrl.replace(/\/+$/, "")}/`;
+  if (!row.target_url.startsWith(base)) return null;
+  const path = row.target_url.slice(base.length).split("/");
+  return path.length === 2 ? { owner: path[0], name: path[1] } : null;
+}
+
+function preparedRows(
+  conflicts: string,
+  records: string,
+  bindings?: { rows: MappingRow[]; firstPass: boolean },
+) {
+  const rows = [...parseRows(conflicts), ...parseRows(records)];
+  if (!bindings) return rows;
+  for (const row of rows) {
+    if (row.model_name !== "organization" && row.model_name !== "repository") continue;
+    if (
+      !bindings.rows.some(
+        (bound) => bound.model_name === row.model_name && bound.source_url === row.source_url,
+      )
+    )
+      throw new Error("Prepared GHES records disagree with the archive ownership");
+  }
+  return bindings.firstPass ? [...rows, ...bindings.rows] : rows;
+}
+
 export function buildGhesMigrationMap(
   conflictsCsv: string,
   recordsCsv: string,
@@ -273,9 +331,10 @@ export function buildGhesMigrationMap(
   targetRepo: string,
   userMappings: ApprovedIdentities = new Map(),
   teamMappings: ApprovedIdentities = new Map(),
+  bindings?: { rows: MappingRow[]; firstPass: boolean },
 ): string {
   const deduplicated = new Map<string, MappingRow>();
-  for (const original of [...parseRows(conflictsCsv), ...parseRows(recordsCsv)]) {
+  for (const original of preparedRows(conflictsCsv, recordsCsv, bindings)) {
     const row = { ...original };
     const actionColumn = "recommended_action" in row ? "recommended_action" : "state";
     if (!(actionColumn in row)) throw new Error("ghe-migrator CSV is missing an action column");

@@ -28,7 +28,7 @@ import type { ExporterWorker } from "../exporters/worker";
 import { parseIdentityCsv } from "../identity-input";
 import { activeMigrationRuns } from "../runs/active";
 import { createMigrationRunFinisher } from "../runs/finish";
-import { privateArchive } from "./archive.fixture";
+import { importedRepository, ownedArchive } from "./archive.fixture";
 import { bitbucketArchiveRecords } from "./archive-records";
 import {
   type ExporterGhesSourceAdapter,
@@ -105,6 +105,15 @@ const EDITIONS: Edition[] = [
   },
 ];
 
+const archives = new Map(
+  await Promise.all(
+    EDITIONS.map(
+      async (edition) =>
+        [edition.repository, await ownedArchive(edition.organization, edition.repository)] as const,
+    ),
+  ),
+);
+
 type Kind = "user" | "team";
 const TARGET = {
   user: "https://ghes.example/jsmith",
@@ -168,7 +177,7 @@ function harness(edition: Edition, id: string): Harness {
   insertMigration(record);
   const calls: string[] = [];
   const archivePath = join(scratch, `${id}.tar.gz`);
-  writeFileSync(archivePath, privateArchive);
+  writeFileSync(archivePath, archives.get(edition.repository)!);
   const phase = () => getGhesImportJobByMigrationId(record.id)?.phase ?? "none";
   const log = (name: string) => calls.push(`${name}@${phase()}`);
   const conflicts: string[] = [];
@@ -212,6 +221,7 @@ function harness(edition: Edition, id: string): Harness {
       log("ssh.import");
       return EMPTY;
     },
+    repositoryAudit: async () => importedRepository,
     auditFailures: async () => EMPTY,
     unlock: async () => EMPTY,
     removeArchive: async () => EMPTY,
@@ -229,6 +239,7 @@ function harness(edition: Edition, id: string): Harness {
     verifyTargetUser: async (_config, login) => {
       log(`source.verify ${login}`);
     },
+    readImportedRepository: async (_config, owner, name) => ({ owner, name, type: "Organization" }),
     fetchTargetCounts: async () => ({
       commits: 0,
       branches: 0,
@@ -921,6 +932,7 @@ describe("ghe-migrator output bytes at import", () => {
     await overBytes(h, [
       { stdout: [bytesOf(`${HEADER}user,https://gitlab.example/users/j`, [0x80], ",,map\n")] },
       { stdout: splitAt(utf8(HEADER), 3) },
+      { stdout: [utf8(HEADER)] },
     ]);
     expect((await h.run()).failureReason).toBe(UNREADABLE("conflicts"));
     h.calls.length = 0;
@@ -963,7 +975,14 @@ describe("ghe-migrator output bytes at import", () => {
     approve(h, bitbucket, "team", "project_admin_access");
     const tar = new Bun.Archive({
       "organizations_1.json": JSON.stringify([{ url: bitbucket.organization }]),
-      "repositories_1.json": JSON.stringify([{ url: bitbucket.repository, private: true }]),
+      "repositories_1.json": JSON.stringify([
+        {
+          url: bitbucket.repository,
+          private: true,
+          owner: bitbucket.organization,
+          name: "project",
+        },
+      ]),
       "users_1.json": bytesOf('[{"url":"https://bitbucket.example/users/jsmit', [0xff], '"}]'),
     });
     writeFileSync(join(scratch, "invalid-archive.tar.gz"), Bun.gzipSync(await tar.bytes()));
@@ -991,7 +1010,14 @@ describe("ghe-migrator output bytes at import", () => {
     approve(h, bitbucket, "team", "project_admin_access");
     const tar = new Bun.Archive({
       "organizations_1.json": JSON.stringify([{ url: bitbucket.organization }]),
-      "repositories_1.json": JSON.stringify([{ url: bitbucket.repository, private: true }]),
+      "repositories_1.json": JSON.stringify([
+        {
+          url: bitbucket.repository,
+          private: true,
+          owner: bitbucket.organization,
+          name: "project",
+        },
+      ]),
       // Valid UTF-8 bytes whose JSON escape decodes to an unpaired surrogate.
       "users_1.json": '[{"url":"https://bitbucket.example/users/jsmith\\ud800"}]',
     });
@@ -1350,6 +1376,13 @@ test("the public GitLab hostname from the prepared repository resolves an approv
     "target",
   );
   saveIdentityMappings(h.record.targetApiUrl, "target", "ghe-migrator:gitlab", csv.mappings);
+  await Bun.write(
+    join(scratch, "public-gitlab.tar.gz"),
+    await ownedArchive(
+      "https://public.gitlab.example/group",
+      "https://public.gitlab.example/group/project",
+    ),
+  );
   const reported = "https://public.gitlab.example/users/jsmith";
   h.ssh.mappingRecords = async () => ({
     stdout: `${HEADER}repository,https://public.gitlab.example/group/project,,rename\n`,

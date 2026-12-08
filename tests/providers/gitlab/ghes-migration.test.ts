@@ -210,6 +210,7 @@ class SyntheticAppliance extends EventEmitter {
     if (command.startsWith("LC_ALL=C df ")) return "check capacity";
     const verb = /^ghe-migrator (\w+)/.exec(command)?.[1];
     if (command.startsWith("rm -f -- ")) return "remove archive";
+    if (command.includes("audit -m repository -g")) return "repository audit";
     if (verb === "audit") return command.includes(" -s ") ? "audit failures" : "audit records";
     if (!verb) throw new Error(`Unexpected synthetic appliance command: ${command}`);
     if (verb !== "prepare" && !command.includes(` -g ${this.guid}`))
@@ -234,6 +235,8 @@ class SyntheticAppliance extends EventEmitter {
         return {
           stdout: `model_name,source_url,target_url,state\norganization,${group},,exported\nrepository,${project},,exported\n`,
         };
+      case "repository audit":
+        return {stdout: `model_name,source_url,target_url,state\nrepository,${project},${ghesWeb}/${targetOrg}/${targetRepo},renamed\n`};
       case "audit failures":
         return { stdout: "model_name,source_url,target_url,state\n" };
       default:
@@ -438,8 +441,11 @@ async function setup(
     () => signal?.abort(new MigrationRetired()),
   );
   const workerConfigs: unknown[] = [];
-  const providerNetwork = spyOn(globalThis, "fetch").mockRejectedValue(
-    new Error("Provider network is disabled"),
+  const providerNetwork = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(async (input: RequestInfo | URL) => {
+      if (String(input) !== `${ghesWeb}/api/v3/repos/${targetOrg}/${targetRepo}`) throw new Error("Unexpected network request");
+      return Response.json({ owner: { login: targetOrg, type: "Organization" }, name: targetRepo });
+    }, { preconnect: fetch.preconnect }),
   );
   // Destination counts cannot be read offline; the lookup records what it was asked for.
   const countLookups = spyOn(targetCountDependencies, "getRepoCounts").mockRejectedValue(
@@ -602,6 +608,7 @@ for (const tier of ghesTiers) {
       const job = exporterJob(id);
       expect(migration.boundaries.slice(expectedBoundaries(id, guid).length)).toEqual([
         ["audit failures", "source_export", "auditing", job, guid],
+        ["repository audit", "source_export", "auditing", job, guid],
         ["ghe-migrator unlock", "source_export", "unlocking", job, guid],
         ["remove archive", "source_export", "succeeded", job, guid],
         ["source unlock", "source_export", "succeeded", job, guid],
@@ -680,7 +687,7 @@ for (const tier of ghesTiers) {
       expect(migration.countLookups.mock.calls.map((call) => call.slice(2))).toEqual([
         [targetOrg, targetRepo],
       ]);
-      expect(migration.providerNetwork).not.toHaveBeenCalled();
+      expect(migration.providerNetwork).toHaveBeenCalledTimes(1);
       expectNoSecrets(id);
     });
 
