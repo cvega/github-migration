@@ -290,18 +290,22 @@ export function archiveDestinationRows(
 
 /** The GUID audit identifies the actual destination even when the admitted REST path is occupied. */
 export function auditedRepository(csv: string, webUrl: string) {
-  const rows = parseRows(csv);
-  const row = rows[0];
-  if (
-    rows.length !== 1 ||
-    row?.model_name !== "repository" ||
-    !["renamed", "imported"].includes(row.state ?? "")
-  )
-    return null;
+  const rows = auditedRepositories(csv, webUrl);
+  return rows.length === 1 ? rows[0] : null;
+}
+
+export function auditedRepositories(csv: string, webUrl: string) {
   const base = `${webUrl.replace(/\/+$/, "")}/`;
-  if (!row.target_url.startsWith(base)) return null;
-  const path = row.target_url.slice(base.length).split("/");
-  return path.length === 2 ? { owner: path[0], name: path[1] } : null;
+  return parseRows(csv).map((row) => {
+    if (
+      row.model_name !== "repository" ||
+      !["renamed", "imported"].includes(row.state ?? "") ||
+      !row.target_url.startsWith(base)
+    )
+      return null;
+    const path = row.target_url.slice(base.length).split("/");
+    return path.length === 2 ? { owner: path[0], name: path[1], source: row.source_url } : null;
+  });
 }
 
 function preparedRows(

@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Migration, MigrationEvent } from "$lib/migrate/types";
+import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { mappingKey, mappingSource } from "$lib/source/mapping-key";
@@ -29,9 +30,14 @@ import { insertSavedMigration } from "../database/saved-destination.fixture";
 import { migrateStore } from "../database/schema";
 import type { ExporterWorker } from "../exporters/worker";
 import { parseIdentityCsv } from "../identity-input";
+import { restart } from "../manager";
 import { activeMigrationRuns } from "../runs/active";
 import { createMigrationRunFinisher } from "../runs/finish";
-import { claimNextGroupedImport, requeueGroupedMapping } from "../runs/queue";
+import {
+  claimNextGroupedImport,
+  requeueGroupedMapping,
+  setGroupedMemberPolicy,
+} from "../runs/queue";
 import { recoverInterruptedMigrations } from "../runs/startup-recovery";
 import { importedRepository, ownedArchive } from "./archive.fixture";
 import { bitbucketArchiveRecords } from "./archive-records";
@@ -39,8 +45,8 @@ import { checkGroupedExportBeforeUpload } from "./grouped-check";
 import {
   type ExporterGhesSourceAdapter,
   type GhesImportClient,
-  mapPreparedGroupedImport,
   runExporterGhesMigration,
+  runGroupedGhesImport,
 } from "./import";
 import { GhesSshClient } from "./ssh";
 import {
@@ -132,7 +138,7 @@ const SCOPE = { user: "on ghes.example", team: "in target" };
 let scratch: string;
 
 beforeEach(() => {
-  initStore(":memory:", [migrateStore]);
+  initStore(":memory:", [authStore, migrateStore]);
   scratch = mkdtempSync(join(tmpdir(), "ghes-identity-decisions-"));
 });
 afterEach(() => {
@@ -1454,24 +1460,32 @@ test.each([EDITIONS[0]!, EDITIONS[2]!])(
     const finish = () => {
       for (const c of claims) activeMigrationRuns.finish(c.id, c.token);
     };
-    insertGhesImportJob({
-      id: "shared-job",
-      migrationId: "first",
-      phase: "preparing",
-      exporterJobId: "exp",
-      archivePath,
-      archiveSha256: "hash",
-      ghesImportId: GUID,
-      sourceWasArchived: false,
-      failureReason: null,
-      createdAt: h.record.startedAt,
-      updatedAt: h.record.startedAt,
+    const worker = h.source.createWorker(h.source.getConfig("ghes", edition.apiUrl));
+    worker.submit = async (request) => {
+      expect(request.additionalRepositories).toEqual(["group/second"]);
+      expect(request.lockSource).toBe(false);
+      return { jobId: "exp" };
+    };
+    worker.inspect = async (jobId) => ({
+      jobId,
+      state: "succeeded",
+      archive: { path: archivePath, sha256: "a".repeat(64) },
     });
-    getDb().run("UPDATE migrations SET pipeline_step = 'source_export' WHERE id = 'first'");
-    const map = () => mapPreparedGroupedImport(claims, base, h.source, insertEvent);
+    h.ssh.repositoryAudit = async () => ({
+      stdout:
+        "model_name,source_url,target_url,state\n" +
+        repos
+          .map(
+            ({ url }, i) =>
+              `repository,${url},https://ghes.example/target/dst-${["first", "second"][i]},renamed\n`,
+          )
+          .join(""),
+      stderr: "",
+    });
+    const map = () => runGroupedGhesImport(claims, base, h.source, insertEvent);
     try {
       h.conflicts.push(HEADER + conflictRow(edition, "user"));
-      expect(await map()).toBe("needs_review");
+      expect((await map()).state).toBe("reconciliation_required");
       for (const id of ["first", "second"])
         expect(getMigration(id)).toMatchObject({
           state: "reconciliation_required",
@@ -1485,7 +1499,7 @@ test.each([EDITIONS[0]!, EDITIONS[2]!])(
         phase: "mapping_review",
         ghesImportId: GUID,
         archivePath,
-        sourceWasArchived: false,
+        sourceWasArchived: null,
       });
       expect(isGhesSlotHeld()).toBe(false);
       const later = claim();
@@ -1526,14 +1540,14 @@ test.each([EDITIONS[0]!, EDITIONS[2]!])(
         maps.push(csv);
         return EMPTY;
       };
-      expect(await map()).toBe("mapped");
+      expect((await map()).state).toBe("succeeded");
       expect(maps).toHaveLength(1);
       for (const repo of ["first", "second"])
         expect(maps[0]).toContain(
           `repository,${repository(repo)},https://ghes.example/target/dst-${repo},rename`,
         );
       expect(maps[0]).toContain("approved-login");
-      expect(h.calls.some((call) => call.startsWith("ssh.import@"))).toBe(false);
+      expect(h.calls.some((call) => call.startsWith("ssh.import@"))).toBe(true);
       expect(requeueGroupedMapping("first", () => true)).toBe(false);
     } finally {
       finish();
@@ -1599,8 +1613,8 @@ test("a local shared archive check records missing members together and preserve
     db.run("UPDATE ghes_import_jobs SET phase = 'preparing', ghes_import_id = 'guid'");
     await expect(checking).rejects.toThrow("checkpoint changed");
     await expect(check()).rejects.toThrow("local archive");
-    await expect(mapPreparedGroupedImport(claims, base, h.source, insertEvent)).rejects.toThrow(
-      "The prepared shared archive no longer matches its admitted repositories.",
+    await expect(runGroupedGhesImport(claims, base, h.source, insertEvent)).rejects.toThrow(
+      "unresolved checkpoint",
     );
     expect(groupedArchiveFailures("first")).toEqual([]);
     expect(getGhesImportJobByMigrationId("first")).toMatchObject({
@@ -1618,13 +1632,19 @@ test("a local shared archive check records missing members together and preserve
     expect(getMigration("first")?.state).toBe("pending");
     expect(getGhesImportJobByMigrationId("first")?.phase).toBe("archive_ready");
     expect(groupedArchiveFailures("first")).toEqual([]);
+    for (const claim of claims) expect(getEvents(claim.id)).toEqual([]);
     db.run("DROP TRIGGER interrupted");
     const result = await check();
     expect(groupedArchiveFailures("second")).toEqual([
       { id: "first", missing: true, problem: result.problems.get("group/first")! },
       { id: "second", missing: false, problem: null },
     ]);
-    for (const member of claims) expect(getMigration(member.id)?.state).toBe("failed");
+    for (const member of claims) {
+      expect(getMigration(member.id)?.state).toBe("failed");
+      expect(getEvents(member.id)).toMatchObject([
+        { eventType: "failure", payload: { error: getMigration(member.id)?.failureReason } },
+      ]);
+    }
     expect(getGhesImportJobByMigrationId("first")).toMatchObject({
       phase: "failed",
       failureReason: result.message,
@@ -1634,5 +1654,237 @@ test("a local shared archive check records missing members together and preserve
     });
   } finally {
     for (const c of claims) activeMigrationRuns.finish(c.id, c.token);
+  }
+});
+
+async function sharedExecutorFixture() {
+  const edition = EDITIONS[0]!;
+  const h = harness(edition, "fixture");
+  updateMigrationState("fixture", "succeeded");
+  const base = new URL(edition.apiUrl).origin;
+  const ids = ["first", "second"];
+  for (const id of ids)
+    insertSavedMigration({
+      ...h.record,
+      id,
+      sourceRepo: id,
+      targetRepo: id,
+      state: "queued",
+      batchId: "shared",
+    });
+  saveGroupedImportPlan("shared", [ids]);
+  let claims = claimNextGroupedImport(() => true)!;
+  const finish = () => {
+    for (const c of claims) activeMigrationRuns.finish(c.id, c.token);
+  };
+  const path = join(scratch, "group.tgz");
+  const owner = base + "/groups/group";
+  async function archive(names: string[]) {
+    const repo = (name: string) => ({
+      url: base + "/group/" + name,
+      owner,
+      private: true,
+      git_url: "tarball://root/repositories/group/" + name + ".git",
+    });
+    const files: Record<string, string> = {
+      "repositories_1.json": JSON.stringify(names.map(repo)),
+      "organizations_1.json": JSON.stringify([{ url: owner }]),
+    };
+    for (const name of names)
+      files["repositories/group/" + name + ".git/HEAD"] = "ref: refs/heads/main";
+    await Bun.write(path, Bun.gzipSync(await new Bun.Archive(files).bytes()));
+  }
+  await archive(ids);
+  const worker = h.source.createWorker(h.source.getConfig("ghes", edition.apiUrl));
+  worker.inspect = async (jobId) => ({
+    state: "succeeded",
+    jobId,
+    archive: { path, sha256: "a".repeat(64) },
+  });
+  const audit = (names: string[]) => ({
+    stdout:
+      "model_name,source_url,target_url,state\n" +
+      names
+        .map(
+          (name) =>
+            `repository,${base}/group/${name},https://ghes.example/target/${name},imported\n`,
+        )
+        .join(""),
+    stderr: "",
+  });
+  h.ssh.repositoryAudit = async () => audit(ids);
+  return {
+    ...h,
+    worker,
+    path,
+    archive,
+    audit,
+    finish,
+    run: () => runGroupedGhesImport(claims, base, h.source, insertEvent),
+    reclaim: () => {
+      claims = claimNextGroupedImport(() => true)!;
+    },
+  };
+}
+
+test.each(["import", "audit", "extra", "missing", "destination"])(
+  "shared %s failure keeps the GUID for an administrator",
+  async (failure) => {
+    const h = await sharedExecutorFixture();
+    let reads = 0;
+    let unlocks = 0;
+    h.source.readImportedRepository = async (_config, owner, name) => {
+      reads++;
+      return {
+        owner,
+        name,
+        type: failure === "destination" && name === "second" ? "User" : "Organization",
+      };
+    };
+    h.ssh.import = async () => {
+      if (failure === "import") throw new Error("lost response");
+      return EMPTY;
+    };
+    h.ssh.auditFailures = async () => {
+      if (failure === "audit") throw new Error("audit unavailable");
+      return EMPTY;
+    };
+    h.ssh.repositoryAudit = async () =>
+      h.audit(
+        failure === "extra"
+          ? ["first", "second", "extra"]
+          : failure === "missing"
+            ? ["first"]
+            : ["first", "second"],
+      );
+    h.ssh.unlock = async () => {
+      unlocks++;
+      return EMPTY;
+    };
+    try {
+      expect(await h.run()).toMatchObject({
+        state: "reconciliation_required",
+        failureReason: expect.stringContaining("administrator"),
+      });
+      expect(getGhesImportJobByMigrationId("first")).toMatchObject({
+        phase: failure === "import" ? "importing" : "auditing",
+        ghesImportId: GUID,
+      });
+      expect(reads).toBe(failure === "destination" ? 2 : 0);
+      expect(unlocks).toBe(0);
+      await expect(h.run()).rejects.toThrow("unresolved checkpoint");
+    } finally {
+      h.finish();
+    }
+  },
+);
+
+describe("shared export restart", () => {
+  const saved = {
+    GHES_TARGET_ID: process.env.GHES_TARGET_ID,
+    GHES_TARGET_URL: process.env.GHES_TARGET_URL,
+  };
+  beforeEach(() => {
+    process.env.GHES_TARGET_ID = "ghes";
+    process.env.GHES_TARGET_URL = "https://ghes.example/api/v3";
+  });
+  afterEach(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  test.each([true, false])(
+    "restart after cancellation requires confirmed exporter cleanup (%s)",
+    async (confirmed) => {
+      const h = await sharedExecutorFixture();
+      const previous = setGroupedMemberPolicy(() => true);
+      h.worker.inspect = async () => {
+        activeMigrationRuns.abort("second");
+        throw new Error("aborted");
+      };
+      const cleaned: string[] = [];
+      h.worker.cleanup = async (job, id) => {
+        cleaned.push(job + "/" + id);
+        if (!confirmed) throw new Error("unconfirmed");
+      };
+      try {
+        const result = await h.run();
+        expect(cleaned).toEqual(["export/first"]);
+        expect(result.state).toBe(confirmed ? "cancelled" : "reconciliation_required");
+        h.finish();
+        for (const id of ["first", "second"]) updateMigrationState(id, result.state);
+        if (confirmed) {
+          expect(getGhesImportJobByMigrationId("first")).toBeNull();
+          expect(restart("second", {}).state).toBe("queued");
+          h.reclaim();
+        } else {
+          expect(getGhesImportJobByMigrationId("first")?.phase).toBe("exporting");
+          expect(() => restart("second", {})).toThrow();
+        }
+      } finally {
+        h.finish();
+        setGroupedMemberPolicy(previous);
+      }
+    },
+  );
+
+  test("restart without the original leader cleans its staging and archive before the new export", async () => {
+    const h = await sharedExecutorFixture();
+    const previous = setGroupedMemberPolicy(() => true);
+    const cleaned: string[] = [];
+    h.worker.cleanup = async (job, id) => {
+      cleaned.push(job + "/" + id);
+    };
+    try {
+      await h.archive(["second"]);
+      expect((await h.run()).state).toBe("failed");
+      h.finish();
+      expect(restart("second", {}, null, true).state).toBe("queued");
+      h.reclaim();
+      h.worker.submit = async (req) => {
+        expect(req.migrationId).toBe("second");
+        expect(req.additionalRepositories).toBeUndefined();
+        expect(await Bun.file(h.path).exists()).toBe(false);
+        expect(cleaned).toEqual(["export/first", "export/first"]);
+        await h.archive(["second"]);
+        return { jobId: "next" };
+      };
+      h.ssh.repositoryAudit = async () => h.audit(["second"]);
+      expect((await h.run()).state).toBe("succeeded");
+      expect(getMigration("first")?.state).toBe("failed");
+      expect(getGhesImportJobByMigrationId("first")).toBeNull();
+    } finally {
+      h.finish();
+      setGroupedMemberPolicy(previous);
+    }
+  });
+});
+
+test("a malformed shared export records a safe failure on every member before upload", async () => {
+  const h = await sharedExecutorFixture();
+  try {
+    await Bun.write(h.path, "not a gzip stream");
+    expect((await h.run()).state).toBe("failed");
+    expect(groupedArchiveFailures("first").every((row) => !row.missing)).toBe(true);
+    for (const id of ["first", "second"]) {
+      expect(getMigration(id)?.failureReason).toContain("could not be read");
+      expect(getEvents(id).filter((event) => event.eventType === "failure")).toHaveLength(1);
+    }
+    expect(h.calls).not.toContainEqual(expect.stringContaining("ssh.upload"));
+  } finally {
+    h.finish();
+  }
+});
+
+test("shared source-lock requests stop before exporter submission", async () => {
+  const h = await sharedExecutorFixture();
+  try {
+    getDb().run(`UPDATE migrations SET request_options='{"archiveSource":true}' WHERE id='second'`);
+    await expect(h.run()).rejects.toThrow("cannot lock source");
+    expect(getGhesImportJobByMigrationId("first")).toBeNull();
+  } finally {
+    h.finish();
   }
 });

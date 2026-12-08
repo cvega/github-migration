@@ -1,6 +1,7 @@
 import { tryParsePersistedRequestOptions } from "$lib/migrate/request-options";
-import type { Migration } from "$lib/migrate/types";
+import type { Migration, MigrationEvent } from "$lib/migrate/types";
 import { getDb } from "$lib/server/core/db";
+import { insertEvent } from "../database/events";
 import { groupedImportMembers } from "../database/grouped-imports";
 import {
   getGhesImportJobByMigrationId,
@@ -14,10 +15,11 @@ import {
 } from "../database/migrations";
 import type { ExporterSourceProvider } from "../exporters/worker";
 import { activeMigrationRuns, type RunRegistration } from "../runs/active";
+import { broadcastMigrationEvent } from "../runs/events";
 import { checkGroupedArchive } from "./grouped-archive";
 import type { GhesImportJob } from "./job";
 
-type Claims = readonly ({ id: string } & RunRegistration)[];
+export type Claims = readonly ({ id: string } & RunRegistration)[];
 
 export function claimedGroupMembers(claims: Claims, provider: ExporterSourceProvider) {
   const ids = groupedImportMembers(claims[0]?.id ?? "");
@@ -65,6 +67,15 @@ function requireLocalCheckpoint(leader: string, job: GhesImportJob, members: Mig
     throw new Error("Shared import checkpoint changed before upload");
 }
 
+function unreadableArchive(signal: AbortSignal) {
+  signal.throwIfAborted();
+  return {
+    message: "The shared export could not be read. Nothing was uploaded. Restart the import.",
+    problems: new Map<string, string>(),
+    missing: [] as string[],
+  };
+}
+
 // Separate from the prepared-GUID mapping check: only the leader's local archive
 // may establish that nothing was uploaded. Recheck claims and checkpoints after I/O.
 export async function checkGroupedExportBeforeUpload(
@@ -81,14 +92,10 @@ export async function checkGroupedExportBeforeUpload(
   const signal = AbortSignal.any(claims.map((claim) => claim.signal));
   const result = await checkGroupedArchive(
     job.archivePath,
-    {
-      sourceProvider,
-      sourceWebUrl,
-      targetWebUrl,
-      repositories: groupedRepositories(members),
-    },
+    { sourceProvider, sourceWebUrl, targetWebUrl, repositories: groupedRepositories(members) },
     signal,
-  );
+  ).catch(() => unreadableArchive(signal));
+  const events: MigrationEvent[] = [];
   getDb()
     .transaction(() => {
       signal.throwIfAborted();
@@ -105,6 +112,15 @@ export async function checkGroupedExportBeforeUpload(
             "UPDATE migration_batch_items SET archive_missing = ?, archive_problem = ? WHERE migration_id = ?",
           )
           .run(Number(result.missing.includes(path)), problem, m.id);
+        const event: MigrationEvent = {
+          migrationId: m.id,
+          eventType: "failure",
+          phase: "FAILED",
+          payload: { error: problem ?? result.message },
+          createdAt: completedAt,
+        };
+        event.id = insertEvent(event);
+        events.push(event);
         updateMigrationState(m.id, "failed", {
           failureReason: problem ?? result.message,
           completedAt,
@@ -112,5 +128,6 @@ export async function checkGroupedExportBeforeUpload(
       }
     })
     .immediate();
+  for (const event of events) broadcastMigrationEvent(event.migrationId, event);
   return result;
 }

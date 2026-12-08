@@ -101,6 +101,7 @@ export async function submitExporterArchive(
   sourceWasArchived: boolean | null = false,
   sourceHostOverride?: string | null,
   previous?: GhesImportJob | null,
+  additionalRepositories?: readonly string[],
 ): Promise<GhesImportJob> {
   assertExporterMigration(migration);
   const now = new Date().toISOString();
@@ -129,6 +130,7 @@ export async function submitExporterArchive(
     sourceOrg: migration.sourceOrg,
     sourceRepo: migration.sourceRepo,
     lockSource: sourceWasArchived === false,
+    ...(additionalRepositories?.length ? { additionalRepositories } : {}),
   };
   const expectedJobId = worker.identify?.(request);
   if (expectedJobId) assertJobId(expectedJobId);

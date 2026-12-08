@@ -10,10 +10,17 @@ import { sleep } from "$lib/server/core/polling";
 import { safeErrorReason } from "$lib/server/core/safe-error";
 import { assertExporterHostname, LoopbackSourceError } from "$lib/source/url";
 import { getSourceProviderAdapter } from "$lib/source-provider";
-import { pauseGroupedMapping } from "../database/grouped-imports";
+import {
+  clearStoppedGroupExport,
+  excludedExportOwners,
+  hasFreshExportCheckpoint,
+  hasGroupedMappingCheckpoint,
+  pauseGroupedMapping,
+} from "../database/grouped-imports";
 import { discoverIdentityMapping, listIdentityMappings } from "../database/identity-mappings";
 import {
   clearReleasedSourceLock,
+  deleteGhesImportJob,
   getGhesImportJobByMigrationId,
   updateGhesImportJobCheckpoint,
 } from "../database/import-jobs";
@@ -28,20 +35,25 @@ import {
   submitExporterArchive,
 } from "../exporters/worker";
 import type { MigrationEventEmitter } from "../github/monitor";
-import type { RunRegistration } from "../runs/active";
 import { isMigrationRetirement } from "../runs/retirement";
 import { reportedKey } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
 import { inspectRepositoryArchive, UnreadableArchive } from "./archive-records";
 import { checkArchiveUploadSpace } from "./archive-space";
 import { checkGroupedArchive } from "./grouped-archive";
-import { claimedGroupMembers, groupedRepositories } from "./grouped-check";
+import {
+  type Claims,
+  checkGroupedExportBeforeUpload,
+  claimedGroupMembers,
+  groupedRepositories,
+} from "./grouped-check";
 import { AFTER_IMPORT_PHASES, type GhesImportJob, type GhesImportJobPhase } from "./job";
 import {
   type ApprovedIdentities,
   type ApprovedIdentity,
   approvedBitbucketRecords,
   archiveDestinationRows,
+  auditedRepositories,
   auditedRepository,
   buildGhesMigrationMap,
   checkGhesRows,
@@ -348,13 +360,15 @@ async function openImportJob(run: StartedImport): Promise<GhesImportJob> {
 async function exportSource(
   run: StartedImport,
   previous: GhesImportJob | null,
+  members?: Migration[],
 ): Promise<GhesImportJob> {
   updateCheckpoint(run.migration.id, "source_export", { authMode: "env-pat" });
   const sourceHostOverride = await run.worker.resolveSourceHost?.(run.migration.sourceApiUrl);
-  const sourceWasLocked =
-    previous?.sourceWasArchived ??
-    (await run.source.sourceWasLocked?.(run.migration, run.signal)) ??
-    null;
+  const sourceWasLocked = members
+    ? null
+    : (previous?.sourceWasArchived ??
+      (await run.source.sourceWasLocked?.(run.migration, run.signal)) ??
+      null);
   run.sourceUnlockRequired = Boolean(run.source.unlockSource && sourceWasLocked === false);
   announce(
     run,
@@ -369,6 +383,7 @@ async function exportSource(
     sourceWasLocked,
     sourceHostOverride,
     previous,
+    members?.slice(1).map((m) => `${m.sourceOrg}/${m.sourceRepo}`),
   );
 }
 
@@ -896,44 +911,210 @@ async function sharedArchiveRows(
   );
 }
 
-// Called by the shared executor only for the archive and GUID owned by its leader.
-export async function mapPreparedGroupedImport(
-  claims: readonly ({ id: string } & RunRegistration)[],
+async function mapShared(
+  run: StartedImport,
+  members: Migration[],
   sourceWebUrl: string,
+  appliance: Appliance,
+  job: GhesImportJob,
+) {
+  const guid = job.ghesImportId!;
+  run.sharedSourceWebUrl = sourceWebUrl.replace(/\/$/, "");
+  run.archiveRows = await sharedArchiveRows(run, members, sourceWebUrl, job.archivePath!);
+  try {
+    await applyMappings(run, appliance, job.archivePath!, guid, job);
+    return "mapped";
+  } catch (error) {
+    if (!(error instanceof IdentityDecisionsNeeded)) throw error;
+    pauseGroupedMapping(
+      run.migration.id,
+      guid,
+      error.groupedReason(new URL(run.config.profile.webUrl).host),
+    );
+    return "needs_review";
+  }
+}
+
+async function cleanGroupExport(run: StartedImport, job: GhesImportJob) {
+  if (job.sourceWasArchived === false || !job.exporterJobId || !run.worker.cleanup)
+    throw new ReconciliationRequiredError("Shared export cleanup requires confirmed ownership");
+  await removeExporter(run.worker, job.exporterJobId, job.migrationId);
+  if (job.archivePath) await rm(job.archivePath, { force: true });
+}
+
+async function openGroupArchive(
+  run: StartedImport,
+  members: Migration[],
+  saved: GhesImportJob | null,
+) {
+  for (const { id } of excludedExportOwners(run.migration.id)) {
+    const excluded = reloadJob(id);
+    await cleanGroupExport(run, excluded);
+    deleteGhesImportJob(excluded.id);
+  }
+  if (saved) await cleanGroupExport(run, saved);
+  run.signal?.throwIfAborted();
+  await exportSource(run, saved, members);
+  const job = await awaitArchive(run);
+  await releaseExporter(run, job);
+  return job;
+}
+
+async function verifyGroup(
+  run: StartedImport,
+  members: Migration[],
+  appliance: Appliance,
+  guid: string,
+) {
+  const rows = auditedRepositories(
+    (await appliance.ssh.repositoryAudit(guid)).stdout,
+    run.config.profile.webUrl,
+  );
+  const expected = run.archiveRows!.filter((row) => row.model_name === "repository");
+  if (
+    rows.length !== members.length ||
+    !expected.every((binding, i) =>
+      rows.some(
+        (row) =>
+          row?.source === binding.source_url &&
+          row.owner?.toLowerCase() === members[i]!.targetOrg.toLowerCase() &&
+          row.name?.toLowerCase() === members[i]!.targetRepo.toLowerCase(),
+      ),
+    )
+  )
+    throw new ImportedOwnerUnconfirmed(
+      "GHES did not confirm every repository in the shared import",
+    );
+  const read = run.source.readImportedRepository ?? readImportedRepository;
+  for (const member of members) {
+    const found = await read(run.config, member.targetOrg, member.targetRepo, run.signal);
+    if (
+      found.type !== "Organization" ||
+      found.owner.toLowerCase() !== member.targetOrg.toLowerCase() ||
+      found.name.toLowerCase() !== member.targetRepo.toLowerCase()
+    )
+      throw new ImportedOwnerUnconfirmed("GHES did not confirm the shared import destinations");
+  }
+}
+
+async function executeShared(
+  run: StartedImport,
+  claims: Claims,
+  members: Migration[],
+  base: string,
+  saved: GhesImportJob | null,
+) {
+  const continuing = saved?.phase === "mapping_review";
+  let job = continuing ? saved : await openGroupArchive(run, members, saved);
+  if (!continuing) {
+    const result = await checkGroupedExportBeforeUpload(
+      claims,
+      run.source.provider,
+      base,
+      run.config.profile.webUrl,
+    );
+    if (result.message) return getMigration(run.migration.id)!;
+  }
+  run.signal?.throwIfAborted();
+  const appliance = await connectAppliance(run, job.archivePath!);
+  if (!continuing) {
+    await transferArchive(run, appliance, job, job.archivePath!);
+    job = await prepareImport(run, appliance, job);
+  }
+  const guid = job.ghesImportId!;
+  if ((await mapShared(run, members, base, appliance, job)) === "needs_review")
+    return getMigration(run.migration.id)!;
+  run.signal?.throwIfAborted();
+  await importArchive(run, appliance, job, guid);
+  await auditImport(run, appliance, guid);
+  await verifyGroup(run, members, appliance, guid);
+  await unlockGuid(run, appliance, job, guid);
+  await removeArchives(appliance, job.archivePath!);
+  return settled(run.migration, "succeeded");
+}
+
+// Dispatch supplies a currently authorized, ordered group. Only explicit mapping review or a
+// proven local export may re-enter here; an interrupted import never runs audit or unlock again.
+export async function runGroupedGhesImport(
+  claims: Claims,
+  base: string,
   source: ExporterGhesSourceAdapter,
   emit: MigrationEventEmitter,
 ) {
   const members = claimedGroupMembers(claims, source.provider);
   const migration = members[0]!;
-  const job = reloadJob(migration.id);
-  if (!job.ghesImportId || !job.archivePath || !["preparing", "mapping_review"].includes(job.phase))
-    throw new Error("Shared import requires a prepared archive");
-  const signal = AbortSignal.any(claims.map((claim) => claim.signal));
+  const signal = AbortSignal.any(claims.map((c) => c.signal));
   signal.throwIfAborted();
+  const saved = getGhesImportJobByMigrationId(migration.id);
+  if (
+    saved &&
+    (!(hasFreshExportCheckpoint(migration.id) || hasGroupedMappingCheckpoint(migration.id)) ||
+      saved.sourceWasArchived === false)
+  )
+    throw new ReconciliationRequiredError("Shared import has an unresolved checkpoint");
+  if (
+    members.some((member) => {
+      const options = tryParsePersistedRequestOptions(member.requestOptions);
+      return !options || options.lockSource || options.archiveSource;
+    })
+  )
+    throw new GhesImportDiagnostic("Shared exports cannot lock source repositories");
   const run = startImport({
     migration,
     source,
     emit,
     signal,
     recovering: false,
-    ssh: null,
     worker: null,
+    ssh: null,
     sourceUnlockRequired: false,
   });
-  run.sharedSourceWebUrl = sourceWebUrl.replace(/\/$/, "");
-  run.archiveRows = await sharedArchiveRows(run, members, sourceWebUrl, job.archivePath);
   try {
-    const appliance = await connectAppliance(run, job.archivePath);
-    await applyMappings(run, appliance, job.archivePath, job.ghesImportId, job);
-    return "mapped";
+    return await executeShared(run, claims, members, base, saved);
   } catch (error) {
-    if (!(error instanceof IdentityDecisionsNeeded)) throw error;
-    const host = new URL(run.config.profile.webUrl).host;
-    pauseGroupedMapping(migration.id, job.ghesImportId, error.groupedReason(host));
-    return "needs_review";
+    return await settleShared(run, error);
   } finally {
     run.ssh?.disconnect();
   }
+}
+
+async function settleShared(run: StartedImport, error: unknown) {
+  const { migration, signal } = run;
+  const job = getGhesImportJobByMigrationId(migration.id);
+  if (isMigrationRetirement(signal))
+    return settled(migration, "reconciliation_required", RETIRED_REASON);
+  if (job?.phase === "exporting" && signal?.aborted) {
+    try {
+      if (!job.exporterJobId) throw new ExporterOwnershipError();
+      await run.worker.cancel(
+        job.exporterJobId,
+        migration.id,
+        AbortSignal.timeout(EXPORTER_STOP_TIMEOUT_MS),
+      );
+      await cleanGroupExport(run, job);
+      clearStoppedGroupExport(job.id, migration.id);
+      return settled(migration, "cancelled", "Shared export cancelled");
+    } catch {
+      return settled(
+        migration,
+        "reconciliation_required",
+        "Shared exporter cleanup requires administrator verification",
+      );
+    }
+  }
+  if (job && (job.phase === "importing" || AFTER_IMPORT_PHASES.includes(job.phase))) {
+    const host = new URL(run.config.profile.webUrl).host;
+    const reason = `This import stopped after it started on ${host}. Its repositories stay locked there. An administrator needs to check the import on ${host} before it can go further.`;
+    updateGhesImportJobCheckpoint(job.id, job.phase, { failureReason: reason });
+    return settled(migration, "reconciliation_required", reason);
+  }
+  if (job?.phase === "transferring" || job?.phase === "exporting")
+    return settled(
+      migration,
+      "reconciliation_required",
+      "Shared import stopped with an unconfirmed checkpoint. An administrator must check it before restarting.",
+    );
+  return await settleInterruptedImport(run, error);
 }
 
 async function importArchive(
@@ -1021,6 +1202,15 @@ async function unlockRepository(
     );
   }
   await confirmImportedOwner(run, appliance.ssh, guid);
+  await unlockGuid(run, appliance, job, guid);
+}
+
+async function unlockGuid(
+  run: StartedImport,
+  appliance: Appliance,
+  job: GhesImportJob,
+  guid: string,
+) {
   run.signal?.throwIfAborted();
   updateGhesImportJobCheckpoint(job.id, "unlocking");
   announce(run, "unlocking", "Unlocking imported GHES repository");
