@@ -53,6 +53,7 @@
     "@types/node": "^26.6.11",
     "@types/primer__octicons": "^19.21.0",
     "@types/ssh2": "^1.15.6",
+    "devalue": "5.9.4",
     "git-cliff": "^2.14.2",
     "jscpd": "^5.4.3",
     "knip": "^6.51.1",

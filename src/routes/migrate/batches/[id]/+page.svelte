@@ -10,11 +10,15 @@
 	import Octicon from "$lib/components/Octicon.svelte";
 	import Pagination from "$lib/components/Pagination.svelte";
 	import { formatDateTime } from "$lib/format";
+	import type { BatchImport } from "$lib/migrate/batch-imports";
 	import { STATE_LABELS } from "$lib/migrate/migration-display";
 	import { pollScopedPage } from "$lib/migrate/scoped-poll";
+	import type { PageData } from "./$types";
 	import { BatchDetailController } from "./batch.svelte";
+	import ImportCard from "./ImportCard.svelte";
 
-	let { data } = $props();
+	let { data }: { data: PageData & { imports?: readonly BatchImport[] } } = $props();
+	const imports = $derived(data.scoped ? undefined : data.imports);
 	const controller = new BatchDetailController({
 		getData: () => data,
 		getSearchParams: () => page.url.searchParams,
@@ -40,7 +44,7 @@
 			<div class="flex flex-wrap items-center gap-3">
 				<Octicon name="stack" size={16} class="text-gray-400" />
 				<h1 class="text-2xl font-bold text-gray-50">Batch Migration</h1>
-				{#if controller.queueBlocked}
+				{#if controller.queueBlocked && !imports}
 					<span class="text-xs font-medium text-yellow-400">Queue paused</span>
 				{:else if controller.isActive}
 					<span class="inline-flex items-center gap-1.5 text-xs font-medium text-green-400">
@@ -61,6 +65,7 @@
 					<Octicon name="repo" size={12} />
 					<strong class="font-semibold tabular-nums text-gray-200">{batch.totalCount}</strong>
 					{batch.totalCount === 1 ? "repository" : "repositories"}
+					{#if imports} in {imports.length} {imports.length === 1 ? "import" : "imports"}{/if}
 				</span>
 				<span class="inline-flex items-center gap-1.5" title="{sourcePlatform.displayName} to {targetPlatform.displayName}">
 					<Octicon name={sourcePlatform.icon} size={12} />{sourcePlatform.label}
@@ -82,7 +87,7 @@
 			<h2 id="batch-progress-title" class="text-sm font-semibold text-gray-200">Batch progress</h2>
 			<strong class="text-sm tabular-nums text-gray-100">{controller.percentComplete}%</strong>
 		</div>
-		{#if controller.queueBlocked}
+		{#if controller.queueBlocked && !imports}
 			<p class="mt-2 text-sm text-yellow-400">
 				Queued repositories in this batch are waiting.
 				{#if batch.reconciliationRequiredCount > 0}Review the migrations marked for reconciliation and confirm they are safe to restart.{/if}
@@ -112,7 +117,7 @@
 				{#if batch.reconciliationRequiredCount > 0}<span class="inline-flex items-center gap-1.5 text-orange-400"><Octicon name="alert" size={12} /><strong>{batch.reconciliationRequiredCount}</strong> review required</span>{/if}
 			</div>
 
-			{#if controller.showsActions}
+			{#if !imports && controller.showsActions}
 				<div class="flex shrink-0 flex-wrap items-center gap-2">
 					{#if restartableCount > 0}
 						<button type="button" onclick={() => controller.openRestart()} class="batch-action batch-action-default"><Octicon name="sync" size={16} />{controller.restartLabel}</button>
@@ -125,20 +130,31 @@
 		</div>
 	</section>
 
-	<section aria-labelledby="batch-repositories-title">
-		<div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-			<h2 id="batch-repositories-title" class="flex items-center gap-2 text-lg font-semibold text-gray-100"><Octicon name="repo" size={16} />Repository migrations</h2>
-			<span class="text-xs text-gray-500">{migrationsResult.total.toLocaleString()} total</span>
-		</div>
-		<div class="space-y-3">
-			{#each controller.sortedMigrations as migration (migration.id)}
-				<MigrationCard migration={migration} live={liveById[migration.id]} now={controller.now} />
-			{:else}
-				<div class="rounded-md border border-gray-700 bg-gray-900 px-5 py-10 text-center text-sm text-gray-500">No migrations on this page.</div>
-			{/each}
-		</div>
-		<Pagination page={migrationsResult.page} totalPages={migrationsResult.totalPages} total={migrationsResult.total} limit={migrationsResult.limit} onPageChange={(nextPage) => controller.goToPage(nextPage)} />
-	</section>
+	{#if imports}
+		{#key batch.id}
+			<section aria-labelledby="batch-imports-title" class="space-y-2">
+				<h2 id="batch-imports-title" class="mb-3 text-lg font-semibold text-gray-100">Imports</h2>
+				{#each imports as entry (entry.number)}
+					<ImportCard {entry} />
+				{/each}
+			</section>
+		{/key}
+	{:else}
+		<section aria-labelledby="batch-repositories-title">
+			<div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+				<h2 id="batch-repositories-title" class="flex items-center gap-2 text-lg font-semibold text-gray-100"><Octicon name="repo" size={16} />Repository migrations</h2>
+				<span class="text-xs text-gray-500">{migrationsResult.total.toLocaleString()} total</span>
+			</div>
+			<div class="space-y-3">
+				{#each controller.sortedMigrations as migration (migration.id)}
+					<MigrationCard migration={migration} live={liveById[migration.id]} now={controller.now} />
+				{:else}
+					<div class="rounded-md border border-gray-700 bg-gray-900 px-5 py-10 text-center text-sm text-gray-500">No migrations on this page.</div>
+				{/each}
+			</div>
+			<Pagination page={migrationsResult.page} totalPages={migrationsResult.totalPages} total={migrationsResult.total} limit={migrationsResult.limit} onPageChange={(nextPage) => controller.goToPage(nextPage)} />
+		</section>
+	{/if}
 
 	<div class="flex justify-center">
 		<CompactButton href="/migrate">Back to dashboard</CompactButton>

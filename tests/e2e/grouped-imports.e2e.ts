@@ -1,0 +1,156 @@
+import { expect, type Page, test } from "@playwright/test";
+import { parse, stringify } from "devalue";
+import type { BatchImport, BatchImportRepository } from "../../src/lib/migrate/batch-imports";
+import type { BatchSummary } from "../../src/lib/migrate/types";
+
+const batchPath = "/migrate/batches/seed-e2e-batch-bitbucket";
+const longName = "platform/shared-infrastructure-and-developer-productivity/".repeat(2) + "build-tools";
+const host = "ghes.corp.example";
+const organization = "engineering-platform-and-shared-infrastructure";
+
+function makeImport(
+	number: number,
+	status: BatchImport["status"],
+	steps: BatchImport["steps"],
+	rowStatus: BatchImportRepository["status"],
+): BatchImport {
+	return {
+		number, status, steps, host,
+		projects: ["Platform Engineering and Developer Infrastructure", "PAY"],
+		targetOrganization: organization,
+		sizeKb: 13 * 1024 * 1024,
+		repositories: Array.from({ length: 50 }, (_, index) => ({
+			migrationId: index === 0 && number === 1 ? "seed-e2e-bitbucket-failed" : `fixture-${number}-${index}`,
+			source: index === 0 ? longName : `platform/repository-${index + 1}`,
+			target: `${organization}/${index === 0 ? "build-tools-with-a-long-target-repository-name" : `repository-${index + 1}`}`,
+			sizeKb: 256_000,
+			status: rowStatus,
+		})),
+	};
+}
+
+const pending = { Export: "Pending", Check: "Pending", Upload: "Pending", Map: "Pending", Import: "Pending", Unlock: "Pending" } satisfies BatchImport["steps"];
+const exported = { ...pending, Export: "Complete" } satisfies BatchImport["steps"];
+const uploaded = { ...exported, Check: "Complete", Upload: "Complete" } satisfies BatchImport["steps"];
+
+const beforeUpload = makeImport(1, "Failed", { ...exported, Check: "Failed" }, "In export");
+const missing = beforeUpload.repositories[49]!;
+const failed = {
+	...beforeUpload,
+	repositories: [...beforeUpload.repositories.slice(0, -1), { ...missing, status: "Missing from export" }],
+	failures: [{ kind: "missing", repositories: [missing.source] }],
+} satisfies BatchImport;
+
+const afterStart = makeImport(1, "Failed", { ...uploaded, Map: "Complete", Import: "Failed" }, "Not created");
+const locked = {
+	...afterStart,
+	repositories: afterStart.repositories.map((row, index) => index < 18 ? { ...row, status: "On GHES, locked" } : row),
+	failures: [{ kind: "after-start", lockedCount: 18 }],
+} satisfies BatchImport;
+const review = {
+	...makeImport(2, "Needs review", { ...uploaded, Map: "Needs review" }, "Uploaded"),
+	failures: [
+		{ kind: "mapping", subject: "people", names: ["j.doe", "ops-bot", "a.lee", "m.kim", "r.patel", "c.vega", "g.hill"] },
+		{ kind: "mapping", subject: "teams", names: ["platform"] },
+	],
+} satisfies BatchImport;
+const running = makeImport(3, "Running", { ...uploaded, Map: "Complete", Import: "Running" }, "Importing");
+const waiting = { ...makeImport(4, "Waiting", pending, "Waiting"), waitsFor: 3 };
+
+async function showImports(page: Page, imports: BatchImport[]) {
+	const hydrated = page.waitForRequest("**/api/rate-limits");
+	await page.goto("/migrate");
+	await hydrated;
+	await page.route("**/migrate/batches/seed-e2e-batch-bitbucket/__data.json*", async (route) => {
+		const response = await route.fetch();
+		const payload = await response.json();
+		const node = payload.nodes.at(-1);
+		const data: { batch: BatchSummary; imports?: BatchImport[] } = parse(JSON.stringify(node.data));
+		data.imports = imports;
+		data.batch.totalCount = imports.length * 50;
+		data.batch.failedCount = 50;
+		data.batch.runningCount = imports.length === 4 ? 50 : 0;
+		data.batch.pendingCount = imports.length === 4 ? 50 : 0;
+		data.batch.reconciliationRequiredCount = imports.length === 4 ? 50 : 0;
+		node.data = JSON.parse(stringify(data));
+		await route.fulfill({ response, json: payload });
+	});
+	// Use the real SvelteKit navigation so the fixture replaces only the batch's page data.
+	await page.evaluate((path) => {
+		const anchor = document.createElement("a");
+		anchor.href = path;
+		document.body.append(anchor);
+		anchor.click();
+		anchor.remove();
+	}, batchPath);
+	await expect(page.getByRole("heading", { name: "Imports", exact: true })).toBeVisible();
+}
+
+async function verifyLayout(page: Page, width: number, name: string) {
+	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+	if (process.env.IMPORTS_SCREENSHOT_DIR) {
+		await page.screenshot({ path: `${process.env.IMPORTS_SCREENSHOT_DIR}/${name}-${width}.png`, fullPage: true });
+	}
+}
+
+for (const width of [390, 1440]) {
+	test(`shows grouped Check failure with 50 repositories at ${width}px`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		await showImports(page, [failed]);
+		const card = page.getByRole("article", { name: "Import 1", exact: true });
+		const toggle = card.getByRole("button", { name: /^Import 1 Failed/ });
+		await expect(toggle).toHaveAttribute("aria-expanded", "true");
+		await expect(toggle).toContainText("Check (Failed)");
+		await expect(card).toContainText("so nothing from this import was uploaded");
+		await expect(card.getByRole("listitem")).toHaveCount(1);
+		await card.getByRole("button", { name: "All 50" }).click();
+		await expect(card.getByRole("listitem")).toHaveCount(5);
+		await expect(card.getByRole("listitem").first()).toContainText(missing.source);
+		await expect(card.getByRole("link", { name: longName })).toHaveAttribute("href", "/migrate/seed-e2e-bitbucket-failed");
+		await verifyLayout(page, width, "imports-50");
+		await card.getByRole("button", { name: "Show all" }).click();
+		await expect(card.getByRole("listitem")).toHaveCount(50);
+		await toggle.focus();
+		await page.keyboard.press("Enter");
+		await expect(toggle).toHaveAttribute("aria-expanded", "false");
+		await page.keyboard.press("Space");
+		await expect(card.getByRole("listitem")).toHaveCount(50);
+	});
+
+	test(`shows 200 repositories across import states at ${width}px`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		await showImports(page, [locked, review, running, waiting]);
+		const stopped = page.getByRole("article", { name: "Import 1", exact: true });
+		const needsReview = page.getByRole("article", { name: "Import 2", exact: true });
+		const active = page.getByRole("article", { name: "Import 3", exact: true });
+		const queued = page.getByRole("article", { name: "Import 4", exact: true });
+		await expect(page.getByText("200 repositories in 4 imports")).toBeVisible();
+		await expect(stopped).toContainText("18 of 50 repositories exist there and stay locked.");
+		await expect(stopped.getByRole("button", { name: "Locked 18" })).toHaveAttribute("aria-pressed", "true");
+		await stopped.getByRole("button", { name: "Not created 32" }).click();
+		await expect(stopped.getByRole("listitem").first()).toContainText("Not created");
+		await stopped.getByRole("button", { name: "Locked 18" }).click();
+		await expect(needsReview).toContainText("j.doe, ops-bot, a.lee, m.kim, r.patel and 2 more");
+		await expect(needsReview.getByRole("link", { name: "Open Mappings" })).toHaveAttribute("href", "/mannequins");
+		await expect(active).toContainText("Import (Running)");
+		await expect(queued.getByRole("button")).toHaveAttribute("aria-expanded", "false");
+		await verifyLayout(page, width, "imports-200");
+		await queued.getByRole("button").click();
+		await expect(queued).toContainText(`Starts when import 3 finishes. ${host} runs one import at a time.`);
+		await active.getByRole("button", { name: "Failed 0" }).click();
+		await expect(active).toContainText("No repositories match this filter.");
+	});
+}
+
+test("shows uncreated repositories when no repository was locked and keeps completed imports collapsed", async ({ page }) => {
+	const stopped = {
+		...afterStart,
+		failures: [{ kind: "after-start", lockedCount: 0 }],
+	} satisfies BatchImport;
+	const complete = makeImport(2, "Succeeded", { ...uploaded, Map: "Complete", Import: "Complete", Unlock: "Complete" }, "Succeeded");
+	await showImports(page, [stopped, complete]);
+	const failedCard = page.getByRole("article", { name: "Import 1", exact: true });
+	await expect(failedCard.getByRole("button", { name: "Not created 50" })).toHaveAttribute("aria-pressed", "true");
+	await expect(failedCard.getByRole("listitem")).toHaveCount(5);
+	await expect(page.getByRole("article", { name: "Import 2", exact: true }).getByRole("button")).toHaveAttribute("aria-expanded", "false");
+});
