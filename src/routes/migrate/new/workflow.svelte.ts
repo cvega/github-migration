@@ -5,6 +5,7 @@ import {
   getSourceProviderAdapter,
   type SourceProvider,
   type SourceProviderAdapter,
+  supportsGroupedImports,
 } from "$lib/source-provider";
 import type { PageData } from "./$types";
 import {
@@ -99,6 +100,7 @@ export class NewMigrationController {
   stage = $state<MigrationWorkflowStage>("route");
   configurationStep = $state<MigrationConfigurationStep>("repositories");
   issues = $state<MigrationFormIssue[]>([]);
+  groupRepositories = $state(true);
   mode = $state<"single" | "batch">("single");
   sourceProvider = $state<SourceProvider | "">("");
   targetProfileId = $state("");
@@ -555,11 +557,29 @@ export class NewMigrationController {
     await this.submitMigration();
   }
 
+  private get canGroupBatch(): boolean {
+    const provider = this.sourceProvider;
+    const target = this.selectedTargetProfile;
+    return (
+      this.mode === "batch" &&
+      !!provider &&
+      !!target &&
+      supportsGroupedImports(provider, target.platform, this.sourceApiUrl)
+    );
+  }
+
+  get batchPreviewRequest(): string | null {
+    return this.canGroupBatch && this.sourceProvider
+      ? JSON.stringify(this.submissionPlan(this.sourceProvider).body)
+      : null;
+  }
+
   private submissionPlan(sourceProvider: SourceProvider): SubmissionPlan {
     return buildSubmissionPlan({
       mode: this.mode,
       commonFields: {
         ...this.form.buildPayload(),
+        ...(this.canGroupBatch ? { groupRepositories: this.groupRepositories } : {}),
         sourceProvider,
         sourceApiUrl: this.sourceApiUrl || undefined,
         targetProfileId: this.targetProfileId,
