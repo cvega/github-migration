@@ -10,7 +10,7 @@ import { sleep } from "$lib/server/core/polling";
 import { safeErrorReason } from "$lib/server/core/safe-error";
 import { assertExporterHostname, LoopbackSourceError } from "$lib/source/url";
 import { getSourceProviderAdapter } from "$lib/source-provider";
-import { groupedImportMembers, pauseGroupedMapping } from "../database/grouped-imports";
+import { pauseGroupedMapping } from "../database/grouped-imports";
 import { discoverIdentityMapping, listIdentityMappings } from "../database/identity-mappings";
 import {
   clearReleasedSourceLock,
@@ -28,13 +28,14 @@ import {
   submitExporterArchive,
 } from "../exporters/worker";
 import type { MigrationEventEmitter } from "../github/monitor";
-import { activeMigrationRuns, type RunRegistration } from "../runs/active";
+import type { RunRegistration } from "../runs/active";
 import { isMigrationRetirement } from "../runs/retirement";
 import { reportedKey } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
 import { inspectRepositoryArchive, UnreadableArchive } from "./archive-records";
 import { checkArchiveUploadSpace } from "./archive-space";
 import { checkGroupedArchive } from "./grouped-archive";
+import { claimedGroupMembers, groupedRepositories } from "./grouped-check";
 import { AFTER_IMPORT_PHASES, type GhesImportJob, type GhesImportJobPhase } from "./job";
 import {
   type ApprovedIdentities,
@@ -871,23 +872,20 @@ async function sharedArchiveRows(
   sourceWebUrl: string,
   archivePath: string,
 ) {
-  const repositories = members.map((member) => ({
-    path: `${member.sourceOrg}/${member.sourceRepo}`,
-    visibility:
-      tryParsePersistedRequestOptions(member.requestOptions)?.targetRepoVisibility ??
-      ("private" as const),
-  }));
   const checked = await checkGroupedArchive(
     archivePath,
     {
       sourceProvider: run.source.provider,
       sourceWebUrl,
       targetWebUrl: run.config.profile.webUrl,
-      repositories,
+      repositories: groupedRepositories(members),
     },
     run.signal,
   );
-  if (checked.message) throw new GhesImportDiagnostic(checked.message);
+  if (checked.message)
+    throw new ReconciliationRequiredError(
+      "The prepared shared archive no longer matches its admitted repositories.",
+    );
   return checked.members.flatMap(({ owner, repository }, index) =>
     archiveDestinationRows(
       { organization: owner, repository },
@@ -905,21 +903,7 @@ export async function mapPreparedGroupedImport(
   source: ExporterGhesSourceAdapter,
   emit: MigrationEventEmitter,
 ) {
-  const ids = groupedImportMembers(claims[0]?.id ?? "");
-  if (!ids.length || ids.length !== claims.length)
-    throw new Error("Shared import claim is missing");
-  const members = ids.map((id, index) => {
-    const claim = claims[index]!;
-    const member = getMigration(id);
-    if (
-      claim.id !== id ||
-      !activeMigrationRuns.owns(id, claim.token) ||
-      member?.sourceProvider !== source.provider ||
-      !["pending", "running"].includes(member.state)
-    )
-      throw new Error("Shared import claim changed");
-    return member;
-  });
+  const members = claimedGroupMembers(claims, source.provider);
   const migration = members[0]!;
   const job = reloadJob(migration.id);
   if (!job.ghesImportId || !job.archivePath || !["preparing", "mapping_review"].includes(job.phase))

@@ -13,7 +13,7 @@ import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { mappingKey, mappingSource } from "$lib/source/mapping-key";
 import { getEvents, insertEvent } from "../database/events";
-import { saveGroupedImportPlan } from "../database/grouped-imports";
+import { groupedArchiveFailures, saveGroupedImportPlan } from "../database/grouped-imports";
 import { listIdentityMappings, saveIdentityMappings } from "../database/identity-mappings";
 import { saveApprovedMapping } from "../database/identity-mappings.fixture";
 import { getGhesImportJobByMigrationId, insertGhesImportJob } from "../database/import-jobs";
@@ -35,6 +35,7 @@ import { claimNextGroupedImport, requeueGroupedMapping } from "../runs/queue";
 import { recoverInterruptedMigrations } from "../runs/startup-recovery";
 import { importedRepository, ownedArchive } from "./archive.fixture";
 import { bitbucketArchiveRecords } from "./archive-records";
+import { checkGroupedExportBeforeUpload } from "./grouped-check";
 import {
   type ExporterGhesSourceAdapter,
   type GhesImportClient,
@@ -1539,3 +1540,99 @@ test.each([EDITIONS[0]!, EDITIONS[2]!])(
     }
   },
 );
+
+test("a local shared archive check records missing members together and preserves remote checkpoints", async () => {
+  const edition = EDITIONS[0]!;
+  const h = harness(edition, "single");
+  const base = new URL(edition.apiUrl).origin;
+  updateMigrationState("single", "succeeded");
+  for (const id of ["first", "second"])
+    insertSavedMigration({
+      ...h.record,
+      id,
+      state: "queued",
+      batchId: "shared",
+      sourceRepo: id,
+      targetRepo: id,
+    });
+  saveGroupedImportPlan("shared", [["first", "second"]]);
+  const claims = claimNextGroupedImport(() => true)!;
+  const path = join(scratch, "shared.tgz");
+  const owner = `${base}/groups/group`;
+  const files: Record<string, string> = {
+    "repositories_1.json": JSON.stringify(
+      ["first", "second"].map((id) => ({
+        url: `${base}/group/${id}`,
+        owner,
+        private: true,
+        git_url: `tarball://root/repositories/group/${id}.git`,
+      })),
+    ),
+    "organizations_1.json": JSON.stringify([{ url: owner }]),
+    "repositories/group/first.git/HEAD": "ref: refs/heads/main",
+    "repositories/group/second.git/HEAD": "ref: refs/heads/main",
+  };
+  const write = async () => Bun.write(path, Bun.gzipSync(await new Bun.Archive(files).bytes()));
+  await write();
+  insertGhesImportJob({
+    id: "shared-job",
+    migrationId: "first",
+    phase: "archive_ready",
+    ghesImportId: null,
+    archivePath: path,
+    archiveSha256: "hash",
+    exporterJobId: "exp",
+    sourceWasArchived: false,
+    failureReason: null,
+    createdAt: h.record.startedAt,
+    updatedAt: h.record.startedAt,
+  });
+  const check = () =>
+    checkGroupedExportBeforeUpload(claims, edition.provider, base, "https://ghes.example");
+  const db = getDb();
+  try {
+    expect((await check()).message).toBeNull();
+    expect(groupedArchiveFailures("second")).toEqual([]);
+    delete files["repositories/group/first.git/HEAD"];
+    await write();
+    const checking = check();
+    db.run("UPDATE ghes_import_jobs SET phase = 'preparing', ghes_import_id = 'guid'");
+    await expect(checking).rejects.toThrow("checkpoint changed");
+    await expect(check()).rejects.toThrow("local archive");
+    await expect(mapPreparedGroupedImport(claims, base, h.source, insertEvent)).rejects.toThrow(
+      "The prepared shared archive no longer matches its admitted repositories.",
+    );
+    expect(groupedArchiveFailures("first")).toEqual([]);
+    expect(getGhesImportJobByMigrationId("first")).toMatchObject({
+      phase: "preparing",
+      ghesImportId: "guid",
+    });
+    db.run("UPDATE ghes_import_jobs SET phase = 'archive_ready', ghes_import_id = NULL");
+    db.run("UPDATE migrations SET pipeline_step = 'archive_upload' WHERE id='second'");
+    await expect(check()).rejects.toThrow("checkpoint changed");
+    db.run("UPDATE migrations SET pipeline_step = NULL WHERE id='second'");
+    db.run(
+      "CREATE TRIGGER interrupted BEFORE UPDATE ON migration_batch_items WHEN NEW.migration_id='second' BEGIN SELECT RAISE(ABORT,'interrupted'); END",
+    );
+    await expect(check()).rejects.toThrow("interrupted");
+    expect(getMigration("first")?.state).toBe("pending");
+    expect(getGhesImportJobByMigrationId("first")?.phase).toBe("archive_ready");
+    expect(groupedArchiveFailures("first")).toEqual([]);
+    db.run("DROP TRIGGER interrupted");
+    const result = await check();
+    expect(groupedArchiveFailures("second")).toEqual([
+      { id: "first", missing: true, problem: result.problems.get("group/first")! },
+      { id: "second", missing: false, problem: null },
+    ]);
+    for (const member of claims) expect(getMigration(member.id)?.state).toBe("failed");
+    expect(getGhesImportJobByMigrationId("first")).toMatchObject({
+      phase: "failed",
+      failureReason: result.message,
+      sourceWasArchived: false,
+      exporterJobId: "exp",
+      archivePath: path,
+    });
+  } finally {
+    for (const c of claims) activeMigrationRuns.finish(c.id, c.token);
+  }
+});

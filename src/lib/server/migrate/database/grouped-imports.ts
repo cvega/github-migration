@@ -96,3 +96,20 @@ export function batchMappingReviews(batchId: string) {
     batchId,
   );
 }
+
+export function groupedArchiveFailures(memberId: string) {
+  return queryAll(
+    getDb().query(`SELECT migration_id AS id, archive_missing AS missing, archive_problem AS problem
+      FROM migration_batch_items WHERE (batch_id, import_number) =
+      (SELECT batch_id, import_number FROM migration_batch_items WHERE migration_id = ?)
+      AND archive_missing IS NOT NULL ORDER BY import_position`),
+    z
+      .object({
+        id: z.string(),
+        missing: z.union([z.literal(0), z.literal(1)]).transform(Boolean),
+        problem: z.string().nullable(),
+      })
+      .describe("shared archive check result"),
+    memberId,
+  );
+}
