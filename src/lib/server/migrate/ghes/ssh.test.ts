@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GhesMigratorBusyError, GhesSshClient } from "./ssh";
 
+import { byteConnection, utf8 } from "./ssh-bytes.fixture";
+
 const config = {
   remoteDirectory: "/data/user/tmp",
 } as ConstructorParameters<typeof GhesSshClient>[0];
@@ -117,3 +119,24 @@ describe("GHES SSH client", () => {
     await expect(client.prepare("/remote/archive")).rejects.toThrow(GhesMigratorBusyError);
   });
 });
+
+test.each([
+  ["       Avail\n  123456789\n", 0, 123456789],
+  ["Avail\n0\n", 0, 0],
+  ["Avail\n", 0, null],
+  ["Avail\n123 bad", 0, null],
+  ["Avail\n123", 1, null],
+] as const)(
+  "reads only a successful df byte count from the configured filesystem (%s)",
+  async (output, exit, available) => {
+    const commands: string[] = [];
+    const client = new GhesSshClient(
+      config,
+      byteConnection(() => ({ stdout: [utf8(output)], exit }), commands) as never,
+    );
+    await client.connect();
+    if (available === null) await expect(client.availableUploadBytes()).rejects.toThrow();
+    else expect(await client.availableUploadBytes()).toBe(available);
+    expect(commands).toEqual(["LC_ALL=C df -B1 --output=avail -- '/data/user/tmp'"]);
+  },
+);

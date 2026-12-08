@@ -207,6 +207,7 @@ class SyntheticAppliance extends EventEmitter {
   }
 
   #operation(command: string): string {
+    if (command.startsWith("LC_ALL=C df ")) return "check capacity";
     const verb = /^ghe-migrator (\w+)/.exec(command)?.[1];
     if (command.startsWith("rm -f -- ")) return "remove archive";
     if (verb === "audit") return command.includes(" -s ") ? "audit failures" : "audit records";
@@ -217,6 +218,7 @@ class SyntheticAppliance extends EventEmitter {
   }
 
   #reply(operation: string): { stdout: string } {
+    if (operation === "check capacity") return { stdout: "Avail\n1000000\n" };
     const group = `${this.tier.origin}/${this.tier.namespace}`;
     const project = projectWebUrl(this.tier);
     switch (operation) {
@@ -528,6 +530,7 @@ function expectedBoundaries(id: string, guid: string): Boundary[] {
     ["exporter inspect", "source_export", "exporting", job, null],
     ["exporter inspect", "source_export", "archive_ready", job, null],
     ["exporter remove", "source_export", "archive_ready", job, null],
+    ["check capacity", "source_export", "archive_ready", job, null],
     ["scp upload", "source_export", "transferring", job, null],
     ["ghe-migrator prepare", "source_export", "preparing", job, null],
     ["ghe-migrator conflicts", "source_export", "preparing", job, guid],

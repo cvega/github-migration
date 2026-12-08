@@ -22,7 +22,8 @@ export type KnownFailureCode =
   | "filesystem-missing"
   | "docker-unavailable"
   | "exporter-exited"
-  | "export-preflight";
+  | "export-preflight"
+  | "appliance-capacity";
 
 /** Closed set so a caller cannot pass provider-supplied text as a provider name. */
 const PROVIDER_LABELS = [
@@ -46,6 +47,12 @@ function exportRepository(repo: string) {
   if (!/^[\p{L}\p{N}._~-]+(?:\/[\p{L}\p{N}._~-]+)+$/u.test(repo))
     throw new TypeError("Invalid export repository path");
   return repo;
+}
+
+function gb(bytes: number, round: (n: number) => number) {
+  requireInteger(bytes, 0, Number.MAX_SAFE_INTEGER, "Bytes");
+  if (bytes < 10e9) return (round(bytes / 1e8) / 10).toFixed(1);
+  return String(round(bytes / 1e9));
 }
 
 const CONSTRUCTION_TOKEN = Symbol("KnownFailure");
@@ -123,15 +130,27 @@ export class KnownFailure extends Error {
   }
 
   static exportSpace(repo: string, required: number, available: number): KnownFailure {
-    function gb(bytes: number, round: (n: number) => number) {
-      requireInteger(bytes, 0, Number.MAX_SAFE_INTEGER, "Bytes");
-      if (bytes < 10e9) return (round(bytes / 1e8) / 10).toFixed(1);
-      return String(round(bytes / 1e9));
-    }
     return new KnownFailure(
       CONSTRUCTION_TOKEN,
       "export-preflight",
       `Not enough space to export ${exportRepository(repo)}. It needs about ${gb(required, Math.ceil)} GB free on the archive volume and ${gb(available, Math.floor)} GB is available. Free up space or wait for running exports to finish, then restart.`,
+    );
+  }
+
+  static applianceSpace(
+    repo: string,
+    webUrl: string,
+    required: number,
+    available: number | null,
+  ): KnownFailure {
+    const host = new URL(webUrl).hostname;
+    const path = exportRepository(repo);
+    return new KnownFailure(
+      CONSTRUCTION_TOKEN,
+      "appliance-capacity",
+      available === null
+        ? `Could not verify free space on ${host} to import ${path}. Check the appliance upload directory, then restart.`
+        : `Not enough space on ${host} to import ${path}. It needs about ${gb(required, Math.ceil)} GB free and ${gb(available, Math.floor)} GB is available. Free up space on the appliance, then restart.`,
     );
   }
 

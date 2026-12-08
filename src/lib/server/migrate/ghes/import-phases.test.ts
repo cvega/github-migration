@@ -120,6 +120,7 @@ function harness(id: string, options = {}): Harness {
       log("ssh.disconnect");
     },
     remoteArchivePath: () => "/remote/archive.tar.gz",
+    availableUploadBytes: async () => 1e9,
     uploadArchive: async () => {
       log("ssh.upload");
       return "/remote/archive.tar.gz";
@@ -1248,3 +1249,55 @@ test("Public still requires a readable visibility and leaves an operator-owned s
   expect(h.calls).toEqual(["worker.cleanup old-export@archive_ready"]);
   expect(job(h)?.sourceWasArchived).toBe(true);
 });
+
+test.each([
+  ["archive_ready", false, "short"],
+  ["archive_ready", true, "offline"],
+  ["transferring", false, "short"],
+  ["transferring", false, "offline"],
+] as const)(
+  "refuses upload at %s with prior source lock %s and %s capacity",
+  async (phase, sourceWasArchived, capacity) => {
+    const h = harness("capacity-refusal");
+    withSourceUnlock(h);
+    seedJob(h, phase, { sourceWasArchived });
+    h.ssh.availableUploadBytes = async () => {
+      if (capacity === "offline") throw new Error("private SSH diagnostic");
+      return Math.ceil(privateArchive.length * 2.5) - 1;
+    };
+    const refusal = await h.resume();
+    const saved = phase === "transferring";
+    expect(refusal.state).toBe(saved ? "reconciliation_required" : "failed");
+    expect(refusal.failureReason).toBe(
+      capacity === "short"
+        ? "Not enough space on ghes.example to import group/project. It needs about 0.1 GB free and 0.0 GB is available. Free up space on the appliance, then restart."
+        : "Could not verify free space on ghes.example to import group/project. Check the appliance upload directory, then restart.",
+    );
+    expect(h.calls.filter((call) => call.startsWith("ssh."))).toEqual([
+      `ssh.connect@${phase}`,
+      `ssh.disconnect@${saved ? phase : "failed"}`,
+    ]);
+    expect(h.calls.includes("source.unlock")).toBe(!saved && !sourceWasArchived);
+    expect(job(h)).toMatchObject({
+      phase: saved ? phase : "failed",
+      sourceWasArchived: saved || sourceWasArchived ? sourceWasArchived : null,
+    });
+  },
+);
+
+test.each(["archive_ready", "transferring", "preparing"] as const)(
+  "checks exact capacity only for a new upload from %s",
+  async (phase) => {
+    const h = harness("capacity-boundary");
+    const prepared = phase === "preparing";
+    seedJob(h, phase, { ghesImportId: prepared ? GUID : null });
+    let probes = 0;
+    h.ssh.availableUploadBytes = async () => {
+      probes++;
+      return Math.ceil(privateArchive.length * 2.5);
+    };
+    expect((await h.resume()).state).toBe("succeeded");
+    expect(probes).toBe(prepared ? 0 : 1);
+    expect(h.calls.includes("ssh.upload@transferring")).toBe(!prepared);
+  },
+);

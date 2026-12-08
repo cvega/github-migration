@@ -69,6 +69,7 @@ test.each(["success", "lost import reply", "public source", "public chosen"])(
       new Error("offline"),
     );
     using connect = spyOn(ssh, "connect").mockResolvedValue();
+    using capacity = spyOn(ssh, "availableUploadBytes").mockResolvedValue(1e9);
     using upload = spyOn(ssh, "uploadArchive").mockImplementation(
       async (path) => {
         const manifest = execFileSync(
@@ -113,7 +114,7 @@ test.each(["success", "lost import reply", "public source", "public chosen"])(
         for (let i = 0; i < 500 && getMigration(first.id)?.state !== "failed"; i++)
           await Bun.sleep(5);
         expect(getMigration(first.id)?.failureReason).toBe("example/widget is Public at the source, and GHES imports keep the source's visibility, so it would be readable on ghes.invalid before it could be made Private. Choose Public, or make it private at the source, then restart.");
-        for (const command of [connect, upload, prepare, map, submit, audit, unlock, cleanup, counts])
+        for (const command of [connect, capacity, upload, prepare, map, submit, audit, unlock, cleanup, counts])
           expect(command).not.toHaveBeenCalled();
         return;
       }
@@ -136,6 +137,7 @@ test.each(["success", "lost import reply", "public source", "public chosen"])(
         "https://ghes.invalid/landing/renamed",
       );
       expect(connect).toHaveBeenCalledTimes(1);
+      expect(capacity).toHaveBeenCalledTimes(1);
       expect(upload).toHaveBeenCalledTimes(1);
       expect(prepare).toHaveBeenCalledTimes(1);
       expect(submit).toHaveBeenCalledTimes(1);
