@@ -1,7 +1,11 @@
 import type { CreateMigrationRequest, Migration, MigrationEvent } from "$lib/migrate/types";
 import { getDb } from "$lib/server/core/db";
 import { hasStepSinceRestart, insertEvent, insertQueuedGhesWaitSteps } from "../database/events";
-import { groupedImportMembers, hasGroupedMappingCheckpoint } from "../database/grouped-imports";
+import {
+  groupedImportMembers,
+  hasFreshExportCheckpoint,
+  hasGroupedMappingCheckpoint,
+} from "../database/grouped-imports";
 import {
   getMigration,
   getNextQueuedMigration,
@@ -147,13 +151,15 @@ export function drainMigrationQueue(launchPipeline: PipelineLauncher): void {
 
 // The application installs its current grant, credential and destination checks at startup.
 type GroupMemberPolicy = (member: Migration) => boolean;
-let groupedMemberPolicy: GroupMemberPolicy = () => false;
+export let authorizeGroupedMember: GroupMemberPolicy = () => false;
 export function setGroupedMemberPolicy(policy: GroupMemberPolicy) {
-  groupedMemberPolicy = policy;
+  const previous = authorizeGroupedMember;
+  authorizeGroupedMember = policy;
+  return previous;
 }
 
 // Reserved for grouped execution. The production drain selects individual jobs only.
-export function claimNextGroupedImport(authorize = groupedMemberPolicy) {
+export function claimNextGroupedImport(authorize = authorizeGroupedMember) {
   const owned: ({ id: string } & RunRegistration)[] = [];
   let committed = false;
   try {
@@ -169,7 +175,9 @@ export function claimNextGroupedImport(authorize = groupedMemberPolicy) {
           if (
             member?.state !== "queued" ||
             !authorize(member) ||
-            (hasSavedRemoteWork(id) && !(id === ids[0] && hasGroupedMappingCheckpoint(id))) ||
+            (hasSavedRemoteWork(id) &&
+              !hasFreshExportCheckpoint(id) &&
+              !(id === ids[0] && hasGroupedMappingCheckpoint(id))) ||
             isBatchAdmissionBlocked(member)
           )
             return false;
@@ -189,7 +197,10 @@ export function claimNextGroupedImport(authorize = groupedMemberPolicy) {
 }
 
 // The caller authorizes every member. No executor is started by this transition.
-export function requeueGroupedMapping(memberId: string, authorize = groupedMemberPolicy): boolean {
+export function requeueGroupedMapping(
+  memberId: string,
+  authorize = authorizeGroupedMember,
+): boolean {
   const db = getDb();
   return db
     .transaction(() => {

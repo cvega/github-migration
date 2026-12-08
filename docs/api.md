@@ -41,6 +41,8 @@ cancel and restart also require ownership and current migration permission.
 | `POST` | `/api/migrate/:id/confirm-restart` | Submit `{"confirmation":"targetOrg/targetRepo"}` after review. Returns the migration record or 409 on conflict |
 | `POST` | `/api/migrate/:id/restart` | Restart an eligible migration. Operators submit an empty JSON object and receive `{"status":"restarted"}`. Administrators receive the migration record |
 
+For a shared GHES import, an administrator can cancel or restart the whole import through any participating repository. On the member restart endpoint, `{"withoutMissing":true}` queues a fresh export of the remaining repositories and keeps the missing repositories failed with their recorded reasons. Batch action counts are counts of repositories.
+
 ## Pagination
 
 List endpoints accept positive `page` and `limit` query parameters and clamp

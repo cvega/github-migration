@@ -6,6 +6,7 @@ import type { Visibility } from "$lib/repository-visibility";
 import { checkMigrationAdmission } from "$lib/server/application/migration-policy";
 import { recordAuditEvent } from "$lib/server/core/auth/audit";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
+import { isGroupedImportMember } from "$lib/server/migrate/database/grouped-imports";
 import {
   getOwnedMigration,
   requiresManualImportReview,
@@ -65,7 +66,7 @@ export function configureOperatorJobPolicy(): void {
 export function ownJobActions(userId: string, id: string) {
   const job = getOwnedMigration(userId, id);
   const grant = job && ownedExecutionGrant(userId, job);
-  if (!job || !grant) return { canRestart: false, canCancel: false };
+  if (!job || !grant || isGroupedImportMember(id)) return { canRestart: false, canCancel: false };
   return {
     canRestart:
       grant.canMigrate &&

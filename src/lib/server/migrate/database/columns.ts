@@ -53,6 +53,10 @@ export const UNRESOLVED_REMOTE_WORK_SQL = `(state = 'cancelling' OR github_migra
   OR source_export_id IS NOT NULL OR ${REMOTE_WRITE_STEP_SQL}
   OR EXISTS (SELECT 1 FROM ghes_import_jobs WHERE migration_id = migrations.id))`;
 
+// An excluded repository stays in its original import for failure history.
+export const EXCLUDED_GROUP_MEMBER_SQL = `EXISTS (SELECT 1 FROM migration_batch_items
+  WHERE migration_id = migrations.id AND import_number IS NOT NULL AND import_position IS NULL)`;
+
 // A shared continuation may retain its leader's export step while queued for the same GUID.
 export const GROUP_MAPPING_CHECKPOINT_SQL = `EXISTS (SELECT 1 FROM migration_batch_items member
   JOIN ghes_import_jobs job ON job.migration_id = member.migration_id

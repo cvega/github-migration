@@ -46,6 +46,7 @@ import { logEntrySchema } from "../failure-log";
 import {
   CONTRADICTORY_ROUTE_EVIDENCE_SQL,
   EVENTS_THIS_ATTEMPT_SQL,
+  EXCLUDED_GROUP_MEMBER_SQL,
   MANUAL_GHES_IMPORT_SQL,
   PRE_IMPORT_EXPORT_SQL,
   RECOVERABLE_CHECKPOINT_SQL,
@@ -802,7 +803,7 @@ export function isGhesSlotHeld(): boolean {
 
 // resetMigration refreshes started_at. Use the durable restart event rather than FIFO
 // to keep untouched siblings behind a failed row that is itself waiting for a slot.
-const RETRYING_FAILURE = `(SELECT CASE WHEN json_valid(e.payload)
+const RETRYING_FAILURE = `NOT EXISTS (SELECT 1 FROM migration_batch_items WHERE migration_id = migrations.id AND import_number IS NOT NULL) AND (SELECT CASE WHEN json_valid(e.payload)
     THEN json_extract(e.payload, '$.previousState') = 'failed' END
     FROM events e WHERE e.migration_id = migrations.id AND e.event_type = 'restart'
     ORDER BY e.id DESC LIMIT 1)`;
@@ -824,7 +825,7 @@ const GROUP_MAPPING_REVIEW = `EXISTS (SELECT 1 FROM migration_batch_items member
     AND leader.import_position = 0
   JOIN ghes_import_jobs job ON job.migration_id = leader.migration_id AND job.phase = 'mapping_review'
   WHERE member.migration_id = migrations.id)`;
-const BLOCKS_BATCH = `((state = 'reconciliation_required' AND NOT ${GROUP_MAPPING_REVIEW}) OR (state = 'failed' AND NOT (
+const BLOCKS_BATCH = `((state = 'reconciliation_required' AND NOT ${GROUP_MAPPING_REVIEW}) OR (state = 'failed' AND NOT ${EXCLUDED_GROUP_MEMBER_SQL} AND NOT (
   ${MANUAL_GHES_IMPORT_SQL} AND ${HAS_INACTIVE_CONFIRMATION})))`;
 
 export function markMigrationReviewed(id: string): boolean {
