@@ -9,6 +9,7 @@ import { sleep } from "$lib/server/core/polling";
 import { safeErrorReason } from "$lib/server/core/safe-error";
 import { assertExporterHostname, LoopbackSourceError } from "$lib/source/url";
 import { getSourceProviderAdapter } from "$lib/source-provider";
+import { groupedImportMembers, pauseGroupedMapping } from "../database/grouped-imports";
 import { discoverIdentityMapping, listIdentityMappings } from "../database/identity-mappings";
 import {
   clearReleasedSourceLock,
@@ -26,11 +27,13 @@ import {
   submitExporterArchive,
 } from "../exporters/worker";
 import type { MigrationEventEmitter } from "../github/monitor";
+import { activeMigrationRuns, type RunRegistration } from "../runs/active";
 import { isMigrationRetirement } from "../runs/retirement";
 import { reportedKey } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
 import { inspectRepositoryArchive, UnreadableArchive } from "./archive-records";
 import { checkArchiveUploadSpace } from "./archive-space";
+import { checkGroupedArchive } from "./grouped-archive";
 import { AFTER_IMPORT_PHASES, type GhesImportJob, type GhesImportJobPhase } from "./job";
 import {
   type ApprovedIdentities,
@@ -215,6 +218,7 @@ interface ImportRun {
 /** A run whose target configuration and source were validated. */
 interface StartedImport extends ImportRun {
   config: GhesTargetConnectionConfig;
+  sharedSourceWebUrl?: string;
   archiveRows?: ReturnType<typeof archiveDestinationRows>;
   worker: ExporterWorker;
 }
@@ -587,7 +591,7 @@ async function readMappingRecords(
   upfront: boolean,
 ): Promise<string> {
   const readLocal = run.source.localMappingRecords?.bind(run.source);
-  if (!upfront || !readLocal)
+  if (!upfront || !readLocal || run.sharedSourceWebUrl)
     return exactOutput(run, guid, appliance.ssh.mappingRecords(guid, upfront));
   const start = performance.now();
   try {
@@ -762,7 +766,7 @@ function mappingDecisions(run: StartedImport, sourceKind: string, records: strin
   const route = getSourceProviderAdapter(run.source.provider).ghes;
   const publicBase =
     route.identityOrigin === "repository"
-      ? gitlabArchiveBase(records, sourceOrg, sourceRepo)
+      ? (run.sharedSourceWebUrl ?? gitlabArchiveBase(records, sourceOrg, sourceRepo))
       : undefined;
   const users = approvedMappings(run.migration, sourceKind, publicBase);
   const teams = approvedMappings(run.migration, `${sourceKind}:team`, publicBase);
@@ -799,7 +803,10 @@ async function applyMappings(
   const ghesRoute = getSourceProviderAdapter(run.source.provider).ghes;
   const upfront = ghesRoute.status !== "unsupported" && ghesRoute.mappingsUpfront;
   const sourceKind = `ghe-migrator:${run.migration.sourceProvider}`;
-  let conflicts = upfront ? "" : await exactOutput(run, guid, appliance.ssh.conflicts(guid));
+  let conflicts =
+    upfront && !run.sharedSourceWebUrl
+      ? ""
+      : await exactOutput(run, guid, appliance.ssh.conflicts(guid));
   let records = await readMappingRecords(run, appliance, archivePath, guid, upfront);
   run.signal?.throwIfAborted();
   requireExactRows(run, guid, conflicts, "conflicts");
@@ -827,7 +834,7 @@ async function applyMappings(
     );
     if (!mapping) return;
     if (
-      applied.size >= MAX_MAPPING_PASSES ||
+      applied.size >= (run.sharedSourceWebUrl ? 1 : MAX_MAPPING_PASSES) ||
       applied.has(mapping) ||
       conflicts === previousConflicts
     ) {
@@ -841,6 +848,92 @@ async function applyMappings(
     previousConflicts = conflicts;
     conflicts = await applyMappingPass(run, appliance, job, guid, mapping, upfront);
     records = "";
+  }
+}
+
+async function sharedArchiveRows(
+  run: StartedImport,
+  members: Migration[],
+  sourceWebUrl: string,
+  archivePath: string,
+) {
+  const repositories = members.map((member) => ({
+    path: `${member.sourceOrg}/${member.sourceRepo}`,
+    visibility:
+      tryParsePersistedRequestOptions(member.requestOptions)?.targetRepoVisibility ??
+      ("private" as const),
+  }));
+  const checked = await checkGroupedArchive(
+    archivePath,
+    {
+      sourceProvider: run.source.provider,
+      sourceWebUrl,
+      targetWebUrl: run.config.profile.webUrl,
+      repositories,
+    },
+    run.signal,
+  );
+  if (checked.message) throw new GhesImportDiagnostic(checked.message);
+  return checked.members.flatMap(({ owner, repository }, index) =>
+    archiveDestinationRows(
+      { organization: owner, repository },
+      run.config.profile.webUrl,
+      run.migration.targetOrg,
+      members[index]!.targetRepo,
+    ),
+  );
+}
+
+// Called by the shared executor only for the archive and GUID owned by its leader.
+export async function mapPreparedGroupedImport(
+  claims: readonly ({ id: string } & RunRegistration)[],
+  sourceWebUrl: string,
+  source: ExporterGhesSourceAdapter,
+  emit: MigrationEventEmitter,
+) {
+  const ids = groupedImportMembers(claims[0]?.id ?? "");
+  if (!ids.length || ids.length !== claims.length)
+    throw new Error("Shared import claim is missing");
+  const members = ids.map((id, index) => {
+    const claim = claims[index]!;
+    const member = getMigration(id);
+    if (
+      claim.id !== id ||
+      !activeMigrationRuns.owns(id, claim.token) ||
+      member?.sourceProvider !== source.provider ||
+      !["pending", "running"].includes(member.state)
+    )
+      throw new Error("Shared import claim changed");
+    return member;
+  });
+  const migration = members[0]!;
+  const job = reloadJob(migration.id);
+  if (!job.ghesImportId || !job.archivePath || !["preparing", "mapping_review"].includes(job.phase))
+    throw new Error("Shared import requires a prepared archive");
+  const signal = AbortSignal.any(claims.map((claim) => claim.signal));
+  signal.throwIfAborted();
+  const run = startImport({
+    migration,
+    source,
+    emit,
+    signal,
+    recovering: false,
+    ssh: null,
+    worker: null,
+    sourceUnlockRequired: false,
+  });
+  run.sharedSourceWebUrl = sourceWebUrl.replace(/\/$/, "");
+  run.archiveRows = await sharedArchiveRows(run, members, sourceWebUrl, job.archivePath);
+  try {
+    const appliance = await connectAppliance(run, job.archivePath);
+    await applyMappings(run, appliance, job.archivePath, job.ghesImportId, job);
+    return "mapped";
+  } catch (error) {
+    if (!(error instanceof IdentityDecisionsNeeded)) throw error;
+    pauseGroupedMapping(migration.id, job.ghesImportId, error.message);
+    return "needs_review";
+  } finally {
+    run.ssh?.disconnect();
   }
 }
 

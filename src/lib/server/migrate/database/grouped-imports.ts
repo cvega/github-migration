@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { countRow, getDb, queryAll } from "$lib/server/core/db";
 import { supportsGroupedImports } from "$lib/source-provider";
-import { getMigration } from "./migrations";
+import { GROUP_MAPPING_CHECKPOINT_SQL } from "./columns";
+import { getMigration, hasContradictoryRouteEvidence } from "./migrations";
 
 // Admission supplies the ordered migration IDs from the packed, admitted batch.
 // Publish all membership together, before any member can leave the queue.
@@ -53,4 +54,34 @@ export function groupedImportMembers(memberId: string): string[] {
     z.object({ migration_id: z.string() }).describe("shared import member"),
     memberId,
   ).map((row) => row.migration_id);
+}
+
+// Called only after a completed conflicts read. The GUID and archive belong to the first member.
+export function pauseGroupedMapping(leader: string, guid: string, reason: string) {
+  const db = getDb();
+  db.transaction(() => {
+    const ids = groupedImportMembers(leader);
+    const changed = db
+      .query(`UPDATE ghes_import_jobs SET phase = 'mapping_review', failure_reason = ?, updated_at = ?
+      WHERE migration_id = ? AND ghes_import_id = ? AND phase IN ('preparing','mapping','mapping_review')`)
+      .run(reason, new Date().toISOString(), leader, guid);
+    if (ids[0] !== leader || changed.changes !== 1)
+      throw new Error("Shared mapping checkpoint changed");
+    const pause =
+      db.query(`UPDATE migrations SET state = 'reconciliation_required', failure_reason = ?, completed_at = ?
+      WHERE id = ? AND state IN ('pending','running')`);
+    const now = new Date().toISOString();
+    for (const id of ids) {
+      if (pause.run(reason, now, id).changes !== 1) throw new Error("Shared import member changed");
+    }
+  }).immediate();
+}
+
+export function hasGroupedMappingCheckpoint(leader: string): boolean {
+  return (
+    !hasContradictoryRouteEvidence(leader) &&
+    !!getDb()
+      .query(`SELECT 1 FROM migrations WHERE id = ? AND ${GROUP_MAPPING_CHECKPOINT_SQL}`)
+      .get(leader)
+  );
 }

@@ -117,7 +117,7 @@ target identities of each repository. It does not start a second scheduler.
 ### GHES imports
 
 <!-- BEGIN GENERATED: ghes-import-phases -->
-**GHES import phases:** `pending`, `exporting`, `archive_ready`, `transferring`, `preparing`, `mapping`, `importing`, `auditing`, `unlocking`, `succeeded`, `failed`, `cancelled`, `reconciliation_required`.
+**GHES import phases:** `pending`, `exporting`, `archive_ready`, `transferring`, `preparing`, `mapping`, `mapping_review`, `importing`, `auditing`, `unlocking`, `succeeded`, `failed`, `cancelled`, `reconciliation_required`.
 <!-- END GENERATED: ghes-import-phases -->
 
 The dashboard transfers the archive over host-key-pinned SSH and prepares it
@@ -198,7 +198,7 @@ dashboard recovers interrupted work and prunes retained history.
 | `target_organizations` | Administrator-listed migration destinations | Organization logins belong to one target connection and API instance; listing grants no access |
 | `migrations` | One row per repository migration | Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, configured target auth mode, request options, counts, and timestamps |
 | `events` | Append-only migration event log | Replayed for SSE catch-up |
-| `ghes_import_jobs` | Durable exporter-to-GHES import state | Stores exporter identity, archive path and hash, ghe-migrator GUID, source lock state, phase, and failure reason |
+| `ghes_import_jobs` | Durable exporter-to-GHES import state | Stores exporter identity, archive path and hash, ghe-migrator GUID, source lock state, phase (including a shared import paused for mapping decisions), and failure reason |
 | `ghes_batch_grouping` | Grouping choice for eligible GHES batches | Saved with the first admitted member and retained until the last member is deleted |
 | `migration_batch_items` | Durable batch membership | Enforces unique source and target identities per batch and records ordered shared GHES import membership |
 | `migration_identity_mappings` | Approved source-to-target identity decisions | Scoped by source origin, target API, source kind, and source identity, and by organization for team merges and mannequins; a GHES user decision applies to the whole instance. Each decision maps a user or merges a team into an existing one, or keeps a GHES user separate under a new login. A target organization can have one approval per mannequin login or node ID across source origins. Mannequin mappings added through the panel retain the configured source label. GHEC approvals retain the last reclaim status and observation time |

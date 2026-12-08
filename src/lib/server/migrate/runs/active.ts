@@ -64,8 +64,12 @@ export class ActiveMigrationRuns {
     return this.#activePromises.has(id);
   }
 
+  hasClaim(id: string): boolean {
+    return this.#runTokens.has(id);
+  }
+
   claim(id: string, abortImmediately = false): RunRegistration | null {
-    if (this.#retiring || this.#runTokens.has(id)) return null;
+    if (this.#retiring || this.hasClaim(id)) return null;
     const controller = new AbortController();
     if (abortImmediately) controller.abort();
     const token = Symbol(id);

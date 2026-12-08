@@ -53,6 +53,12 @@ export const UNRESOLVED_REMOTE_WORK_SQL = `(state = 'cancelling' OR github_migra
   OR source_export_id IS NOT NULL OR ${REMOTE_WRITE_STEP_SQL}
   OR EXISTS (SELECT 1 FROM ghes_import_jobs WHERE migration_id = migrations.id))`;
 
+// A shared continuation may retain its leader's export step while queued for the same GUID.
+export const GROUP_MAPPING_CHECKPOINT_SQL = `EXISTS (SELECT 1 FROM migration_batch_items member
+  JOIN ghes_import_jobs job ON job.migration_id = member.migration_id
+  WHERE member.migration_id = migrations.id AND member.import_position = 0
+    AND job.phase = 'mapping_review' AND job.ghes_import_id IS NOT NULL AND job.archive_path IS NOT NULL)`;
+
 /**
  * Durable evidence that contradicts the admitted route: saved options naming another
  * destination, a queued row that still holds remote IDs (a restart clears them), or a
@@ -65,7 +71,7 @@ export const CONTRADICTORY_ROUTE_EVIDENCE_SQL = `(
       != target_profile_id
     ELSE 0 END
   OR (state = 'queued' AND (github_migration_id IS NOT NULL OR source_export_id IS NOT NULL
-    OR pipeline_step IS NOT NULL))
+    OR (pipeline_step IS NOT NULL AND NOT (pipeline_step = 'source_export' AND ${GROUP_MAPPING_CHECKPOINT_SQL}))))
   OR (target_platform != 'ghes' AND EXISTS (
     SELECT 1 FROM ghes_import_jobs WHERE migration_id = migrations.id))
   OR (target_platform = 'ghes' AND (github_migration_id IS NOT NULL OR source_export_id IS NOT NULL))

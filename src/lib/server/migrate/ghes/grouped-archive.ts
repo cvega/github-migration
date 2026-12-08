@@ -149,5 +149,5 @@ export async function checkGroupedArchive(
   else if (missing.length) message = missingMessage(missing[0]!);
   else if (problems.size)
     message = `Nothing from this import was uploaded because ${problems.size} of its repositories can't be imported. Each one's reason is on its row.`;
-  return { message, problems, missing };
+  return { message, problems, missing, members };
 }

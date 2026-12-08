@@ -818,7 +818,13 @@ const HAS_INACTIVE_CONFIRMATION = `EXISTS (
     SELECT 1 FROM events e WHERE ${EVENTS_THIS_ATTEMPT_SQL}
     AND CASE WHEN json_valid(e.payload) THEN json_type(e.payload, '$.confirmedInactive') = 'true' END)`;
 
-const BLOCKS_BATCH = `(state = 'reconciliation_required' OR (state = 'failed' AND NOT (
+// Unmapped identities are a known pre-import stop. Other imports can use the appliance.
+const GROUP_MAPPING_REVIEW = `EXISTS (SELECT 1 FROM migration_batch_items member
+  JOIN migration_batch_items leader ON (leader.batch_id, leader.import_number) = (member.batch_id, member.import_number)
+    AND leader.import_position = 0
+  JOIN ghes_import_jobs job ON job.migration_id = leader.migration_id AND job.phase = 'mapping_review'
+  WHERE member.migration_id = migrations.id)`;
+const BLOCKS_BATCH = `((state = 'reconciliation_required' AND NOT ${GROUP_MAPPING_REVIEW}) OR (state = 'failed' AND NOT (
   ${MANUAL_GHES_IMPORT_SQL} AND ${HAS_INACTIVE_CONFIRMATION})))`;
 
 export function markMigrationReviewed(id: string): boolean {

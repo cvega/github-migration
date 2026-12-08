@@ -5,6 +5,7 @@ export const GHES_IMPORT_JOB_PHASES = [
   "transferring",
   "preparing",
   "mapping",
+  "mapping_review",
   "importing",
   "auditing",
   "unlocking",
