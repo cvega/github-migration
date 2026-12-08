@@ -11,6 +11,8 @@ These messages appear where a migration's failure reason already shows (batch ro
 
 ## Before upload (GHES visibility safety)
 - Source visibility too open: "<repo> is <Public> at the source, and GHES imports keep the source's visibility, so it would be readable on <host> before it could be made <Option>. Choose Public, or make it private at the source, then restart."
+- No verifiable visibility in a new export: "<repo>'s export doesn't show the repository's visibility, so it wasn't uploaded. Export it again, then restart. If this repeats, the export is incomplete; report it."
+- Resumed migration that already uploaded, archive can't be verified: "<repo> was already uploaded to <host>, but its visibility can't be confirmed, so the import was stopped before it ran. Restart the migration from the beginning to export and check it again."
 
 ## Before upload (item 4)
 - No owning organization: "<repo> belongs to a personal namespace, and GHES imports need a repository owned by a <GitLab group | Bitbucket project>. Move it into one, profile it again, then restart."
