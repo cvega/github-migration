@@ -357,9 +357,17 @@ test("typed and profiled GitLab identities round-trip through CSV to the same ap
     token: "fixture",
     fetch: async (url) => {
       const path = new URL(url.toString()).pathname;
-      if (path.endsWith("/user")) return Response.json({ is_admin: false });
+      if (path.endsWith("/user")) return Response.json({ username: "exporter", is_admin: false });
+      if (path.endsWith("/projects/1"))
+        return Response.json({
+          namespace: { kind: "user", full_path: "owner" },
+          issues_enabled: false,
+          merge_requests_enabled: false,
+        });
       return Response.json(
-        path.endsWith("/members/all") ? [{ username: "jsmith", name: "J Smith" }] : [],
+        path.endsWith("/members")
+          ? [{ username: "jsmith", name: "J Smith", access_level: 30 }]
+          : [],
       );
     },
   });
@@ -369,7 +377,7 @@ test("typed and profiled GitLab identities round-trip through CSV to the same ap
     { apiCallCeiling: 4 },
   );
   const observed = report.get("1")?.people;
-  if (observed?.kind !== "exact") throw new Error("Expected an exact profile");
+  if (observed?.kind !== "at-least") throw new Error("Expected partial identity coverage");
   const form = new FormData();
   const kind = "ghe-migrator:gitlab";
   for (const [field, value] of Object.entries({
@@ -382,7 +390,7 @@ test("typed and profiled GitLab identities round-trip through CSV to the same ap
     form.set(field, value);
   const locals = { authEnabled: false } as App.Locals;
   expect(await saveMappingInput(form, locals)).toEqual({ success: "Saved mapping for jsmith." });
-  const [person] = observed.records;
+  const person = observed.records.find((record) => record.login === "jsmith");
   if (!person) throw new Error("Missing profiled identity");
   const csv = writeIdentityCsv(
     kind,

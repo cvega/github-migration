@@ -1,12 +1,12 @@
 import { z } from "zod";
+import { CollectionEvidence } from "$lib/server/core/http/collection-evidence";
+import type { ApiQuery } from "$lib/server/core/http/path";
 import { mappingKey } from "$lib/source/mapping-key";
 import type { NumericObservation } from "$lib/source/types";
 import { GitLabApiError, type GitLabClient, GitLabRequestBudgetError } from "./client";
-import { PageTraversal } from "./pagination";
 
 type Options = { apiCallCeiling: number; signal?: AbortSignal };
 type Unavailable = Extract<NumericObservation, { kind: "unavailable" }>;
-type Coverage = "exact" | "at-least" | Unavailable;
 
 const segment = z
   .string()
@@ -17,19 +17,50 @@ const user = z.object({
   name: z.string().nullish(),
   email: z.string().nullish(),
 });
-const group = z.object({
-  full_path: z
-    .string()
-    .refine((path) => path.split("/").every((p) => segment.safeParse(p).success)),
-  name: z.string(),
+type Account = z.infer<typeof user>;
+type AddPerson = (account: Account) => void;
+
+const project = z.object({
+  namespace: z.object({
+    kind: z.enum(["group", "user"]),
+    full_path: z
+      .string()
+      .refine((path) => path.split("/").every((part) => segment.safeParse(part).success)),
+  }),
+  owner: user.nullish(),
+  issues_enabled: z.boolean().optional(),
+  merge_requests_enabled: z.boolean().optional(),
 });
-const mr = z.object({
+const projectMember = user.extend({ access_level: z.number().int() });
+const groupMember = projectMember.extend({
+  membership_state: z.string().optional(),
+  state: z.string().optional(),
+});
+const issue = z.object({
+  iid: z.number().int().positive(),
   author: user.nullable(),
-  reviewers: z.array(user),
-  assignees: z.array(user),
+  assignee: user.nullish(),
+  assignees: z.array(user).optional(),
+});
+const mrActors = z.object({
+  reviewers: z.array(user).optional(),
   merge_user: user.nullish(),
   merged_by: user.nullish(),
 });
+const note = z.object({ author: user.nullable() });
+const approvals = z.object({ approved_by: z.array(z.object({ user })) });
+const authenticatedUser = user.extend({ is_admin: z.boolean().optional() });
+
+// gl-exporter v1.7.17 ProjectExporter::PERMISSION_MAP.
+const permissionLabels = new Map([
+  [5, "Read"],
+  [10, "Read"],
+  [15, "Read"],
+  [20, "Triage"],
+  [30, "Write"],
+  [40, "Maintain"],
+  [50, "Admin"],
+]);
 
 function unavailable(error: unknown): Unavailable {
   if (error instanceof z.ZodError) return { kind: "unavailable", reason: "malformed" };
@@ -42,39 +73,6 @@ function unavailable(error: unknown): Unavailable {
   return { kind: "unavailable", reason: error.status === 200 ? "malformed" : "transient-failure" };
 }
 
-// One page per list keeps work bounded per repository as well as across the run.
-// GitLab pagination evidence decides whether that page covers the entire list.
-async function collectPage(
-  client: GitLabClient,
-  path: string,
-  query: Record<string, string | boolean>,
-  options: Options,
-  visit: (entry: unknown) => void,
-): Promise<Coverage> {
-  try {
-    const { data, headers } = await client.get<unknown[]>(
-      path,
-      { ...query, page: 1, per_page: 100 },
-      options,
-    );
-    const more = new PageTraversal(100, {}).accept(1, data, headers);
-    for (const entry of data) visit(entry);
-    return more ? "at-least" : "exact";
-  } catch (error) {
-    options.signal?.throwIfAborted();
-    return unavailable(error);
-  }
-}
-
-function observation<T>(entries: Map<string, T>, ...coverage: Coverage[]) {
-  const failure = coverage.find((value): value is Unavailable => typeof value === "object");
-  if (failure && entries.size === 0) return failure;
-  const kind = coverage.every((value) => value === "exact")
-    ? ("exact" as const)
-    : ("at-least" as const);
-  return { kind, records: [...entries.values()] };
-}
-
 function person(base: string, account: z.infer<typeof user>, allowEmail: boolean) {
   return {
     sourceIdentity: mappingKey(base, account.username),
@@ -85,62 +83,146 @@ function person(base: string, account: z.infer<typeof user>, allowEmail: boolean
   };
 }
 
+function collectList(
+  client: GitLabClient,
+  options: Options,
+  evidence: CollectionEvidence,
+  path: string,
+  visit: (row: unknown) => void | Promise<void>,
+  query: ApiQuery = {},
+) {
+  return evidence.visitPages(client.paginatePages(path, query, options), options.signal, visit);
+}
+
+async function collectWorkItems(
+  client: GitLabClient,
+  path: string,
+  kind: "issues" | "merge_requests",
+  options: Options,
+  evidence: CollectionEvidence,
+  addPerson: AddPerson,
+) {
+  await collectList(
+    client,
+    options,
+    evidence,
+    `${path}/${kind}`,
+    async (entry) => {
+      const row = issue.parse(entry);
+      for (const account of [row.author, row.assignee, ...(row.assignees ?? [])]) {
+        if (account) addPerson(account);
+      }
+      const item = `${path}/${kind}/${row.iid}`;
+      if (kind === "merge_requests") {
+        await evidence.inspect(options.signal, async () => {
+          const { reviewers, merge_user, merged_by } = mrActors.parse(entry);
+          for (const reviewer of reviewers ?? []) addPerson(reviewer);
+          const merger = merge_user ?? merged_by;
+          if (merger) addPerson(merger);
+        });
+      }
+      await collectList(client, options, evidence, `${item}/notes`, (entry) => {
+        const { author } = note.parse(entry);
+        if (author) addPerson(author);
+      });
+      if (kind === "merge_requests") {
+        await evidence.inspect(options.signal, async () => {
+          const { data } = await client.get(`${item}/approvals`, {}, options);
+          for (const approval of approvals.parse(data).approved_by) addPerson(approval.user);
+        });
+      }
+    },
+    { scope: "all", state: "all", order_by: "created_at", sort: "desc" },
+  );
+}
+
+async function collectTeams(
+  client: GitLabClient,
+  options: Options,
+  projectPath: string,
+  people: CollectionEvidence,
+  addPerson: AddPerson,
+) {
+  const teams = new Map<string, { sourceIdentity: string; displayName: string }>();
+  const evidence = new CollectionEvidence(unavailable);
+  const details = await evidence.inspect(options.signal, async () =>
+    project.parse((await client.get(projectPath, {}, options)).data),
+  );
+  if (details?.namespace.kind === "user") {
+    addPerson(details.owner ?? user.parse({ username: details.namespace.full_path }));
+  }
+  if (details?.namespace.kind === "group") {
+    const groupPath = details.namespace.full_path;
+    const groupName = groupPath.replaceAll("/", "-");
+    await collectList(
+      client,
+      options,
+      evidence,
+      `/groups/${encodeURIComponent(groupPath)}/members/all`,
+      (entry) => {
+        const member = groupMember.parse(entry);
+        if (member.membership_state !== "active" && member.state !== "active") return;
+        addPerson(member);
+        const permission = permissionLabels.get(member.access_level);
+        if (!permission) return;
+        const displayName = `${groupName} ${permission} Access`;
+        // TeamBuilder uses the flattened group and Ruby form encoding for the team URL.
+        const slug = new URLSearchParams({ name: displayName }).toString().slice("name=".length);
+        const sourceIdentity = mappingKey(client.apiUrl, `${groupName}/teams/${slug}`);
+        teams.set(sourceIdentity, { sourceIdentity, displayName });
+      },
+    );
+  }
+  const observed = evidence.observation(teams);
+  if (observed.kind === "unavailable") people.recordUnavailable(observed);
+  if (observed.kind === "at-least") people.markIncomplete();
+  return { details, teams: observed };
+}
+
 async function projectIdentities(
   client: GitLabClient,
   id: string,
-  allowEmail: boolean,
+  account: z.infer<typeof authenticatedUser> | Unavailable,
   options: Options,
 ) {
-  const base = client.apiUrl;
   const path = `/projects/${encodeURIComponent(id)}`;
   const people = new Map<string, ReturnType<typeof person>>();
-  const teams = new Map<string, { sourceIdentity: string; displayName: string }>();
-  function addPerson(account: z.infer<typeof user>) {
-    const record = person(base, account, allowEmail);
-    people.set(record.sourceIdentity, { ...people.get(record.sourceIdentity), ...record });
+  const evidence = new CollectionEvidence(unavailable);
+  const allowEmail = "is_admin" in account && account.is_admin === true;
+  function addPerson(user: Account) {
+    const record = person(client.apiUrl, user, allowEmail);
+    const previous = people.get(record.sourceIdentity);
+    people.set(record.sourceIdentity, {
+      ...previous,
+      ...record,
+      displayName: user.name || previous?.displayName || record.displayName,
+    });
   }
-  const mergeRequests = await collectPage(
-    client,
-    `${path}/merge_requests`,
-    { scope: "all", state: "all", order_by: "created_at", sort: "desc" },
-    options,
-    (entry) => {
-      const row = mr.parse(entry);
-      for (const account of [
-        row.author,
-        ...row.assignees,
-        ...row.reviewers,
-        row.merge_user ?? row.merged_by,
-      ]) {
-        if (account) addPerson(account);
-      }
-    },
-  );
-  const members = await collectPage(client, `${path}/members/all`, {}, options, (entry) =>
-    addPerson(user.parse(entry)),
-  );
-  const groups = await collectPage(
-    client,
-    `${path}/groups`,
-    { with_shared: true, shared_visible_only: true },
-    options,
-    (entry) => {
-      const row = group.parse(entry);
-      const sourceIdentity = mappingKey(base, row.full_path);
-      teams.set(sourceIdentity, { sourceIdentity, displayName: row.name });
-    },
-  );
-  return { people: observation(people, mergeRequests, members), teams: observation(teams, groups) };
+  await collectList(client, options, evidence, `${path}/members`, (entry) => {
+    const member = projectMember.parse(entry);
+    if (permissionLabels.has(member.access_level)) addPerson(member);
+  });
+  const { details, teams } = await collectTeams(client, options, path, evidence, addPerson);
+  if (details?.issues_enabled !== false) {
+    await collectWorkItems(client, path, "issues", options, evidence, addPerson);
+  }
+  if (details?.merge_requests_enabled !== false) {
+    await collectWorkItems(client, path, "merge_requests", options, evidence, addPerson);
+  }
+  if ("username" in account) addPerson(account);
+  else evidence.recordUnavailable(account);
+
+  // Commit comment authors are part of the export and are outside this traversal.
+  evidence.markIncomplete();
+  return { people: evidence.observation(people), teams };
 }
 
-async function configuredAdmin(client: GitLabClient, options: Options) {
+async function configuredAccount(client: GitLabClient, options: Options) {
   try {
-    const { data } = await client.get<{ is_admin?: boolean }>("/user", {}, options);
-    return data?.is_admin === true;
+    return authenticatedUser.parse((await client.get("/user", {}, options)).data);
   } catch (error) {
     options.signal?.throwIfAborted();
-    if (!(error instanceof GitLabApiError)) throw error;
-    return false;
+    return unavailable(error);
   }
 }
 
@@ -150,12 +232,13 @@ export async function collectGitLabIdentities(
   options: Options,
 ) {
   const result = new Map<string, Awaited<ReturnType<typeof projectIdentities>>>();
-  const allowEmail = inventory.projects.length > 0 && (await configuredAdmin(client, options));
+  if (inventory.projects.length === 0) return result;
+  const account = await configuredAccount(client, options);
   for (const project of inventory.projects) {
     options.signal?.throwIfAborted();
     result.set(
       project.sourceId,
-      await projectIdentities(client, project.sourceId, allowEmail, options),
+      await projectIdentities(client, project.sourceId, account, options),
     );
   }
   return result;
