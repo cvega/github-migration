@@ -45,7 +45,7 @@ RUN apk upgrade --no-cache && \
 		git=2.54.1-r0 \
 		git-lfs=3.7.1-r2 \
 		git-sizer=1.5.0-r41 \
-		sqlite=3.53.4-r0 \
+		sqlite=3.54.1-r0 \
 		su-exec=0.3-r0 && \
 	addgroup -S app && adduser -S app -G app && \
 	mkdir -p /data /analysis
