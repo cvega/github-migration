@@ -67,7 +67,7 @@
   const cloudIdentity = $derived(chosen?.identity ?? unseenAccount);
   const sourceDisplayName = $derived(cloud ? chosen?.name ?? unseenAccount : sourceName);
   const creating = $derived(decision === "create");
-  const slug = $derived(exportedTeamSlug(sourceName));
+  const slug = $derived(exportedTeamSlug(sourceName, sourceKind, source.origin));
   const targetName = $derived(creating ? slug : login);
   const to = lookup("to", () => targetName);
   const separate = $derived(decision === "separate");
@@ -158,7 +158,7 @@
             {:else if to.result.failure === "invalid"}{@render feedback("Enter a valid destination name.", "danger")}
             {:else if to.result.failure}{@render feedback(reclaim ? "Couldn’t check organization membership." : "Couldn’t check GHES right now.")}
             {:else if (separate || creating) && to.result.card}{@render feedback(`${targetName} already exists on GHES`, "danger")}
-            {:else if creating}{@render feedback("Keeps the exported members and repository access.", "success")}
+            {:else if creating}{@render feedback(`${targetName} is available on GHES`, "success")}
             {:else if separate}{@render feedback("Will be imported as a new suspended user", "success")}
             {:else if to.result.card}{@render feedback(reclaim ? `${to.result.card.name} · ${to.result.card.detail}` : `${to.result.card.name} exists on GHES`, "success")}
             {:else if reclaim}{@render feedback(`No active member named ${login} in ${organization}`, "danger")}
@@ -169,7 +169,9 @@
     </div>
   </div>
   <footer class="flex flex-wrap items-center gap-2 border-t border-gray-800 bg-gray-950 px-4 py-3 sm:px-5">
-    <p class={["mr-auto flex-1", {warning:team}]}>{#if team}<Octicon name="alert" size={16} /> Members of this team get access to the imported repositories.
+    <p class={["mr-auto flex-1", {warning:team && decision === "map"}]}>{#if creating}Keeps the exported members and repository access.
+      {:else if team && decision === "map"}<Octicon name="alert" size={16} /> Members of this team get access to the imported repositories.
+      {:else if team}Choose how to import this group.
       {:else if reclaim}After import, send an invitation for {#if login}<code>@{login}</code>{:else}the organization member{/if} to claim {sourceName ? `${sourceName}'s` : "this user's"} history. It moves when they accept.
       {:else if separate}Imported as a new suspended user.
       {:else if sourceDisplayName && login}{sourceDisplayName}'s pull requests, reviews and comments will be credited to <code>@{login}</code>.

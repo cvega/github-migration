@@ -162,14 +162,14 @@
 			{#key rowEditor}
 				{#if isGhes(editing.sourceKind)}
 					{#if editing.reservedLogin}<p class="text-sm text-gray-400">{editing.sourceLabel} is reserved on GitHub, so it can only be mapped or kept separate.</p>{/if}
-					<DecisionFields team={teams} organization={editing.organization} sourceName={editing.sourceLabel} decision={pending ? null : editing.decision} targetLogin={editing.targetLogin}
+					<DecisionFields team={teams} organization={editing.organization} sourceName={editing.sourceLabel} sourceKind={editing.sourceKind} sourceOrigin={editing.sourceOrigin} decision={pending ? null : editing.decision} targetLogin={editing.targetLogin}
 						suggestedSeparate={editing.suggestedSeparate} focusOnOpen disabled={busy} />
 				{:else}
 					<label>{teams ? "Target team slug" : "Target username"}<input name="targetLogin" value={editing.targetLogin} required maxlength={teams ? 100 : 39} {@attach (input) => input.focus()} /></label>
 				{/if}
 			{/key}
 			<div class="flex justify-end gap-2"><button type="button" class="secondary" disabled={busy} onclick={closeEditor}>Cancel</button>
-				<button type="submit" class="primary" disabled={busy}>{teams ? "Save mapping" : pending ? "Save decision" : "Save changes"}</button></div>
+				<button type="submit" class="primary" disabled={busy}>{pending ? "Save decision" : "Save changes"}</button></div>
 		</form>
 	{:else if editor === "export" && scope}
 		<!-- A plain GET download: the file is the only place exact keys reach the browser, so it never passes through page or form data. -->
@@ -215,7 +215,7 @@
 					<label>{teams ? "Source group" : isGhes(sourceKind) ? "Source username" : "Source identity"}<input name="sourceIdentity" bind:value={manualName} required maxlength="2048" /></label>
 					{#if !isGhes(sourceKind)}<label>{teams ? "Target team slug" : "Target username"}<input name="targetLogin" required maxlength={teams ? 100 : 39} /></label>{/if}</div>
 				{#if isGhes(sourceKind)}
-					{#key `${key(scope)}\0${sourceKind}`}<DecisionFields team={teams} organization={scope.organization} sourceName={manualName} disabled={busy} />{/key}
+					{#key `${key(scope)}\0${sourceKind}`}<DecisionFields team={teams} organization={scope.organization} sourceName={manualName} sourceKind={sourceKind ?? ""} sourceOrigin={selected?.origin ?? ""} disabled={busy} />{/key}
 				{/if}
 			{:else}
 				<label>CSV file<input type="file" name="csv" accept=".csv,text/csv" required /></label>

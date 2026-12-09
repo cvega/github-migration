@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { exportedTeamSlug } from "$lib/migrate/ghes-decisions";
 import type { Migration, MigrationEvent } from "$lib/migrate/types";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
@@ -1206,12 +1207,40 @@ describe("GHES keep-separate decisions at import", () => {
     },
   );
 
-  test.each(EDITIONS)(
-    "$name: create imports the exported team only while its scoped slug is free",
-    async (edition) => {
+  test.each([
+    ...EDITIONS.map((edition) => ({
+      edition,
+      source:
+        edition.apiUrl === BITBUCKET_CLOUD_API_URL ? `workspace/groups/${NAME.team}` : NAME.team,
+      slug: NAME.team,
+    })),
+    ...[
+      ["dev.ops", "dev.ops", "dev-ops"],
+      ["QA & Release", "QA+%26+Release", "qa-release"],
+      ["project_admin_access (2)", "project_admin_access+%282%29", "project_admin_access-2"],
+      ["Team - Dev", "Team+-+Dev", "team-dev"],
+    ].map(([source, query, slug]) => ({
+      edition: {
+        ...EDITIONS[2]!,
+        team: `https://bitbucket.example/admin/groups/view?name=${query}#PROF01`,
+      },
+      source: source!,
+      slug: slug!,
+    })),
+  ])(
+    "$edition.name: create $source imports the exported team only while its scoped slug is free",
+    async ({ edition, source, slug }) => {
+      expect(exportedTeamSlug(source, sourceKind(edition, "team"), edition.apiUrl)).toBe(slug);
       for (const occupied of [false, true]) {
         const h = harness(edition, occupied ? "team-occupied" : "team-create", ["team"]);
-        approve(h, edition, "team", NAME.team, "create");
+        saveApprovedMapping({
+          targetApiUrl: h.record.targetApiUrl,
+          targetOrg: h.record.targetOrg,
+          sourceKind: sourceKind(edition, "team"),
+          sourceIdentity: mappingKey(edition.apiUrl, source),
+          targetLogin: slug,
+          decision: "create",
+        });
         const { maps } = observe(h);
         const checked: string[] = [];
         h.source.targetTeamExists = async (_config, org, slug) => {
@@ -1220,14 +1249,16 @@ describe("GHES keep-separate decisions at import", () => {
         };
         if (!edition.upfront) h.conflicts.push(`${HEADER}${conflictRow(edition, "team")}`);
         const result = await h.run();
-        expect(checked).toEqual([`target/${NAME.team}`]);
+        expect(checked).toEqual([`target/${slug}`]);
         if (occupied) {
           expect(result.state).toBe("failed");
           expect(maps).toHaveLength(0);
           expect(h.calls.some((call) => call.startsWith("ssh.import"))).toBe(false);
         } else {
           expect(result.state).toBe("succeeded");
-          expect(maps.join("")).toContain(`team,${edition.team},${TARGET.team},import\n`);
+          expect(maps.join("")).toContain(
+            `team,${edition.team},https://ghes.example/orgs/target/teams/${slug},import\n`,
+          );
         }
       }
     },

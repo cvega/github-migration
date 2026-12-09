@@ -39,8 +39,10 @@ export function reportedKey(
     if (cloud) name = (team ? /^([\w.-]+\/groups\/[\w.-]+)$/ : /^([\w:-]+)$/).exec(path)?.[1];
     else if (gitlab && team) name = /^groups\/([\w.-]+(?:\/[\w.-]+)*)\/?$/.exec(path)?.[1];
     else if (gitlab) name = /^(?:users\/)?([\w.-]+)\/?$/.exec(path)?.[1];
-    else if (team) name = /^admin\/groups\/view\?name=([^&#]+)#[\w-]+$/.exec(path)?.[1];
-    else name = /^users\/([^/?#]+)\/?$/.exec(path)?.[1];
+    else if (team) {
+      // bbs-exporter writes the group name as a form query: spaces are + and literal plus is %2B.
+      name = /^admin\/groups\/view\?name=([^&#]+)#[\w-]+$/.exec(path)?.[1]?.replaceAll("+", " ");
+    } else name = /^users\/([^/?#]+)\/?$/.exec(path)?.[1];
     return name ? mappingKey(api, decodeURIComponent(name)) : null;
   } catch {
     return null;

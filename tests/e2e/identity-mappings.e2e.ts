@@ -279,6 +279,17 @@ test("mapping lookup feedback follows the current name and decision", async ({ p
   await page.getByLabel("Existing team",{exact:true}).fill("absent");
   await expect(page.getByText("No GHES team named absent")).toBeVisible();
   await expect(save).toBeDisabled();
+  await page.getByRole("radio", {name: "Merge into an existing team"}).press("ArrowRight");
+  await page.getByLabel("Group", {exact:true}).fill("QA & Release");
+  await expect(page.getByLabel("New team", {exact:true})).toHaveValue("qa-release");
+  await expect(save).toBeEnabled();
+  await expect(page.getByText("Members of this team get access to the imported repositories.")).toHaveCount(0);
+  const teamPanel = page.locator("form").filter({has:save});
+  for (const [width, height] of [[1280, 800], [390, 844]] as const) {
+    await page.setViewportSize({width, height});
+    await teamPanel.screenshot({path:info.outputPath(`create-team-panel-${width}.png`)});
+    expect(await teamPanel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
 });
 
 test("filters both mapping tabs by stored source origin", async ({ page }, info) => {

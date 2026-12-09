@@ -4,14 +4,14 @@
 	import { exportedTeamSlug, type GhesDecision } from "$lib/migrate/ghes-decisions";
 
 	let {
-		team, organization, sourceName,
+		team, organization, sourceName, sourceKind, sourceOrigin,
 		decision = null,
 		targetLogin = null,
 		suggestedSeparate = null,
 		focusOnOpen = false,
 		disabled = false,
 	}: {
-		team: boolean; organization: string; sourceName: string;
+		team: boolean; organization: string; sourceName: string; sourceKind: string; sourceOrigin: string;
 		decision?: GhesDecision | null;
 		targetLogin?: string | null;
 		suggestedSeparate?: string | null;
@@ -25,7 +25,7 @@
 	let separateLogin = $state(
 		untrack(() => (decision === "separate" ? (targetLogin ?? "") : (suggestedSeparate ?? ""))),
 	);
-	const slug = $derived(exportedTeamSlug(sourceName));
+	const slug = $derived(exportedTeamSlug(sourceName, sourceKind, sourceOrigin));
 	const options = $derived(team ? ["map", "create"] as const : ["map", "separate"] as const);
 	const labels = $derived({ map: team ? "Merge into an existing team" : "Map to", separate: "Keep separate", create: `Create on GHES as ${organization}/${slug || "team"}` });
 	// Focus moves in only once, when the editor opens; switching the choice keeps focus on the choice.
@@ -92,7 +92,6 @@
 	@media (min-width: 40rem) {
 		.decision-control { width: 22rem; }
 	}
-	.decision-control.team { width: 100%; }
 	.team .decision-option { white-space: normal; overflow-wrap: anywhere; text-align: center; }
 	.decision-option {
 		position: relative;

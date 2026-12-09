@@ -84,11 +84,11 @@ export function validateIdentityInput(
   requireWellFormed("target", targetLogin);
   if (isPadded(targetLogin)) throw new Error(`The target ${PADDED}.`);
   validateTarget(kind, targetLogin, input.decision ?? "map");
-  if (
-    input.decision === "create" &&
-    targetLogin !== exportedTeamSlug(mappingParts(sourceIdentity)?.name ?? "")
-  )
-    throw new Error("Create the team under its exported name.");
+  if (input.decision === "create") {
+    const parts = mappingParts(sourceIdentity);
+    if (!parts || targetLogin !== exportedTeamSlug(parts.name, kind, parts.api))
+      throw new Error("Create the team under its exported name.");
+  }
   return input.decision
     ? { sourceIdentity, targetLogin, decision: input.decision }
     : { sourceIdentity, targetLogin };

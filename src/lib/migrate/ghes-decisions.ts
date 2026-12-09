@@ -1,10 +1,30 @@
+import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
+
 /** Explicit GHES actions for people and teams. */
 export const GHES_DECISIONS = ["map", "separate", "create"] as const;
 export type GhesDecision = (typeof GHES_DECISIONS)[number];
 
+/** The ASCII parameterization used in exporter team URLs and GHES team slugs. */
+export function teamSlug(name: string): string {
+  return name
+    .replace(/[^a-z0-9_-]+/gi, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "")
+    .toLowerCase();
+}
+
 /** Import uses the exported team slug; ghe-migrator cannot rename teams. */
-export function exportedTeamSlug(sourceName: string): string {
-  return (sourceName.split("/").at(-1) ?? "").toLowerCase().replace(/ +/g, "-");
+export function exportedTeamSlug(
+  sourceName: string,
+  sourceKind: string,
+  sourceApi: string,
+): string {
+  const groupPath =
+    sourceKind.includes(":gitlab") ||
+    URL.parse(sourceApi)?.origin === new URL(BITBUCKET_CLOUD_API_URL).origin;
+  const name = groupPath ? (sourceName.split("/").at(-1) ?? "") : sourceName;
+  // Only offer a destination when this ASCII rule can reproduce it exactly.
+  return /^[\x20-\x7e]+$/.test(name) ? teamSlug(name) : "";
 }
 
 export function isGhesDecision(value: unknown): value is GhesDecision {
