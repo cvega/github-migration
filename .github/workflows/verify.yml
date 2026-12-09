@@ -1,6 +1,7 @@
 # Reusable quality-gate workflow. Called by pr.yml, main.yml, and release.yml so
 # the gate definition lives in exactly one place and can never drift between
 # them — the CI counterpart to the local `bun run verify`.
+# Scheduled and manual runs exercise the container images only.
 name: Verify
 
 on:
@@ -9,6 +10,9 @@ on:
       line_coverage:
         description: Line coverage measured by the coverage gate
         value: ${{ jobs.gates.outputs.line_coverage }}
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,6 +20,7 @@ permissions:
 jobs:
   gates:
     name: Static checks, tests & build
+    if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -71,6 +76,7 @@ jobs:
 
   e2e:
     name: E2E (Playwright)
+    if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -128,7 +134,8 @@ jobs:
   quality:
     name: Required checks
     needs: [gates, e2e]
-    if: always()
+    if: >-
+      always() && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Require both gate suites to pass
