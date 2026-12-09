@@ -51,8 +51,8 @@ import { AFTER_IMPORT_PHASES, type GhesImportJob, type GhesImportJobPhase } from
 import {
   type ApprovedIdentities,
   type ApprovedIdentity,
-  approvedBitbucketRecords,
   archiveDestinationRows,
+  archiveMappingRecords,
   auditedRepositories,
   auditedRepository,
   buildGhesMigrationMap,
@@ -120,9 +120,8 @@ const MAX_REASON_DECISIONS = 5;
 abstract class KnownPreImportStop extends GhesImportDiagnostic {}
 
 /**
- * Users or teams that GHES reports as existing and that have no approved
- * decision. Thrown only right after a completed conflicts read, with no map
- * or import in flight, so the outcome is known: nothing was imported.
+ * At this stop the archive or conflict check has finished and no map or import
+ * is in flight. The same prepared GUID can be checked again after approval.
  */
 class IdentityDecisionsNeeded extends KnownPreImportStop {
   constructor(
@@ -133,10 +132,12 @@ class IdentityDecisionsNeeded extends KnownPreImportStop {
   ) {
     const named = decisions
       .slice(0, MAX_REASON_DECISIONS)
-      .map(({ kind, name, reserved }) =>
+      .map(({ kind, name, reserved, archiveRecord }) =>
         reserved
           ? `${name} is reserved on ${host}`
-          : `${name} already exists ${kind === "team" ? `in ${organization}` : `on ${host}`}`,
+          : archiveRecord === "uncontested"
+            ? `${name} has no approved mapping`
+            : `${name} already exists ${kind === "team" ? `in ${organization}` : `on ${host}`}`,
       );
     const more = decisions.length - named.length;
     const count = `${decisions.length} decision${decisions.length === 1 ? "" : "s"} needed`;
@@ -215,6 +216,8 @@ export interface ExporterGhesSourceAdapter {
   verifyTargetUser?(config: GhesTargetConnectionConfig, login: string): Promise<void>;
   /** Whether a user login already exists on GHES. */
   targetLoginExists?(config: GhesTargetConnectionConfig, login: string): Promise<boolean>;
+  /** Bitbucket Cloud resolves unapproved identities through the subsequent conflict pass. */
+  conflictBasedCloudIdentities?: boolean;
   localMappingRecords?(archivePath: string, signal?: AbortSignal): Promise<string>;
   readImportedRepository?: typeof readImportedRepository;
   fetchTargetCounts?: typeof fetchMigrationTargetCounts;
@@ -633,7 +636,7 @@ async function readMappingRecords(
 ): Promise<string> {
   const readLocal = run.source.localMappingRecords?.bind(run.source);
   if (!upfront || !readLocal || run.sharedSourceWebUrl)
-    return exactOutput(run, guid, appliance.ssh.mappingRecords(guid, upfront));
+    return exactOutput(run, guid, appliance.ssh.mappingRecords(guid, true));
   const start = performance.now();
   try {
     const timeout = AbortSignal.timeout(LOCAL_MAPPING_TIMEOUT_MS);
@@ -728,7 +731,7 @@ function decisionVerifier(run: StartedImport, users: ApprovedIdentities, publicB
 }
 
 /**
- * Ends the run before any further map or import when a conflicting user or
+ * Ends the run before any further map or import when a reported user or
  * team has no approved decision. Every earlier ghe-migrator call completed, so
  * this is a known outcome; the step event carries the names for the detail page.
  */
@@ -750,7 +753,7 @@ function stopForMissingDecisions(
     eventType: "step",
     phase: null,
     payload: {
-      message: `${count} name${count === 1 ? "" : "s"} already exist${count === 1 ? "s" : ""} on GHES without a decision`,
+      message: `${count} name${count === 1 ? "" : "s"} need${count === 1 ? "s" : ""} a mapping decision`,
       executorPhase: "mapping",
       identityDecisions: {
         count,
@@ -802,7 +805,8 @@ async function applyMappingPass(
   return conflicts;
 }
 
-function mappingDecisions(run: StartedImport, sourceKind: string, records: string) {
+function mappingDecisions(run: StartedImport, records: string) {
+  const sourceKind = `ghe-migrator:${run.migration.sourceProvider}`;
   const { sourceOrg, sourceRepo, sourceApiUrl } = run.migration;
   const route = getSourceProviderAdapter(run.source.provider).ghes;
   const publicBase =
@@ -814,6 +818,10 @@ function mappingDecisions(run: StartedImport, sourceKind: string, records: strin
   return {
     users,
     teams,
+    archiveRecords: archiveMappingRecords(
+      records,
+      run.source.conflictBasedCloudIdentities ? { users, teams } : undefined,
+    ),
     verifyDecisions: decisionVerifier(run, users, publicBase),
     pending: (conflicts: string, records: string) =>
       getGhesPendingDecisions(
@@ -843,17 +851,16 @@ async function applyMappings(
   announce(run, "mapping", "Generating and applying GHES mappings");
   const ghesRoute = getSourceProviderAdapter(run.source.provider).ghes;
   const upfront = ghesRoute.status !== "unsupported" && ghesRoute.mappingsUpfront;
-  const sourceKind = `ghe-migrator:${run.migration.sourceProvider}`;
   let conflicts =
     upfront && !run.sharedSourceWebUrl
       ? ""
       : await exactOutput(run, guid, appliance.ssh.conflicts(guid));
-  let records = await readMappingRecords(run, appliance, archivePath, guid, upfront);
+  const audit = await readMappingRecords(run, appliance, archivePath, guid, upfront);
   run.signal?.throwIfAborted();
   requireExactRows(run, guid, conflicts, "conflicts");
-  requireExactRows(run, guid, records, "mapping records");
-  const { users, teams, pending, verifyDecisions } = mappingDecisions(run, sourceKind, records);
-  if (upfront) records = approvedBitbucketRecords(records, users, teams);
+  requireExactRows(run, guid, audit, "mapping records");
+  const { users, teams, pending, verifyDecisions, archiveRecords } = mappingDecisions(run, audit);
+  let records = archiveRecords;
   const applied = new Set<string>();
   let previousConflicts: string | undefined;
   for (;;) {
@@ -1410,7 +1417,13 @@ function classifyImportFailure(
     // A proven pre-import stop, not an uncertain write: the mapping checkpoint
     // and GUID stay so an explicit restart re-reads conflicts for the same
     // prepared archive, and the appliance is released for other imports.
-    return { state: "failed", reason: error.message, keepsPhase: true };
+    const archiveNeedsReview =
+      error instanceof IdentityDecisionsNeeded && error.decisions.some((row) => row.archiveRecord);
+    return {
+      state: archiveNeedsReview ? "reconciliation_required" : "failed",
+      reason: error.message,
+      keepsPhase: true,
+    };
   }
   const uncertain = uncertainApplianceStep(error, current);
   const ambiguous =

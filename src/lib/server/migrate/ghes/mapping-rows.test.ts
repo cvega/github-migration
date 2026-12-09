@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { parse } from "csv-parse/sync";
 import type { GhesDecision } from "$lib/migrate/ghes-decisions";
 import {
-  approvedBitbucketRecords,
+  archiveMappingRecords,
   checkGhesRows,
   countGhesAuditFailures,
   getGhesIdentityConflicts,
@@ -30,11 +30,10 @@ describe("ghe-migrator CSV records", () => {
       "https://old/users/amy,,user,,pending\n" +
       "https://old/users/bob,,user,,pending\n" +
       "https://old/groups/a,,team,,pending\n";
-    const output = approvedBitbucketRecords(
-      csv,
-      mapped([["https://old/users/amy", "amy"]]),
-      mapped([["https://old/groups/a", "team-a"]]),
-    );
+    const output = archiveMappingRecords(csv, {
+      users: mapped([["https://old/users/amy", "amy"]]),
+      teams: mapped([["https://old/groups/a", "team-a"]]),
+    });
     expect(output).toBe(
       // Columns that are never compared are passed back exactly as GHES wrote them.
       "source_url, notes ,model_name,target_url,state\n" +
@@ -43,7 +42,7 @@ describe("ghe-migrator CSV records", () => {
         "https://old/users/amy,,user,,pending\n" +
         "https://old/groups/a,,team,,pending\n",
     );
-    expect(() => approvedBitbucketRecords(csv.split("\n")[0] ?? "", new Map(), new Map())).toThrow(
+    expect(() => archiveMappingRecords(csv.split("\n")[0] ?? "")).toThrow(
       "GHES mapping audit returned no repository",
     );
   });

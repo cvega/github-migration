@@ -91,7 +91,11 @@ function adapter(worker: ExporterWorker): ExporterGhesSourceAdapter {
       uploadArchive: async () => "/remote/archive.tar.gz",
       prepare: async () => "migration-guid-123",
       conflicts: async () => ({ stdout: "", stderr: "" }),
-      mappingRecords: async () => ({ stdout: "", stderr: "" }),
+      mappingRecords: async () => ({
+        stdout:
+          "model_name,source_url,target_url,state\nrepository,https://gitlab.example/group/project,,exported\n",
+        stderr: "",
+      }),
       map: async () => ({ stdout: "", stderr: "" }),
       import: async () => ({ stdout: "", stderr: "" }),
       repositoryAudit: async () => importedRepository,
@@ -446,7 +450,7 @@ describe("GHES import execution", () => {
       const ssh = source.createSshClient({} as never);
       const calls: string[] = [];
       const csv =
-        "model_name,source_url,target_url,state\nrepository,https://bb/project,,exported\nteam,https://bb/admin/groups/view?name=known#PROJ,,exported\nteam,https://bb/admin/groups/view?name=unknown#PROJ,,exported\n";
+        "model_name,source_url,target_url,state\nrepository,https://bb/project,,exported\nteam,https://bb/admin/groups/view?name=known#PROJ,,exported\n";
       source.localMappingRecords = async (path) => {
         expect(path).toBe(archivePath);
         calls.push("local");
@@ -457,7 +461,7 @@ describe("GHES import execution", () => {
         expect(include).toBe(true);
         calls.push("audit");
         return {
-          stdout: csv,
+          stdout: csv + "team,https://bb/admin/groups/view?name=unknown#PROJ,,exported\n",
           stderr: "",
         };
       };
@@ -487,14 +491,12 @@ describe("GHES import execution", () => {
         { id: record.id, sourceProvider: record.sourceProvider, emit: () => {} },
         source,
       );
-      expect(calls).toEqual(
-        blocked ? ["local", "audit", "map", "conflicts"] : ["local", "map", "conflicts", "import"],
-      );
+      expect(calls).toEqual(blocked ? ["local", "audit"] : ["local", "map", "conflicts", "import"]);
       // The unapproved team is a missing decision, named; nothing was imported.
-      expect(result.state).toBe(blocked ? "failed" : "succeeded");
+      expect(result.state).toBe(blocked ? "reconciliation_required" : "succeeded");
       if (blocked)
         expect(result.failureReason).toBe(
-          "1 decision needed before GHES import migration-guid-123: unknown already exists in target. Nothing was imported. The prepared archive is kept on GHES.",
+          "1 decision needed before GHES import migration-guid-123: unknown has no approved mapping. Nothing was imported. The prepared archive is kept on GHES.",
         );
       expect(getGhesImportJobByMigrationId(sibling.id)).toBeNull();
     },
@@ -535,7 +537,11 @@ describe("GHES import execution", () => {
     };
     ssh.mappingRecords = async () => {
       calls.push("audit");
-      return { stdout: "", stderr: "" };
+      return {
+        stdout:
+          "model_name,source_url,target_url,state\nrepository,https://gitlab.example/group/project,,exported\n",
+        stderr: "",
+      };
     };
     ssh.map = async (_guid, csv) => {
       expect(csv).toContain(
@@ -634,7 +640,7 @@ describe("GHES import execution", () => {
       return { stdout, stderr: "" };
     };
     ssh.mappingRecords = async () => ({
-      stdout: `${header}organization,https://gitlab.example/group,https://ghes.example/group,import\n`,
+      stdout: `${header}organization,https://gitlab.example/group,https://ghes.example/group,import\nrepository,https://gitlab.example/group/project,,rename\n`,
       stderr: "",
     });
     ssh.map = async (_guid, csv) => {

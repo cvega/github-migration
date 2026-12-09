@@ -3,7 +3,7 @@ import { parse } from "csv-parse/sync";
 import type { GhesDecision } from "$lib/migrate/ghes-decisions";
 import { mappingKey } from "$lib/source/mapping-key";
 import {
-  approvedBitbucketRecords,
+  archiveMappingRecords,
   buildGhesMigrationMap,
   checkGhesRows,
   countGhesAuditFailures,
@@ -279,7 +279,7 @@ describe("GHES keep-separate decisions in the map", () => {
         "https://bb/rest/api/1.0",
       ),
     ).toEqual([]);
-    expect(approvedBitbucketRecords(records, users, new Map())).toContain(
+    expect(archiveMappingRecords(records, { users, teams: new Map() })).toContain(
       "user,https://bb/users/jsmith",
     );
   });
@@ -387,11 +387,12 @@ describe("exact ghe-migrator source keys", () => {
       "user,https://bb.example/users/Jane,,exported\n" +
       "team,https://bb.example/admin/groups/view?name=Release%20Team#P,,exported\n" +
       "team,https://bb.example/admin/groups/view?name=Release+Team#P,,exported\n";
-    const output = approvedBitbucketRecords(
-      records,
-      mapped([["https://bb.example/users/jane", "jane"]]),
-      mapped([["https://bb.example/admin/groups/view?name=Release%20Team#P", "release-team"]]),
-    );
+    const output = archiveMappingRecords(records, {
+      users: mapped([["https://bb.example/users/jane", "jane"]]),
+      teams: mapped([
+        ["https://bb.example/admin/groups/view?name=Release%20Team#P", "release-team"],
+      ]),
+    });
     expect(output).toContain("user,https://bb.example/users/jane,");
     expect(output).not.toContain("users/Jane");
     expect(output).toContain("name=Release%20Team#P");
