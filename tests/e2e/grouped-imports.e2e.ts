@@ -145,6 +145,10 @@ for (const width of [390, 1440]) {
 		await expect(page.getByText("200 repositories in 4 imports")).toBeVisible();
 		await expect(stopped).toContainText("Needs an administrator");
 		await expect(stopped).toContainText("Its outcome requires manual verification.");
+		const waitNotice = "Later imports in this batch wait until an administrator resolves this one.";
+		const failureMessage = stopped.locator("p").filter({ hasText: afterStart.failureMessage });
+		await expect(failureMessage.locator("xpath=following-sibling::*[1]")).toHaveText(waitNotice);
+		await expect(needsReview.getByText(waitNotice, { exact: true })).toHaveCount(0);
 		await expect(stopped.getByRole("button")).toHaveCount(1);
 		await expect(stopped.getByRole("listitem")).toHaveCount(0);
 		await expect(needsReview).toContainText("j.doe, ops-bot, a.lee, m.kim, r.patel and 2 more");
