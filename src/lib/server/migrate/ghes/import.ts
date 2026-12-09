@@ -47,6 +47,7 @@ import { checkGroupedArchive } from "./grouped-archive";
 import {
   checkDecisions,
   checkGroupedExportBeforeUpload,
+  checkSeparateTargets,
   claimedGroupMembers,
   groupedRepositories,
 } from "./grouped-check";
@@ -67,6 +68,7 @@ import {
   getGhesPendingDecisions,
   gitlabArchiveBase,
   MalformedGhesRow,
+  unconfirmedCreation,
 } from "./mapping";
 import {
   type GhesCommandResult,
@@ -74,6 +76,7 @@ import {
   GhesOutputEncodingError,
   type GhesSshClient,
 } from "./ssh";
+import { type AccountFetch, SuspensionUnconfirmed, suspendCreatedAccount } from "./suspension";
 
 const EXPORT_POLL_INTERVAL_MS = 5_000;
 const exportTimeoutMs = config.timeouts.ghesExportMs;
@@ -216,6 +219,7 @@ export interface ExporterGhesSourceAdapter {
   assertSource(migration: Migration): void;
   createWorker(config: GhesTargetConnectionConfig): ExporterWorker;
   createSshClient(config: GhesTargetConnectionConfig): GhesImportClient;
+  accountFetch?: AccountFetch;
   verifyTargetUser?(config: GhesTargetConnectionConfig, login: string): Promise<void>;
   targetTeamExists?(
     config: GhesTargetConnectionConfig,
@@ -256,6 +260,8 @@ interface ImportRun {
 /** A run whose target configuration and source were validated. */
 interface StartedImport extends ImportRun {
   config: GhesTargetConnectionConfig;
+  separate: Map<string, string>;
+  importStarted?: number;
   sharedSourceWebUrl?: string;
   archiveRows?: ReturnType<typeof archiveDestinationRows>;
   worker: ExporterWorker;
@@ -340,7 +346,7 @@ function startImport(run: ImportRun): StartedImport {
     );
   }
   const worker = run.source.createWorker(config);
-  return Object.assign(run, { config, worker });
+  return Object.assign(run, { config, worker, separate: new Map<string, string>() });
 }
 
 /** Whether a saved checkpoint is discarded so the import starts again from a new export. */
@@ -735,6 +741,8 @@ function decisionVerifier(
           decision.decision !== "map" && (await lookups.exists(decision.target, kind)),
         );
       }
+      if (kind === "user" && decision.decision === "separate")
+        run.separate.set(identity, decision.target);
       if (checked.get(key))
         taken.push({
           kind,
@@ -1056,6 +1064,7 @@ async function executeShared(
       run.source.provider,
       base,
       run.config.profile.webUrl,
+      (login) => targetLookups(run).exists(login, "user"),
     );
     allowUpload = result.allowUpload;
     if (result.message) return getMigration(run.migration.id)!;
@@ -1173,7 +1182,10 @@ async function settleShared(run: StartedImport, error: unknown) {
     return settleLocalGroupExport(run, job, error);
   if (job && (job.phase === "importing" || AFTER_IMPORT_PHASES.includes(job.phase))) {
     const host = new URL(run.config.profile.webUrl).host;
-    const reason = `This import stopped after it started on ${host}. Its repositories stay locked there. An administrator needs to check the import on ${host} before it can go further.`;
+    const reason =
+      error instanceof SuspensionUnconfirmed
+        ? error.message
+        : `This import stopped after it started on ${host}. Its repositories stay locked there. An administrator needs to check the import on ${host} before it can go further.`;
     updateGhesImportJobCheckpoint(job.id, job.phase, { failureReason: reason });
     return settled(migration, "reconciliation_required", reason);
   }
@@ -1192,8 +1204,9 @@ async function importArchive(
   job: GhesImportJob,
   guid: string,
 ): Promise<GhesImportJob> {
-  updateGhesImportJobCheckpoint(job.id, "importing");
+  updateGhesImportJobCheckpoint(job.id, "importing", { requiresSuspension: run.separate.size > 0 });
   announce(run, "importing", "Importing archive into GHES", "IMPORTING_GIT");
+  run.importStarted = Date.now();
   await appliance.ssh.import(appliance.remoteArchivePath, guid);
   updateGhesImportJobCheckpoint(job.id, "auditing");
   run.signal?.throwIfAborted();
@@ -1274,12 +1287,44 @@ async function unlockRepository(
   await unlockGuid(run, appliance, job, guid);
 }
 
+async function verifySeparateAccounts(run: StartedImport, appliance: Appliance, guid: string) {
+  if (!run.separate.size && !reloadJob(run.migration.id).requiresSuspension) return;
+  // Recovery has no witnessed import start or approved source bindings. Keep the lock.
+  if (run.importStarted === undefined || !run.separate.size)
+    throw new SuspensionUnconfirmed(
+      guid,
+      "the imported accounts",
+      "the original import checks are unavailable",
+    );
+  let suspect = [...run.separate.values()].slice(0, MAX_REASON_DECISIONS).join(", ");
+  try {
+    const audit = await appliance.ssh.mappingRecords(guid, true);
+    suspect = unconfirmedCreation(audit.stdout, run.separate, run.config.profile.webUrl) ?? "";
+  } catch {
+    // Only the approved logins are safe to include in the administrator's diagnostic.
+  }
+  if (suspect)
+    throw new SuspensionUnconfirmed(guid, suspect, "creation by this import is unconfirmed");
+  for (const login of run.separate.values())
+    await suspendCreatedAccount(
+      run.config,
+      guid,
+      login,
+      run.importStarted,
+      (message) => announce(run, "auditing", message),
+      run.signal,
+      run.source.accountFetch,
+    );
+}
+
 async function unlockGuid(
   run: StartedImport,
   appliance: Appliance,
   job: GhesImportJob,
   guid: string,
 ) {
+  run.signal?.throwIfAborted();
+  await verifySeparateAccounts(run, appliance, guid);
   run.signal?.throwIfAborted();
   updateGhesImportJobCheckpoint(job.id, "unlocking");
   announce(run, "unlocking", "Unlocking imported GHES repository");
@@ -1298,13 +1343,7 @@ async function checkArchivePreflight(run: StartedImport, job: GhesImportJob, pat
   const repo = `${sourceOrg}/${sourceRepo}`;
   const choice = tryParsePersistedRequestOptions(requestOptions)?.targetRepoVisibility ?? "private";
   const raw = { user: new Set<unknown>(), team: new Set<unknown>() };
-  const local =
-    ["archive_ready", "archive_review"].includes(job.phase) &&
-    supportsGroupedImports(
-      run.migration.sourceProvider,
-      run.migration.targetPlatform,
-      run.migration.sourceApiUrl,
-    );
+  const beforeUpload = job.phase !== "preparing";
   if (job.phase === "archive_review" && (await hashArchive(path, run.signal)) !== job.archiveSha256)
     throw new GhesImportDiagnostic(
       "The kept export changed. Restart the migration to export again.",
@@ -1312,7 +1351,7 @@ async function checkArchivePreflight(run: StartedImport, job: GhesImportJob, pat
   const { allPrivate, ownership, noOrganization } = await inspectRepositoryArchive(
     path,
     run.signal,
-    local ? (kind, url) => raw[kind].add(url) : undefined,
+    beforeUpload ? (kind, url) => raw[kind].add(url) : undefined,
   ).catch((error) => {
     if (job.phase === "preparing" && job.ghesImportId && error instanceof UnreadableArchive) {
       throw new SavedArchiveReview(
@@ -1346,23 +1385,42 @@ async function checkArchivePreflight(run: StartedImport, job: GhesImportJob, pat
     run.migration.targetOrg,
     run.migration.targetRepo,
   );
-  return local ? decisionCheck(run, raw, repo, ownership.repository) : undefined;
+  return beforeUpload
+    ? decisionCheck(run, raw, repo, ownership.repository, job.phase === "transferring")
+    : undefined;
 }
 
-function decisionCheck(
+async function decisionCheck(
   run: StartedImport,
   raw: Record<ArchivedIdentity["kind"], Set<unknown>>,
   repo: string,
   repository: string,
+  priorTransfer: boolean,
 ) {
   const suffix = `/${repo}`;
   const base = repository.endsWith(suffix) ? repository.slice(0, -suffix.length) : "";
   const identities: ArchivedIdentity[] = [];
   for (const kind of ["user", "team"] as const)
     for (const url of raw[kind]) identities.push(archiveIdentity(run.migration, base, kind, url));
+  const free = await checkSeparateTargets(run.migration, identities, (login) =>
+    targetLookups(run).exists(login, "user"),
+  );
+  const localDecisions = supportsGroupedImports(
+    run.migration.sourceProvider,
+    run.migration.targetPlatform,
+    run.migration.sourceApiUrl,
+  );
   return () => {
     run.signal?.throwIfAborted();
-    const reason = checkDecisions(run.migration, identities, true);
+    const occupied = free();
+    if (occupied) {
+      if (priorTransfer)
+        throw new ReconciliationRequiredError("A prior transfer requires review. " + occupied);
+      pauseGroupedMapping(run.migration.id, null, occupied, identities, true);
+      throw new LocalArchiveReview(occupied);
+    }
+    const reason =
+      localDecisions && !priorTransfer && checkDecisions(run.migration, identities, true);
     if (reason) throw new LocalArchiveReview(reason);
     return true;
   };
@@ -1449,6 +1507,7 @@ function uncertainApplianceStep(error: unknown, current: GhesImportJob | null): 
  */
 function failureReason(error: unknown, current: GhesImportJob | null, aborted: boolean): string {
   if (
+    error instanceof SuspensionUnconfirmed ||
     error instanceof ImportedOwnerUnconfirmed ||
     (isKnownFailure(error) && error.code === "export-preflight")
   )

@@ -30,7 +30,7 @@ export const MIGRATE_DURABLE_TABLES = [
     name: "ghes_import_jobs",
     purpose: "Durable exporter-to-GHES import state",
     notes:
-      "Stores exporter identity, archive path and hash, ghe-migrator GUID, source lock state, phase (including a shared import paused for mapping decisions), and failure reason",
+      "Stores exporter identity, archive path and hash, ghe-migrator GUID, required user suspension, source lock state, phase (including a shared import paused for mapping decisions), and failure reason",
   },
   {
     name: "ghes_batch_grouping",
@@ -100,6 +100,7 @@ const MIGRATE_DDL = `
     archive_path TEXT,
     archive_sha256 TEXT,
     review_identities TEXT,
+    requires_suspension INTEGER NOT NULL DEFAULT 0 CHECK (requires_suspension IN (0,1)),
     ghes_import_id TEXT,
     source_was_archived INTEGER,
     failure_reason TEXT,
@@ -227,7 +228,7 @@ export function pruneTerminalMigrationHistory(
 /** Migrate domain store descriptor — see `$lib/server/schemas`. */
 export const migrateStore: DomainStore = {
   domain: "migrate",
-  version: 26,
+  version: 27,
   tables: MIGRATE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(MIGRATE_DDL)).immediate();
