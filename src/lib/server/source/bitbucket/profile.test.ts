@@ -660,6 +660,41 @@ describe("Data Center profile identities", () => {
       jsonResponse({}, 404),
       page([{ id: "commit" }]),
       page([]),
+      page([{ latestCommit: "aa" }], { isLastPage: false, nextPageStart: 51 }),
+      page([{ id: "aa", parents: [{ id: "bb" }], properties: { commentCount: 5 } }], {
+        isLastPage: false,
+        nextPageStart: 32,
+      }),
+      jsonResponse({
+        diffs: [
+          { source: { toString: "old.ts" }, destination: { toString: "src/new file.ts" } },
+          { destination: { toString: "image.png" } },
+        ],
+      }),
+      jsonResponse({
+        diffs: [
+          {
+            lineComments: [{ author: user("commit-line"), comments: [] }],
+            fileComments: [
+              {
+                author: user("commit-file"),
+                comments: [{ author: user("commit-reply"), comments: [] }],
+              },
+            ],
+          },
+        ],
+      }),
+      jsonResponse({
+        diffs: [
+          {
+            binary: true,
+            fileComments: [{ author: user("binary-only"), comments: [] }],
+          },
+        ],
+      }),
+      page([{ id: "bb", parents: [], author: user("raw-git-author") }]),
+      page([{ latestCommit: "cc" }]),
+      page([{ id: "aa", parents: [{ id: "bb" }], properties: { commentCount: 5 } }]),
     ]);
     const record = (await collectBitbucketIdentities(client, inventory(), {})).get("7");
     const names = [
@@ -681,9 +716,12 @@ describe("Data Center profile identities", () => {
       "merger",
       "approver",
       "unapprover",
+      "commit-line",
+      "commit-file",
+      "commit-reply",
     ];
     expect(record?.people).toEqual({
-      kind: "at-least",
+      kind: "exact",
       records: names.map((login) => ({
         login,
         displayName: login === "jane_work" ? "jane@work" : login,
@@ -714,6 +752,33 @@ describe("Data Center profile identities", () => {
     expect(calls[13]?.searchParams.get("state")).toBe("ALL");
     expect(calls[14]?.searchParams.get("limit")).toBe("1");
     expect(calls.some((url) => url.pathname.endsWith("/13/activities"))).toBe(false);
+    expect(
+      calls
+        .filter((url) => url.pathname.includes("/commits/aa/diff"))
+        .map((url) => [
+          url.pathname.split("/diff")[1],
+          url.searchParams.get("since"),
+          url.searchParams.get("withComments"),
+        ]),
+    ).toEqual([
+      ["", "bb", "true"],
+      ["/src/new%20file.ts", "bb", "true"],
+      ["/image.png", "bb", "true"],
+    ]);
+    expect(
+      calls
+        .filter((url) => url.pathname.endsWith("/branches"))
+        .map((url) => url.searchParams.get("start")),
+    ).toEqual(["0", "51"]);
+    expect(
+      calls
+        .filter((url) => url.searchParams.has("until"))
+        .map((url) => [url.searchParams.get("until"), url.searchParams.get("start")]),
+    ).toEqual([
+      ["aa", "0"],
+      ["aa", "32"],
+      ["cc", "0"],
+    ]);
     expect(inits.every((init) => init.method === "GET")).toBe(true);
   });
 
@@ -736,6 +801,7 @@ describe("Data Center profile identities", () => {
       page([{ ...pr, id: 13 }]),
       page([{ id: "commit" }]),
       page([{ action: "COMMENTED", comment: { author: user("second-page"), comments: [] } }]),
+      page([]),
     ]);
     const record = (await collectBitbucketIdentities(client, inventory(), {})).get("7");
     expect(record?.people).toEqual({
@@ -765,6 +831,7 @@ describe("Data Center profile identities", () => {
       page([{ type: "pull-request-only", groups: ["visible"], users: [] }]),
       page([user("visible-member")]),
       page([]),
+      page([]),
     ]);
     const record = (await collectBitbucketIdentities(client, inventory(), {})).get("7");
     expect(record?.teams).toEqual({
@@ -773,7 +840,7 @@ describe("Data Center profile identities", () => {
     });
   });
 
-  test("an empty set of matches remains incomplete without commit comment traversal", async () => {
+  test("retains visible commit comment evidence across truncated and forbidden diffs", async () => {
     const { client } = clientWithResponses([
       page([user("migration-user")]),
       page([]),
@@ -783,11 +850,25 @@ describe("Data Center profile identities", () => {
       page([]),
       page([]),
       page([]),
+      page([{ latestCommit: "aa" }]),
+      page([{ id: "aa", parents: [], properties: { commentCount: 2 } }]),
+      jsonResponse({
+        diffs: [{ destination: { toString: "denied.ts" } }, { source: { toString: "removed.ts" } }],
+      }),
+      denied(),
+      jsonResponse({
+        truncated: true,
+        diffs: [
+          {
+            fileComments: [{ author: user("visible"), comments: [] }],
+          },
+        ],
+      }),
     ]);
     const record = (await collectBitbucketIdentities(client, inventory(), {})).get("7");
     expect(record?.people).toMatchObject({
       kind: "at-least",
-      records: [{ login: "migration-user" }],
+      records: [{ login: "migration-user" }, { login: "visible" }],
     });
     expect(record?.teams).toEqual({ kind: "exact", records: [] });
   });

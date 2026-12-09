@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { CollectionEvidence } from "$lib/server/core/http/collection-evidence";
-import type { ApiQuery } from "$lib/server/core/http/path";
+import { type ApiQuery, assertSafeApiPath } from "$lib/server/core/http/path";
 import { mappingKey } from "$lib/source/mapping-key";
 import type { NumericObservation, SourceNamespaceInventory } from "$lib/source/types";
 import {
@@ -29,6 +29,23 @@ const activity = z.looseObject({
   comment: z.unknown().optional(),
 });
 const comment = z.object({ author: user.nullish(), comments: z.array(z.unknown()) });
+const commitId = z.string().regex(/^[0-9a-f]+$/i);
+const branch = z.object({ latestCommit: commitId });
+const commit = z.object({
+  id: commitId,
+  properties: z.record(z.string(), z.unknown()).nullish(),
+  parents: z.array(z.object({ id: commitId })),
+});
+const diff = z.object({ truncated: z.boolean().optional(), diffs: z.array(z.unknown()) });
+const diffPath = z.object({ toString: name });
+const filePath = z.object({ source: diffPath.nullish(), destination: diffPath.nullish() });
+const truncated = z.object({ truncated: z.boolean().optional() });
+const fileDiff = truncated.extend({
+  binary: z.boolean().optional(),
+  lineComments: z.array(z.unknown()).nullish(),
+  fileComments: z.array(z.unknown()).nullish(),
+  hunks: z.array(truncated.extend({ segments: z.array(truncated).optional() })).optional(),
+});
 const activityActors = new Set(["APPROVED", "UNAPPROVED", "DECLINED", "MERGED", "REOPENED"]);
 const accessPermissions = new Set(["PROJECT_READ", "PROJECT_WRITE", "PROJECT_ADMIN"]);
 
@@ -58,6 +75,14 @@ function apiReader(client: BitbucketServerClient, signal?: AbortSignal) {
       }
     },
     restrictions: (path: string) => client.paginateBranchRestrictions(path, { signal }),
+    getDiff: async (path: string, since: string | undefined, evidence: CollectionEvidence) => {
+      const response = diff.parse(
+        await client.get(path, { since, withComments: true }, { signal }),
+      );
+      if (response.truncated)
+        evidence.recordUnavailable({ kind: "unavailable", reason: "not-reported" });
+      return response.diffs;
+    },
     async hasCommits(path: string) {
       try {
         for await (const rows of pages(`${path}/commits`, { limit: 1 })) {
@@ -84,6 +109,89 @@ function collectCommentAuthors(entry: unknown, add: AddPerson, evidence: Collect
     if (parsed.data.author) add(parsed.data.author);
     for (const reply of parsed.data.comments) pending.push(reply);
   }
+}
+
+function commitFilePath(base: string, entry: unknown): string | undefined {
+  const { source, destination } = filePath.parse(entry);
+  const path = (destination ?? source)?.toString;
+  if (!path) return;
+  try {
+    const encoded = `${base}/${path.split("/").map(encodeURIComponent).join("/")}`;
+    assertSafeApiPath(encoded, "Bitbucket Server API");
+    return encoded;
+  } catch (error) {
+    if (!(error instanceof TypeError || error instanceof URIError)) throw error;
+  }
+}
+
+async function collectCommitDiff(
+  read: Reader,
+  path: string,
+  since: string | undefined,
+  evidence: CollectionEvidence,
+  add: AddPerson,
+) {
+  for (const entry of await read.getDiff(path, since, evidence)) {
+    await evidence.inspect(read.signal, async () => {
+      const file = commitFilePath(path, entry);
+      if (!file) {
+        evidence.recordUnavailable({ kind: "unavailable", reason: "malformed" });
+        return;
+      }
+      const files = await read.getDiff(file, since, evidence);
+      if (!files.length) evidence.recordUnavailable({ kind: "unavailable", reason: "malformed" });
+      for (const entry of files) {
+        await evidence.inspect(read.signal, async () => {
+          const row = fileDiff.parse(entry);
+          if (
+            row.truncated ||
+            row.hunks?.some((h) => h.truncated || h.segments?.some((s) => s.truncated))
+          ) {
+            evidence.recordUnavailable({ kind: "unavailable", reason: "not-reported" });
+          }
+          for (const comment of row.lineComments ?? [])
+            collectCommentAuthors(comment, add, evidence);
+          if (!row.binary) {
+            for (const comment of row.fileComments ?? [])
+              collectCommentAuthors(comment, add, evidence);
+          }
+        });
+      }
+    });
+  }
+}
+
+function collectCommitComments(
+  read: Reader,
+  path: string,
+  evidence: CollectionEvidence,
+  add: AddPerson,
+) {
+  const tips = new Set<string>();
+  const commits = new Set<string>();
+  // bbs-exporter scans each branch tip and reads file and line threads from first-parent diffs.
+  return read.list(evidence, `${path}/branches`, async (entry) => {
+    const { latestCommit } = branch.parse(entry);
+    if (tips.has(latestCommit)) return;
+    tips.add(latestCommit);
+    await read.list(
+      evidence,
+      `${path}/commits`,
+      async (entry) => {
+        const row = commit.parse(entry);
+        if (!row.properties || !("commentCount" in row.properties) || commits.has(row.id)) return;
+        commits.add(row.id);
+        await collectCommitDiff(
+          read,
+          `${path}/commits/${row.id}/diff`,
+          row.parents[0]?.id,
+          evidence,
+          add,
+        );
+      },
+      { until: latestCommit },
+    );
+  });
 }
 
 function collectPullRequests(
@@ -215,8 +323,7 @@ async function repositoryIdentities(
   const groupCoverage = teamEvidence.observation(new Map());
   if (groupCoverage.kind === "unavailable") peopleEvidence.recordUnavailable(groupCoverage);
   await collectPullRequests(read, repo, peopleEvidence, add);
-  // The image also exports commit-comment authors and replies. Their traversal is separate.
-  peopleEvidence.markIncomplete();
+  await collectCommitComments(read, repo, peopleEvidence, add);
   return { people: peopleEvidence.observation(people), teams: teamEvidence.observation(teams) };
 }
 

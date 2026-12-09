@@ -79,6 +79,7 @@ test.each([
       "/projects/7/merge_requests/13/approvals": { approved_by: [{ user: account("approver") }] },
       "/projects/7/merge_requests/14/notes": [],
       "/projects/7/merge_requests/14/approvals": { approved_by: [] },
+      "/projects/7/repository/commits/c/comments": [{ author: account("later-commit-commenter") }],
     };
     const { records, calls } = await collect((path, page) => {
       if (path === "/projects/7/issues") {
@@ -100,6 +101,20 @@ test.each([
             )
           : Response.json([{ iid: 12, author: account("second-page-author") }]);
       }
+      if (path === "/projects/7/repository/commits") {
+        return page === "1"
+          ? Response.json([{ id: "ab", author_name: "raw-git-author" }], {
+              headers: { "X-Next-Page": "2" },
+            })
+          : Response.json([{ id: "c" }]);
+      }
+      if (path === "/projects/7/repository/commits/ab/comments") {
+        return page === "1"
+          ? Response.json([{ author: account("commit-commenter") }], {
+              headers: { "X-Next-Page": "2" },
+            })
+          : Response.json([{ author: account("later-commenter") }, { author: null }]);
+      }
       if (!(path in routes)) throw new Error(`Unexpected path ${path}`);
       return Response.json(routes[path]);
     }, base);
@@ -119,15 +134,18 @@ test.each([
       })),
     );
     const people = records?.people;
-    if (people?.kind !== "at-least") throw new Error("Expected incomplete commit comment coverage");
+    if (people?.kind !== "exact") throw new Error("Expected complete actor coverage");
     expect(people.records.map((p) => p.login).sort()).toEqual([
       "active-unmapped",
       "alice",
       "co-owner",
+      "commit-commenter",
       "developer",
       "exporter",
       "issue-assignee",
       "issue-commenter",
+      "later-commenter",
+      "later-commit-commenter",
       "mr-assignee",
       "mr-author",
       "owner",
@@ -233,12 +251,30 @@ test("collects the personal namespace owner and skips disabled issue and MR endp
     if (path === "/user") return Response.json(account("exporter"));
     return Response.json([]);
   });
-  expect(calls).toHaveLength(3);
+  expect(calls).toHaveLength(4);
   expect(records?.people).toMatchObject({
-    kind: "at-least",
+    kind: "exact",
     records: [{ login: "owner" }, { login: "exporter" }],
   });
   expect(records?.teams).toEqual({ kind: "exact", records: [] });
+});
+
+test("retains commit comment authors when a later comments page is forbidden", async () => {
+  const { records } = await collect((path, page) => {
+    if (path === "/user") return Response.json(account("exporter"));
+    if (path === "/projects/7") return Response.json(project);
+    if (path.endsWith("/repository/commits")) return Response.json([{ id: "ab" }]);
+    if (path.endsWith("/ab/comments")) {
+      return page === "1"
+        ? Response.json([{ author: account("visible") }], { headers: { "X-Next-Page": "2" } })
+        : new Response(null, { status: 403 });
+    }
+    return Response.json([]);
+  });
+  expect(records?.people).toMatchObject({
+    kind: "at-least",
+    records: [{ login: "exporter" }, { login: "visible" }],
+  });
 });
 
 test("propagates cancellation during pagination", async () => {

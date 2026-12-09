@@ -42,6 +42,7 @@ const issue = z.object({
   assignee: user.nullish(),
 });
 const note = z.object({ author: user.nullable() });
+const commit = z.object({ id: z.string().regex(/^[0-9a-f]+$/i) });
 const authenticatedUser = user.extend({ is_admin: z.boolean().optional() });
 
 // gl-exporter v1.7.17 ProjectExporter::PERMISSION_MAP.
@@ -160,6 +161,24 @@ async function collectTeams(
   return { details, teams: observed };
 }
 
+function collectCommitComments(
+  client: GitLabClient,
+  path: string,
+  options: Options,
+  evidence: CollectionEvidence,
+  add: AddPerson,
+) {
+  // gl-exporter lists commits without a ref, which selects the default branch.
+  const commits = `${path}/repository/commits`;
+  return collectList(client, options, evidence, commits, async (entry) => {
+    const { id } = commit.parse(entry);
+    await collectList(client, options, evidence, `${commits}/${id}/comments`, (entry) => {
+      const { author } = note.parse(entry);
+      if (author) add(author);
+    });
+  });
+}
+
 async function projectIdentities(
   client: GitLabClient,
   id: string,
@@ -193,8 +212,7 @@ async function projectIdentities(
   if ("username" in account) addPerson(account);
   else evidence.recordUnavailable(account);
 
-  // Commit comment authors are part of the export and are outside this traversal.
-  evidence.markIncomplete();
+  await collectCommitComments(client, path, options, evidence, addPerson);
   return { people: evidence.observation(people), teams };
 }
 
