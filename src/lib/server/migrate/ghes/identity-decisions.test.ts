@@ -196,7 +196,7 @@ interface Harness {
   run(): Promise<Migration>;
 }
 
-function harness(edition: Edition, id: string): Harness {
+function harness(edition: Edition, id: string, archived: Kind[] = []): Harness {
   const record = migration(edition, id);
   insertMigration(record);
   const calls: string[] = [];
@@ -215,7 +215,9 @@ function harness(edition: Edition, id: string): Harness {
     cancel: async () => {},
     cleanup: async () => {},
   };
-  const records = `model_name,source_url,target_url,state\norganization,${edition.organization},,exported\nrepository,${edition.repository},,exported\nuser,${edition.user},,exported\nteam,${edition.team},,exported\n`;
+  const records =
+    `model_name,source_url,target_url,state\norganization,${edition.organization},,exported\nrepository,${edition.repository},,exported\n` +
+    archived.map((kind) => `${kind},${edition[kind]},,exported\n`).join("");
   const ssh: GhesImportClient = {
     connect: async () => {},
     disconnect: () => {},
@@ -233,9 +235,10 @@ function harness(edition: Edition, id: string): Harness {
       log("ssh.conflicts");
       return { stdout: conflicts.shift() ?? HEADER, stderr: "" };
     },
-    mappingRecords: async () => {
+    mappingRecords: async (_guid, includeIdentities) => {
+      expect(includeIdentities).toBe(true);
       log("ssh.mappingRecords");
-      return edition.upfront ? { stdout: records, stderr: "" } : EMPTY;
+      return { stdout: records, stderr: "" };
     },
     map: async () => {
       log("ssh.map");
@@ -251,6 +254,7 @@ function harness(edition: Edition, id: string): Harness {
     removeArchive: async () => EMPTY,
   };
   const source: ExporterGhesSourceAdapter = {
+    conflictBasedCloudIdentities: edition.apiUrl === BITBUCKET_CLOUD_API_URL,
     provider: edition.provider,
     displayName: edition.name,
     getConfig: () =>
@@ -339,6 +343,29 @@ const CASES = EDITIONS.flatMap((edition) =>
 );
 
 describe("GHES identity decisions missing at import", () => {
+  test.each(EDITIONS.slice(0, 3))(
+    "$name: decisions for archive-only people and teams gate import",
+    async (edition) => {
+      const h = harness(edition, "archive-only", ["user", "team"]);
+      approve(h, edition, "user", "approved-user");
+      expect((await h.run()).failureReason).toContain(
+        "project_admin_access has no approved mapping",
+      );
+      expect(h.calls.filter((call) => /ssh\.(map|import)@/.test(call))).toEqual([]);
+      approve(h, edition, "team", "approved-team");
+      let sent = "";
+      h.ssh.map = async (_guid, csv) => {
+        sent = csv;
+        return EMPTY;
+      };
+      expect((await h.run()).state).toBe("succeeded");
+      expect(sent).toContain(`user,${edition.user},https://ghes.example/approved-user,map`);
+      expect(sent).toContain(
+        `team,${edition.team},https://ghes.example/orgs/target/teams/approved-team,merge`,
+      );
+    },
+  );
+
   test.each(CASES)(
     "$edition.name: an unapproved $kind (after a mapping pass: $late) fails with its name and no import",
     async ({ edition, kind, late }) => {
@@ -1131,7 +1158,7 @@ describe("GHES keep-separate decisions at import", () => {
   test.each(EDITIONS)(
     "$name: a user kept separate is renamed to the chosen login and imported",
     async (edition) => {
-      const h = harness(edition, "separate-user");
+      const h = harness(edition, "separate-user", ["user"]);
       const name = separateLogin(edition);
       keepSeparate(h, edition, name);
       const { maps, lookups } = observe(h);
@@ -1154,7 +1181,7 @@ describe("GHES keep-separate decisions at import", () => {
   test.each(EDITIONS)(
     "$name: an approved team is merged, never renamed, and needs no name lookup",
     async (edition) => {
-      const h = harness(edition, "team-merge");
+      const h = harness(edition, "team-merge", ["team"]);
       approve(h, edition, "team", "project_admin_access");
       const { maps, lookups } = observe(h);
       if (!edition.upfront) h.conflicts.push(`${HEADER}${conflictRow(edition, "team")}`);
@@ -1173,7 +1200,7 @@ describe("GHES keep-separate decisions at import", () => {
   test.each(EDITIONS)(
     "$name: a user kept separate under a login GHES already has stops with that login and no map or import",
     async (edition) => {
-      const h = harness(edition, "separate-taken-user");
+      const h = harness(edition, "separate-taken-user", ["user"]);
       const name = separateLogin(edition);
       keepSeparate(h, edition, name);
       observe(h, new Set([name]));
@@ -1202,7 +1229,7 @@ describe("GHES keep-separate decisions at import", () => {
   test.each(EDITIONS)(
     "$name: a mapped user and a kept-separate user go out together in one map",
     async (edition) => {
-      const h = harness(edition, "separate-mixed");
+      const h = harness(edition, "separate-mixed", ["user"]);
       const other = edition.user.replace("jsmith", "alee");
       approve(h, edition, "user", "jsmith");
       saveApprovedMapping({
@@ -1329,7 +1356,7 @@ describe("GHES decision scope at import", () => {
   test.each(EDITIONS)(
     "$name: a user decided for another organization applies; a team merge stays with its organization",
     async (edition) => {
-      const h = harness(edition, "decision-scope");
+      const h = harness(edition, "decision-scope", ["user"]);
       // Both were decided while importing into another organization on the same instance.
       for (const kind of ["user", "team"] as const)
         saveApprovedMapping({
@@ -1379,7 +1406,7 @@ describe("GHES decision scope at import", () => {
       approve(h, edition, "team", "project_admin_access");
       h.calls.length = 0;
       maps.length = 0;
-      if (!edition.upfront) h.conflicts.push(reported);
+      h.conflicts.push(reported);
       expect((await h.run()).state).toBe("succeeded");
       expect(maps.join("")).toContain(`${edition.user},${TARGET.user},map`);
       expect(maps.join("")).toContain(`${edition.team},${TARGET.team},merge`);
@@ -1449,8 +1476,11 @@ test.each([EDITIONS[0]!, EDITIONS[2]!])(
         git_url: `tarball://root/repositories/group/${repo}.git`,
       };
     });
-    h.ssh.mappingRecords = async () => ({
-      stdout: HEADER + repos.map(({ url }) => `repository,${url},,rename\n`).join(""),
+    h.ssh.mappingRecords = async (_guid, identities) => ({
+      stdout:
+        HEADER +
+        repos.map(({ url }) => `repository,${url},,rename\n`).join("") +
+        (identities ? `user,${edition.user},,exported\nteam,${edition.team},,exported\n` : ""),
       stderr: "",
     });
     insertSavedMigration({
@@ -1495,7 +1525,6 @@ test.each([EDITIONS[0]!, EDITIONS[2]!])(
     });
     const map = () => runGroupedGhesImport(claims, base, h.source, insertEvent);
     try {
-      h.conflicts.push(HEADER + conflictRow(edition, "user"));
       expect((await map()).state).toBe("reconciliation_required");
       for (const id of ["first", "second"])
         expect(getMigration(id)).toMatchObject({
@@ -1543,7 +1572,7 @@ test.each([EDITIONS[0]!, EDITIONS[2]!])(
       claims = claim();
       expect(getGhesImportJobByMigrationId("first")).toEqual(checkpoint);
       approve(h, edition, "user", "approved-login");
-      h.conflicts.push(HEADER + conflictRow(edition, "user"));
+      approve(h, edition, "team", "approved-team");
       const maps: string[] = [];
       h.ssh.map = async (guid, csv) => {
         expect(guid).toBe(GUID);
@@ -1557,6 +1586,7 @@ test.each([EDITIONS[0]!, EDITIONS[2]!])(
           `repository,${repository(repo)},https://ghes.example/target/dst-${repo},rename`,
         );
       expect(maps[0]).toContain("approved-login");
+      expect(maps[0]).toContain("/teams/approved-team,merge");
       expect(h.calls.some((call) => call.startsWith("ssh.import@"))).toBe(true);
       expect(requeueGroupedMapping("first", () => true)).toBe(false);
     } finally {
@@ -1702,6 +1732,10 @@ async function sharedExecutorFixture() {
     };
     for (const name of names)
       files["repositories/group/" + name + ".git/HEAD"] = "ref: refs/heads/main";
+    h.ssh.mappingRecords = async () => ({
+      stdout: HEADER + names.map((name) => `repository,${repo(name).url},,exported\n`).join(""),
+      stderr: "",
+    });
     await Bun.write(path, Bun.gzipSync(await new Bun.Archive(files).bytes()));
   }
   await archive(ids);

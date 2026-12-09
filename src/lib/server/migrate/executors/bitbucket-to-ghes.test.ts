@@ -97,7 +97,7 @@ test("fails before export when the configured Bitbucket source changed", async (
 
 // Synthetic Data Center archive and appliance replies. Exercise the actual exporter
 // command builder, archive reader, SCP writer and ghe-migrator SSH client offline.
-test.each(["import", "audit", "public source"] as const)(
+test.each(["import", "audit", "public source", "missing decision"] as const)(
   "handles the Data Center archive and appliance outcome: %s",
   async (lost) => {
     const record = migration();
@@ -121,7 +121,11 @@ test.each(["import", "audit", "public source"] as const)(
         "repositories_1.json": JSON.stringify([
           { url: sourceRepo, owner: sourceOrg, private: lost !== "public source" },
         ]),
-        "teams_1.json": JSON.stringify([{ url: sourceTeam }, { url: `${sourceOrg}/groups/other` }]),
+        "teams_1.json": JSON.stringify(
+          lost === "missing decision"
+            ? [{ url: sourceTeam }, { url: sourceTeam.replace("maintainers", "other") }]
+            : [{ url: sourceTeam }],
+        ),
       }).bytes(),
     );
     const settings: BitbucketGhesTargetExecutionConfig = {
@@ -291,6 +295,12 @@ test.each(["import", "audit", "public source"] as const)(
         sourceProvider: record.sourceProvider,
         emit: () => {},
       });
+      if (lost === "missing decision") {
+        expect(first.failureReason).toContain("other has no approved mapping");
+        expect(checkpoint()?.ghesImportId).toBe(guid);
+        expect(trace.some((command) => /^ghe-migrator (map|import) /.test(command))).toBe(false);
+        return;
+      }
       if (lost === "public source") {
         expect(first.state).toBe("failed");
         expect(first.failureReason).toBe(

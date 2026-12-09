@@ -157,15 +157,16 @@ export function gitlabArchiveBase(
   return row.source_url.slice(0, -suffix.length);
 }
 
-/** A user or team that already exists on GHES and has no approved decision. */
+/** An archived or conflicting identity that needs an operator decision. */
 export interface GhesPendingDecision {
   kind: "user" | "team";
   /** The exact key a mapping is saved against, or null when the reported URL is rejected. */
   sourceIdentity: string | null;
-  /** The login or team slug that already exists on GHES. */
+  /** Safe login or team name to show the operator. */
   name: string;
   /** A user whose login GitHub reserves, so GHES cannot import it under that login. */
   reserved?: true;
+  archiveOnly?: true;
 }
 
 const GHES_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
@@ -204,7 +205,8 @@ export function getGhesPendingDecisions(
   publicBase?: string,
 ): GhesPendingDecision[] {
   const pending = new Map<string, GhesPendingDecision>();
-  for (const row of [...parseRows(conflictsCsv), ...parseRows(recordsCsv)]) {
+  const conflicts = new Set(parseRows(conflictsCsv));
+  for (const row of [...conflicts, ...parseRows(recordsCsv)]) {
     const kind = row.model_name;
     if (kind !== "user" && kind !== "team") continue;
     if (approvedTarget(row, kind === "user" ? userMappings : teamMappings)) continue;
@@ -219,7 +221,10 @@ export function getGhesPendingDecisions(
     const reserved =
       kind === "user" &&
       [sourceName, targetName].some((name) => name !== null && isReservedGhesLogin(name));
-    pending.set(`${kind}\0${key ?? row.source_url}`, {
+    const id = `${kind}\0${key ?? row.source_url}`;
+    if (pending.has(id)) continue;
+    pending.set(id, {
+      ...(conflicts.has(row) ? {} : { archiveOnly: true }),
       kind,
       sourceIdentity: key,
       name: targetName ?? sourceName,
@@ -229,20 +234,21 @@ export function getGhesPendingDecisions(
   return [...pending.values()];
 }
 
-export function approvedBitbucketRecords(
+export function archiveMappingRecords(
   csv: string,
-  users: ApprovedIdentities,
-  teams: ApprovedIdentities,
+  cloudApprovals?: { users: ApprovedIdentities; teams: ApprovedIdentities },
 ): string {
   const records = parseRows(csv).filter(
     (row) =>
       row.model_name === "organization" ||
       row.model_name === "repository" ||
-      (row.model_name === "user" && approvedTarget(row, users) !== undefined) ||
-      (row.model_name === "team" && approvedTarget(row, teams) !== undefined),
+      (row.model_name === "user" &&
+        (!cloudApprovals || approvedTarget(row, cloudApprovals.users) !== undefined)) ||
+      (row.model_name === "team" &&
+        (!cloudApprovals || approvedTarget(row, cloudApprovals.teams) !== undefined)),
   );
   if (!records.some((row) => row.model_name === "repository"))
-    throw new Error("GHES mapping audit returned no repository for the prepared Bitbucket archive");
+    throw new Error("GHES mapping audit returned no repository for the prepared archive");
   return stringify(records, { header: true, columns: Object.keys(records[0]!) });
 }
 

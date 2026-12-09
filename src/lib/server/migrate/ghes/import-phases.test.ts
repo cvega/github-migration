@@ -142,7 +142,7 @@ function harness(
     },
     mappingRecords: async () => {
       log("ssh.mappingRecords");
-      return EMPTY;
+      return importedRepository;
     },
     map: async () => {
       log("ssh.map");
