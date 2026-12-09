@@ -40,7 +40,7 @@ test.each([
   ["https://gitlab.example", true],
   ["https://gitlab.com", false],
 ] as const)(
-  "collects paginated GitLab actor and exporter team evidence on %s",
+  "collects only paginated GitLab actor evidence carried by the exporter on %s",
   async (base, admin) => {
     const routes: Record<string, unknown> = {
       "/user": { ...account("exporter"), is_admin: admin },
@@ -84,7 +84,14 @@ test.each([
       if (path === "/projects/7/issues") {
         return page === "1"
           ? Response.json(
-              [{ iid: 11, author: account("alice"), assignee: account("issue-assignee") }],
+              [
+                {
+                  iid: 11,
+                  author: account("alice"),
+                  assignee: account("issue-assignee"),
+                  assignees: [account("another-issue-assignee")],
+                },
+              ],
               {
                 headers: {
                   Link: '<https://other.example/api/v4/projects/7/issues?page=2>; rel="next"',
@@ -111,28 +118,16 @@ test.each([
         page: String(page),
       })),
     );
-    expect(records?.teams).toEqual({
-      kind: "exact",
-      records: ["Write", "Admin"].map((permission) => ({
-        sourceIdentity: mappingKey(`${base}/api/v4`, `org-dev/teams/org-dev+${permission}+Access`),
-        displayName: `org-dev ${permission} Access`,
-      })),
-    });
     const people = records?.people;
     if (people?.kind !== "at-least") throw new Error("Expected incomplete commit comment coverage");
     expect(people.records.map((p) => p.login).sort()).toEqual([
       "active-unmapped",
       "alice",
-      "another-assignee",
-      "approver",
       "co-owner",
       "developer",
       "exporter",
-      "group_7_bot_review",
       "issue-assignee",
       "issue-commenter",
-      "legacy-merger",
-      "merger",
       "mr-assignee",
       "mr-author",
       "owner",
@@ -148,10 +143,49 @@ test.each([
     });
     expect(people.records.filter((p) => p.bot).map((p) => p.login)).toEqual([
       "project_7_bot_build",
-      "group_7_bot_review",
+    ]);
+    expect(
+      calls.filter((url) => url.pathname.includes("/merge_requests")).map((url) => url.pathname),
+    ).toEqual([
+      "/api/v4/projects/7/merge_requests",
+      "/api/v4/projects/7/merge_requests/13/notes",
+      "/api/v4/projects/7/merge_requests/14/notes",
     ]);
   },
 );
+
+test.each([
+  ["org/dev", "org-dev", "org-dev-write-access", "org-dev-admin-access"],
+  ["R_D/QA..Ops", "R_D-QA..Ops", "r_d-qa-ops-write-access", "r_d-qa-ops-admin-access"],
+])("uses the pinned exporter team slug for %s", async (fullPath, group, write, admin) => {
+  const { records } = await collect((path) => {
+    if (path === "/user") return Response.json(account("exporter"));
+    if (path === "/projects/7") {
+      return Response.json({ namespace: { kind: "group", full_path: fullPath } });
+    }
+    if (path === `/groups/${encodeURIComponent(fullPath)}/members/all`) {
+      return Response.json([
+        { ...account("developer"), state: "active", access_level: 30 },
+        { ...account("owner"), state: "active", access_level: 50 },
+        { ...account("co-owner"), state: "active", access_level: 50 },
+      ]);
+    }
+    return Response.json([]);
+  });
+  expect(records?.teams).toEqual({
+    kind: "exact",
+    records: [
+      {
+        sourceIdentity: mappingKey("https://gitlab.com/api/v4", `${group}/teams/${write}`),
+        displayName: `${group} Write Access`,
+      },
+      {
+        sourceIdentity: mappingKey("https://gitlab.com/api/v4", `${group}/teams/${admin}`),
+        displayName: `${group} Admin Access`,
+      },
+    ],
+  });
+});
 
 test("keeps visible records when a member row is malformed and a later page is forbidden", async () => {
   const { records } = await collect((path, page) => {

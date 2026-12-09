@@ -40,15 +40,8 @@ const issue = z.object({
   iid: z.number().int().positive(),
   author: user.nullable(),
   assignee: user.nullish(),
-  assignees: z.array(user).optional(),
-});
-const mrActors = z.object({
-  reviewers: z.array(user).optional(),
-  merge_user: user.nullish(),
-  merged_by: user.nullish(),
 });
 const note = z.object({ author: user.nullable() });
-const approvals = z.object({ approved_by: z.array(z.object({ user })) });
 const authenticatedUser = user.extend({ is_admin: z.boolean().optional() });
 
 // gl-exporter v1.7.17 ProjectExporter::PERMISSION_MAP.
@@ -109,28 +102,12 @@ async function collectWorkItems(
     `${path}/${kind}`,
     async (entry) => {
       const row = issue.parse(entry);
-      for (const account of [row.author, row.assignee, ...(row.assignees ?? [])]) {
-        if (account) addPerson(account);
-      }
-      const item = `${path}/${kind}/${row.iid}`;
-      if (kind === "merge_requests") {
-        await evidence.inspect(options.signal, async () => {
-          const { reviewers, merge_user, merged_by } = mrActors.parse(entry);
-          for (const reviewer of reviewers ?? []) addPerson(reviewer);
-          const merger = merge_user ?? merged_by;
-          if (merger) addPerson(merger);
-        });
-      }
-      await collectList(client, options, evidence, `${item}/notes`, (entry) => {
+      if (row.author) addPerson(row.author);
+      if (row.assignee) addPerson(row.assignee);
+      await collectList(client, options, evidence, `${path}/${kind}/${row.iid}/notes`, (entry) => {
         const { author } = note.parse(entry);
         if (author) addPerson(author);
       });
-      if (kind === "merge_requests") {
-        await evidence.inspect(options.signal, async () => {
-          const { data } = await client.get(`${item}/approvals`, {}, options);
-          for (const approval of approvals.parse(data).approved_by) addPerson(approval.user);
-        });
-      }
     },
     { scope: "all", state: "all", order_by: "created_at", sort: "desc" },
   );
@@ -166,8 +143,12 @@ async function collectTeams(
         const permission = permissionLabels.get(member.access_level);
         if (!permission) return;
         const displayName = `${groupName} ${permission} Access`;
-        // TeamBuilder uses the flattened group and Ruby form encoding for the team URL.
-        const slug = new URLSearchParams({ name: displayName }).toString().slice("name=".length);
+        // ModelUrlService uses ActiveSupport parameterize. GitLab paths here are ASCII.
+        const slug = displayName
+          .replace(/[^a-z0-9_-]+/gi, "-")
+          .replace(/-+/g, "-")
+          .replace(/^-|-$/g, "")
+          .toLowerCase();
         const sourceIdentity = mappingKey(client.apiUrl, `${groupName}/teams/${slug}`);
         teams.set(sourceIdentity, { sourceIdentity, displayName });
       },
