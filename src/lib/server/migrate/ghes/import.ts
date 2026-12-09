@@ -132,10 +132,10 @@ class IdentityDecisionsNeeded extends KnownPreImportStop {
   ) {
     const named = decisions
       .slice(0, MAX_REASON_DECISIONS)
-      .map(({ kind, name, reserved, archiveOnly }) =>
+      .map(({ kind, name, reserved, archiveRecord }) =>
         reserved
           ? `${name} is reserved on ${host}`
-          : archiveOnly
+          : archiveRecord === "uncontested"
             ? `${name} has no approved mapping`
             : `${name} already exists ${kind === "team" ? `in ${organization}` : `on ${host}`}`,
       );
@@ -1417,7 +1417,13 @@ function classifyImportFailure(
     // A proven pre-import stop, not an uncertain write: the mapping checkpoint
     // and GUID stay so an explicit restart re-reads conflicts for the same
     // prepared archive, and the appliance is released for other imports.
-    return { state: "failed", reason: error.message, keepsPhase: true };
+    const archiveNeedsReview =
+      error instanceof IdentityDecisionsNeeded && error.decisions.some((row) => row.archiveRecord);
+    return {
+      state: archiveNeedsReview ? "reconciliation_required" : "failed",
+      reason: error.message,
+      keepsPhase: true,
+    };
   }
   const uncertain = uncertainApplianceStep(error, current);
   const ambiguous =

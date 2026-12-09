@@ -493,7 +493,7 @@ describe("GHES import execution", () => {
       );
       expect(calls).toEqual(blocked ? ["local", "audit"] : ["local", "map", "conflicts", "import"]);
       // The unapproved team is a missing decision, named; nothing was imported.
-      expect(result.state).toBe(blocked ? "failed" : "succeeded");
+      expect(result.state).toBe(blocked ? "reconciliation_required" : "succeeded");
       if (blocked)
         expect(result.failureReason).toBe(
           "1 decision needed before GHES import migration-guid-123: unknown has no approved mapping. Nothing was imported. The prepared archive is kept on GHES.",

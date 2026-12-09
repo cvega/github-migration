@@ -30,7 +30,7 @@ import { insertSavedMigration } from "../database/saved-destination.fixture";
 import { migrateStore } from "../database/schema";
 import type { ExporterWorker } from "../exporters/worker";
 import { parseIdentityCsv } from "../identity-input";
-import { restart as restartGroup } from "../manager";
+import { confirmRestart, restart as restartGroup } from "../manager";
 
 import { activeMigrationRuns } from "../runs/active";
 import { createMigrationRunFinisher } from "../runs/finish";
@@ -347,24 +347,48 @@ describe("GHES identity decisions missing at import", () => {
     "$name: decisions for archive-only people and teams gate import",
     async (edition) => {
       const h = harness(edition, "archive-only", ["user", "team"]);
+      const registration = activeMigrationRuns.claim(h.record.id)!;
+      const stopped = await h.run();
+      createMigrationRunFinisher(() => {}).settleResult(h.record.id, registration.token, stopped);
+      expect(getMigration(h.record.id)).toMatchObject({
+        state: "reconciliation_required",
+        failureReason: expect.stringContaining("project_admin_access has no approved mapping"),
+      });
+      expect(stopped.failureReason).toContain("jsmith has no approved mapping");
+      expect(getGhesImportJobByMigrationId(h.record.id)).toMatchObject({
+        ghesImportId: GUID,
+        phase: "preparing",
+      });
+      expect(isGhesSlotHeld()).toBe(false);
       approve(h, edition, "user", "approved-user");
-      expect((await h.run()).failureReason).toContain(
-        "project_admin_access has no approved mapping",
-      );
       expect(h.calls.filter((call) => /ssh\.(map|import)@/.test(call))).toEqual([]);
       approve(h, edition, "team", "approved-team");
+      confirmRestart(h.record.id, `${h.record.targetOrg}/${h.record.targetRepo}`);
+      h.calls.length = 0;
       let sent = "";
       h.ssh.map = async (_guid, csv) => {
         sent = csv;
         return EMPTY;
       };
       expect((await h.run()).state).toBe("succeeded");
+      expect(h.calls.filter((call) => /ssh\.(upload|prepare)@/.test(call))).toEqual([]);
       expect(sent).toContain(`user,${edition.user},https://ghes.example/approved-user,map`);
       expect(sent).toContain(
         `team,${edition.team},https://ghes.example/orgs/target/teams/approved-team,merge`,
       );
     },
   );
+
+  test("a GitLab archive identity also reported as a conflict still needs review", async () => {
+    const edition = EDITIONS[0]!;
+    const h = harness(edition, "archive-conflict", ["user"]);
+    h.conflicts.push(HEADER + conflictRow(edition, "user"));
+    expect((await h.run()).state).toBe("reconciliation_required");
+    expect(decisionSteps(h.record.id)).toEqual([
+      { count: 1, names: [{ kind: "user", name: NAME.user }] },
+    ]);
+    expect(h.calls.filter((call) => /ssh\.(map|import)@/.test(call))).toEqual([]);
+  });
 
   test.each(CASES)(
     "$edition.name: an unapproved $kind (after a mapping pass: $late) fails with its name and no import",

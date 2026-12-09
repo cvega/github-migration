@@ -166,7 +166,7 @@ export interface GhesPendingDecision {
   name: string;
   /** A user whose login GitHub reserves, so GHES cannot import it under that login. */
   reserved?: true;
-  archiveOnly?: true;
+  archiveRecord?: "conflicting" | "uncontested";
 }
 
 const GHES_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
@@ -222,9 +222,13 @@ export function getGhesPendingDecisions(
       kind === "user" &&
       [sourceName, targetName].some((name) => name !== null && isReservedGhesLogin(name));
     const id = `${kind}\0${key ?? row.source_url}`;
-    if (pending.has(id)) continue;
+    const existing = pending.get(id);
+    if (existing) {
+      if (!conflicts.has(row) && !existing.archiveRecord) existing.archiveRecord = "conflicting";
+      continue;
+    }
     pending.set(id, {
-      ...(conflicts.has(row) ? {} : { archiveOnly: true }),
+      ...(conflicts.has(row) ? {} : { archiveRecord: "uncontested" }),
       kind,
       sourceIdentity: key,
       name: targetName ?? sourceName,
