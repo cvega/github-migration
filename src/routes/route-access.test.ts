@@ -61,7 +61,11 @@ const routes: Record<string, Record<string, Access>> = {
   },
   "migrate/+page.server.ts": { load: "operator" },
   "migrate/new/+page.server.ts": { load: "admin" },
-  "migrate/[id]/+page.server.ts": { load: "operator", "actions.refreshCounts": "admin" },
+  "migrate/[id]/+page.server.ts": {
+    load: "operator",
+    "actions.continueImport": "operator",
+    "actions.refreshCounts": "admin",
+  },
   "migrate/batches/[id]/+page.server.ts": { load: "operator", "actions.continueImport": "admin" },
   "migrate/stats/+page.server.ts": { load: "admin" },
   "profile/+page.server.ts": { load: "operator" },
@@ -114,6 +118,8 @@ const hook = createRequestHandler({
 function operatorEvent(routeFile: string, entry: string): HookInput["event"] {
   const routeId = `/${routeFile.replace(/\/?\+[^/]+$/, "")}`;
   const url = new URL(routeId.replace("[id]", "fixture-id"), "http://localhost");
+  if (entry.startsWith("actions.") && entry !== "actions.default")
+    url.search = `?/${entry.slice(8)}`;
   const method = entry.startsWith("actions.") ? "POST" : entry === "load" ? "GET" : entry;
   return {
     request: new Request(url, { method }),

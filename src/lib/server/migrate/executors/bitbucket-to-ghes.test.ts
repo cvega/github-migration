@@ -296,8 +296,8 @@ test.each(["import", "audit", "public source", "missing decision"] as const)(
         emit: () => {},
       });
       if (lost === "missing decision") {
-        expect(first.failureReason).toContain("other has no approved mapping");
-        expect(checkpoint()?.ghesImportId).toBe(guid);
+        expect(first.failureReason).toContain("1 team in this export has no decision: other.");
+        expect(checkpoint()).toMatchObject({ phase: "archive_review", ghesImportId: null });
         expect(trace.some((command) => /^ghe-migrator (map|import) /.test(command))).toBe(false);
         return;
       }

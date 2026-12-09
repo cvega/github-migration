@@ -125,7 +125,7 @@ async function run(
     signal?.removeEventListener("abort", abort);
   }
 }
-async function hash(path: string, signal?: AbortSignal): Promise<string> {
+export async function hashArchive(path: string, signal?: AbortSignal): Promise<string> {
   const digest = createHash("sha256");
   for await (const chunk of createReadStream(path, { signal })) digest.update(chunk);
   return digest.digest("hex");
@@ -139,7 +139,7 @@ function defaults(): DockerExporterDependencies {
     },
     releaseStaging,
     run,
-    hash,
+    hash: hashArchive,
     stat: lstat,
     statDirectory: stat,
     remove: (path) => rm(path, { force: true }),

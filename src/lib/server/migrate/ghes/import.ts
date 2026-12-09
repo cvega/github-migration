@@ -9,7 +9,7 @@ import { isKnownFailure, KnownFailure } from "$lib/server/core/known-failure";
 import { sleep } from "$lib/server/core/polling";
 import { safeErrorReason } from "$lib/server/core/safe-error";
 import { assertExporterHostname, LoopbackSourceError } from "$lib/source/url";
-import { getSourceProviderAdapter } from "$lib/source-provider";
+import { getSourceProviderAdapter, supportsGroupedImports } from "$lib/source-provider";
 import {
   clearStoppedGroupExport,
   excludedExportOwners,
@@ -25,6 +25,7 @@ import {
   updateGhesImportJobCheckpoint,
 } from "../database/import-jobs";
 import { getMigration, updateCheckpoint } from "../database/migrations";
+import { hashArchive } from "../exporters/docker";
 import { ExporterSourceResolutionError } from "../exporters/source-host";
 import {
   ExporterOwnershipError,
@@ -39,10 +40,12 @@ import type { Claims } from "../runs/active";
 import { isMigrationRetirement } from "../runs/retirement";
 import { reportedKey } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
+import { type ArchivedIdentity, archiveIdentity } from "./archive-identities";
 import { inspectRepositoryArchive, UnreadableArchive } from "./archive-records";
 import { checkArchiveUploadSpace } from "./archive-space";
 import { checkGroupedArchive } from "./grouped-archive";
 import {
+  checkDecisions,
   checkGroupedExportBeforeUpload,
   claimedGroupMembers,
   groupedRepositories,
@@ -1278,21 +1281,34 @@ async function checkArchivePreflight(run: StartedImport, job: GhesImportJob, pat
   const { sourceOrg, sourceRepo, requestOptions } = run.migration;
   const repo = `${sourceOrg}/${sourceRepo}`;
   const choice = tryParsePersistedRequestOptions(requestOptions)?.targetRepoVisibility ?? "private";
+  const raw = { user: new Set<unknown>(), team: new Set<unknown>() };
+  const local =
+    ["archive_ready", "archive_review"].includes(job.phase) &&
+    supportsGroupedImports(
+      run.migration.sourceProvider,
+      run.migration.targetPlatform,
+      run.migration.sourceApiUrl,
+    );
+  if (job.phase === "archive_review" && (await hashArchive(path, run.signal)) !== job.archiveSha256)
+    throw new GhesImportDiagnostic(
+      "The kept export changed. Restart the migration to export again.",
+    );
   const { allPrivate, ownership, noOrganization } = await inspectRepositoryArchive(
     path,
     run.signal,
+    local ? (kind, url) => raw[kind].add(url) : undefined,
   ).catch((error) => {
     if (job.phase === "preparing" && job.ghesImportId && error instanceof UnreadableArchive) {
       throw new SavedArchiveReview(
         KnownFailure.uploadedArchiveUnreadable(repo, run.config.profile.webUrl),
       );
     }
-    if (job.phase !== "archive_ready") throw new SavedArchiveReview();
+    if (!["archive_ready", "archive_review"].includes(job.phase)) throw new SavedArchiveReview();
     run.signal?.throwIfAborted();
     throw KnownFailure.archiveVisibilityUnknown(repo);
   });
   if (!allPrivate && choice !== "public") {
-    if (job.phase !== "archive_ready") throw new SavedArchiveReview();
+    if (!["archive_ready", "archive_review"].includes(job.phase)) throw new SavedArchiveReview();
     throw KnownFailure.archiveTooOpen(repo, run.config.profile.webUrl, choice);
   }
   const slug = sourceRepo.split("/").at(-1);
@@ -1304,7 +1320,8 @@ async function checkArchivePreflight(run: StartedImport, job: GhesImportJob, pat
       repo,
       noOrganization ? getSourceProviderAdapter(run.source.provider).ghes.ownerLabel : undefined,
     );
-    if (job.phase !== "archive_ready") throw new SavedArchiveReview(detail);
+    if (!["archive_ready", "archive_review"].includes(job.phase))
+      throw new SavedArchiveReview(detail);
     throw detail;
   }
   run.archiveRows = archiveDestinationRows(
@@ -1313,7 +1330,29 @@ async function checkArchivePreflight(run: StartedImport, job: GhesImportJob, pat
     run.migration.targetOrg,
     run.migration.targetRepo,
   );
+  return local ? decisionCheck(run, raw, repo, ownership.repository) : undefined;
 }
+
+function decisionCheck(
+  run: StartedImport,
+  raw: Record<ArchivedIdentity["kind"], Set<unknown>>,
+  repo: string,
+  repository: string,
+) {
+  const suffix = `/${repo}`;
+  const base = repository.endsWith(suffix) ? repository.slice(0, -suffix.length) : "";
+  const identities: ArchivedIdentity[] = [];
+  for (const kind of ["user", "team"] as const)
+    for (const url of raw[kind]) identities.push(archiveIdentity(run.migration, base, kind, url));
+  return () => {
+    run.signal?.throwIfAborted();
+    const reason = checkDecisions(run.migration, identities, true);
+    if (reason) throw new LocalArchiveReview(reason);
+    return true;
+  };
+}
+
+class LocalArchiveReview extends KnownPreImportStop {}
 
 // A prior transfer or prepare may already have written to the appliance.
 class SavedArchiveReview extends ReconciliationRequiredError {
@@ -1335,11 +1374,18 @@ async function importFromCheckpoint(run: StartedImport, opened: GhesImportJob): 
     throw new Error("GHES import archive checkpoint is missing");
   }
   if (job.phase === "archive_ready") await releaseExporter(run, job);
-  if (["archive_ready", "transferring", "preparing"].includes(job.phase))
-    await checkArchivePreflight(run, job, archivePath);
+  const checkDecisionsBeforeUpload = [
+    "archive_ready",
+    "archive_review",
+    "transferring",
+    "preparing",
+  ].includes(job.phase)
+    ? await checkArchivePreflight(run, job, archivePath)
+    : undefined;
+  checkDecisionsBeforeUpload?.();
   const appliance = await connectAppliance(run, archivePath);
-  if (job.phase === "archive_ready" || job.phase === "transferring") {
-    await transferArchive(run, appliance, job, archivePath);
+  if (["archive_ready", "archive_review", "transferring"].includes(job.phase)) {
+    await transferArchive(run, appliance, job, archivePath, checkDecisionsBeforeUpload);
     job = await prepareImport(run, appliance, job);
   }
   const guid = job.ghesImportId;
@@ -1429,7 +1475,10 @@ function classifyImportFailure(
     const archiveNeedsReview =
       error instanceof IdentityDecisionsNeeded && error.decisions.some((row) => row.archiveRecord);
     return {
-      state: archiveNeedsReview ? "reconciliation_required" : "failed",
+      state:
+        error instanceof LocalArchiveReview || archiveNeedsReview
+          ? "reconciliation_required"
+          : "failed",
       reason: error.message,
       keepsPhase: true,
     };

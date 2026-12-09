@@ -69,7 +69,7 @@
 						{:else}
 							<Octicon name={STATE_ICONS[migration.state]} size={12} />
 						{/if}
-						{detail.statusLabel}
+						{data.archiveReview ? "Needs review" : detail.statusLabel}
 					</span>
 					<span class="inline-flex items-center gap-1"><Octicon name="clock" size={12} />Started {formatDateTime(migration.startedAt)}</span>
 					<span class="inline-flex items-center gap-1"><Octicon name="stopwatch" size={12} />{formatElapsed(migration.elapsedSeconds)}</span>
@@ -112,7 +112,7 @@
 						aria-expanded={detail.cancel.open}
 						onclick={() => detail.cancel.show()}
 						aria-label="Cancel migration">Cancel</CompactButton>
-				{:else if detail.primaryAction === "review"}
+				{:else if detail.primaryAction === "review" && !data.archiveReview}
 					<CompactButton
 						aria-label="Review remote status"
 						aria-haspopup="dialog"
@@ -133,12 +133,33 @@
 		</div>
 	</section>
 
+	{#if data.archiveReview}
+		<section aria-label="Archive identity decisions" class="space-y-3 rounded-md border border-amber-700 p-4 text-sm">
+			<p class="break-words">{data.archiveReview.message}</p>
+			<form method="POST" action="?/continueImport" use:enhance class="flex flex-wrap gap-2">
+				{#if !data.scoped && data.archiveReview.label}
+					<CompactButton href={detail.mappingsUrl}>{data.archiveReview.label}</CompactButton>
+				{/if}
+				<button class="compact-neutral-action disabled:opacity-50" type="submit" disabled={!data.archiveReview.ready}>Continue import</button>
+			</form>
+			{#if form?.reviewError}<p role="alert">{form.reviewError}</p>{/if}
+		</section>
+	{/if}
+
 	{#if detail.decisionsNeeded}
 		<IdentityDecisionsAlert decisions={detail.decisionsNeeded} lines={detail.decisionLines} />
 	{/if}
 
 	<div class="grid gap-6 lg:grid-cols-[15rem_minmax(0,1fr)] lg:items-start">
 		<aside class="lg:border-r lg:border-gray-700 lg:pr-6">
+			{#if data.archiveReview}
+				<h2 class="text-sm font-semibold">Migration pipeline</h2>
+				<dl class="mt-3 grid grid-cols-2 gap-2 text-sm">
+					<dt>Export</dt><dd>Complete</dd>
+					<dt>Check</dt><dd>{data.archiveReview.label ? "Needs review" : "Complete"}</dd>
+					<dt>Upload</dt><dd>Pending</dd>
+				</dl>
+			{:else}
 			<MigrationProgress
 				view="steps"
 				currentPhase={detail.displayedPhase}
@@ -147,6 +168,7 @@
 				active={detail.isActive}
 				showComparison={false}
 			/>
+			{/if}
 		</aside>
 
 		<div class="min-w-0 space-y-6">

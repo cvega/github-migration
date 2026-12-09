@@ -83,35 +83,57 @@ export async function readManifests(
   ]);
 }
 
-export async function inspectRepositoryArchive(path: string, signal?: AbortSignal) {
+function manifestUrl(row: unknown) {
+  return row && typeof row === "object" && "url" in row ? row.url : null;
+}
+
+function repositoryRecords(records: unknown[]) {
+  if (!records.length) throw new Error("Empty repository manifest");
+  return records.map((item) => {
+    if (
+      !item ||
+      typeof item !== "object" ||
+      !("private" in item) ||
+      typeof item.private !== "boolean"
+    )
+      throw new Error("Missing repository visibility");
+    return {
+      owner: "owner" in item ? item.owner : null,
+      url: "url" in item ? item.url : null,
+      name: "name" in item ? item.name : null,
+      private: item.private,
+    };
+  });
+}
+
+export async function inspectRepositoryArchive(
+  path: string,
+  signal?: AbortSignal,
+  visitIdentity?: (kind: "user" | "team", url: unknown) => void,
+) {
   const organizations: unknown[] = [];
   const repositories: { owner: unknown; url: unknown; name: unknown }[] = [];
   let allPrivate = true;
   await readManifests(
     path,
-    true,
+    !visitIdentity,
     (name, records) => {
-      if (name === "organizations") {
-        for (const row of records)
-          organizations.push(row && typeof row === "object" && "url" in row ? row.url : null);
+      if (name === "users" || name === "teams") {
+        for (const row of records) {
+          const url = manifestUrl(row);
+          if (typeof url !== "string" || !url.isWellFormed())
+            throw new Error("Invalid archive identity");
+          visitIdentity?.(models[name], url);
+        }
         return;
       }
-      if (!records.length) throw new Error("Empty repository manifest");
-      for (const item of records) {
-        if (
-          !item ||
-          typeof item !== "object" ||
-          !("private" in item) ||
-          typeof item.private !== "boolean"
-        )
-          throw new Error("Missing repository visibility");
-        repositories.push({
-          owner: "owner" in item ? item.owner : null,
-          url: "url" in item ? item.url : null,
-          name: "name" in item ? item.name : null,
-        });
-        if (!item.private) allPrivate = false;
+      if (name === "organizations") {
+        for (const row of records) organizations.push(manifestUrl(row));
+        return;
       }
+      const rows = repositoryRecords(records);
+      repositories.push(...rows);
+      if (rows.some((row) => !row.private)) allPrivate = false;
     },
     signal,
   ).catch((error) => {

@@ -41,8 +41,14 @@ export const PRE_IMPORT_EXPORT_SQL = `(target_platform = 'ghec' AND source_provi
     AND NULLIF(source_export_id, '') IS NOT NULL
     AND COALESCE(${NATIVE_EXPORT_STEP_SQL}, 0))`;
 
+export const LOCAL_ARCHIVE_REVIEW_SQL = `(target_platform = 'ghes' AND source_provider IN ('gitlab','bitbucket-server')
+  AND pipeline_step IS 'source_export' AND github_migration_id IS NULL AND source_export_id IS NULL
+  AND EXISTS (SELECT 1 FROM ghes_import_jobs job WHERE job.migration_id = migrations.id
+    AND job.phase = 'archive_review' AND job.ghes_import_id IS NULL AND job.archive_path IS NOT NULL
+    AND job.archive_sha256 IS NOT NULL AND job.review_identities IS NOT NULL))`;
+
 export const RECOVERABLE_CHECKPOINT_SQL = `(
-  NULLIF(github_migration_id, '') IS NOT NULL OR ${PRE_IMPORT_EXPORT_SQL}
+  NULLIF(github_migration_id, '') IS NOT NULL OR ${PRE_IMPORT_EXPORT_SQL} OR ${LOCAL_ARCHIVE_REVIEW_SQL}
   OR (target_platform = 'ghes' AND EXISTS (
     SELECT 1 FROM ghes_import_jobs job WHERE job.migration_id = migrations.id
       AND ${RESUMABLE_GHES_JOB_SQL}
@@ -77,7 +83,7 @@ export const CONTRADICTORY_ROUTE_EVIDENCE_SQL = `(
       != target_profile_id
     ELSE 0 END
   OR (state = 'queued' AND (github_migration_id IS NOT NULL OR source_export_id IS NOT NULL
-    OR (pipeline_step IS NOT NULL AND NOT (pipeline_step = 'source_export' AND ${GROUP_MAPPING_CHECKPOINT_SQL}))))
+    OR (pipeline_step IS NOT NULL AND NOT (pipeline_step = 'source_export' AND (${GROUP_MAPPING_CHECKPOINT_SQL} OR ${LOCAL_ARCHIVE_REVIEW_SQL})))))
   OR (target_platform != 'ghes' AND EXISTS (
     SELECT 1 FROM ghes_import_jobs WHERE migration_id = migrations.id))
   OR (target_platform = 'ghes' AND (github_migration_id IS NOT NULL OR source_export_id IS NOT NULL))

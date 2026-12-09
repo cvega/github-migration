@@ -1,5 +1,5 @@
 import { error, fail } from "@sveltejs/kit";
-import type { Counts } from "$lib/migrate/types";
+import type { Counts, Migration } from "$lib/migrate/types";
 import { ownJobActions } from "$lib/server/application/self-service/jobs";
 import { getVisibleDetail } from "$lib/server/application/self-service/visible-events";
 import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
@@ -8,16 +8,59 @@ import { getEvents } from "$lib/server/migrate/database/events";
 import {
   groupedImportMembers,
   isGroupedImportMember,
+  localReviewDecisions,
 } from "$lib/server/migrate/database/grouped-imports";
 import {
   getMigration,
   ghesQueueBlockers,
   requiresManualImportReview,
 } from "$lib/server/migrate/database/migrations";
+import { archiveReviewMessage } from "$lib/server/migrate/ghes/archive-identities";
+import { continueArchiveReview } from "$lib/server/migrate/manager";
 import {
   fetchMigrationTargetCounts,
   targetCountFailureReason,
 } from "$lib/server/migrate/target-counts";
+import { restartValidationInput } from "$lib/server/migrate/validate";
+import { checkMigrationAdmission } from "../migration-policy";
+import { ownedExecutionGrant } from "../self-service/jobs";
+import { authorizedGroupedMember, reviewLabel } from "./grouped-review";
+
+function canContinue(migration: Migration, locals: App.Locals) {
+  if (locals?.user?.role === "operator" && locals.user.id !== migration.ownerUserId) return false;
+  if (!migration.ownerUserId) return authorizedGroupedMember(migration);
+  return (
+    !!ownedExecutionGrant(migration.ownerUserId, migration)?.canMigrate &&
+    checkMigrationAdmission(restartValidationInput(migration, {})).admitted
+  );
+}
+
+function archiveReview(id: string, locals: App.Locals) {
+  const migration = getMigration(id);
+  if (
+    migration?.state !== "reconciliation_required" ||
+    isGroupedImportMember(id) ||
+    (locals?.user?.role === "operator" && migration.ownerUserId !== locals.user.id)
+  )
+    return null;
+  const missing = localReviewDecisions(migration);
+  return (
+    missing && {
+      message: missing.length
+        ? archiveReviewMessage(missing)
+        : "Every person and team in the kept export has a decision.",
+      label: missing.length ? reviewLabel(missing) : null,
+      ready: !missing.length && canContinue(migration, locals),
+    }
+  );
+}
+
+export function continueImport(id: string, locals: App.Locals) {
+  if (locals?.user?.role !== "operator") requireAdminIfAuthEnabled(locals);
+  if (!continueArchiveReview(id, (migration) => canContinue(migration, locals)))
+    return fail(409, { reviewError: "This import is no longer available to continue." });
+  return { queued: true };
+}
 
 export function migrationDetail(id: string, locals: App.Locals) {
   if (locals?.user?.role === "operator") {
@@ -25,6 +68,7 @@ export function migrationDetail(id: string, locals: App.Locals) {
     if (!detail) error(404, "Migration not found");
     return {
       ...detail,
+      archiveReview: archiveReview(id, locals),
       waitingForReview: ghesQueueBlockers(detail.migration).length > 0,
       manualReview: requiresManualImportReview(id),
       scoped: true,
@@ -43,6 +87,7 @@ export function migrationDetail(id: string, locals: App.Locals) {
 
   return {
     scoped: false,
+    archiveReview: archiveReview(id, locals),
     visibility: targetVisibility({ id: migration.targetProfileId, apiUrl: migration.targetApiUrl }),
     manualReview: requiresManualImportReview(id),
     blockers: ghesQueueBlockers(migration),

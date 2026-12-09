@@ -30,7 +30,7 @@ import { insertSavedMigration } from "../database/saved-destination.fixture";
 import { migrateStore } from "../database/schema";
 import type { ExporterWorker } from "../exporters/worker";
 import { parseIdentityCsv } from "../identity-input";
-import { confirmRestart, restart as restartGroup } from "../manager";
+import { confirmRestart, continueArchiveReview, restart as restartGroup } from "../manager";
 
 import { activeMigrationRuns } from "../runs/active";
 import { createMigrationRunFinisher } from "../runs/finish";
@@ -1044,7 +1044,7 @@ describe("ghe-migrator output bytes at import", () => {
     expect(keys(h)).toEqual([[mappingKey(bitbucket.apiUrl, "jsmith"), "approved"]]);
   });
 
-  test("Bitbucket: an archive manifest with invalid bytes falls back to the GHES audit", async () => {
+  test("Bitbucket: an archive manifest with invalid bytes stops before upload", async () => {
     const h = harness(bitbucket, "invalid-archive");
     approve(h, bitbucket, "user", "jsmith");
     approve(h, bitbucket, "team", "project_admin_access");
@@ -1065,10 +1065,9 @@ describe("ghe-migrator output bytes at import", () => {
 
     const result = await h.run();
 
-    expect(result.state).toBe("succeeded");
-    expect(h.calls).toContain("ssh.mappingRecords@preparing");
+    expect(result.state).toBe("failed");
+    expect(h.calls).toEqual([]);
     const events = JSON.stringify(getEvents(h.record.id));
-    expect(events).toContain('"Using GHES mapping audit: archive metadata unavailable"');
     // Nothing replaced from the manifest reaches events or keys.
     expect(events).not.toContain("\uFFFD");
     expect(keys(h)).toEqual(
@@ -1079,7 +1078,7 @@ describe("ghe-migrator output bytes at import", () => {
     );
   });
 
-  test("Bitbucket: a lone surrogate escape in an archive manifest falls back to the GHES audit", async () => {
+  test("Bitbucket: a lone surrogate escape in an archive manifest stops before upload", async () => {
     const h = harness(bitbucket, "surrogate-archive");
     approve(h, bitbucket, "user", "jsmith");
     approve(h, bitbucket, "team", "project_admin_access");
@@ -1101,10 +1100,9 @@ describe("ghe-migrator output bytes at import", () => {
 
     const result = await h.run();
 
-    expect(result.state).toBe("succeeded");
-    expect(h.calls).toContain("ssh.mappingRecords@preparing");
+    expect(result.state).toBe("failed");
+    expect(h.calls).toEqual([]);
     const events = JSON.stringify(getEvents(h.record.id));
-    expect(events).toContain('"Using GHES mapping audit: archive metadata unavailable"');
     expect(events).not.toContain("\uFFFD");
     expect(events).not.toContain("\\ud800");
     // Only the approved exact keys exist; the surrogate URL is never a key.
@@ -2063,4 +2061,104 @@ test("shared source-lock requests stop before exporter submission", async () => 
   } finally {
     h.finish();
   }
+});
+
+describe("standalone archive review", () => {
+  test.each(EDITIONS.slice(0, 3))(
+    "$name keeps and continues the same local export",
+    async (edition) => {
+      const h = harness(edition, "standalone", ["user", "team"]);
+      const path = join(scratch, "standalone.tar.gz");
+      const bytes = Bun.gzipSync(
+        await new Bun.Archive({
+          "organizations_1.json": JSON.stringify([{ url: edition.organization }]),
+          "repositories_1.json": JSON.stringify([
+            { url: edition.repository, owner: edition.organization, private: true },
+          ]),
+          "users_1.json": JSON.stringify([{ url: edition.user }]),
+          "teams_1.json": JSON.stringify([{ url: edition.team }]),
+        }).bytes(),
+      );
+      await Bun.write(path, bytes);
+      const digest = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+      let exports = 0;
+      h.source.createWorker = () => ({
+        submit: async () => {
+          exports++;
+          return { jobId: "export" };
+        },
+        inspect: async (jobId) => ({
+          jobId,
+          state: "succeeded",
+          archive: { path, sha256: digest },
+        }),
+        cancel: async () => {},
+        cleanup: async () => {},
+      });
+      const stopped = await h.run();
+      expect(stopped.state).toBe("reconciliation_required");
+      expect(stopped.failureReason).toContain("jsmith");
+      expect(stopped.failureReason).toContain("project_admin_access");
+      expect(getGhesImportJobByMigrationId(h.record.id)).toMatchObject({
+        phase: "archive_review",
+        archivePath: path,
+        archiveSha256: digest,
+        ghesImportId: null,
+      });
+      expect(h.calls).toEqual([]);
+      expect(isGhesSlotHeld()).toBe(false);
+      expect(continueArchiveReview(h.record.id, () => true)).toBe(false);
+      approve(h, edition, "user", "approved-user");
+      approve(h, edition, "team", "approved-team");
+      expect(continueArchiveReview(h.record.id, () => false)).toBe(false);
+      const saved = {
+        GHES_TARGET_URL: process.env.GHES_TARGET_URL,
+        GHES_TARGET_ID: process.env.GHES_TARGET_ID,
+        GHES_TARGET_ORGS: process.env.GHES_TARGET_ORGS,
+      };
+      try {
+        process.env.GHES_TARGET_ID = "ghes";
+        process.env.GHES_TARGET_ORGS = "target";
+        process.env.GHES_TARGET_URL = h.record.targetApiUrl;
+        getDb()
+          .query("UPDATE migrations SET request_options = ? WHERE id = ?")
+          .run(
+            JSON.stringify({ targetProfileId: "ghes", targetOrg: "target", targetRepo: "project" }),
+            h.record.id,
+          );
+        insertSavedMigration({ ...h.record, id: "busy", state: "running" });
+        expect(continueArchiveReview(h.record.id, () => true)).toBe(true);
+        expect(getMigration(h.record.id)?.state).toBe("queued");
+        expect(h.calls).toEqual([]);
+        recoverInterruptedMigrations(getDb());
+        expect(getMigration(h.record.id)?.state).toBe("queued");
+        activeMigrationRuns.dropQueued(h.record.id);
+        updateMigrationState(h.record.id, "pending");
+        h.ssh.uploadArchive = async (archive) => {
+          expect(archive).toBe(path);
+          expect(await Bun.file(archive).bytes()).toEqual(bytes);
+          h.calls.push("upload");
+          return "/remote/archive.tar.gz";
+        };
+        const space = h.ssh.availableUploadBytes;
+        h.ssh.availableUploadBytes = async () => {
+          getDb().run("DELETE FROM migration_identity_mappings WHERE source_kind LIKE '%:team'");
+          return 1e9;
+        };
+        expect(await h.run()).toMatchObject({ state: "reconciliation_required" });
+        expect(h.calls).not.toContain("upload");
+        h.ssh.availableUploadBytes = space;
+        approve(h, edition, "team", "approved-team");
+        updateMigrationState(h.record.id, "pending");
+        expect(await h.run()).toMatchObject({ state: "succeeded" });
+        expect(exports).toBe(1);
+        expect(h.calls.filter((call) => call === "upload")).toHaveLength(1);
+      } finally {
+        for (const [key, value] of Object.entries(saved)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    },
+  );
 });

@@ -2,6 +2,7 @@ import type { Migration, MigrationState } from "$lib/migrate/types";
 import { isTerminalMigrationState } from "$lib/migration-state";
 import { configIssueOf } from "$lib/server/core/config-issue";
 import { publicFailureMessage } from "$lib/server/core/safe-error";
+import { getGhesImportJobByMigrationId } from "../database/import-jobs";
 import {
   getMigration,
   hasUnresolvedRemoteWork,
@@ -28,7 +29,9 @@ function finish(
     const message =
       closeState === "cancelled"
         ? "Migration cancelled"
-        : "Remote migration status requires review before restart";
+        : getGhesImportJobByMigrationId(id)?.phase === "archive_review"
+          ? "Export kept for identity decisions before upload"
+          : "Remote migration status requires review before restart";
     broadcastMigrationEvent(id, insertLifecycleStep(id, message));
   }
   if (closeState === "reconciliation_required") recordExistingGhesQueueHold(id);

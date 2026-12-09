@@ -33,6 +33,7 @@ import {
   groupedImportMembers,
   hasFreshExportCheckpoint,
   isGroupedImportMember,
+  localReviewDecisions,
   markCheckedExportForRestart,
   saveGroupedImportPlan,
 } from "./database/grouped-imports";
@@ -140,6 +141,15 @@ function ownedRequest(migration: Migration): CreateMigrationRequest {
   };
 }
 
+function requireCurrentArchiveScope(migration: Migration) {
+  if (
+    !migration.ownerUserId &&
+    localReviewDecisions(migration) &&
+    !authorizeGroupedMember(migration)
+  )
+    throw new MigrationRestartConflict("Migration authorization changed before continuation");
+}
+
 function launchPipeline(id: string, request: CreateMigrationRequest): boolean {
   const stored = getMigration(id);
   if (!stored) throw new Error("Migration not found");
@@ -151,6 +161,7 @@ function launchPipeline(id: string, request: CreateMigrationRequest): boolean {
   if (!registration) return false;
   const promise = Promise.resolve()
     .then(() => {
+      requireCurrentArchiveScope(migration);
       const effective =
         migration.ownerUserId !== undefined
           ? ownedRequest(migration)
@@ -187,6 +198,7 @@ function launchRecoveredPipeline(stored: Migration): boolean {
   if (!registration) return false;
   const promise = Promise.resolve()
     .then(() => {
+      requireCurrentArchiveScope(migration);
       let resumable = migration;
       if (migration.ownerUserId !== undefined) {
         try {
@@ -604,6 +616,35 @@ export function restart(
   return updated;
 }
 
+export function continueArchiveReview(id: string, authorize: (migration: Migration) => boolean) {
+  requireAdmission();
+  const request = getDb()
+    .transaction(() => {
+      const migration = getMigration(id);
+      if (
+        migration?.state !== "reconciliation_required" ||
+        activeMigrationRuns.hasClaim(id) ||
+        isGroupedImportMember(id) ||
+        !authorize(migration) ||
+        localReviewDecisions(migration)?.length !== 0 ||
+        guardDispatch(migration, "queue").refusal !== null
+      )
+        return null;
+      const request = restartRequest(migration, {});
+      getDb()
+        .query(
+          "UPDATE migrations SET state = 'queued', failure_reason = NULL, completed_at = NULL WHERE id = ?",
+        )
+        .run(id);
+      return request;
+    })
+    .immediate();
+  if (!request) return false;
+  activeMigrationRuns.enqueue(id, request);
+  drainQueue();
+  return true;
+}
+
 export function confirmRestart(migrationId: string, confirmation: string): Migration {
   const existing = getMigration(migrationId);
   if (!existing) throw new Error("Migration not found");
@@ -613,6 +654,8 @@ export function confirmRestart(migrationId: string, confirmation: string): Migra
       existing.targetPlatform,
       existing.sourceApiUrl,
     ) && !hasContradictoryRouteEvidence(migrationId);
+  if (localReviewDecisions(existing))
+    throw new MigrationRestartConflict("Resolve the archive decisions and continue the import.");
   const expected = `${existing.targetOrg}/${existing.targetRepo}`;
   if (isGroupedImportMember(migrationId))
     throw new MigrationRestartConflict("Review the whole shared import on the appliance");

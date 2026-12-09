@@ -26,7 +26,7 @@ export function authorizedGroupedMember(member: Migration) {
   );
 }
 
-function reviewLabel(missing: { kind: "user" | "team" }[]) {
+export function reviewLabel(missing: { kind: "user" | "team" }[]) {
   const people = missing.filter((row) => row.kind === "user").length;
   const teams = missing.length - people;
   return (

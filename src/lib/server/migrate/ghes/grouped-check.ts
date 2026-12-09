@@ -114,7 +114,7 @@ function recordArchiveFailure(
   }
 }
 
-function checkDecisions(migration: Migration, all: ArchivedIdentity[]) {
+export function checkDecisions(migration: Migration, all: ArchivedIdentity[], standalone = false) {
   const missing = missingArchiveDecisions(migration, all);
   if (!missing.length) return null;
   for (const row of missing) {
@@ -127,7 +127,7 @@ function checkDecisions(migration: Migration, all: ArchivedIdentity[]) {
       );
   }
   const reason = archiveReviewMessage(missing);
-  pauseGroupedMapping(migration.id, null, reason, all);
+  pauseGroupedMapping(migration.id, null, reason, all, standalone);
   return reason;
 }
 

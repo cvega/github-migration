@@ -71,3 +71,44 @@ test("names each GHES decision a failed import is waiting for", async ({ page },
 	await expect(dialog).toHaveCount(0);
 	expect(browserErrors).toEqual([]);
 });
+
+test("kept standalone export names missing decisions and offers continuation", async ({page}, info) => {
+	const {parse,stringify} = await import("devalue");
+	const name = "release-" + "automation-".repeat(8) + "bot";
+	const hydrated = page.waitForRequest("**/api/rate-limits");
+	await page.goto("/migrate");
+	await hydrated;
+	await page.route("**/migrate/seed-ghes-decisions/__data.json*", async route => {
+		const response = await route.fetch();
+		const payload = await response.json();
+		const node = payload.nodes.at(-1);
+		const data = parse(JSON.stringify(node.data));
+		data.migration.state = "reconciliation_required";
+		data.events = [];
+		data.archiveReview = {
+			message: `2 people in this export have no decision: jsmith, ${name}. Nothing was uploaded and the export is kept. Decide on them, then continue.`,
+			label: "Review 2 people", ready: false,
+		};
+		node.data = JSON.parse(stringify(data));
+		await route.fulfill({response, json:payload});
+	});
+	await page.evaluate(() => {
+		const link = document.createElement("a");
+		link.href = "/migrate/seed-ghes-decisions";
+		document.body.append(link);
+		link.click();
+		link.remove();
+	});
+	const panel = page.getByRole("region",{name:"Archive identity decisions"});
+	for (const width of [1440,390]) {
+		await page.setViewportSize({width,height:900});
+		await expect(panel).toContainText(name);
+		const link = panel.getByRole("link",{name:"Review 2 people"});
+		await link.focus();
+		await expect(link).toBeFocused();
+		await expect(panel.getByRole("button",{name:"Continue import"})).toBeDisabled();
+		await expect(page.getByRole("button",{name:"Review remote status"})).toHaveCount(0);
+		expect(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+		await page.screenshot({path:info.outputPath(`standalone-archive-review-${width}.png`)});
+	}
+});
