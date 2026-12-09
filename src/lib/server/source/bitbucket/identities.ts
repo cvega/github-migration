@@ -22,7 +22,7 @@ const pull = z.object({
   reviewers: z.array(z.object({ status: name, user: z.unknown() })),
 });
 const groupPermission = z.object({ group: z.object({ name }) });
-const restriction = z.object({ type: name, groups: z.array(name), users: z.array(user) });
+const restriction = z.object({ groups: z.array(name) });
 const activity = z.looseObject({
   action: name,
   user: z.unknown().optional(),
@@ -200,10 +200,10 @@ async function repositoryIdentities(
   const generated = await accessTeams(read, project, repo, permissions, teamEvidence, accessGroups);
   if (membership.kind !== "exact") teamEvidence.markIncomplete();
   const groups = new Set(accessGroups.values());
+  // The exporter serializes restriction groups and their members as archive records.
   await teamEvidence.visitPages(read.restrictions(repo), read.signal, (entry) => {
     const row = restriction.parse(entry);
     for (const name of row.groups) groups.add(name);
-    if (row.type === "read-only" || row.type === "pull-request-only") row.users.forEach(add);
   });
   for (const group of groups) {
     team(group);
