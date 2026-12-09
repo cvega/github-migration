@@ -32,7 +32,8 @@ const STALE_ROW = "The mapping changed or was removed. Reload before editing.";
  */
 function formDecision(data: FormData, field = "decision"): GhesDecision {
   const value = data.get(field);
-  if (value === null) return "map";
+  if (value === null && !String(data.get("sourceKind")).endsWith(":team")) return "map";
+  if (value === null) throw new Error("Choose merge or create for a GHES team.");
   if (!isGhesDecision(value)) throw new Error("Choose map or keep separate.");
   return value;
 }

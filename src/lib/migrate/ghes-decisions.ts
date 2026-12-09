@@ -1,14 +1,11 @@
-/**
- * What an administrator decides for a user or team that already exists on a
- * GHES target, shared by the Mappings page and the server. `map` attributes a
- * user to an existing account or merges a team into an existing team.
- * `separate` keeps a user apart under a new login, which ghe-migrator applies
- * as a `rename` (a new suspended user). Teams are only ever `map`:
- * ghe-migrator's documented actions for a team are `import` and `merge`, and
- * none of them creates a conflicting team under a chosen slug.
- */
-export const GHES_DECISIONS = ["map", "separate"] as const;
+/** Explicit GHES actions for people and teams. */
+export const GHES_DECISIONS = ["map", "separate", "create"] as const;
 export type GhesDecision = (typeof GHES_DECISIONS)[number];
+
+/** Import uses the exported team slug; ghe-migrator cannot rename teams. */
+export function exportedTeamSlug(sourceName: string): string {
+  return (sourceName.split("/").at(-1) ?? "").toLowerCase().replace(/ +/g, "-");
+}
 
 export function isGhesDecision(value: unknown): value is GhesDecision {
   return GHES_DECISIONS.some((decision) => decision === value);

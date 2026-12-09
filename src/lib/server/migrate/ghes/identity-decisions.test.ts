@@ -301,7 +301,13 @@ function sourceKind(edition: Edition, kind: Kind): string {
   return `ghe-migrator:${edition.provider}${kind === "team" ? ":team" : ""}`;
 }
 
-function approve(h: Harness, edition: Edition, kind: Kind, targetLogin: string): void {
+function approve(
+  h: Harness,
+  edition: Edition,
+  kind: Kind,
+  targetLogin: string,
+  decision: "map" | "create" = "map",
+): void {
   saveApprovedMapping({
     targetApiUrl: h.record.targetApiUrl,
     targetOrg: h.record.targetOrg,
@@ -313,6 +319,7 @@ function approve(h: Harness, edition: Edition, kind: Kind, targetLogin: string):
         : NAME[kind],
     ),
     targetLogin,
+    decision,
   });
 }
 
@@ -715,7 +722,7 @@ test.each([
     const data =
       model === "user"
         ? `source,source_username,ghes_username,decision\n${chip},${entered},chosen,map`
-        : `source,source_group,organization,ghes_team\n${chip},${entered},target,chosen`;
+        : `source,source_group,organization,ghes_team,decision\n${chip},${entered},target,chosen,map`;
     const csv = parseIdentityCsv(kind, data, edition.apiUrl, "target");
     saveIdentityMappings(h.record.targetApiUrl, h.record.targetOrg, kind, csv.mappings);
     const maps: string[] = [];
@@ -1144,8 +1151,7 @@ describe("ghe-migrator output bytes at import", () => {
 });
 
 // Keep separate is ghe-migrator's rename: a user is imported as a new suspended
-// account under the chosen login. ghe-migrator documents no rename for teams, so
-// a team is only ever merged and is never created separately.
+// account under the chosen login. Teams use import or merge.
 describe("GHES keep-separate decisions at import", () => {
   const separateLogin = (edition: Edition) =>
     `jsmith-${edition.provider === "gitlab" ? "gitlab" : "bitbucket"}`;
@@ -1197,6 +1203,33 @@ describe("GHES keep-separate decisions at import", () => {
         "ssh.import@importing",
       ]);
       expect(h.calls.filter((call) => call.startsWith("source.verify"))).toEqual([]);
+    },
+  );
+
+  test.each(EDITIONS)(
+    "$name: create imports the exported team only while its scoped slug is free",
+    async (edition) => {
+      for (const occupied of [false, true]) {
+        const h = harness(edition, occupied ? "team-occupied" : "team-create", ["team"]);
+        approve(h, edition, "team", NAME.team, "create");
+        const { maps } = observe(h);
+        const checked: string[] = [];
+        h.source.targetTeamExists = async (_config, org, slug) => {
+          checked.push(`${org}/${slug}`);
+          return occupied;
+        };
+        if (!edition.upfront) h.conflicts.push(`${HEADER}${conflictRow(edition, "team")}`);
+        const result = await h.run();
+        expect(checked).toEqual([`target/${NAME.team}`]);
+        if (occupied) {
+          expect(result.state).toBe("failed");
+          expect(maps).toHaveLength(0);
+          expect(h.calls.some((call) => call.startsWith("ssh.import"))).toBe(false);
+        } else {
+          expect(result.state).toBe("succeeded");
+          expect(maps.join("")).toContain(`team,${edition.team},${TARGET.team},import\n`);
+        }
+      }
     },
   );
 

@@ -172,7 +172,7 @@ describe("Mappings CSV size limits", () => {
 });
 
 describe("Mappings CSV scope", () => {
-  test("team exports belong to one organization and carry no decision column", async () => {
+  test("team exports belong to one organization and round-trip create decisions", async () => {
     const kind = "ghe-migrator:gitlab:team";
     const ops = mappingKey("https://gitlab.example/api/v4", "ops");
     saveIdentityMappings(API, "server-org", kind, [
@@ -187,15 +187,14 @@ describe("Mappings CSV scope", () => {
     );
 
     expect(parse(await (await download("ghes", "server-org", kind)).text())).toEqual([
-      ["source", "source_group", "organization", "ghes_team"],
-      ["GitLab · gitlab.example", "ops", "server-org", "server-ops"],
+      ["source", "source_group", "organization", "ghes_team", "decision"],
+      ["GitLab · gitlab.example", "ops", "server-org", "server-ops", "map"],
     ]);
     const other = await (await download("ghes", "other-org", kind)).text();
     expect(parse(other)).toEqual([
-      ["source", "source_group", "organization", "ghes_team"],
-      ["GitLab · gitlab.example", "ops", "other-org", ""],
+      ["source", "source_group", "organization", "ghes_team", "decision"],
+      ["GitLab · gitlab.example", "ops", "other-org", "", ""],
     ]);
-    // GHES can only merge a team, so a team file never takes a decision column.
     expect(
       await upload(
         "ghes",
@@ -209,7 +208,7 @@ describe("Mappings CSV scope", () => {
         "ghes",
         "other-org",
         kind,
-        other.replace("other-org,\n", "other-org,other-ops\n"),
+        other.replace("other-org,,\n", "other-org,ops,create\n"),
       ),
     ).toEqual({
       success: "Saved mapping for ops.",
@@ -217,7 +216,9 @@ describe("Mappings CSV scope", () => {
     expect(
       listIdentityMappings(API, "server-org").filter((row) => row.status === "approved"),
     ).toMatchObject([{ targetLogin: "server-ops" }]);
-    expect(listIdentityMappings(API, "other-org")).toMatchObject([{ targetLogin: "other-ops" }]);
+    expect(listIdentityMappings(API, "other-org")).toMatchObject([
+      { targetLogin: "ops", decision: "create" },
+    ]);
   });
 
   test("a GHEC mannequin export round-trips its own organization's approved mappings", async () => {
@@ -576,6 +577,7 @@ describe("profile mapping drafts", () => {
         "tools",
         "server-org",
         "tools",
+        "map",
       ]);
       expect(requests).toEqual([{ per_page: 100 }, { org: "server-org", per_page: 100 }]);
     } finally {

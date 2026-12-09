@@ -3,8 +3,7 @@ import { expect, type Page, test } from "@playwright/test";
 
 // Mappings decisions for names that already exist on GHES: a user is mapped to an
 // existing login or kept separate as a new suspended user, and nobody starts with a
-// decision chosen. A team can only be merged into an existing team the administrator
-// names: ghe-migrator documents no action that creates a conflicting team separately.
+// decision chosen. Teams can merge into an existing team or import with exported access.
 const MAPPINGS = "/mannequins?target=enterprise&org=bitbucket-migration-test";
 // The second test saves decisions the first one shows as pending; the third
 // exports what the second saved and imports decisions for the rest.
@@ -78,16 +77,21 @@ test("offers map or keep separate for GHES users and merge for teams at every si
 		await expect(
 			page.getByText("In ghes.example/bitbucket-migration-test. Team decisions apply to bitbucket-migration-test.", { exact: true }),
 		).toBeVisible();
-		// No choice to make: the slug of an existing team, with the access consequence.
-		await expect(page.getByRole("radio")).toHaveCount(0);
-		await expect(page.getByText(/create separately/i)).toHaveCount(0);
+		const merge = page.getByRole("radio", {name:"Merge into an existing team"});
+		const create = page.getByRole("radio", {name:"Create on GHES as bitbucket-migration-test/project_admin_access"});
+		await expect(merge).toBeFocused();
+		await expect(create).not.toBeChecked();
+		await page.keyboard.press("ArrowRight");
+		await expect(create).toBeChecked();
+		expect(await noHorizontalScroll(page)).toBe(true);
+		await shot("team-create");
+		await page.keyboard.press("ArrowLeft");
 		const slug = page.getByLabel("Existing team slug");
-		await expect(slug).toBeFocused();
+		await expect(merge).toBeChecked();
 		await expect(slug).toHaveValue("");
 		await expect(
 			page.getByText("Members of this team get access to the imported repositories.", { exact: true }),
 		).toBeVisible();
-		await expect(page.getByText("GHES can only merge this group into an existing team.", { exact: true })).toBeVisible();
 		expect(await noHorizontalScroll(page)).toBe(true);
 		await shot("team-merge");
 		await page.getByRole("button", { name: "Cancel" }).click();
@@ -96,6 +100,7 @@ test("offers map or keep separate for GHES users and merge for teams at every si
   await page.getByRole("button",{name:"Add team mapping"}).click();
   await expect(page.getByRole("option",{name:"Bitbucket Data Center · bitbucket.invalid"})).toHaveCount(1);
   await page.getByLabel("Group",{exact:true}).fill("Release Engineers");
+  await page.getByRole("radio",{name:"Merge into an existing team"}).focus(); await page.keyboard.press("Space");
   await page.getByLabel("Existing team", {exact:true}).fill("release-engineers");
   await page.getByRole("button",{name:"Save mapping",exact:true}).click();
   await expect(page.getByText("Release Engineers",{exact:true})).toBeVisible();
@@ -141,6 +146,8 @@ test("saves keep-separate and merge decisions from the keyboard and refuses a re
 	const decideTeam = page.getByRole("button", { name: "Decide release_managers in ghes.example/bitbucket-migration-test" });
 	await decideTeam.focus();
 	await page.keyboard.press("Enter");
+	await page.keyboard.press("Space");
+	await page.keyboard.press("Tab");
 	await expect(page.getByLabel("Existing team slug")).toBeFocused();
 	await page.keyboard.type("release-managers");
 	await page.keyboard.press("Enter");
@@ -153,7 +160,7 @@ test("saves keep-separate and merge decisions from the keyboard and refuses a re
 
 	// Editing keeps the saved slug, and a team still offers no separate choice.
 	await page.getByRole("button", { name: "Edit mapping for release_managers" }).click();
-	await expect(page.getByRole("radio")).toHaveCount(0);
+	await expect(page.getByRole("radio",{name:"Merge into an existing team"})).toBeChecked();
 	await expect(page.getByLabel("Existing team slug")).toBeFocused();
 	await expect(page.getByLabel("Existing team slug")).toHaveValue("release-managers");
 });

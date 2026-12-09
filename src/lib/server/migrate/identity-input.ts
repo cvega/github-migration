@@ -3,6 +3,7 @@ import { stringify } from "csv-stringify/sync";
 import { MAX_CSV_ROWS } from "$lib/migrate/csv-limits";
 import {
   canKeepSeparate,
+  exportedTeamSlug,
   type GhesDecision,
   isReservedGhesLogin,
 } from "$lib/migrate/ghes-decisions";
@@ -42,7 +43,7 @@ export type IdentitySourceKind = (typeof IDENTITY_SOURCE_KINDS)[number];
 export interface IdentityInput {
   sourceIdentity: string;
   targetLogin: string;
-  /** Absent means `map`, the only decision a mannequin or a CSV row can carry. */
+  /** Absent means `map`, the only decision a mannequin can carry. */
   decision?: GhesDecision;
 }
 
@@ -83,6 +84,11 @@ export function validateIdentityInput(
   requireWellFormed("target", targetLogin);
   if (isPadded(targetLogin)) throw new Error(`The target ${PADDED}.`);
   validateTarget(kind, targetLogin, input.decision ?? "map");
+  if (
+    input.decision === "create" &&
+    targetLogin !== exportedTeamSlug(mappingParts(sourceIdentity)?.name ?? "")
+  )
+    throw new Error("Create the team under its exported name.");
   return input.decision
     ? { sourceIdentity, targetLogin, decision: input.decision }
     : { sourceIdentity, targetLogin };
@@ -101,10 +107,12 @@ export function isReclaimLogin(login: string): boolean {
  * refuse to create it.
  */
 function validateTarget(kind: IdentitySourceKind, targetLogin: string, decision: GhesDecision) {
+  if (decision === "create" && !kind.endsWith(":team"))
+    throw new Error("Only GHES teams can be created.");
   if (decision === "separate" && !canKeepSeparate(kind))
     throw new Error(
       kind.endsWith(":team")
-        ? "GHES teams can only be merged into an existing team."
+        ? "Choose merge or create for a GHES team."
         : "Only GHES users can be kept separate.",
     );
   if (kind.endsWith(":team")) {
@@ -126,8 +134,16 @@ function validateTarget(kind: IdentitySourceKind, targetLogin: string, decision:
 }
 
 /** The decision words a Mappings CSV uses, as the interface says them; `rename` is ghe-migrator's term. */
-const CSV_DECISIONS: Record<string, GhesDecision> = { map: "map", keep_separate: "separate" };
-const CSV_DECISION_WORDS: Record<GhesDecision, string> = { map: "map", separate: "keep_separate" };
+const CSV_DECISIONS: Record<string, GhesDecision> = {
+  map: "map",
+  keep_separate: "separate",
+  create: "create",
+};
+const CSV_DECISION_WORDS: Record<GhesDecision, string> = {
+  map: "map",
+  separate: "keep_separate",
+  create: "create",
+};
 export interface ParsedIdentityCsv {
   mappings: IdentityInput[];
   /** Rows exported as pending and still left without a target or decision. */
@@ -135,7 +151,8 @@ export interface ParsedIdentityCsv {
 }
 
 function csvHeader(kind: IdentitySourceKind) {
-  if (kind.endsWith(":team")) return ["source", "source_group", "organization", "ghes_team"];
+  if (kind.endsWith(":team"))
+    return ["source", "source_group", "organization", "ghes_team", "decision"];
   if (canKeepSeparate(kind)) return ["source", "source_username", "ghes_username", "decision"];
   return ["source_identity", "target_username"];
 }
@@ -145,6 +162,11 @@ function csvDecision(word: string): GhesDecision {
   const decision = Object.hasOwn(CSV_DECISIONS, word) ? CSV_DECISIONS[word] : undefined;
   if (!decision) throw new Error("Enter map or keep_separate as the decision.");
   return decision;
+}
+
+function csvTeamDecision(word: string | undefined): GhesDecision {
+  if (word === "map" || word === "create") return word;
+  throw new Error("Enter map or create as the team decision.");
 }
 
 function csvRow(kind: IdentitySourceKind, row: string[], api: string, organization: string) {
@@ -159,7 +181,11 @@ function csvRow(kind: IdentitySourceKind, row: string[], api: string, organizati
   return validateIdentityInput(kind, {
     sourceIdentity,
     targetLogin,
-    ...(canKeepSeparate(kind) ? { decision: csvDecision(row[3] ?? "") } : {}),
+    ...(team
+      ? { decision: csvTeamDecision(row[4]) }
+      : canKeepSeparate(kind)
+        ? { decision: csvDecision(row[3] ?? "") }
+        : {}),
   });
 }
 
@@ -249,7 +275,7 @@ export function writeIdentityCsv(
       mappingSource(kind, parts.api),
       /^['=+@-]/.test(parts.name) ? `'${parts.name}` : parts.name,
       ...(kind.endsWith(":team")
-        ? [organization, row.targetLogin]
+        ? [organization, row.targetLogin, row.targetLogin ? row.decision : ""]
         : [row.targetLogin, row.targetLogin ? CSV_DECISION_WORDS[row.decision] : ""]),
     ];
   });

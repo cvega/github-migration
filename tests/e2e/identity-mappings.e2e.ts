@@ -184,6 +184,7 @@ test("confirms both sides of the GHES panel and returns keyboard focus", async (
     await add.press("Enter");
     const input = page.getByLabel(team ? "Group" : "Username", {exact:true});
     await expect(input).toBeFocused();
+    if (team) await page.getByRole("radio", {name:"Merge into an existing team"}).check({force:true});
     await input.fill(team ? "project_admin_access" : "root");
     await page.getByLabel(team ? "Existing team" : "Existing GHES username", {exact:true}).fill(team ? "project_admin_access" : "ghe-admin");
     await expect(page.getByRole("button", {name:"Save mapping"})).toBeEnabled();
@@ -199,8 +200,8 @@ test("confirms both sides of the GHES panel and returns keyboard focus", async (
       expect(await sourceField.getByText(host, {exact:true}).evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
       const control = page.getByRole("group", {name:"Decision"});
       if (team) {
-        await expect(control).toHaveCount(0);
-        await expect(page.getByText("A source group can only be merged into an existing GHES team.")).toBeVisible();
+        await expect(control.getByRole("radio")).toHaveCount(2);
+        await expect(page.getByRole("radio", {name:"Merge into an existing team"})).toBeVisible();
       } else {
         const options = await control.locator("label").evaluateAll(labels => labels.map(label => label.clientWidth));
         expect(options).toHaveLength(2);

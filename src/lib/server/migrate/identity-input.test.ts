@@ -43,7 +43,7 @@ test("validates the login or slug a decision names", () => {
     for (const targetLogin of ["ops-gitlab", "Ops Team"])
       expect(() =>
         validateIdentityInput(kind, { sourceIdentity, targetLogin, decision: "separate" }),
-      ).toThrow("GHES teams can only be merged into an existing team.");
+      ).toThrow("Choose merge or create for a GHES team.");
   // Mannequins are attributed after a GHEC import; there is nothing to keep separate.
   expect(() =>
     validateIdentityInput("mannequin-login", {
@@ -64,18 +64,18 @@ test("exports the scoped names accepted by CSV import", () => {
     "destination",
   );
   expect(csv).toBe(
-    "source,source_group,organization,ghes_team\nGitLab · gitlab.example,eng/tools,destination,tools\n",
+    "source,source_group,organization,ghes_team,decision\nGitLab · gitlab.example,eng/tools,destination,tools,map\n",
   );
   expect(parseIdentityCsv(kind, csv, api, "destination").mappings).toEqual([
-    { sourceIdentity, targetLogin: "tools" },
+    { sourceIdentity, targetLogin: "tools", decision: "map" },
   ]);
   expect(() => parseIdentityCsv(kind, csv, api, "other")).toThrow("organization");
   expect(() => parseIdentityCsv(kind, csv, "https://other/api/v4", "destination")).toThrow(
     "source",
   );
-  expect(parseIdentityCsv(kind, csv.replace(",tools\n", ",\n"), api, "destination").undecided).toBe(
-    1,
-  );
+  expect(
+    parseIdentityCsv(kind, csv.replace(",tools,map\n", ",,\n"), api, "destination").undecided,
+  ).toBe(1);
 });
 test("refuses duplicate mannequin logins", () => {
   expect(() =>
