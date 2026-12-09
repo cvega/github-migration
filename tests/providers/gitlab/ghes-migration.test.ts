@@ -545,7 +545,6 @@ function expectedBoundaries(id: string, guid: string): Boundary[] {
     ["check capacity", "source_export", "archive_ready", job, null],
     ["scp upload", "source_export", "transferring", job, null],
     ["ghe-migrator prepare", "source_export", "preparing", job, null],
-    ["ghe-migrator conflicts", "source_export", "preparing", job, guid],
     ["audit records", "source_export", "preparing", job, guid],
     ["ghe-migrator map", "source_export", "mapping", job, guid],
     ["ghe-migrator conflicts", "source_export", "mapping", job, guid],

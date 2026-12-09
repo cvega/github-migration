@@ -256,7 +256,6 @@ const AFTER_ARCHIVE_READY = [
   "ssh.connect@archive_ready",
   "ssh.upload@transferring",
   `ssh.prepare guid=null@preparing`,
-  "ssh.conflicts@preparing",
   "ssh.mappingRecords@preparing",
   "ssh.map@mapping",
   "ssh.conflicts@mapping",
@@ -286,6 +285,14 @@ describe("GHES import phase transitions", () => {
       sourceIdentity: mappingKey("https://gitlab.example/api/v4", "alice"),
       targetLogin: "octocat",
     });
+    const mappingRecords = h.ssh.mappingRecords;
+    h.ssh.mappingRecords = async (...args) => {
+      const audit = await mappingRecords(...args);
+      return {
+        ...audit,
+        stdout: audit.stdout.trimEnd() + "\nuser,https://gitlab.example/users/alice,,exported\n",
+      };
+    };
     let mapped = false;
     h.ssh.conflicts = async () => {
       h.calls.push(`ssh.conflicts@${job(h)?.phase}`);
@@ -313,7 +320,6 @@ describe("GHES import phase transitions", () => {
       "ssh.connect@archive_ready",
       "ssh.upload@transferring",
       "ssh.prepare guid=null@preparing",
-      "ssh.conflicts@preparing",
       "ssh.mappingRecords@preparing",
       "source.verify octocat@preparing",
       "ssh.map@mapping",
@@ -344,7 +350,7 @@ describe("GHES import phase transitions", () => {
     };
     await h.run();
     expect(h.calls).toContain("ssh.prepare guid=null@preparing");
-    expect(seen).toEqual([GUID, GUID]);
+    expect(seen).toEqual([GUID]);
   });
 });
 
@@ -410,9 +416,8 @@ describe("GHES import recovery from each checkpoint", () => {
       finalPhase: "succeeded",
       calls: [
         "ssh.connect@preparing",
-        "ssh.conflicts@preparing",
         "ssh.mappingRecords@preparing",
-        ...AFTER_ARCHIVE_READY.slice(5),
+        ...AFTER_ARCHIVE_READY.slice(4),
       ],
     },
     {
@@ -436,14 +441,14 @@ describe("GHES import recovery from each checkpoint", () => {
       guid: GUID,
       state: "succeeded",
       finalPhase: "succeeded",
-      calls: ["ssh.connect@auditing", ...AFTER_ARCHIVE_READY.slice(8)],
+      calls: ["ssh.connect@auditing", ...AFTER_ARCHIVE_READY.slice(7)],
     },
     {
       phase: "unlocking",
       guid: GUID,
       state: "succeeded",
       finalPhase: "succeeded",
-      calls: ["ssh.connect@unlocking", ...AFTER_ARCHIVE_READY.slice(9)],
+      calls: ["ssh.connect@unlocking", ...AFTER_ARCHIVE_READY.slice(8)],
     },
     {
       phase: "succeeded",
@@ -593,9 +598,8 @@ describe("GHES import explicit restart from a checkpoint", () => {
     expect(result.state).toBe("succeeded");
     expect(h.calls).toEqual([
       "ssh.connect@preparing",
-      "ssh.conflicts@preparing",
       "ssh.mappingRecords@preparing",
-      ...AFTER_ARCHIVE_READY.slice(5),
+      ...AFTER_ARCHIVE_READY.slice(4),
     ]);
   });
 
@@ -779,9 +783,9 @@ describe("GHES import uncertain writes and reconciliation", () => {
     },
     {
       step: "conflicts",
-      state: "failed",
-      phase: "preparing",
-      reason: `GHES import ${GUID} reached preparing. Operation failed`,
+      state: "reconciliation_required",
+      phase: "mapping",
+      reason: `GHES import ${GUID} reached mapping. Operation failed`,
     },
     {
       step: "mappingRecords",

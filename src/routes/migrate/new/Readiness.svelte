@@ -19,6 +19,8 @@
 	let result = $state<{ body: string; data?: BatchImportPreview; error?: string }>();
 	const request = $derived(controller.batchPreviewRequest);
 	const preview = $derived(result?.body === request ? result.data ?? null : null);
+	const blocked = $derived(preview?.decisions?.message);
+	const ready = $derived(!request || (!!preview && !blocked));
 	const previewError = $derived(result?.body === request ? result.error ?? "" : "");
 	const previewPending = $derived(!!request && !preview && !previewError);
 
@@ -46,20 +48,43 @@
 	});
 </script>
 
-<section class="overflow-hidden rounded-md border border-gray-700 border-t-2 border-t-green-500 bg-gray-950">
+{#if preview?.decisions}
+	<section class="mb-4 flex flex-wrap items-center justify-between gap-4 rounded-md border border-gray-700 border-t-2 bg-gray-950 px-5 py-4 {blocked ? 'border-t-amber-500' : 'border-t-gray-600'}" aria-live="polite">
+		<div class="flex items-start gap-3">
+			<Octicon name={blocked ? "alert" : "info"} size={16} class={blocked ? "text-amber-400" : "text-gray-400"} />
+			<div>
+				{#if blocked}
+					<h3 class="font-semibold text-gray-100">{blocked}</h3>
+					<p class="mt-1 text-sm text-gray-400">Launch opens once everyone is decided.</p>
+				{:else if preview.decisions.complete}
+					<p class="font-semibold text-gray-100">All people and teams are mapped</p>
+				{/if}
+				{#if !preview.decisions.complete}<p class="text-sm text-gray-400">Profile coverage is incomplete. The export will be checked before upload.</p>{/if}
+			</div>
+		</div>
+		{#if blocked}
+			<div class="flex flex-wrap gap-2">
+				<a class="rounded-md border border-gray-600 bg-gray-800 px-3 py-2 text-sm font-semibold text-gray-100 hover:bg-gray-700" href={`/mannequins?${new URLSearchParams({target: controller.targetProfileId, org: controller.targetOrg})}`}>Review mappings</a>
+				<button type="submit" disabled class="cursor-not-allowed rounded-md bg-gray-800 px-3 py-2 text-sm font-semibold text-gray-500">Start migration</button>
+			</div>
+		{/if}
+	</section>
+{/if}
+
+<section class="overflow-hidden rounded-md border border-gray-700 border-t-2 {blocked ? 'border-t-amber-500' : 'border-t-green-500'} bg-gray-950">
 	<header
 		class="flex flex-col gap-5 border-b border-gray-700 bg-gray-900/55 px-5 py-5 sm:flex-row sm:items-center sm:justify-between lg:px-7 lg:py-6"
 	>
 		<div class="flex min-w-0 items-start gap-3">
 			<span
-				class="flex h-10 w-10 shrink-0 items-center justify-center rounded-md {request && !preview ? 'bg-gray-800 text-gray-400' : 'bg-green-500/15 text-green-400'}"
+				class="flex h-10 w-10 shrink-0 items-center justify-center rounded-md {!ready ? 'bg-gray-800 text-gray-400' : 'bg-green-500/15 text-green-400'}"
 			>
-				<Octicon name={request && !preview ? "list-unordered" : "check-circle-fill"} size={24} />
+				<Octicon name={!ready ? "list-unordered" : "check-circle-fill"} size={24} />
 			</span>
 			<div class="min-w-0">
 				<div class="flex flex-wrap items-center gap-2">
-					<h2 class="text-lg font-semibold text-gray-50">{request && !preview ? "Batch readiness" : "Ready to launch"}</h2>
-					{#if !request || preview}<span class="text-xs font-medium text-green-400">{request ? "Import plan ready" : "All checks passed"}</span>{/if}
+					<h2 class="text-lg font-semibold text-gray-50">{!ready ? (controller.mode === "batch" ? "Batch readiness" : "Migration readiness") : "Ready to launch"}</h2>
+					{#if ready}<span class="text-xs font-medium text-green-400">{request ? "Import plan ready" : "All checks passed"}</span>{/if}
 				</div>
 				<p class="mt-1 text-sm text-gray-400">
 					Review the route and repository destination before starting.
@@ -123,8 +148,9 @@
 				{#if controller.form.state.targetRepoVisibility}<p class="mt-4 text-sm text-gray-400">Visibility: <span class="text-gray-100">{visibilityLabel(controller.form.state.targetRepoVisibility)}</span></p>{/if}
 			</section>
 
-			{#if request}
+			{#if request && controller.mode === "batch" && !blocked}
 				<ImportPreview {controller} {preview} {previewError} {previewPending} />
+			{:else if previewError}<p role="alert">{previewError}</p>
 			{/if}
 
 			<section class="px-5 py-6 lg:px-7">
@@ -226,9 +252,10 @@
 			<Octicon name="chevron-left" size={16} />
 			Back
 		</button>
+		{#if !blocked}
 		<button
 			type="submit"
-			disabled={controller.submitting || !controller.readyForSubmission || (!!request && !preview)}
+			disabled={controller.submitting || !controller.readyForSubmission || !ready}
 			class="inline-flex h-10 items-center justify-center gap-2 rounded-md px-5 text-sm font-semibold text-white shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 {controller
 				.form.state.migrationMode === 'production'
 				? 'bg-amber-600 hover:bg-amber-500'
@@ -238,9 +265,10 @@
 				Starting...
 			{:else}
 				<Octicon name="rocket" size={16} />
-				{controller.reviewModel.launchLabel}
+				{preview?.decisions ? "Start migration" : controller.reviewModel.launchLabel}
 			{/if}
 		</button>
+		{/if}
 	</footer>
 </section>
 

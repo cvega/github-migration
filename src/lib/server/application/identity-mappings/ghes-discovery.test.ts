@@ -53,8 +53,8 @@ function failedMigration(): Migration {
     id: "discover-failed",
     batchId: null,
     githubMigrationId: null,
-    sourceProvider: "gitlab",
-    sourceApiUrl: "https://gitlab.example/api/v4",
+    sourceProvider: "bitbucket-server",
+    sourceApiUrl: "https://bitbucket.example/rest/api/1.0",
     targetProfileId: "ghes",
     targetPlatform: "ghes",
     targetApiUrl: api,
@@ -77,8 +77,7 @@ function failedMigration(): Migration {
   };
 }
 
-function insertFailedImport(): Migration {
-  const migration = failedMigration();
+function insertFailedImport(migration = failedMigration()): Migration {
   insertMigration(migration);
   const now = new Date().toISOString();
   insertGhesImportJob({
@@ -101,7 +100,6 @@ function insertFailedImport(): Migration {
 async function discoverWith(stdout: string) {
   const migration = insertFailedImport();
   const stubs = [
-    spyOn(GhesSshClient.prototype, "mappingRecords").mockResolvedValue({ stdout: "", stderr: "" }),
     spyOn(GhesSshClient.prototype, "connect").mockResolvedValue(undefined),
     spyOn(GhesSshClient.prototype, "disconnect").mockReturnValue(undefined),
     spyOn(GhesSshClient.prototype, "conflicts").mockResolvedValue({
@@ -120,14 +118,29 @@ async function discoverWith(stdout: string) {
   }
 }
 
+test("GitLab decisions are made before launch without connecting to a failed import", async () => {
+  const migration = insertFailedImport({
+    ...failedMigration(),
+    sourceProvider: "gitlab",
+    sourceApiUrl: "https://gitlab.example/api/v4",
+  });
+  using connect = spyOn(GhesSshClient.prototype, "connect").mockResolvedValue(undefined);
+  const form = new FormData();
+  form.set("target", "ghes");
+  form.set("organization", migration.targetOrg);
+  form.set("migrationId", migration.id);
+  expect(await discoverConflicts(form)).toMatchObject({ status: 400 });
+  expect(connect).not.toHaveBeenCalled();
+});
+
 const header = "model_name,source_url,target_url,recommended_action\n";
 
 test("manual discovery records exact keys and names rejected URLs by safe display only", async () => {
   const result = await discoverWith(
     header +
-      "user,https://gitlab.example/users/jsmith?private_token=inert-token,,map\n" +
-      "user,https://inert-user:inert-secret@gitlab.example/users/other?private_token=inert-token,,map\n" +
-      "team,https://gitlab.example/groups/project_admin_access,,merge\n" +
+      "user,https://bitbucket.example/users/jsmith?private_token=inert-token,,map\n" +
+      "user,https://inert-user:inert-secret@bitbucket.example/users/other?private_token=inert-token,,map\n" +
+      "team,https://bitbucket.example/admin/groups/view?name=project_admin_access#PROJ,,merge\n" +
       "user,ftp://inert-host/users/other,,map\n",
   );
   expect(result).toEqual({
@@ -137,8 +150,8 @@ test("manual discovery records exact keys and names rejected URLs by safe displa
   // The exact reported URL is the key, its query included; it stays in SQLite.
   expect(listIdentityMappings(api, "server-org")).toMatchObject([
     {
-      sourceKind: "ghe-migrator:gitlab:team",
-      sourceIdentity: mappingKey("https://gitlab.example/api/v4", "project_admin_access"),
+      sourceKind: "ghe-migrator:bitbucket-server:team",
+      sourceIdentity: mappingKey("https://bitbucket.example/rest/api/1.0", "project_admin_access"),
     },
   ]);
   expect(JSON.stringify(listIdentityMappings(api, "server-org"))).not.toMatch(
@@ -148,49 +161,51 @@ test("manual discovery records exact keys and names rejected URLs by safe displa
 
 test("manual discovery records case, explicit-port and encoding variants as separate keys", async () => {
   const variants = [
-    "https://gitlab.example/users/jsmith",
-    "https://GitLab.example/users/jsmith",
-    "https://gitlab.example/users/JSmith",
-    "https://gitlab.example:443/users/jsmith",
-    "https://gitlab.example/users/j%73mith",
-    "HTTPS://gitlab.example/users/jsmith",
+    "https://bitbucket.example/users/jsmith",
+    "https://Bitbucket.example/users/jsmith",
+    "https://bitbucket.example/users/JSmith",
+    "https://bitbucket.example:443/users/jsmith",
+    "https://bitbucket.example/users/j%73mith",
+    "HTTPS://bitbucket.example/users/jsmith",
   ];
   const result = await discoverWith(header + variants.map((url) => `user,${url},,map\n`).join(""));
   expect(result).toEqual({
-    success: "Found 2 GHES user and 0 team conflict(s). 4 reported URL(s) could not be recorded.",
+    success: "Found 2 GHES user and 0 team conflict(s). 3 reported URL(s) could not be recorded.",
   });
   expect(
     listIdentityMappings(api, "server-org")
       .map((mapping) => mapping.sourceIdentity)
       .sort(),
   ).toEqual(
-    ["jsmith", "JSmith"].map((name) => mappingKey("https://gitlab.example/api/v4", name)).sort(),
+    ["jsmith", "JSmith"]
+      .map((name) => mappingKey("https://bitbucket.example/rest/api/1.0", name))
+      .sort(),
   );
 });
 
 test.each([
   [
     "a leading space",
-    " https://gitlab.example/users/jsmith?private_token=inert-token",
+    " https://bitbucket.example/users/jsmith?private_token=inert-token",
     "unrecognized identity",
     "whitespace at the start or end",
   ],
   [
     "a trailing space",
-    '"https://gitlab.example/users/jsmith "',
+    '"https://bitbucket.example/users/jsmith "',
     // The raw text is never trimmed to recognize it.
     "unrecognized identity",
     "whitespace at the start or end",
   ],
   [
     "a trailing tab",
-    '"https://gitlab.example/users/jsmith?private_token=inert-token\t"',
+    '"https://bitbucket.example/users/jsmith?private_token=inert-token\t"',
     "unrecognized identity",
     "control characters",
   ],
   [
     "an embedded control",
-    '"https://gitlab.example/users/js\u0000mith?private_token=inert-token"',
+    '"https://bitbucket.example/users/js\u0000mith?private_token=inert-token"',
     "unrecognized identity",
     "control characters",
   ],
@@ -198,7 +213,7 @@ test.each([
   "manual discovery refuses a source URL with %s, names the row safely and records nothing",
   async (_name, field, display, defect) => {
     const result = await discoverWith(
-      `${header}team,https://gitlab.example/groups/ok,,merge\nuser,${field},,map\n`,
+      `${header}team,https://bitbucket.example/admin/groups/view?name=ok#PROJ,,merge\nuser,${field},,map\n`,
     );
     expect(result).toMatchObject({
       status: 502,
@@ -246,15 +261,17 @@ async function discoverOverBytes(stdout: Uint8Array[]) {
 test.each(MULTIBYTE_SPLITS)(
   "manual discovery records a URL with %s split after byte %i as the exact key",
   async (char, offset) => {
-    const prefix = `${header}user,https://gitlab.example/users/j`;
-    const user = `https://gitlab.example/users/j${char}rg`;
+    const prefix = `${header}user,https://bitbucket.example/users/j`;
+    const user = `https://bitbucket.example/users/j${char}rg`;
     const result = await discoverOverBytes(
       splitAt(utf8(`${header}user,${user},,map\n`), utf8(prefix).length + offset),
     );
     expect(result).toEqual({
-      success: "Found 0 GHES user and 0 team conflict(s). 1 reported URL(s) could not be recorded.",
+      success: "Found 1 GHES user and 0 team conflict(s).",
     });
-    expect(listIdentityMappings(api, "server-org").map((row) => row.sourceIdentity)).toEqual([]);
+    expect(listIdentityMappings(api, "server-org").map((row) => row.sourceIdentity)).toEqual([
+      mappingKey("https://bitbucket.example/rest/api/1.0", `j${char}rg`),
+    ]);
   },
 );
 
@@ -262,7 +279,7 @@ test.each(INVALID_UTF8)(
   "manual discovery refuses conflicts with %s, recording nothing",
   async (_defect, bytes) => {
     const result = await discoverOverBytes([
-      bytesOf(`${header}user,https://gitlab.example/users/j`, bytes, "rg,,map\n"),
+      bytesOf(`${header}user,https://bitbucket.example/users/j`, bytes, "rg,,map\n"),
     ]);
     expect(result).toMatchObject({
       status: 502,

@@ -19,6 +19,7 @@ import { getProfileRun } from "$lib/server/profile/database/runs";
 import { profileSelectionError } from "$lib/server/profile/selection";
 import { supportsGroupedImports } from "$lib/source-provider";
 import { type OperationResult, operationResult } from "../operation-result";
+import { profileDecisions } from "./profile-decisions";
 
 const defaults = {
   findMissingProfileProjectPaths,
@@ -89,11 +90,13 @@ export async function previewBatch(input: Record<string, unknown>) {
   try {
     admittedVisibility(body.targetProfileId, body.targetRepoVisibility);
     const items = normalizedBatchRequests(body);
+    const decisions = profileDecisions(body);
     const plan =
-      body.groupRepositories !== false
+      !decisions?.message && body.groupRepositories !== false
         ? planGhesImports({ ...body, sourceProvider, sourceApiUrl, targetPlatform, items })
         : null;
     return operationResult<BatchImportPreview>({
+      decisions,
       repositoryCount: items.length,
       imports:
         plan?.imports.map((entry) => ({ ...entry, oversized: entry.sizeBytes > MAX_BYTES })) ?? [],
@@ -110,6 +113,8 @@ export async function submitBatch(locals: App.Locals, input: Record<string, unkn
   if ("failure" in prepared) return prepared.failure;
   const { body } = prepared;
   try {
+    const blocked = profileDecisions(body)?.message;
+    if (blocked) return operationResult({ error: blocked }, { status: 409 });
     const batch = startBatch(body, undefined, locals?.user?.id ?? null);
     recordOperatorAuditEvent(locals, {
       action: "batch.started",
