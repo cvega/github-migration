@@ -247,6 +247,7 @@ function harness(edition: Edition, id: string, archived: Kind[] = []): Harness {
     unlock: async () => EMPTY,
     removeArchive: async () => EMPTY,
   };
+  const created: string[] = [];
   const source: ExporterGhesSourceAdapter = {
     conflictBasedCloudIdentities: edition.apiUrl === BITBUCKET_CLOUD_API_URL,
     provider: edition.provider,
@@ -257,7 +258,32 @@ function harness(edition: Edition, id: string, archived: Kind[] = []): Harness {
       }) as never,
     assertSource: () => {},
     createWorker: () => worker,
-    createSshClient: () => ssh,
+    createSshClient: () => ({
+      ...ssh,
+      async map(guid, csv) {
+        for (const row of csv.split("\n"))
+          if (row.startsWith("user,") && row.endsWith(",rename"))
+            created.push(row.replace(/,rename$/, ",renamed"));
+        return ssh.map(guid, csv);
+      },
+      async mappingRecords(guid, all) {
+        if (created.length && calls.includes("ssh.import@importing"))
+          return {
+            stdout: "model_name,source_url,target_url,state\n" + created.join("\n"),
+            stderr: "",
+          };
+        return ssh.mappingRecords(guid, all);
+      },
+    }),
+    accountFetch: async (url, init) =>
+      init.method === "PUT"
+        ? new Response(null, { status: 204 })
+        : Response.json({
+            login: new URL(url).pathname.split("/").pop(),
+            id: 12,
+            created_at: new Date(Date.now() + 1000).toISOString(),
+            suspended_at: new Date().toISOString(),
+          }),
     verifyTargetUser: async (_config, login) => {
       log(`source.verify ${login}`);
     },
@@ -1112,8 +1138,7 @@ describe("ghe-migrator output bytes at import", () => {
   });
 });
 
-// Keep separate is ghe-migrator's rename: a user is imported as a new suspended
-// account under the chosen login. Teams use import or merge.
+// A rename creates the account. Its suspension must be verified separately.
 describe("GHES keep-separate decisions at import", () => {
   const separateLogin = (edition: Edition) =>
     `jsmith-${edition.provider === "gitlab" ? "gitlab" : "bitbucket"}`;
@@ -1128,6 +1153,84 @@ describe("GHES keep-separate decisions at import", () => {
       decision: "separate",
     });
   }
+
+  test.each(["taken", "old", "changed ID", "active", "mapped audit", "success"])(
+    "checks kept-separate account evidence before unlock: %s",
+    async (scenario) => {
+      const edition = EDITIONS[0]!;
+      const h = harness(edition, "former", ["user"]);
+      const login = "former-jsmith";
+      // An account can be created during export but still predate the remote import.
+      getDb().run("UPDATE migrations SET started_at = ? WHERE id = ?", [
+        "1999-01-01T00:00:00Z",
+        h.record.id,
+      ]);
+      keepSeparate(h, edition, login);
+      const path = join(scratch, "former.tar.gz");
+      await Bun.write(
+        path,
+        Bun.gzipSync(
+          await new Bun.Archive({
+            "organizations_1.json": JSON.stringify([{ url: edition.organization }]),
+            "repositories_1.json": JSON.stringify([
+              { private: true, owner: edition.organization, url: edition.repository },
+            ]),
+            "users_1.json": JSON.stringify([{ url: edition.user }]),
+          }).bytes(),
+        ),
+      );
+      h.source.targetLoginExists = async () => scenario === "taken";
+      h.source.createSshClient = () => h.ssh;
+      const original = h.ssh.mappingRecords;
+      h.ssh.mappingRecords = async (...args) =>
+        h.calls.includes("ssh.import@importing")
+          ? {
+              stdout: `model_name,source_url,target_url,state\nuser,${edition.user},https://ghes.example/${login},${scenario === "mapped audit" ? "mapped" : "renamed"}\n`,
+              stderr: "",
+            }
+          : original(...args);
+      const actions: string[] = [];
+      h.source.accountFetch = async (_url, init) => {
+        const method = init?.method ?? "GET";
+        actions.push(method);
+        if (method === "PUT") return new Response(null, { status: 204 });
+        return Response.json({
+          login,
+          id: actions.length === 3 && scenario === "changed ID" ? 14 : 12,
+          created_at:
+            scenario === "old" ? "2000-01-01T00:00:00Z" : new Date(Date.now() + 1000).toISOString(),
+          suspended_at:
+            actions.length === 3 && scenario !== "active" ? new Date().toISOString() : null,
+        });
+      };
+      h.ssh.unlock = async () => {
+        actions.push("unlock");
+        return EMPTY;
+      };
+      const result = await h.run();
+      expect(result.state).toBe(scenario === "success" ? "succeeded" : "reconciliation_required");
+      if (scenario !== "success") expect(result.failureReason).toContain(login);
+      if (scenario === "changed ID")
+        expect(result.failureReason).toContain("expected suspended ID 12, found ID 14");
+      if (scenario === "old") expect(result.failureReason).toContain("ID 12, created 2000-01-01");
+
+      if (scenario === "taken") expect(h.calls).not.toContain("ssh.upload@transferring");
+      expect(actions).toEqual(
+        scenario === "success"
+          ? ["GET", "PUT", "GET", "unlock"]
+          : scenario === "old"
+            ? ["GET"]
+            : ["taken", "mapped audit"].includes(scenario)
+              ? []
+              : ["GET", "PUT", "GET"],
+      );
+      if (scenario !== "success")
+        expect(getGhesImportJobByMigrationId(h.record.id)).toMatchObject({
+          ghesImportId: scenario === "taken" ? null : GUID,
+          phase: scenario === "taken" ? "archive_review" : "auditing",
+        });
+    },
+  );
 
   /** Records every map CSV and every login lookup; `taken` logins already exist on GHES. */
   function observe(h: Harness, taken: ReadonlySet<string> = new Set()) {
@@ -1720,7 +1823,13 @@ test("a local shared archive check records missing members together and preserve
     updatedAt: h.record.startedAt,
   });
   const check = () =>
-    checkGroupedExportBeforeUpload(claims, edition.provider, base, "https://ghes.example");
+    checkGroupedExportBeforeUpload(
+      claims,
+      edition.provider,
+      base,
+      "https://ghes.example",
+      async () => false,
+    );
   const db = getDb();
   try {
     expect((await check()).message).toBeNull();
@@ -1775,7 +1884,7 @@ test("a local shared archive check records missing members together and preserve
   }
 });
 
-async function sharedExecutorFixture() {
+async function sharedExecutorFixture(separateLogin?: string) {
   const edition = EDITIONS[0]!;
   const h = harness(edition, "fixture");
   updateMigrationState("fixture", "succeeded");
@@ -1810,8 +1919,12 @@ async function sharedExecutorFixture() {
     };
     for (const name of names)
       files["repositories/group/" + name + ".git/HEAD"] = "ref: refs/heads/main";
+    if (separateLogin) files["users_1.json"] = JSON.stringify([{ url: edition.user }]);
     h.ssh.mappingRecords = async () => ({
-      stdout: HEADER + names.map((name) => `repository,${repo(name).url},,exported\n`).join(""),
+      stdout:
+        HEADER +
+        names.map((name) => `repository,${repo(name).url},,exported\n`).join("") +
+        (separateLogin ? `user,${edition.user},,exported\n` : ""),
       stderr: "",
     });
     await Bun.write(path, Bun.gzipSync(await new Bun.Archive(files).bytes()));
@@ -1848,6 +1961,81 @@ async function sharedExecutorFixture() {
     },
   };
 }
+
+test.each(["taken", "unconfirmed", "suspended"])(
+  "grouped kept-separate login %s",
+  async (scenario) => {
+    const login = "former-jsmith";
+    const h = await sharedExecutorFixture(login);
+    try {
+      saveApprovedMapping({
+        targetApiUrl: h.record.targetApiUrl,
+        targetOrg: h.record.targetOrg,
+        sourceKind: "ghe-migrator:gitlab",
+        sourceIdentity: mappingKey(EDITIONS[0]!.apiUrl, "jsmith"),
+        targetLogin: login,
+        decision: "separate",
+      });
+      h.source.targetLoginExists = async () => scenario === "taken";
+      h.source.createSshClient = () => h.ssh;
+      let imported = false;
+      h.ssh.import = async () => {
+        imported = true;
+        return EMPTY;
+      };
+      const original = h.ssh.mappingRecords;
+      h.ssh.mappingRecords = async (...args) =>
+        imported
+          ? {
+              stdout: `model_name,source_url,target_url,state\nuser,${EDITIONS[0]!.user},https://ghes.example/${login},renamed\n`,
+              stderr: "",
+            }
+          : original(...args);
+      const actions: string[] = [];
+      h.source.accountFetch = async (url, init) => {
+        expect(url).toBe(
+          "https://ghes.example/api/v3/users/" +
+            login +
+            (init.method === "PUT" ? "/suspended" : ""),
+        );
+        actions.push(init.method!);
+        if (init.method === "PUT") return new Response(null, { status: 204 });
+        return Response.json({
+          login,
+          id: 42,
+          created_at: new Date(Date.now() + 1000).toISOString(),
+          suspended_at:
+            scenario === "suspended" && actions.length === 3 ? new Date().toISOString() : null,
+        });
+      };
+      h.ssh.unlock = async () => {
+        actions.push("unlock");
+        return EMPTY;
+      };
+      const result = await h.run();
+      expect(result.state).toBe(scenario === "suspended" ? "succeeded" : "reconciliation_required");
+      if (scenario !== "suspended") expect(result.failureReason).toContain(login);
+      expect(actions).toEqual(
+        scenario === "taken"
+          ? []
+          : scenario === "unconfirmed"
+            ? ["GET", "PUT", "GET"]
+            : ["GET", "PUT", "GET", "unlock"],
+      );
+      expect(getGhesImportJobByMigrationId("first")).toMatchObject({
+        phase:
+          scenario === "taken"
+            ? "archive_review"
+            : scenario === "suspended"
+              ? "succeeded"
+              : "auditing",
+        ghesImportId: scenario === "taken" ? null : GUID,
+      });
+    } finally {
+      h.finish();
+    }
+  },
+);
 
 test.each(["import", "audit", "extra", "missing", "destination"])(
   "shared %s failure keeps the GUID for an administrator",

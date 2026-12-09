@@ -312,6 +312,25 @@ export function auditedRepositories(csv: string, webUrl: string) {
   });
 }
 
+/** Every suspension requires one unambiguous creation row for the submitted source and target. */
+export function unconfirmedCreation(csv: string, expected: Map<string, string>, webUrl: string) {
+  const users = parseRows(csv).filter((row) => row.model_name === "user");
+  for (const [source, login] of expected) {
+    const target = targetUrl(webUrl, login);
+    const matches = users.filter(
+      (row) => row.source_url === source || row.target_url.toLowerCase() === target.toLowerCase(),
+    );
+    const row = matches[0];
+    if (
+      matches.length !== 1 ||
+      row?.source_url !== source ||
+      row.target_url !== target ||
+      !["imported", "renamed"].includes(row.state ?? "")
+    )
+      return login;
+  }
+}
+
 function preparedRows(
   conflicts: string,
   records: string,
@@ -347,7 +366,7 @@ export function buildGhesMigrationMap(
     if (!(actionColumn in row)) throw new Error("ghe-migrator CSV is missing an action column");
     const user = row.model_name === "user" ? approvedTarget(row, userMappings) : undefined;
     if (user) {
-      // Keeping a person separate is ghe-migrator's rename: a new suspended user under the chosen login.
+      // Suspension is verified separately after ghe-migrator creates the renamed user.
       row.target_url = targetUrl(webUrl, user.target);
       row[actionColumn] = user.decision === "separate" ? "rename" : "map";
     } else if (row.model_name === "team") {

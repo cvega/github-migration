@@ -1361,6 +1361,21 @@ test.each([
 });
 
 test.each(["auditing", "unlocking"] as const)(
+  "recovery holds both locks after a kept-separate import interrupted at %s",
+  async (phase) => {
+    const h = harness("suspension-interrupted");
+    withSourceUnlock(h);
+    seedJob(h, phase, { ghesImportId: GUID, sourceWasArchived: false, requiresSuspension: true });
+    const result = await h.resume();
+    expect(result.state).toBe("reconciliation_required");
+    expect(result.failureReason).toContain("original import checks are unavailable");
+    expect(job(h)).toMatchObject({ phase, ghesImportId: GUID, sourceWasArchived: false });
+    expect(h.calls).not.toContain("ssh.unlock@unlocking");
+    expect(h.calls).not.toContain("source.unlock");
+  },
+);
+
+test.each(["auditing", "unlocking"] as const)(
   "keeps the %s checkpoint and target lock when owner readback disagrees",
   async (phase) => {
     const h = harness("wrong-owner");
