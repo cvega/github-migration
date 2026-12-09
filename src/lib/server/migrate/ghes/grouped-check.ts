@@ -2,7 +2,8 @@ import { tryParsePersistedRequestOptions } from "$lib/migrate/request-options";
 import type { Migration, MigrationEvent } from "$lib/migrate/types";
 import { getDb } from "$lib/server/core/db";
 import { insertEvent } from "../database/events";
-import { groupedImportMembers } from "../database/grouped-imports";
+import { groupedImportMembers, pauseGroupedMapping } from "../database/grouped-imports";
+import { discoverIdentityMapping } from "../database/identity-mappings";
 import {
   getGhesImportJobByMigrationId,
   updateGhesImportJobCheckpoint,
@@ -16,6 +17,13 @@ import {
 import type { ExporterSourceProvider } from "../exporters/worker";
 import { activeMigrationRuns, type Claims } from "../runs/active";
 import { broadcastMigrationEvent } from "../runs/events";
+import {
+  type ArchivedIdentity,
+  archiveIdentity,
+  archiveReviewMessage,
+  identitySourceKind,
+  missingArchiveDecisions,
+} from "./archive-identities";
 import { checkGroupedArchive } from "./grouped-archive";
 import type { GhesImportJob } from "./job";
 
@@ -50,7 +58,7 @@ function requireLocalCheckpoint(leader: string, job: GhesImportJob, members: Mig
   const current = getGhesImportJobByMigrationId(leader);
   if (
     current?.id !== job.id ||
-    current.phase !== "archive_ready" ||
+    !["archive_ready", "archive_review"].includes(current.phase) ||
     current.ghesImportId !== null ||
     current.archivePath !== job.archivePath ||
     current.archiveSha256 !== job.archiveSha256 ||
@@ -74,6 +82,55 @@ function unreadableArchive(signal: AbortSignal) {
   };
 }
 
+function recordArchiveFailure(
+  job: GhesImportJob,
+  members: Migration[],
+  result: ReturnType<typeof unreadableArchive>,
+  events: MigrationEvent[],
+) {
+  updateGhesImportJobCheckpoint(job.id, "failed", { failureReason: result.message });
+  const completedAt = new Date().toISOString();
+  for (const m of members) {
+    const path = `${m.sourceOrg}/${m.sourceRepo}`;
+    const problem = result.problems.get(path) ?? null;
+    getDb()
+      .query(
+        "UPDATE migration_batch_items SET archive_missing = ?, archive_problem = ? WHERE migration_id = ?",
+      )
+      .run(Number(result.missing.includes(path)), problem, m.id);
+    const event: MigrationEvent = {
+      migrationId: m.id,
+      eventType: "failure",
+      phase: "FAILED",
+      payload: { error: problem ?? result.message },
+      createdAt: completedAt,
+    };
+    event.id = insertEvent(event);
+    events.push(event);
+    updateMigrationState(m.id, "failed", {
+      failureReason: problem ?? result.message,
+      completedAt,
+    });
+  }
+}
+
+function checkDecisions(migration: Migration, all: ArchivedIdentity[]) {
+  const missing = missingArchiveDecisions(migration, all);
+  if (!missing.length) return null;
+  for (const row of missing) {
+    if (row.key)
+      discoverIdentityMapping(
+        migration.targetApiUrl,
+        migration.targetOrg,
+        identitySourceKind(migration, row.kind),
+        row.key,
+      );
+  }
+  const reason = archiveReviewMessage(missing);
+  pauseGroupedMapping(migration.id, null, reason, all);
+  return reason;
+}
+
 // Separate from the prepared-GUID mapping check: only the leader's local archive
 // may establish that nothing was uploaded. Recheck claims and checkpoints after I/O.
 export async function checkGroupedExportBeforeUpload(
@@ -85,47 +142,54 @@ export async function checkGroupedExportBeforeUpload(
   const members = claimedGroupMembers(claims, sourceProvider);
   const leader = members[0]!.id;
   const job = getGhesImportJobByMigrationId(leader);
-  if (job?.phase !== "archive_ready" || !job.archivePath || job.ghesImportId !== null)
+  if (
+    !job ||
+    !["archive_ready", "archive_review"].includes(job.phase) ||
+    !job.archivePath ||
+    job.ghesImportId !== null
+  )
     throw new Error("Shared import requires a local archive before upload");
   const signal = AbortSignal.any(claims.map((claim) => claim.signal));
+  const identities = new Map<string, ArchivedIdentity>();
+  function visitIdentity(kind: ArchivedIdentity["kind"], url: unknown) {
+    const row = archiveIdentity(members[0]!, sourceWebUrl, kind, url);
+    identities.set(`${kind}\0${row.key ?? url}`, row);
+  }
   const result = await checkGroupedArchive(
     job.archivePath,
-    { sourceProvider, sourceWebUrl, targetWebUrl, repositories: groupedRepositories(members) },
+    {
+      sourceProvider,
+      sourceWebUrl,
+      targetWebUrl,
+      visitIdentity,
+      repositories: groupedRepositories(members),
+    },
     signal,
   ).catch(() => unreadableArchive(signal));
+  function validate() {
+    signal.throwIfAborted();
+    claimedGroupMembers(claims, sourceProvider);
+    requireLocalCheckpoint(leader, job!, members);
+  }
   const events: MigrationEvent[] = [];
   getDb()
     .transaction(() => {
-      signal.throwIfAborted();
-      claimedGroupMembers(claims, sourceProvider);
-      requireLocalCheckpoint(leader, job, members);
-      if (!result.message) return;
-      updateGhesImportJobCheckpoint(job.id, "failed", { failureReason: result.message });
-      const completedAt = new Date().toISOString();
-      for (const m of members) {
-        const path = `${m.sourceOrg}/${m.sourceRepo}`;
-        const problem = result.problems.get(path) ?? null;
-        getDb()
-          .query(
-            "UPDATE migration_batch_items SET archive_missing = ?, archive_problem = ? WHERE migration_id = ?",
-          )
-          .run(Number(result.missing.includes(path)), problem, m.id);
-        const event: MigrationEvent = {
-          migrationId: m.id,
-          eventType: "failure",
-          phase: "FAILED",
-          payload: { error: problem ?? result.message },
-          createdAt: completedAt,
-        };
-        event.id = insertEvent(event);
-        events.push(event);
-        updateMigrationState(m.id, "failed", {
-          failureReason: problem ?? result.message,
-          completedAt,
-        });
+      validate();
+      if (!result.message) {
+        result.message = checkDecisions(members[0]!, [...identities.values()]);
+        return;
       }
+      recordArchiveFailure(job, members, { ...result, message: result.message }, events);
     })
     .immediate();
   for (const event of events) broadcastMigrationEvent(event.migrationId, event);
-  return result;
+  function allowUpload() {
+    return getDb()
+      .transaction(() => {
+        validate();
+        return !checkDecisions(members[0]!, [...identities.values()]);
+      })
+      .immediate();
+  }
+  return { ...result, allowUpload };
 }

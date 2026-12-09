@@ -19,6 +19,7 @@ const pipeline = {
 const appliance = {
   pending: "review",
   exporting: "exporter",
+  archive_review: "review",
   archive_ready: "exporter",
   transferring: "exporter",
   preparing: "guid",

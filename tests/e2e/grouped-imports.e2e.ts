@@ -93,6 +93,24 @@ async function verifyLayout(page: Page, width: number, name: string) {
 }
 
 for (const width of [390, 1440]) {
+	test(`shows a kept export awaiting decisions at ${width}px`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		await showImports(page, [{
+			...makeImport(2, "Needs review", { ...exported, Check: "Needs review" }, "In export"),
+			mappingReview: {
+				reviewLabel: "Review 2 people",
+				continueMember: null,
+				message: "2 people in this export have no decision: j.doe, ops-bot. Nothing was uploaded and the export is kept. Decide on them, then continue.",
+			},
+		}], true);
+		const card = page.getByRole("article", { name: "Import 2", exact: true });
+		const link = card.getByRole("link", { name: "Review 2 people" });
+		await link.focus();
+		await expect(link).toBeFocused();
+		await expect(card.getByRole("button", { name: "Continue import" })).toBeDisabled();
+		await verifyLayout(page, width, "archive-review");
+	});
+
 	test(`continues a mapping review from the import card at ${width}px`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 900 });
 		const entry = {

@@ -1,0 +1,60 @@
+import { z } from "zod";
+import type { Migration } from "$lib/migrate/types";
+import { listIdentityMappings } from "../database/identity-mappings";
+import { reportedKey, sourceIdentityText } from "../source-identity";
+
+export const archivedIdentity = z.object({
+  kind: z.enum(["user", "team"]),
+  key: z.string().nullable(),
+});
+export type ArchivedIdentity = z.infer<typeof archivedIdentity>;
+
+export function archiveIdentity(
+  migration: Migration,
+  base: string,
+  kind: ArchivedIdentity["kind"],
+  url: unknown,
+): ArchivedIdentity {
+  const sourceKind = identitySourceKind(migration, kind);
+  const key =
+    typeof url === "string" ? reportedKey(sourceKind, migration.sourceApiUrl, url, base) : null;
+  return { kind, key };
+}
+
+export function identitySourceKind(migration: Migration, kind: ArchivedIdentity["kind"]) {
+  return `ghe-migrator:${migration.sourceProvider}${kind === "team" ? ":team" : ""}`;
+}
+
+export function missingArchiveDecisions(migration: Migration, identities: ArchivedIdentity[]) {
+  const approved = new Set(
+    listIdentityMappings(
+      migration.targetApiUrl,
+      migration.targetOrg,
+      new URL(migration.sourceApiUrl).origin,
+    )
+      .filter((row) => row.status === "approved" && row.targetLogin)
+      .map((row) => `${row.sourceKind}\0${row.sourceIdentity}`),
+  );
+  return identities.filter(
+    (row) => !row.key || !approved.has(`${identitySourceKind(migration, row.kind)}\0${row.key}`),
+  );
+}
+
+export function archiveReviewMessage(missing: ArchivedIdentity[]) {
+  const names = (["user", "team"] as const).flatMap((kind) => {
+    const rows = missing.filter((row) => row.kind === kind);
+    if (!rows.length) return [];
+    const subject =
+      kind === "team"
+        ? rows.length === 1
+          ? "team"
+          : "teams"
+        : rows.length === 1
+          ? "person"
+          : "people";
+    return [
+      `${rows.length} ${subject} in this export ${rows.length === 1 ? "has" : "have"} no decision: ${rows.map((row) => sourceIdentityText("ghe-migrator:", row.key ?? "")).join(", ")}.`,
+    ];
+  });
+  return `${names.join(" ")} Nothing was uploaded and the export is kept. Decide on them, then continue.`;
+}

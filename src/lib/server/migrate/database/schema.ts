@@ -99,6 +99,7 @@ const MIGRATE_DDL = `
     exporter_job_id TEXT,
     archive_path TEXT,
     archive_sha256 TEXT,
+    review_identities TEXT,
     ghes_import_id TEXT,
     source_was_archived INTEGER,
     failure_reason TEXT,
@@ -226,7 +227,7 @@ export function pruneTerminalMigrationHistory(
 /** Migrate domain store descriptor — see `$lib/server/schemas`. */
 export const migrateStore: DomainStore = {
   domain: "migrate",
-  version: 24,
+  version: 25,
   tables: MIGRATE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(MIGRATE_DDL)).immediate();

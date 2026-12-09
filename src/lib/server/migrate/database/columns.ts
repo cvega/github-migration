@@ -61,7 +61,9 @@ export const EXCLUDED_GROUP_MEMBER_SQL = `EXISTS (SELECT 1 FROM migration_batch_
 export const GROUP_MAPPING_CHECKPOINT_SQL = `EXISTS (SELECT 1 FROM migration_batch_items member
   JOIN ghes_import_jobs job ON job.migration_id = member.migration_id
   WHERE member.migration_id = migrations.id AND member.import_position = 0
-    AND job.phase = 'mapping_review' AND job.ghes_import_id IS NOT NULL AND job.archive_path IS NOT NULL)`;
+    AND job.archive_path IS NOT NULL AND ((job.phase = 'mapping_review' AND job.ghes_import_id IS NOT NULL)
+      OR (job.phase = 'archive_review' AND job.ghes_import_id IS NULL AND job.review_identities IS NOT NULL
+        AND job.archive_sha256 IS NOT NULL AND migrations.pipeline_step = 'source_export')))`;
 
 /**
  * Durable evidence that contradicts the admitted route: saved options naming another

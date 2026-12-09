@@ -1,6 +1,12 @@
 import { z } from "zod";
-import { countRow, getDb, queryAll } from "$lib/server/core/db";
+import type { Migration } from "$lib/migrate/types";
+import { countRow, getDb, queryAll, queryOne } from "$lib/server/core/db";
 import { supportsGroupedImports } from "$lib/source-provider";
+import {
+  type ArchivedIdentity,
+  archivedIdentity,
+  missingArchiveDecisions,
+} from "../ghes/archive-identities";
 import { GROUP_MAPPING_CHECKPOINT_SQL } from "./columns";
 import { getMigration, hasContradictoryRouteEvidence } from "./migrations";
 
@@ -56,15 +62,30 @@ export function groupedImportMembers(memberId: string): string[] {
   ).map((row) => row.migration_id);
 }
 
-// Called only after a completed conflicts read. The GUID and archive belong to the first member.
-export function pauseGroupedMapping(leader: string, guid: string, reason: string) {
+// Pause every member at the same completed check, before upload or after prepare.
+export function pauseGroupedMapping(
+  leader: string,
+  guid: string | null,
+  reason: string,
+  identities?: ArchivedIdentity[],
+) {
   const db = getDb();
   db.transaction(() => {
     const ids = groupedImportMembers(leader);
     const changed = db
-      .query(`UPDATE ghes_import_jobs SET phase = 'mapping_review', failure_reason = ?, updated_at = ?
-      WHERE migration_id = ? AND ghes_import_id = ? AND phase IN ('preparing','mapping','mapping_review')`)
-      .run(reason, new Date().toISOString(), leader, guid);
+      .query(`UPDATE ghes_import_jobs SET phase = ?, review_identities = ?, failure_reason = ?, updated_at = ?
+      WHERE migration_id = ? AND ghes_import_id IS ? AND ((? IS NULL AND phase IN ('archive_ready','archive_review'))
+      OR (? IS NOT NULL AND phase IN ('preparing','mapping','mapping_review')))`)
+      .run(
+        guid ? "mapping_review" : "archive_review",
+        identities ? JSON.stringify(identities) : null,
+        reason,
+        new Date().toISOString(),
+        leader,
+        guid,
+        guid,
+        guid,
+      );
     if (ids[0] !== leader || changed.changes !== 1)
       throw new Error("Shared mapping checkpoint changed");
     const pause =
@@ -84,6 +105,19 @@ export function hasGroupedMappingCheckpoint(leader: string): boolean {
       .query(`SELECT 1 FROM migrations WHERE id = ? AND ${GROUP_MAPPING_CHECKPOINT_SQL}`)
       .get(leader)
   );
+}
+
+export function localReviewDecisions(migration: Migration) {
+  const row = queryOne(
+    getDb().query(
+      "SELECT review_identities FROM ghes_import_jobs WHERE migration_id = ? AND phase = 'archive_review'",
+    ),
+    z.object({ review_identities: z.string() }).describe("archived identity review"),
+    migration.id,
+  );
+  if (!row) return null;
+  const identities = archivedIdentity.array().parse(JSON.parse(row.review_identities));
+  return missingArchiveDecisions(migration, identities);
 }
 
 export function batchMappingReviews(batchId: string) {
@@ -159,7 +193,7 @@ export function clearStoppedGroupExport(jobId: string, migrationId: string, phas
   db.transaction(() => {
     const removed = db
       .query(`DELETE FROM ghes_import_jobs WHERE id = ? AND migration_id = ?
-      AND phase = ? AND phase IN ('exporting','archive_ready','failed','cancelled')
+      AND phase = ? AND phase IN ('exporting','archive_ready','archive_review','failed','cancelled')
       AND ghes_import_id IS NULL AND source_was_archived IS NOT 0`)
       .run(jobId, migrationId, phase);
     if (

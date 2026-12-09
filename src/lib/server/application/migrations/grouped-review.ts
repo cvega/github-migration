@@ -7,8 +7,10 @@ import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import {
   batchMappingReviews,
   groupedImportMembers,
+  localReviewDecisions,
 } from "$lib/server/migrate/database/grouped-imports";
 import { getMigration } from "$lib/server/migrate/database/migrations";
+import { archiveReviewMessage } from "$lib/server/migrate/ghes/archive-identities";
 import { drainQueue } from "$lib/server/migrate/manager";
 import { requeueGroupedMapping } from "$lib/server/migrate/runs/queue";
 import { resolveSavedDestination } from "$lib/server/migrate/saved-destination";
@@ -24,6 +26,20 @@ export function authorizedGroupedMember(member: Migration) {
   );
 }
 
+function reviewLabel(missing: { kind: "user" | "team" }[]) {
+  const people = missing.filter((row) => row.kind === "user").length;
+  const teams = missing.length - people;
+  return (
+    "Review " +
+    [
+      people && `${people} ${people === 1 ? "person" : "people"}`,
+      teams && `${teams} ${teams === 1 ? "team" : "teams"}`,
+    ]
+      .filter(Boolean)
+      .join(" and ")
+  );
+}
+
 export function mappingReviewCards(id: string, locals: App.Locals): BatchImport[] {
   requireAdminIfAuthEnabled(locals);
   return batchMappingReviews(id).flatMap(({ number, leader }) => {
@@ -34,15 +50,16 @@ export function mappingReviewCards(id: string, locals: App.Locals): BatchImport[
       !members.every((m): m is Migration => m?.state === "reconciliation_required")
     )
       return [];
+    const missing = localReviewDecisions(first);
     return [
       {
         number,
         status: "Needs review",
         steps: {
           Export: "Complete",
-          Check: "Complete",
-          Upload: "Complete",
-          Map: "Needs review",
+          Check: missing ? "Needs review" : "Complete",
+          Upload: missing ? "Pending" : "Complete",
+          Map: missing ? "Pending" : "Needs review",
           Import: "Pending",
           Unlock: "Pending",
         },
@@ -58,11 +75,17 @@ export function mappingReviewCards(id: string, locals: App.Locals): BatchImport[
           source: `${m.sourceOrg}/${m.sourceRepo}`,
           target: `${m.targetOrg}/${m.targetRepo}`,
           sizeKb: m.sourceSizeKb,
-          status: "Uploaded",
+          status: missing ? "In export" : "Uploaded",
         })),
         mappingReview: {
-          message: first.failureReason,
-          continueMember: members.every(authorizedGroupedMember) ? leader : null,
+          message: missing
+            ? missing.length
+              ? archiveReviewMessage(missing)
+              : "Every person and team in the kept export has a decision. Continue the import."
+            : first.failureReason,
+          ...(missing?.length && { reviewLabel: reviewLabel(missing) }),
+          continueMember:
+            !missing?.length && members.every(authorizedGroupedMember) ? leader : null,
         },
       },
     ];
