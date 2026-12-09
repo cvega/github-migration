@@ -364,6 +364,7 @@ test("typed and profiled GitLab identities round-trip through CSV to the same ap
           issues_enabled: false,
           merge_requests_enabled: false,
         });
+      if (path.endsWith("/repository/commits")) return new Response(null, { status: 403 });
       return Response.json(
         path.endsWith("/members")
           ? [{ username: "jsmith", name: "J Smith", access_level: 30 }]
