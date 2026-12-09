@@ -153,6 +153,9 @@ migration, identity invitation, deployment, or production data reset.
 - The coordinator closes all referenced issues after merge, including when one
   PR covers multiple issues. After each merge, check `bd list --status in_progress`
   and `bd blocked` for stale entries.
+- After every merge, the coordinator checks main's CI run for that commit.
+  If any job fails, stop merging and report the failing job and its first error
+  line before continuing.
 
 ## Commits, PRs, and Beads issues
 
