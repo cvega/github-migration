@@ -61,6 +61,7 @@ import {
   auditedRepository,
   buildGhesMigrationMap,
   checkGhesRows,
+  confirmedTeams,
   countGhesAuditFailures,
   type GhesCsvSource,
   type GhesPendingDecision,
@@ -76,7 +77,11 @@ import {
   GhesOutputEncodingError,
   type GhesSshClient,
 } from "./ssh";
-import { type AccountFetch, SuspensionUnconfirmed, suspendCreatedAccount } from "./suspension";
+import {
+  type AccountFetch,
+  ImportedIdentityUnconfirmed,
+  suspendCreatedAccount,
+} from "./suspension";
 
 const EXPORT_POLL_INTERVAL_MS = 5_000;
 const exportTimeoutMs = config.timeouts.ghesExportMs;
@@ -260,6 +265,7 @@ interface ImportRun {
 /** A run whose target configuration and source were validated. */
 interface StartedImport extends ImportRun {
   config: GhesTargetConnectionConfig;
+  teamBindings: Map<string, ApprovedIdentity>;
   separate: Map<string, string>;
   importStarted?: number;
   sharedSourceWebUrl?: string;
@@ -346,7 +352,12 @@ function startImport(run: ImportRun): StartedImport {
     );
   }
   const worker = run.source.createWorker(config);
-  return Object.assign(run, { config, worker, separate: new Map<string, string>() });
+  return Object.assign(run, {
+    config,
+    worker,
+    teamBindings: new Map<string, ApprovedIdentity>(),
+    separate: new Map<string, string>(),
+  });
 }
 
 /** Whether a saved checkpoint is discarded so the import starts again from a new export. */
@@ -710,6 +721,30 @@ function targetLookups(run: StartedImport) {
   };
 }
 
+class TeamCreateCollision extends KnownPreImportStop {}
+
+/** Project-qualified source URLs can resolve to the same saved team decision. */
+function bindTeams(
+  run: StartedImport,
+  reported: ReadonlySet<string>,
+  approvals: ApprovedIdentities,
+) {
+  const destinations = new Map<string, ApprovedIdentity>();
+  for (const source of reported) {
+    const approved = approvals.get(source);
+    if (approved) run.teamBindings.set(source, approved);
+  }
+  for (const binding of run.teamBindings.values()) {
+    const slug = binding.target.toLowerCase();
+    const prior = destinations.get(slug);
+    if (prior && (prior.decision === "create" || binding.decision === "create"))
+      throw new TeamCreateCollision(
+        `Multiple archived teams target ${run.migration.targetOrg}/${binding.target} for creation. Choose an existing team for merge before continuing. Nothing was imported.`,
+      );
+    destinations.set(slug, binding);
+  }
+}
+
 /**
  * Checks each approved user decision among the reported users against GHES: a
  * mapped login must exist, and a kept-separate login must not, since
@@ -729,6 +764,7 @@ function decisionVerifier(
     reported: ReadonlySet<string>,
     kind: "user" | "team",
   ): Promise<GhesPendingDecision[]> => {
+    if (kind === "team") bindTeams(run, reported, teams);
     const taken: GhesPendingDecision[] = [];
     for (const identity of reported) {
       const decision = (kind === "user" ? users : teams).get(identity);
@@ -973,6 +1009,10 @@ async function mapShared(
     await applyMappings(run, appliance, job.archivePath!, guid, job);
     return "mapped";
   } catch (error) {
+    if (error instanceof TeamCreateCollision) {
+      pauseGroupedMapping(run.migration.id, guid, error.message);
+      return "needs_review";
+    }
     if (!(error instanceof IdentityDecisionsNeeded)) throw error;
     pauseGroupedMapping(
       run.migration.id,
@@ -1183,7 +1223,7 @@ async function settleShared(run: StartedImport, error: unknown) {
   if (job && (job.phase === "importing" || AFTER_IMPORT_PHASES.includes(job.phase))) {
     const host = new URL(run.config.profile.webUrl).host;
     const reason =
-      error instanceof SuspensionUnconfirmed
+      error instanceof ImportedIdentityUnconfirmed
         ? error.message
         : `This import stopped after it started on ${host}. Its repositories stay locked there. An administrator needs to check the import on ${host} before it can go further.`;
     updateGhesImportJobCheckpoint(job.id, job.phase, { failureReason: reason });
@@ -1204,7 +1244,9 @@ async function importArchive(
   job: GhesImportJob,
   guid: string,
 ): Promise<GhesImportJob> {
-  updateGhesImportJobCheckpoint(job.id, "importing", { requiresSuspension: run.separate.size > 0 });
+  updateGhesImportJobCheckpoint(job.id, "importing", {
+    requiresIdentityAudit: run.separate.size > 0 || run.teamBindings.size > 0,
+  });
   announce(run, "importing", "Importing archive into GHES", "IMPORTING_GIT");
   run.importStarted = Date.now();
   await appliance.ssh.import(appliance.remoteArchivePath, guid);
@@ -1287,24 +1329,33 @@ async function unlockRepository(
   await unlockGuid(run, appliance, job, guid);
 }
 
-async function verifySeparateAccounts(run: StartedImport, appliance: Appliance, guid: string) {
-  if (!run.separate.size && !reloadJob(run.migration.id).requiresSuspension) return;
+async function verifyImportedIdentities(run: StartedImport, appliance: Appliance, guid: string) {
+  if (!reloadJob(run.migration.id).requiresIdentityAudit) return;
   // Recovery has no witnessed import start or approved source bindings. Keep the lock.
-  if (run.importStarted === undefined || !run.separate.size)
-    throw new SuspensionUnconfirmed(
+  if (run.importStarted === undefined)
+    throw new ImportedIdentityUnconfirmed(
       guid,
-      "the imported accounts",
+      "the imported identities",
       "the original import checks are unavailable",
     );
+  let teamsConfirmed = !run.teamBindings.size;
   let suspect = [...run.separate.values()].slice(0, MAX_REASON_DECISIONS).join(", ");
   try {
     const audit = await appliance.ssh.mappingRecords(guid, true);
+    if (run.teamBindings.size)
+      teamsConfirmed = confirmedTeams(
+        audit.stdout,
+        run.teamBindings,
+        run.config.profile.webUrl,
+        run.migration.targetOrg,
+        !!run.source.conflictBasedCloudIdentities,
+      );
     suspect = unconfirmedCreation(audit.stdout, run.separate, run.config.profile.webUrl) ?? "";
   } catch {
     // Only the approved logins are safe to include in the administrator's diagnostic.
   }
   if (suspect)
-    throw new SuspensionUnconfirmed(guid, suspect, "creation by this import is unconfirmed");
+    throw new ImportedIdentityUnconfirmed(guid, suspect, "creation by this import is unconfirmed");
   for (const login of run.separate.values())
     await suspendCreatedAccount(
       run.config,
@@ -1315,6 +1366,12 @@ async function verifySeparateAccounts(run: StartedImport, appliance: Appliance, 
       run.signal,
       run.source.accountFetch,
     );
+  if (!teamsConfirmed)
+    throw new ImportedIdentityUnconfirmed(
+      guid,
+      "the imported teams",
+      "the audit did not confirm their approved destinations",
+    );
 }
 
 async function unlockGuid(
@@ -1324,7 +1381,7 @@ async function unlockGuid(
   guid: string,
 ) {
   run.signal?.throwIfAborted();
-  await verifySeparateAccounts(run, appliance, guid);
+  await verifyImportedIdentities(run, appliance, guid);
   run.signal?.throwIfAborted();
   updateGhesImportJobCheckpoint(job.id, "unlocking");
   announce(run, "unlocking", "Unlocking imported GHES repository");
@@ -1507,7 +1564,7 @@ function uncertainApplianceStep(error: unknown, current: GhesImportJob | null): 
  */
 function failureReason(error: unknown, current: GhesImportJob | null, aborted: boolean): string {
   if (
-    error instanceof SuspensionUnconfirmed ||
+    error instanceof ImportedIdentityUnconfirmed ||
     error instanceof ImportedOwnerUnconfirmed ||
     (isKnownFailure(error) && error.code === "export-preflight")
   )

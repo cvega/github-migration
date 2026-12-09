@@ -21,7 +21,7 @@ export type GhesImportJobPhase = (typeof GHES_IMPORT_JOB_PHASES)[number];
 export interface GhesImportJob {
   id: string;
   migrationId: string;
-  requiresSuspension?: true;
+  requiresIdentityAudit?: true;
   phase: GhesImportJobPhase;
   exporterJobId: string | null;
   archivePath: string | null;

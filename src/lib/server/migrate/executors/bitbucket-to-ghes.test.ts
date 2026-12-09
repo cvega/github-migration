@@ -369,15 +369,11 @@ test.each(["import", "audit", "public source", "missing decision"] as const)(
         expect(trace).toEqual([]);
         expect(readCounts).not.toHaveBeenCalled();
       } else {
-        expect(trace).toEqual([
-          audit,
-          `ghe-migrator audit -m repository -g ${guid}@auditing`,
-          `ghe-migrator unlock -g ${guid}@unlocking`,
-          `rm -f -- ${remote}@succeeded`,
-        ]);
-        expect(resumed.state).toBe("succeeded");
-        expect(readCounts.mock.calls[0]?.slice(2)).toEqual(["target", "renamed-service"]);
-        expect(resumed.targetCounts).toEqual(counts);
+        expect(trace).toEqual([audit, `ghe-migrator audit -m repository -g ${guid}@auditing`]);
+        expect(resumed.state).toBe("reconciliation_required");
+        expect(resumed.failureReason).toContain("original import checks are unavailable");
+        expect(checkpoint()).toMatchObject({ phase: "auditing", ghesImportId: guid });
+        expect(readCounts).not.toHaveBeenCalled();
         expect(String(targetRead.mock.calls[0]?.[0])).toBe(
           `${record.targetApiUrl}/repos/target/renamed-service`,
         );
