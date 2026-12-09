@@ -46,6 +46,7 @@ import { logEntrySchema } from "../failure-log";
 import {
   CONTRADICTORY_ROUTE_EVIDENCE_SQL,
   EVENTS_THIS_ATTEMPT_SQL,
+  LOCAL_ARCHIVE_REVIEW_SQL,
   MANUAL_GHES_IMPORT_SQL,
   PRE_IMPORT_EXPORT_SQL,
   RECOVERABLE_CHECKPOINT_SQL,
@@ -752,7 +753,7 @@ export function hasUnexpectedDispatchCheckpoint(
       )
       .get(id);
   return !!getDb()
-    .query(`SELECT 1 FROM migrations WHERE id = ? AND (
+    .query(`SELECT 1 FROM migrations WHERE id = ? AND NOT ${LOCAL_ARCHIVE_REVIEW_SQL} AND (
     github_migration_id IS NOT NULL OR source_export_id IS NOT NULL OR ${REMOTE_WRITE_STEP_SQL}
     OR (EXISTS (SELECT 1 FROM ghes_import_jobs WHERE migration_id = migrations.id)
       AND (target_platform != 'ghes' OR NOT EXISTS (

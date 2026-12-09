@@ -68,10 +68,12 @@ export function pauseGroupedMapping(
   guid: string | null,
   reason: string,
   identities?: ArchivedIdentity[],
+  standalone = false,
 ) {
   const db = getDb();
   db.transaction(() => {
-    const ids = groupedImportMembers(leader);
+    const ids =
+      standalone && !isGroupedImportMember(leader) ? [leader] : groupedImportMembers(leader);
     const changed = db
       .query(`UPDATE ghes_import_jobs SET phase = ?, review_identities = ?, failure_reason = ?, updated_at = ?
       WHERE migration_id = ? AND ghes_import_id IS ? AND ((? IS NULL AND phase IN ('archive_ready','archive_review'))
