@@ -574,79 +574,219 @@ describe("Bitbucket repository profile metrics", () => {
 });
 
 describe("Data Center profile identities", () => {
-  const member = (name: string) => ({
-    user: { name, displayName: name, emailAddress: `${name}@example.test` },
+  const user = (name: string, slug = name) => ({
+    name,
+    slug,
+    displayName: name,
+    emailAddress: `${slug}@example.test`,
   });
-  const group = { group: { name: "Release Team" } };
+  const member = (name: string, permission = "PROJECT_READ") => ({
+    user: user(name),
+    permission,
+  });
+  const group = (name: string) => ({ group: { name }, permission: "REPO_READ" });
   const pr = {
-    author: member("writer"),
-    reviewers: [member("reviewer")],
-    participants: [member("reader"), member("writer")],
+    id: 12,
+    state: "OPEN",
+    author: { user: user("jane@work", "jane_work") },
+    reviewers: [
+      { ...member("requested"), status: "UNAPPROVED" },
+      { ...member("stale"), status: "APPROVED" },
+    ],
+    participants: [member("participant-only")],
   };
-  test.each([200, 403])(
-    "collects the exact user and team mapping keys with admin status %i",
-    async (status) => {
-      const { client, calls } = clientWithResponses([
-        jsonResponse({}, status),
-        page([member("project")]),
-        page([group]),
-        page([pr]),
-        page([member("repo")]),
-        page([group]),
-      ]);
-      const record = (await collectBitbucketIdentities(client, inventory(), {})).get("7");
-      const names = ["project", "repo", "writer", "reviewer", "reader"];
-      expect(record?.people).toEqual({
-        kind: "exact",
-        records: names.map((login) => ({
-          login,
-          displayName: login,
-          sourceIdentity: mappingKey("https://bitbucket.example.com/rest/api/1.0", login),
-          ...(status === 200 ? { email: `${login}@example.test` } : {}),
-        })),
-      });
-      expect(record?.teams).toEqual({
-        kind: "exact",
-        records: [
-          {
-            displayName: "Release Team",
-            sourceIdentity: mappingKey(
-              "https://bitbucket.example.com/rest/api/1.0",
-              "Release Team",
-            ),
+  const denied = () => jsonResponse({}, 403);
+
+  test("collects the accounts and teams carried by the pinned exporter", async () => {
+    const { client, calls, inits } = clientWithResponses([
+      page([user("migration-user")]),
+      page([]),
+      page([member("project")]),
+      page([member("collaborator")]),
+      page([group("project_read_access"), group("deleted")]),
+      page([{ name: "PROJECT_READ_ACCESS" }]),
+      page([]),
+      page([group("release team")]),
+      page([{ name: "Release Team" }]),
+      page([{ type: "read-only", groups: ["Branch Team"], users: [user("branch-user")] }]),
+      page([user("access-member")]),
+      page([user("release-member")]),
+      page([user("branch-member")]),
+      page([
+        pr,
+        { ...pr, id: 13 },
+        {
+          ...pr,
+          id: 14,
+          state: "MERGED",
+          reviewers: [{ ...member("closed-reviewer"), status: "UNAPPROVED" }],
+        },
+      ]),
+      page([{ id: "commit" }]),
+      page([
+        {
+          action: "COMMENTED",
+          user: user("thread-actor"),
+          comment: {
+            author: user("commenter"),
+            comments: [
+              {
+                author: user("thread-reply"),
+                comments: [{ author: user("nested"), comments: [] }],
+              },
+            ],
           },
-        ],
-      });
-      expect(calls.map((url) => url.pathname.replace("/rest/api/1.0", ""))).toEqual([
-        "/admin/permissions/users",
-        "/projects/PC/permissions/users",
-        "/projects/PC/permissions/groups",
-        "/projects/PC/repos/service-api/pull-requests",
-        "/projects/PC/repos/service-api/permissions/users",
-        "/projects/PC/repos/service-api/permissions/groups",
-      ]);
-      expect(calls[3]?.searchParams.get("order")).toBe("NEWEST");
-      expect(calls[3]?.searchParams.get("state")).toBe("ALL");
-    },
-  );
-  test("retains activity from the latest hundred across pages when permissions are hidden", async () => {
-    const denied = () => jsonResponse({}, 403);
+        },
+        {
+          action: "COMMENTED",
+          user: user("diff-reviewer"),
+          commentAnchor: {},
+          diff: {},
+          comment: {
+            author: user("inline-author"),
+            comments: [],
+          },
+        },
+        { action: "DECLINED", user: user("decliner") },
+        { action: "REOPENED", user: user("reopener") },
+        { action: "MERGED", user: user("merger") },
+        { action: "APPROVED", user: user("approver") },
+        { action: "UNAPPROVED", user: user("unapprover") },
+        { action: "UPDATED", user: user("editor") },
+      ]),
+      jsonResponse({}, 404),
+      page([{ id: "commit" }]),
+      page([]),
+    ]);
+    const record = (await collectBitbucketIdentities(client, inventory(), {})).get("7");
+    const names = [
+      "migration-user",
+      "project",
+      "collaborator",
+      "branch-user",
+      "access-member",
+      "release-member",
+      "branch-member",
+      "jane_work",
+      "requested",
+      "commenter",
+      "thread-reply",
+      "nested",
+      "inline-author",
+      "diff-reviewer",
+      "decliner",
+      "reopener",
+      "merger",
+      "approver",
+      "unapprover",
+    ];
+    expect(record?.people).toEqual({
+      kind: "at-least",
+      records: names.map((login) => ({
+        login,
+        displayName: login === "jane_work" ? "jane@work" : login,
+        sourceIdentity: mappingKey(client.apiUrl, login),
+        email: `${login}@example.test`,
+      })),
+    });
+    expect(record?.teams).toEqual({
+      kind: "exact",
+      records: [
+        "PROJECT_READ_ACCESS",
+        "Release Team",
+        "Branch Team",
+        "project_read_access (2)",
+      ].map((displayName) => ({
+        sourceIdentity: mappingKey(client.apiUrl, displayName),
+        displayName,
+      })),
+    });
+    expect(calls[9]?.pathname).toBe(
+      "/rest/branch-permissions/2.0/projects/PC/repos/service-api/restrictions",
+    );
+    expect(calls.slice(10, 13).map((url) => url.searchParams.get("context"))).toEqual([
+      "PROJECT_READ_ACCESS",
+      "Release Team",
+      "Branch Team",
+    ]);
+    expect(calls[13]?.searchParams.get("state")).toBe("ALL");
+    expect(calls[14]?.searchParams.get("limit")).toBe("1");
+    expect(calls.some((url) => url.pathname.endsWith("/13/activities"))).toBe(false);
+    expect(inits.every((init) => init.method === "GET")).toBe(true);
+  });
+
+  test("retains paged PR evidence when the admin check and permissions reads are forbidden", async () => {
     const { client, calls } = clientWithResponses([
+      page([user("migration-user")]),
       denied(),
       denied(),
       denied(),
-      page(Array(50).fill(pr), { isLastPage: false, nextPageStart: 60 }),
-      page(Array(50).fill(pr), { isLastPage: false, nextPageStart: 151 }),
       denied(),
       denied(),
+      denied(),
+      page([pr], { isLastPage: false, nextPageStart: 60 }),
+      page([{ id: "commit" }]),
+      page([{ action: "APPROVED", user: user("approver") }], {
+        isLastPage: false,
+        nextPageStart: 15,
+      }),
+      denied(),
+      page([{ ...pr, id: 13 }]),
+      page([{ id: "commit" }]),
+      page([{ action: "COMMENTED", comment: { author: user("second-page"), comments: [] } }]),
+    ]);
+    const record = (await collectBitbucketIdentities(client, inventory(), {})).get("7");
+    expect(record?.people).toEqual({
+      kind: "at-least",
+      records: ["migration-user", "jane_work", "requested", "approver", "second-page"].map(
+        (login) => ({
+          login,
+          displayName: login === "jane_work" ? "jane@work" : login,
+          sourceIdentity: mappingKey(client.apiUrl, login),
+        }),
+      ),
+    });
+    expect(record?.teams).toEqual({ kind: "unavailable", reason: "forbidden" });
+    expect(calls[10]?.searchParams.get("start")).toBe("15");
+    expect(calls[11]?.searchParams.get("start")).toBe("60");
+  });
+
+  test("does not guess generated names when an access group cannot be resolved", async () => {
+    const { client } = clientWithResponses([
+      page([user("migration-user")]),
+      page([]),
+      page([member("project")]),
+      page([]),
+      page([group("project_read_access")]),
+      denied(),
+      page([]),
+      page([{ type: "pull-request-only", groups: ["visible"], users: [] }]),
+      page([user("visible-member")]),
+      page([]),
+    ]);
+    const record = (await collectBitbucketIdentities(client, inventory(), {})).get("7");
+    expect(record?.teams).toEqual({
+      kind: "at-least",
+      records: [{ displayName: "visible", sourceIdentity: mappingKey(client.apiUrl, "visible") }],
+    });
+  });
+
+  test("an empty set of matches remains incomplete without commit comment traversal", async () => {
+    const { client } = clientWithResponses([
+      page([user("migration-user")]),
+      page([]),
+      page([]),
+      page([]),
+      page([]),
+      page([]),
+      page([]),
+      page([]),
     ]);
     const record = (await collectBitbucketIdentities(client, inventory(), {})).get("7");
     expect(record?.people).toMatchObject({
       kind: "at-least",
-      records: [{ login: "writer" }, { login: "reviewer" }, { login: "reader" }],
+      records: [{ login: "migration-user" }],
     });
-    expect(record?.teams).toEqual({ kind: "unavailable", reason: "forbidden" });
-    expect(calls[4]?.searchParams.get("start")).toBe("60");
-    expect(calls).toHaveLength(7);
+    expect(record?.teams).toEqual({ kind: "exact", records: [] });
   });
 });

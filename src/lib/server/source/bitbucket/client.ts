@@ -78,6 +78,7 @@ export function encodeBitbucketSegment(value: string, label: string): string {
 
 export class BitbucketServerClient {
   readonly apiUrl: string;
+  readonly username: string;
   readonly #authorization: string;
   readonly #settings: HttpSettings;
   readonly #retry: RetryPolicy;
@@ -89,6 +90,7 @@ export class BitbucketServerClient {
     this.apiUrl = normalizeBitbucketServerApiUrl(options.baseUrl, {
       allowInsecureHttp: options.allowInsecureHttp,
     });
+    this.username = options.username;
     this.#authorization = `Basic ${Buffer.from(`${options.username}:${options.password}`).toString("base64")}`;
     this.#settings = resolveHttpSettings({
       ...options,
@@ -194,10 +196,24 @@ export class BitbucketServerClient {
     );
   }
 
-  async *paginatePages<T>(
+  paginatePages<T>(
     path: string,
     query: ApiQuery = {},
     options: BitbucketRequestOptions = {},
+  ): AsyncGenerator<T[]> {
+    return this.#paginatePages<T>(path, query, options, this.apiUrl);
+  }
+
+  paginateBranchRestrictions(path: string, options: BitbucketRequestOptions) {
+    const base = this.apiUrl.replace(/\/rest\/api\/1\.0$/, "/rest/branch-permissions/2.0");
+    return this.#paginatePages<unknown>(`${path}/restrictions`, {}, options, base);
+  }
+
+  async *#paginatePages<T>(
+    path: string,
+    query: ApiQuery,
+    options: BitbucketRequestOptions,
+    base: string,
   ): AsyncGenerator<T[]> {
     const { size: limit, start: initialStart } = readPagingQuery(query, {
       size: "limit",
@@ -215,7 +231,15 @@ export class BitbucketServerClient {
         throw new BitbucketServerApiError(200, "Bitbucket Server pagination repeated a cursor");
       }
       cursors.add(start);
-      const page = await this.get<BitbucketPage<T>>(path, { ...query, start, limit }, options);
+      const page = await this.#request<BitbucketPage<T>>(
+        "GET",
+        path,
+        { ...query, start, limit },
+        undefined,
+        options,
+        true,
+        base,
+      );
       assertPageShape(page, limit);
       if (options.maxItems !== undefined && itemsRead + page.values.length > options.maxItems) {
         throw new BitbucketServerApiError(
