@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { enhance } from "$app/forms";
   import Octicon from "$lib/components/Octicon.svelte";
+  import { exportedTeamSlug } from "$lib/migrate/ghes-decisions";
   import { isAtlassianAccountId } from "$lib/source/bitbucket-cloud-account";
   import { getSourceProviderAdapter } from "$lib/source-provider";
   import type { PageData } from "./$types";
@@ -13,7 +15,7 @@
   let selectedOrg = $state("");
   let sourceName = $state("");
   let login = $state("");
-  let decision = $state("map");
+  let decision = $state(untrack(() => team ? "" : "map"));
   const source = $derived(sources.find(s => s.label === selectedSource) ?? sources[0]!);
   const organization = $derived(selectedOrg || destination.organization);
   const reclaim = $derived(destination.platform === "ghec");
@@ -64,9 +66,12 @@
   const unseenAccount = $derived(people.result?.card?.length === 0 && isAtlassianAccountId(query) ? query : "");
   const cloudIdentity = $derived(chosen?.identity ?? unseenAccount);
   const sourceDisplayName = $derived(cloud ? chosen?.name ?? unseenAccount : sourceName);
-  const to = lookup("to", () => login);
+  const creating = $derived(decision === "create");
+  const slug = $derived(exportedTeamSlug(sourceName, sourceKind, source.origin));
+  const targetName = $derived(creating ? slug : login);
+  const to = lookup("to", () => targetName);
   const separate = $derived(decision === "separate");
-  const checked = $derived(to.result && ((!reclaim && to.result.failure === "unavailable") || (!to.result.failure && (separate ? !to.result.card : !!to.result.card))));
+  const checked = $derived(to.result && ((!reclaim && to.result.failure === "unavailable") || (!to.result.failure && (separate || creating ? !to.result.card : !!to.result.card))));
 </script>
 
 {#snippet feedback(message: string, tone: "neutral" | "danger" | "success" = "neutral")}
@@ -83,15 +88,16 @@
     <button type="button" aria-label="Close mapping panel" onclick={close} disabled={busy}><Octicon name="x" size={16} /></button>
   </header>
   <div class="body">
-    {#if team || reclaim}
+    {#if reclaim}
       <input type="hidden" name="decision" value="map" />
-      <p class="info"><Octicon name="info" /> {reclaim ? "Reclaim a mannequin as an organization member after import." : "A source group can only be merged into an existing GHES team."}</p>
+      <p class="info"><Octicon name="info" /> Reclaim a mannequin as an organization member after import.</p>
     {:else}
       <fieldset><legend class="sr-only">Decision</legend>
-        {#each ["map", "separate"] as value (value)}
+        {#each ["map", team ? "create" : "separate"] as value (value)}
+          {@const teamLabel = value === "map" ? "Merge into an existing team" : `Create on GHES as ${organization}/${slug || "team"}`}
           <label><input type="radio" class="sr-only" name="decision" {value} bind:group={decision} />
-            <span class="desktop-scope">{value === "map" ? "Map to an existing user" : "Keep as a separate user"}</span>
-            <span class="phone-scope">{value === "map" ? "Map to existing" : "Keep separate"}</span>
+            <span class={["desktop-scope", {"team-option":team}]}>{team ? teamLabel : value === "map" ? "Map to an existing user" : "Keep as a separate user"}</span>
+            <span class="phone-scope">{team ? teamLabel : value === "map" ? "Map to existing" : "Keep separate"}</span>
           </label>
         {/each}
       </fieldset>
@@ -144,14 +150,15 @@
             {#each scopes.filter(s => s.target === destination.target) as s (s.organization)}<option>{s.organization}</option>{/each}
           </select>{/if}
         </div>
-        <label for="mapping-login">{reclaim ? "Organization member" : team ? "Existing team" : separate ? "New GHES username" : "Existing GHES username"}</label>
-        <div class={["input-field", {user:!team}]}><input id="mapping-login" required name="targetLogin" maxlength={team ? 100 : 39} bind:value={login} aria-invalid={!!(separate && to.result?.card)} /></div>
+        <label for="mapping-login">{reclaim ? "Organization member" : creating ? "New team" : team ? "Existing team" : separate ? "New GHES username" : "Existing GHES username"}</label>
+        <div class={["input-field", {user:!team}]}><input id="mapping-login" required name="targetLogin" maxlength={team ? 100 : 39} value={targetName} readonly={creating} oninput={e => login = e.currentTarget.value} aria-invalid={!!((separate || creating) && to.result?.card)} /></div>
         <div class="feedback" role="status">
-          {#if login}
+          {#if targetName}
             {#if !to.result}{@render feedback("Checking…")}
             {:else if to.result.failure === "invalid"}{@render feedback("Enter a valid destination name.", "danger")}
             {:else if to.result.failure}{@render feedback(reclaim ? "Couldn’t check organization membership." : "Couldn’t check GHES right now.")}
-            {:else if separate && to.result.card}{@render feedback(`${login} already exists on GHES`, "danger")}
+            {:else if (separate || creating) && to.result.card}{@render feedback(`${targetName} already exists on GHES`, "danger")}
+            {:else if creating}{@render feedback(`${targetName} is available on GHES`, "success")}
             {:else if separate}{@render feedback("Will be imported as a new suspended user", "success")}
             {:else if to.result.card}{@render feedback(reclaim ? `${to.result.card.name} · ${to.result.card.detail}` : `${to.result.card.name} exists on GHES`, "success")}
             {:else if reclaim}{@render feedback(`No active member named ${login} in ${organization}`, "danger")}
@@ -162,12 +169,14 @@
     </div>
   </div>
   <footer class="flex flex-wrap items-center gap-2 border-t border-gray-800 bg-gray-950 px-4 py-3 sm:px-5">
-    <p class={["mr-auto flex-1", {warning:team}]}>{#if team}<Octicon name="alert" size={16} /> Members of this team get access to the imported repositories.
+    <p class={["mr-auto flex-1", {warning:team && decision === "map"}]}>{#if creating}Keeps the exported members and repository access.
+      {:else if team && decision === "map"}<Octicon name="alert" size={16} /> Members of this team get access to the imported repositories.
+      {:else if team}Choose how to import this group.
       {:else if reclaim}After import, send an invitation for {#if login}<code>@{login}</code>{:else}the organization member{/if} to claim {sourceName ? `${sourceName}'s` : "this user's"} history. It moves when they accept.
       {:else if separate}Imported as a new suspended user.
       {:else if sourceDisplayName && login}{sourceDisplayName}'s pull requests, reviews and comments will be credited to <code>@{login}</code>.
       {:else}Their history will be attributed to the existing GHES user.{/if}</p>
-    <button type="button" onclick={close} disabled={busy}>Cancel</button><button type="submit" disabled={busy || !checked || !(cloud ? cloudIdentity : sourceName)}>Save mapping</button>
+    <button type="button" onclick={close} disabled={busy}>Cancel</button><button type="submit" disabled={busy || !decision || !checked || !(cloud ? cloudIdentity : sourceName)}>Save mapping</button>
   </footer>
 </form>
 <style>
@@ -175,6 +184,7 @@
   fieldset,.info { padding:4px; border:1px solid var(--borderColor-default); border-radius:7px; background:var(--bgColor-default); }
   fieldset { display:grid; grid-template-columns:1fr 1fr; }
   fieldset label { display:grid; place-items:center; height:32px; color:var(--fgColor-muted); cursor:pointer; border-radius:4px; }
+  fieldset label:has(.team-option) { height:auto; min-height:32px; text-align:center; overflow-wrap:anywhere; }
   fieldset label:has(:checked) { background:var(--bgColor-neutral-muted); color:var(--fgColor-default); font-weight:600; }
   fieldset label:has(:focus-visible),.endpoint:focus-within,section input:focus-visible { outline:2px solid var(--fgColor-accent); outline-offset:1px; }
   .info { display:flex; align-items:center; gap:8px; padding:8px 12px; }

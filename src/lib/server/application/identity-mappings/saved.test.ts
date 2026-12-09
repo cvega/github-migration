@@ -166,6 +166,7 @@ describe("saving identity mappings", () => {
         ...ghes,
         sourceKind: "ghe-migrator:bitbucket-server:team",
         sourceIdentity: "Release Team",
+        decision: "create",
         targetLogin: "release-team",
       }),
       locals,

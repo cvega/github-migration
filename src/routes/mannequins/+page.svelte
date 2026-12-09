@@ -13,6 +13,7 @@
 	type RowEditor = { row: (typeof data.identityMappings)[number]; trigger: HTMLButtonElement };
 	let interactive = $state(false);
 	onMount(() => { interactive = true; });
+	let manualName = $state("");
 	let teams = $state(false);
 	let editor = $state.raw<"manual" | "csv" | "export" | RowEditor | null>(null);
 	let draftSection = $state<HTMLDivElement>();
@@ -41,11 +42,12 @@
 	const isGhesUser = (kind: string | undefined) => isGhes(kind) && !kind?.endsWith(":team");
 	/** Where a row's decision applies: the whole GHES instance for a user, one organization otherwise. */
 	const place = (row: { host: string; targetOrg: string | null }) => row.targetOrg ? `${row.host}/${row.targetOrg}` : row.host;
-	const csvHeader = $derived(teams ? "source,source_group,organization,ghes_team" : isGhesUser(sourceKind) ? "source,source_username,ghes_username,decision" : "source_identity,target_username");
+	const csvHeader = $derived(teams ? "source,source_group,organization,ghes_team,decision" : isGhesUser(sourceKind) ? "source,source_username,ghes_username,decision" : "source_identity,target_username");
 	/** The saved decision in plain words; a GHES row says what the import will do with it. */
 	function decisionText(row: (typeof data.identityMappings)[number]): string | null {
 		if (!isGhes(row.sourceKind) || row.targetLogin === null) return null;
 		const team = row.sourceKind.endsWith(":team");
+		if (row.decision === "create") return "Created with exported members and repository access";
 		if (row.decision === "separate") return "Kept separate as a new suspended user";
 		return team ? "Merged into the existing team" : "Mapped to the existing user";
 	}
@@ -160,7 +162,7 @@
 			{#key rowEditor}
 				{#if isGhes(editing.sourceKind)}
 					{#if editing.reservedLogin}<p class="text-sm text-gray-400">{editing.sourceLabel} is reserved on GitHub, so it can only be mapped or kept separate.</p>{/if}
-					<DecisionFields team={teams} decision={pending ? null : editing.decision} targetLogin={editing.targetLogin}
+					<DecisionFields team={teams} organization={editing.organization} sourceName={editing.sourceLabel} sourceKind={editing.sourceKind} sourceOrigin={editing.sourceOrigin} decision={pending ? null : editing.decision} targetLogin={editing.targetLogin}
 						suggestedSeparate={editing.suggestedSeparate} focusOnOpen disabled={busy} />
 				{:else}
 					<label>{teams ? "Target team slug" : "Target username"}<input name="targetLogin" value={editing.targetLogin} required maxlength={teams ? 100 : 39} {@attach (input) => input.focus()} /></label>
@@ -210,10 +212,10 @@
 			{#if editor === "manual"}
 				{#if isGhes(sourceKind)}<input type="hidden" name="source" value={selected?.label} />{/if}
 				<div class="grid gap-3 sm:grid-cols-2">
-					<label>{teams ? "Source group" : isGhes(sourceKind) ? "Source username" : "Source identity"}<input name="sourceIdentity" required maxlength="2048" /></label>
+					<label>{teams ? "Source group" : isGhes(sourceKind) ? "Source username" : "Source identity"}<input name="sourceIdentity" bind:value={manualName} required maxlength="2048" /></label>
 					{#if !isGhes(sourceKind)}<label>{teams ? "Target team slug" : "Target username"}<input name="targetLogin" required maxlength={teams ? 100 : 39} /></label>{/if}</div>
 				{#if isGhes(sourceKind)}
-					{#key `${key(scope)}\0${sourceKind}`}<DecisionFields team={teams} disabled={busy} />{/key}
+					{#key `${key(scope)}\0${sourceKind}`}<DecisionFields team={teams} organization={scope.organization} sourceName={manualName} sourceKind={sourceKind ?? ""} sourceOrigin={selected?.origin ?? ""} disabled={busy} />{/key}
 				{/if}
 			{:else}
 				<label>CSV file<input type="file" name="csv" accept=".csv,text/csv" required /></label>

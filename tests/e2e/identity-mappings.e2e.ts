@@ -184,6 +184,7 @@ test("confirms both sides of the GHES panel and returns keyboard focus", async (
     await add.press("Enter");
     const input = page.getByLabel(team ? "Group" : "Username", {exact:true});
     await expect(input).toBeFocused();
+    if (team) await page.getByRole("radio", {name:"Merge into an existing team"}).check({force:true});
     await input.fill(team ? "project_admin_access" : "root");
     await page.getByLabel(team ? "Existing team" : "Existing GHES username", {exact:true}).fill(team ? "project_admin_access" : "ghe-admin");
     await expect(page.getByRole("button", {name:"Save mapping"})).toBeEnabled();
@@ -199,8 +200,8 @@ test("confirms both sides of the GHES panel and returns keyboard focus", async (
       expect(await sourceField.getByText(host, {exact:true}).evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
       const control = page.getByRole("group", {name:"Decision"});
       if (team) {
-        await expect(control).toHaveCount(0);
-        await expect(page.getByText("A source group can only be merged into an existing GHES team.")).toBeVisible();
+        await expect(control.getByRole("radio")).toHaveCount(2);
+        await expect(page.getByRole("radio", {name:"Merge into an existing team"})).toBeVisible();
       } else {
         const options = await control.locator("label").evaluateAll(labels => labels.map(label => label.clientWidth));
         expect(options).toHaveLength(2);
@@ -278,6 +279,17 @@ test("mapping lookup feedback follows the current name and decision", async ({ p
   await page.getByLabel("Existing team",{exact:true}).fill("absent");
   await expect(page.getByText("No GHES team named absent")).toBeVisible();
   await expect(save).toBeDisabled();
+  await page.getByRole("radio", {name: "Merge into an existing team"}).press("ArrowRight");
+  await page.getByLabel("Group", {exact:true}).fill("QA & Release");
+  await expect(page.getByLabel("New team", {exact:true})).toHaveValue("qa-release");
+  await expect(save).toBeEnabled();
+  await expect(page.getByText("Members of this team get access to the imported repositories.")).toHaveCount(0);
+  const teamPanel = page.locator("form").filter({has:save});
+  for (const [width, height] of [[1280, 800], [390, 844]] as const) {
+    await page.setViewportSize({width, height});
+    await teamPanel.screenshot({path:info.outputPath(`create-team-panel-${width}.png`)});
+    expect(await teamPanel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
 });
 
 test("filters both mapping tabs by stored source origin", async ({ page }, info) => {

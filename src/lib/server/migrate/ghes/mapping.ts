@@ -256,23 +256,17 @@ export function archiveMappingRecords(
   return stringify(records, { header: true, columns: Object.keys(records[0]!) });
 }
 
-/**
- * The existing team slug an approved decision merges a reported team into.
- * ghe-migrator's documented team actions are import and merge, never rename, so
- * a team is only ever merged; storage refuses a separate team and this never
- * sends one. Reported URLs can carry credentials, so these messages never include them.
- */
-function mergedTeam(row: MappingRow, teams: ApprovedIdentities): string {
+function approvedTeam(row: MappingRow, teams: ApprovedIdentities) {
   const team = approvedTarget(row, teams);
   if (!team)
     throw new Error(
       "GHES team conflict has no approved team mapping: add an approved team mapping in Mappings before restarting.",
     );
-  if (team.decision !== "map")
+  if (team.decision !== "map" && team.decision !== "create")
     throw new Error(
-      "GHES team decision cannot be applied: a team can only be merged into an existing team. Edit it in Mappings before restarting.",
+      "GHES team decision cannot be applied: choose merge or create. Edit it in Mappings before restarting.",
     );
-  return team.target;
+  return team;
 }
 
 /** The archive owner and its repository are mandatory in the first mapping pass. */
@@ -357,8 +351,9 @@ export function buildGhesMigrationMap(
       row.target_url = targetUrl(webUrl, user.target);
       row[actionColumn] = user.decision === "separate" ? "rename" : "map";
     } else if (row.model_name === "team") {
-      row.target_url = targetUrl(webUrl, "orgs", targetOrg, "teams", mergedTeam(row, teamMappings));
-      row[actionColumn] = "merge";
+      const team = approvedTeam(row, teamMappings);
+      row.target_url = targetUrl(webUrl, "orgs", targetOrg, "teams", team.target);
+      row[actionColumn] = team.decision === "create" ? "import" : "merge";
     } else if (row.model_name === "user") {
       throw new Error(
         "GHES user conflict requires a target URL; add an approved user mapping in Mappings before restarting.",

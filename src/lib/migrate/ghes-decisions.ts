@@ -1,14 +1,31 @@
-/**
- * What an administrator decides for a user or team that already exists on a
- * GHES target, shared by the Mappings page and the server. `map` attributes a
- * user to an existing account or merges a team into an existing team.
- * `separate` keeps a user apart under a new login, which ghe-migrator applies
- * as a `rename` (a new suspended user). Teams are only ever `map`:
- * ghe-migrator's documented actions for a team are `import` and `merge`, and
- * none of them creates a conflicting team under a chosen slug.
- */
-export const GHES_DECISIONS = ["map", "separate"] as const;
+import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
+
+/** Explicit GHES actions for people and teams. */
+export const GHES_DECISIONS = ["map", "separate", "create"] as const;
 export type GhesDecision = (typeof GHES_DECISIONS)[number];
+
+/** The ASCII parameterization used in exporter team URLs and GHES team slugs. */
+export function teamSlug(name: string): string {
+  return name
+    .replace(/[^a-z0-9_-]+/gi, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "")
+    .toLowerCase();
+}
+
+/** Import uses the exported team slug; ghe-migrator cannot rename teams. */
+export function exportedTeamSlug(
+  sourceName: string,
+  sourceKind: string,
+  sourceApi: string,
+): string {
+  const groupPath =
+    sourceKind.includes(":gitlab") ||
+    URL.parse(sourceApi)?.origin === new URL(BITBUCKET_CLOUD_API_URL).origin;
+  const name = groupPath ? (sourceName.split("/").at(-1) ?? "") : sourceName;
+  // Only offer a destination when this ASCII rule can reproduce it exactly.
+  return /^[\x20-\x7e]+$/.test(name) ? teamSlug(name) : "";
+}
 
 export function isGhesDecision(value: unknown): value is GhesDecision {
   return GHES_DECISIONS.some((decision) => decision === value);

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { teamSlug } from "$lib/migrate/ghes-decisions";
 import { CollectionEvidence } from "$lib/server/core/http/collection-evidence";
 import type { ApiQuery } from "$lib/server/core/http/path";
 import { mappingKey } from "$lib/source/mapping-key";
@@ -145,11 +146,7 @@ async function collectTeams(
         if (!permission) return;
         const displayName = `${groupName} ${permission} Access`;
         // ModelUrlService uses ActiveSupport parameterize. GitLab paths here are ASCII.
-        const slug = displayName
-          .replace(/[^a-z0-9_-]+/gi, "-")
-          .replace(/-+/g, "-")
-          .replace(/^-|-$/g, "")
-          .toLowerCase();
+        const slug = teamSlug(displayName);
         const sourceIdentity = mappingKey(client.apiUrl, `${groupName}/teams/${slug}`);
         teams.set(sourceIdentity, { sourceIdentity, displayName });
       },

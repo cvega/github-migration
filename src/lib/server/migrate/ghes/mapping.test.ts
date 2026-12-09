@@ -263,7 +263,7 @@ describe("GHES keep-separate decisions in the map", () => {
             "separate",
           ),
         ),
-      ).toThrow("a team can only be merged into an existing team");
+      ).toThrow("choose merge or create");
   });
 
   test("a kept-separate decision counts as decided and keeps the Bitbucket record", () => {

@@ -1,24 +1,17 @@
 <script lang="ts">
 	import { untrack } from "svelte";
 	import Octicon from "$lib/components/Octicon.svelte";
-	import { GHES_DECISIONS, type GhesDecision } from "$lib/migrate/ghes-decisions";
+	import { exportedTeamSlug, type GhesDecision } from "$lib/migrate/ghes-decisions";
 
-	/**
-	 * The decision for one GHES user or team. A user is mapped to an existing
-	 * login or kept separate under a new one, and a pending user starts with no
-	 * choice, so nobody is mapped by default. A team can only be merged into an
-	 * existing team that the administrator names: ghe-migrator documents no
-	 * action that creates a conflicting team under a new slug.
-	 */
 	let {
-		team,
+		team, organization, sourceName, sourceKind, sourceOrigin,
 		decision = null,
 		targetLogin = null,
 		suggestedSeparate = null,
 		focusOnOpen = false,
 		disabled = false,
 	}: {
-		team: boolean;
+		team: boolean; organization: string; sourceName: string; sourceKind: string; sourceOrigin: string;
 		decision?: GhesDecision | null;
 		targetLogin?: string | null;
 		suggestedSeparate?: string | null;
@@ -27,12 +20,14 @@
 	} = $props();
 
 	// The editor is keyed per row, so these start from the saved decision once and then belong to the form.
-	let choice = $state(untrack(() => (team ? "map" : decision)));
+	let choice = $state(untrack(() => decision));
 	let mapLogin = $state(untrack(() => (decision === "map" ? (targetLogin ?? "") : "")));
 	let separateLogin = $state(
 		untrack(() => (decision === "separate" ? (targetLogin ?? "") : (suggestedSeparate ?? ""))),
 	);
-	const labels = { map: "Map to", separate: "Keep separate" } as const;
+	const slug = $derived(exportedTeamSlug(sourceName, sourceKind, sourceOrigin));
+	const options = $derived(team ? ["map", "create"] as const : ["map", "separate"] as const);
+	const labels = $derived({ map: team ? "Merge into an existing team" : "Map to", separate: "Keep separate", create: `Create on GHES as ${organization}/${slug || "team"}` });
 	// Focus moves in only once, when the editor opens; switching the choice keeps focus on the choice.
 	let focused = false;
 	function initialFocus(element: HTMLInputElement) {
@@ -42,13 +37,11 @@
 	}
 </script>
 
-{#if team}
-	<input type="hidden" name="decision" value="map" />
-{:else}
+
 	<fieldset class="min-w-0" {disabled}>
 		<legend class="text-sm font-medium">Decision</legend>
-		<div class="decision-control">
-			{#each GHES_DECISIONS as option, index (option)}
+		<div class={["decision-control", {team}]}>
+			{#each options as option, index (option)}
 				<label class="decision-option">
 					<input
 						class="sr-only"
@@ -64,7 +57,6 @@
 			{/each}
 		</div>
 	</fieldset>
-{/if}
 {#if choice === "map"}
 	<label class="decision-field">{team ? "Existing team slug" : "Existing GHES username"}
 		<input name="targetLogin" bind:value={mapLogin} required maxlength={team ? 100 : 39} autocomplete="off" {disabled}
@@ -72,10 +64,12 @@
 	</label>
 	{#if team}
 		<p class="consequence"><Octicon name="alert" size={16} class="mt-0.5 shrink-0" />Members of this team get access to the imported repositories.</p>
-		<p class="hint">GHES can only merge this group into an existing team.</p>
 	{:else}
 		<p class="hint">Their history is attributed to this account.</p>
 	{/if}
+{:else if choice === "create"}
+	<input type="hidden" name="targetLogin" value={slug} />
+	<p class="hint">Keeps the exported members and repository access.</p>
 {:else if choice === "separate"}
 	<label class="decision-field">New login
 		<input name="targetLogin" bind:value={separateLogin} required maxlength={39} autocomplete="off" {disabled}
@@ -98,6 +92,7 @@
 	@media (min-width: 40rem) {
 		.decision-control { width: 22rem; }
 	}
+	.team .decision-option { white-space: normal; overflow-wrap: anywhere; text-align: center; }
 	.decision-option {
 		position: relative;
 		display: flex;

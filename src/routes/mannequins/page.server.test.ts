@@ -309,6 +309,7 @@ describe("mannequin target selection", () => {
     data.set("sourceKind", "ghe-migrator:bitbucket-server:team");
     data.set("sourceKey", team);
     data.set("targetLogin", "project_admin_access");
+    data.set("decision", "create");
     const result = await save({
       request: new Request("http://localhost/mannequins?/saveMappings", {
         method: "POST",
@@ -372,6 +373,7 @@ describe("mannequin target selection", () => {
     data.set("sourceKind", "ghe-migrator:bitbucket-server:team");
     data.set("sourceKey", team);
     data.set("targetLogin", "server-admins");
+    data.set("decision", "map");
     await save({
       request: new Request("http://localhost/mannequins?/saveMappings", {
         method: "POST",
@@ -918,7 +920,7 @@ describe("GHES keep-separate decisions in Mappings", () => {
       }),
     ).toMatchObject({
       status: 400,
-      data: { error: "GHES teams can only be merged into an existing team." },
+      data: { error: "Choose merge or create for a GHES team." },
     });
     expect(listIdentityMappings(api, "server-org")).toContainEqual(
       expect.objectContaining({ sourceIdentity: team, targetLogin: null, status: "unmapped" }),
@@ -941,7 +943,7 @@ describe("GHES keep-separate decisions in Mappings", () => {
       }),
     ).toMatchObject({
       status: 400,
-      data: { error: "GHES teams can only be merged into an existing team." },
+      data: { error: "Choose merge or create for a GHES team." },
     });
     expect(
       listIdentityMappings(api, "server-org").map((row) => [
@@ -1088,7 +1090,7 @@ describe("organization-scoped Mappings", () => {
         "ghes",
         "server-org",
         "ghe-migrator:gitlab:team",
-        `source,source_group,organization,ghes_team\nGitLab · gitlab.example,ops,server-org,server-ops\n`,
+        `source,source_group,organization,ghes_team,decision\nGitLab · gitlab.example,ops,server-org,server-ops,map\n`,
       ),
     ).toMatchObject({ success: "Saved mapping for ops." });
     expect(listIdentityMappings(api, "server-org")).toMatchObject([
