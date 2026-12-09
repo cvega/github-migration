@@ -3,7 +3,15 @@ import { mappingKey } from "$lib/source/mapping-key";
 import { GitLabClient } from "./client";
 import { collectGitLabIdentities } from "./identities";
 
-async function collect(responses: Response[], baseUrl = "https://gitlab.com", apiCallCeiling = 4) {
+const account = (username: string) => ({ username });
+const project = { namespace: { kind: "group", full_path: "org/dev" } };
+
+async function collect(
+  response: (path: string, page: string | null) => Response,
+  baseUrl = "https://gitlab.com",
+  apiCallCeiling = 30,
+  signal?: AbortSignal,
+) {
   const calls: URL[] = [];
   const client = new GitLabClient({
     baseUrl,
@@ -14,100 +22,237 @@ async function collect(responses: Response[], baseUrl = "https://gitlab.com", ap
       const url = new URL(input.toString());
       expect(url.origin).toBe(baseUrl);
       calls.push(url);
-      const response = responses.shift();
-      if (!response) throw new Error("unexpected request");
-      return response;
+      return response(url.pathname.slice("/api/v4".length), url.searchParams.get("page"));
     },
   });
-  const inventory = { projects: [{ sourceId: "7" }] };
-  const result = await collectGitLabIdentities(client, inventory, { apiCallCeiling });
+  const result = await collectGitLabIdentities(
+    client,
+    { projects: [{ sourceId: "7" }] },
+    {
+      apiCallCeiling,
+      signal,
+    },
+  );
   return { records: result.get("7"), calls };
 }
-
-const author = { username: "alice", name: "Alice", web_url: "https://other.example/alice" };
-const mr = {
-  author,
-  assignees: [{ username: "ben" }],
-  reviewers: [{ username: "group_7_bot_ci" }],
-  merged_by: { username: "carol" },
-};
-const members = [{ ...author, email: "alice@example.test" }, { username: "project_3_bot_build" }];
-const teams = [{ name: "Dev", full_path: "acme/dev" }];
 
 test.each([
   ["https://gitlab.example", true],
   ["https://gitlab.com", false],
-] as const)("collects visible identities on %s", async (base, admin) => {
-  const { records, calls } = await collect(
-    [
-      Response.json({ is_admin: admin }),
-      Response.json([mr]),
-      Response.json(members),
-      Response.json(teams),
-    ],
-    base,
-  );
-  expect(calls.map((url) => url.pathname)).toEqual([
-    "/api/v4/user",
-    "/api/v4/projects/7/merge_requests",
-    "/api/v4/projects/7/members/all",
-    "/api/v4/projects/7/groups",
-  ]);
-  expect(Object.fromEntries(calls[1]?.searchParams ?? [])).toMatchObject({
-    scope: "all",
-    state: "all",
-    sort: "desc",
-    order_by: "created_at",
-    per_page: "100",
-    page: "1",
+] as const)(
+  "collects only paginated GitLab actor evidence carried by the exporter on %s",
+  async (base, admin) => {
+    const routes: Record<string, unknown> = {
+      "/user": { ...account("exporter"), is_admin: admin },
+      "/projects/7": project,
+      "/projects/7/members": [
+        { ...account("alice"), name: "Alice", email: "alice@example.test", access_level: 30 },
+        { ...account("project_7_bot_build"), access_level: 30 },
+        { ...account("skipped-collaborator"), access_level: 0 },
+      ],
+      "/groups/org%2Fdev/members/all": [
+        { ...account("developer"), membership_state: "active", access_level: 30 },
+        { ...account("owner"), state: "active", access_level: 50 },
+        { ...account("co-owner"), state: "active", access_level: 50 },
+        { ...account("skipped-invitation"), state: "awaiting", access_level: 20 },
+        { ...account("active-unmapped"), state: "active", access_level: 0 },
+      ],
+      "/projects/7/issues/11/notes": [{ author: account("issue-commenter") }],
+      "/projects/7/issues/12/notes": [],
+      "/projects/7/merge_requests": [
+        {
+          iid: 13,
+          author: account("mr-author"),
+          assignee: account("mr-assignee"),
+          assignees: [account("another-assignee")],
+          reviewers: [account("group_7_bot_review")],
+          merge_user: account("merger"),
+          merged_by: account("stale-merger"),
+        },
+        {
+          iid: 14,
+          author: account("alice"),
+          merged_by: account("legacy-merger"),
+        },
+      ],
+      "/projects/7/merge_requests/13/notes": [{ author: account("review-commenter") }],
+      "/projects/7/merge_requests/13/approvals": { approved_by: [{ user: account("approver") }] },
+      "/projects/7/merge_requests/14/notes": [],
+      "/projects/7/merge_requests/14/approvals": { approved_by: [] },
+    };
+    const { records, calls } = await collect((path, page) => {
+      if (path === "/projects/7/issues") {
+        return page === "1"
+          ? Response.json(
+              [
+                {
+                  iid: 11,
+                  author: account("alice"),
+                  assignee: account("issue-assignee"),
+                  assignees: [account("another-issue-assignee")],
+                },
+              ],
+              {
+                headers: {
+                  Link: '<https://other.example/api/v4/projects/7/issues?page=2>; rel="next"',
+                },
+              },
+            )
+          : Response.json([{ iid: 12, author: account("second-page-author") }]);
+      }
+      if (!(path in routes)) throw new Error(`Unexpected path ${path}`);
+      return Response.json(routes[path]);
+    }, base);
+
+    expect(
+      calls
+        .filter((url) => url.pathname.endsWith("/issues"))
+        .map((url) => Object.fromEntries(url.searchParams)),
+    ).toEqual(
+      [1, 2].map((page) => ({
+        scope: "all",
+        state: "all",
+        sort: "desc",
+        order_by: "created_at",
+        per_page: "100",
+        page: String(page),
+      })),
+    );
+    const people = records?.people;
+    if (people?.kind !== "at-least") throw new Error("Expected incomplete commit comment coverage");
+    expect(people.records.map((p) => p.login).sort()).toEqual([
+      "active-unmapped",
+      "alice",
+      "co-owner",
+      "developer",
+      "exporter",
+      "issue-assignee",
+      "issue-commenter",
+      "mr-assignee",
+      "mr-author",
+      "owner",
+      "project_7_bot_build",
+      "review-commenter",
+      "second-page-author",
+    ]);
+    expect(people.records.find((p) => p.login === "alice")).toEqual({
+      displayName: "Alice",
+      sourceIdentity: mappingKey(`${base}/api/v4`, "alice"),
+      login: "alice",
+      ...(admin ? { email: "alice@example.test" } : {}),
+    });
+    expect(people.records.filter((p) => p.bot).map((p) => p.login)).toEqual([
+      "project_7_bot_build",
+    ]);
+    expect(
+      calls.filter((url) => url.pathname.includes("/merge_requests")).map((url) => url.pathname),
+    ).toEqual([
+      "/api/v4/projects/7/merge_requests",
+      "/api/v4/projects/7/merge_requests/13/notes",
+      "/api/v4/projects/7/merge_requests/14/notes",
+    ]);
+  },
+);
+
+test.each([
+  ["org/dev", "org-dev", "org-dev-write-access", "org-dev-admin-access"],
+  ["R_D/QA..Ops", "R_D-QA..Ops", "r_d-qa-ops-write-access", "r_d-qa-ops-admin-access"],
+])("uses the pinned exporter team slug for %s", async (fullPath, group, write, admin) => {
+  const { records } = await collect((path) => {
+    if (path === "/user") return Response.json(account("exporter"));
+    if (path === "/projects/7") {
+      return Response.json({ namespace: { kind: "group", full_path: fullPath } });
+    }
+    if (path === `/groups/${encodeURIComponent(fullPath)}/members/all`) {
+      return Response.json([
+        { ...account("developer"), state: "active", access_level: 30 },
+        { ...account("owner"), state: "active", access_level: 50 },
+        { ...account("co-owner"), state: "active", access_level: 50 },
+      ]);
+    }
+    return Response.json([]);
   });
   expect(records?.teams).toEqual({
     kind: "exact",
-    records: [{ sourceIdentity: mappingKey(`${base}/api/v4`, "acme/dev"), displayName: "Dev" }],
+    records: [
+      {
+        sourceIdentity: mappingKey("https://gitlab.com/api/v4", `${group}/teams/${write}`),
+        displayName: `${group} Write Access`,
+      },
+      {
+        sourceIdentity: mappingKey("https://gitlab.com/api/v4", `${group}/teams/${admin}`),
+        displayName: `${group} Admin Access`,
+      },
+    ],
   });
-  const people = records?.people;
-  if (people?.kind !== "exact") throw new Error("Expected exact people");
-  expect(people.records).toHaveLength(5);
-  expect(people.records[0]).toEqual({
-    displayName: "Alice",
-    sourceIdentity: mappingKey(`${base}/api/v4`, "alice"),
-    login: "alice",
-    ...(admin ? { email: "alice@example.test" } : {}),
-  });
-  expect(people.records.filter((p) => p.bot).map((p) => p.login)).toEqual([
-    "group_7_bot_ci",
-    "project_3_bot_build",
-  ]);
-  expect(people.records.map((p) => p.login)).toContain("carol");
 });
 
-test("caps the MR list at 100 and prefers the current merger field", async () => {
-  const { records, calls } = await collect([
-    new Response(null, { status: 403 }),
-    Response.json(Array(100).fill({ ...mr, merge_user: { username: "merger" } })),
-    Response.json([]),
-    Response.json([]),
-  ]);
-  expect(calls).toHaveLength(4);
-  expect(records?.people).toMatchObject({ kind: "at-least" });
-  if (records?.people.kind === "at-least")
-    expect(records.people.records.map((p) => p.login)).toContain("merger");
+test("keeps visible records when a member row is malformed and a later page is forbidden", async () => {
+  const { records } = await collect((path, page) => {
+    if (path === "/user") return Response.json(account("exporter"));
+    if (path === "/projects/7") return Response.json(project);
+    if (path === "/groups/org%2Fdev/members/all") {
+      return page === "1"
+        ? Response.json(
+            [{ username: null }, { ...account("reader"), state: "active", access_level: 5 }],
+            {
+              headers: { "X-Next-Page": "2" },
+            },
+          )
+        : new Response(null, { status: 403 });
+    }
+    return Response.json([]);
+  });
+  expect(records?.people).toMatchObject({
+    kind: "at-least",
+    records: [{ login: "reader" }, { login: "exporter" }],
+  });
+  expect(records?.teams).toMatchObject({
+    kind: "at-least",
+    records: [{ displayName: "org-dev Read Access" }],
+  });
 });
 
-test("preserves missing and empty observations separately", async () => {
-  const { records, calls } = await collect(
-    [Response.json({}), Response.json([]), new Response(null, { status: 403 })],
-    undefined,
-    3,
-  );
-  expect(calls).toHaveLength(3);
+test("makes exhausted evidence unavailable and stops network requests at the ceiling", async () => {
+  const { records, calls } = await collect(() => new Response(null, { status: 403 }), undefined, 2);
+  expect(calls).toHaveLength(2);
   expect(records).toEqual({
     people: { kind: "unavailable", reason: "forbidden" },
     teams: { kind: "unavailable", reason: "request-budget" },
   });
-  const empty = await collect([{}, [], [], []].map((v) => Response.json(v)));
-  expect(empty.records).toEqual({
-    people: { kind: "exact", records: [] },
-    teams: { kind: "exact", records: [] },
+});
+
+test("collects the personal namespace owner and skips disabled issue and MR endpoints", async () => {
+  const { records, calls } = await collect((path) => {
+    if (path === "/projects/7")
+      return Response.json({
+        namespace: { kind: "user", full_path: "owner" },
+        issues_enabled: false,
+        merge_requests_enabled: false,
+      });
+    if (path === "/user") return Response.json(account("exporter"));
+    return Response.json([]);
   });
+  expect(calls).toHaveLength(3);
+  expect(records?.people).toMatchObject({
+    kind: "at-least",
+    records: [{ login: "owner" }, { login: "exporter" }],
+  });
+  expect(records?.teams).toEqual({ kind: "exact", records: [] });
+});
+
+test("propagates cancellation during pagination", async () => {
+  const controller = new AbortController();
+  await expect(
+    collect(
+      (path) => {
+        if (path === "/user") return Response.json(account("exporter"));
+        controller.abort(new Error("cancelled"));
+        return Response.json([]);
+      },
+      undefined,
+      30,
+      controller.signal,
+    ),
+  ).rejects.toThrow("cancelled");
 });
