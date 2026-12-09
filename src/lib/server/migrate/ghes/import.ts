@@ -559,7 +559,8 @@ async function transferArchive(
   appliance: Appliance,
   job: GhesImportJob,
   archivePath: string,
-): Promise<void> {
+  allowUpload?: () => boolean,
+): Promise<boolean> {
   const { sourceOrg, sourceRepo } = run.migration;
   await checkArchiveUploadSpace(
     archivePath,
@@ -568,9 +569,11 @@ async function transferArchive(
     appliance.ssh,
   );
   run.signal?.throwIfAborted();
+  if (allowUpload && !allowUpload()) return false;
   updateGhesImportJobCheckpoint(job.id, "transferring");
   announce(run, "transferring", "Transferring archive to GHES with SCP");
   appliance.remoteArchivePath = await appliance.ssh.uploadArchive(archivePath, run.signal);
+  return true;
 }
 
 async function prepareImport(
@@ -1023,7 +1026,11 @@ async function executeShared(
   saved: GhesImportJob | null,
 ) {
   const continuing = saved?.phase === "mapping_review";
-  let job = continuing ? saved : await openGroupArchive(run, members, saved);
+  let job =
+    continuing || saved?.phase === "archive_review"
+      ? saved
+      : await openGroupArchive(run, members, saved);
+  let allowUpload: (() => boolean) | undefined;
   if (!continuing) {
     const result = await checkGroupedExportBeforeUpload(
       claims,
@@ -1031,12 +1038,14 @@ async function executeShared(
       base,
       run.config.profile.webUrl,
     );
+    allowUpload = result.allowUpload;
     if (result.message) return getMigration(run.migration.id)!;
   }
   run.signal?.throwIfAborted();
   const appliance = await connectAppliance(run, job.archivePath!);
   if (!continuing) {
-    await transferArchive(run, appliance, job, job.archivePath!);
+    if (!(await transferArchive(run, appliance, job, job.archivePath!, allowUpload)))
+      return getMigration(run.migration.id)!;
     job = await prepareImport(run, appliance, job);
   }
   const guid = job.ghesImportId!;
@@ -1099,7 +1108,7 @@ export async function runGroupedGhesImport(
 function stoppedBeforeGroupUpload(job: GhesImportJob, error: unknown, signal?: AbortSignal) {
   if (error instanceof ReconciliationRequiredError || error instanceof ExporterOwnershipError)
     return false;
-  if (job.phase === "archive_ready")
+  if (job.phase === "archive_ready" || job.phase === "archive_review")
     return signal?.aborted || (isKnownFailure(error) && error.code === "appliance-capacity");
   if (job.phase === "exporting") return signal?.aborted || error instanceof ExportFailedError;
   return (

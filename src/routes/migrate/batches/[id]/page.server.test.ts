@@ -5,6 +5,7 @@ import { authorizedGroupedMember } from "$lib/server/application/migrations/grou
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { saveGroupedImportPlan } from "$lib/server/migrate/database/grouped-imports";
+import { saveApprovedMapping } from "$lib/server/migrate/database/identity-mappings.fixture";
 import { insertGhesImportJob } from "$lib/server/migrate/database/import-jobs";
 import { insertMigration } from "$lib/server/migrate/database/migrations";
 import { insertSavedMigration } from "$lib/server/migrate/database/saved-destination.fixture";
@@ -85,107 +86,136 @@ describe("batch detail loader", () => {
   });
 });
 
-test("mapping review checks every repository at POST and at claim", async () => {
-  const env = {
-    GHES_TARGET_ID: "enterprise",
-    GHES_TARGET_URL: "https://ghes.example",
-    GHES_TARGET_ORGS: "target",
-    GHES_TARGET_USERNAME: "fixture",
-    GHES_TARGET_TOKEN: "fixture",
-    GHES_TARGET_SSH_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----",
-    GHES_TARGET_SSH_HOST_KEY_SHA256: "fixture",
-    GITLAB_SOURCE_URL: "https://gitlab.example",
-    GITLAB_SOURCE_GROUPS: "source",
-    GITLAB_SOURCE_USERNAME: "fixture",
-    GITLAB_SOURCE_TOKEN: "fixture",
-    EXPORTER_ARCHIVE_VOLUME: "archives",
-    ARCHIVE_DIR: "/tmp/archives",
-    GITLAB_EXPORTER_IMAGE: "fixture",
-  };
-  const saved = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
-  Object.assign(process.env, env);
-  const locals = { authEnabled: true, user: { id: "admin", role: "admin" } };
-  const url = new URL("http://localhost/migrate/batches/batch-one");
-  const params = { id: "batch-one" };
-  const previous = setGroupedMemberPolicy(authorizedGroupedMember);
-  const post = (who = locals, id = params.id) =>
-    actions.continueImport!({
-      locals: who,
-      params: { id },
-      request: new Request(url, { method: "POST", body: new URLSearchParams({ member: "one" }) }),
-    } as never);
-  try {
-    for (const id of ["one", "two"])
-      insertSavedMigration({
-        ...migration(id),
-        sourceProvider: "gitlab",
-        sourceApiUrl: "https://gitlab.example/api/v4",
-        targetPlatform: "ghes",
-        targetProfileId: "enterprise",
-        targetApiUrl: "https://ghes.example/api/v3",
-        state: "queued",
+test.each([true, false])(
+  "mapping review checks every repository at POST and at claim (local=%s)",
+  async (local) => {
+    const env = {
+      GHES_TARGET_ID: "enterprise",
+      GHES_TARGET_URL: "https://ghes.example",
+      GHES_TARGET_ORGS: "target",
+      GHES_TARGET_USERNAME: "fixture",
+      GHES_TARGET_TOKEN: "fixture",
+      GHES_TARGET_SSH_PRIVATE_KEY:
+        "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----",
+      GHES_TARGET_SSH_HOST_KEY_SHA256: "fixture",
+      GITLAB_SOURCE_URL: "https://gitlab.example",
+      GITLAB_SOURCE_GROUPS: "source",
+      GITLAB_SOURCE_USERNAME: "fixture",
+      GITLAB_SOURCE_TOKEN: "fixture",
+      EXPORTER_ARCHIVE_VOLUME: "archives",
+      ARCHIVE_DIR: "/tmp/archives",
+      GITLAB_EXPORTER_IMAGE: "fixture",
+    };
+    const saved = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+    Object.assign(process.env, env);
+    const locals = { authEnabled: true, user: { id: "admin", role: "admin" } };
+    const url = new URL("http://localhost/migrate/batches/batch-one");
+    const params = { id: "batch-one" };
+    const previous = setGroupedMemberPolicy(authorizedGroupedMember);
+    const post = (who = locals, id = params.id) =>
+      actions.continueImport!({
+        locals: who,
+        params: { id },
+        request: new Request(url, { method: "POST", body: new URLSearchParams({ member: "one" }) }),
+      } as never);
+    try {
+      for (const id of ["one", "two"])
+        insertSavedMigration({
+          ...migration(id),
+          sourceProvider: "gitlab",
+          sourceApiUrl: "https://gitlab.example/api/v4",
+          targetPlatform: "ghes",
+          targetProfileId: "enterprise",
+          targetApiUrl: "https://ghes.example/api/v3",
+          state: "queued",
+        });
+      saveGroupedImportPlan(params.id, [["one", "two"]]);
+      insertGhesImportJob({
+        id: "job",
+        migrationId: "one",
+        phase: "mapping_review",
+        ghesImportId: "guid",
+        archivePath: "/tmp/archive",
+        archiveSha256: "sha",
+        sourceWasArchived: false,
+        exporterJobId: "export",
+        failureReason: null,
+        createdAt: "now",
+        updatedAt: "now",
       });
-    saveGroupedImportPlan(params.id, [["one", "two"]]);
-    insertGhesImportJob({
-      id: "job",
-      migrationId: "one",
-      phase: "mapping_review",
-      ghesImportId: "guid",
-      archivePath: "/tmp/archive",
-      archiveSha256: "sha",
-      sourceWasArchived: false,
-      exporterJobId: "export",
-      failureReason: null,
-      createdAt: "now",
-      updatedAt: "now",
-    });
-    getDb().run(
-      "UPDATE migrations SET state='reconciliation_required', failure_reason='Map them, then continue the import.'",
-    );
-    const data = await load({ locals, params, url } as never);
-    expect(data?.mappingReviews?.[0]).toMatchObject({
-      status: "Needs review",
-      sizeKb: null,
-      mappingReview: { continueMember: "one" },
-    });
-    expect(data?.mappingReviews?.[0]?.repositories).toMatchObject([
-      { migrationId: "one" },
-      { migrationId: "two" },
-    ]);
-    await expect(
-      post({ ...locals, user: { id: "operator", role: "operator" } }),
-    ).rejects.toMatchObject({ status: 403 });
-    getDb().run("UPDATE migrations SET owner_user_id='revoked-owner'");
-    expect(await post()).toMatchObject({ status: 409 });
-    getDb().run("UPDATE migrations SET owner_user_id=NULL");
-    await expect(post(locals, "another-batch")).rejects.toMatchObject({ status: 404 });
-    getDb().run("UPDATE migrations SET target_repo='changed' WHERE id='two'");
-    expect(await post()).toMatchObject({ status: 409 });
-    getDb().run("UPDATE migrations SET target_repo='two' WHERE id='two'");
-    insertSavedMigration({
-      ...migration("busy"),
-      batchId: null,
-      targetPlatform: "ghes",
-      state: "running",
-    });
-    expect(await post()).toEqual({ queued: true });
-    expect(await post()).toMatchObject({ status: 409 });
-    getDb().run("UPDATE migrations SET source_org='unassigned' WHERE id='two'");
-    getDb().run("DELETE FROM migrations WHERE id='busy'");
-    drainQueue();
-    await Bun.sleep(0);
-    for (const id of ["one", "two"])
-      expect(migrationDetail(id, locals as App.Locals).migration.state).toBe(
-        "reconciliation_required",
+      getDb().run(
+        "UPDATE migrations SET state='reconciliation_required', failure_reason='Map them, then continue the import.'",
       );
-  } finally {
-    setGroupedMemberPolicy(previous);
-    for (const [key, value] of Object.entries(saved)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
+      if (local) {
+        const key = JSON.stringify(["https://gitlab.example/api/v4", "jsmith"]);
+        getDb().run("UPDATE migrations SET pipeline_step='source_export' WHERE id='one'");
+        getDb().run(
+          "UPDATE ghes_import_jobs SET phase='archive_review',source_was_archived=NULL,ghes_import_id=NULL,review_identities=? WHERE id='job'",
+          [JSON.stringify([{ kind: "user", key }])],
+        );
+        const card = (await load({ locals, params, url } as never))?.mappingReviews?.[0];
+        expect(card).toMatchObject({
+          steps: { Upload: "Pending", Check: "Needs review" },
+          mappingReview: {
+            reviewLabel: "Review 1 person",
+            continueMember: null,
+            message: expect.stringContaining("jsmith"),
+          },
+        });
+        expect(await post()).toMatchObject({ status: 409 });
+        saveApprovedMapping({
+          targetApiUrl: "https://ghes.example/api/v3",
+          targetOrg: "target",
+          sourceKind: "ghe-migrator:gitlab",
+          sourceIdentity: key,
+          targetLogin: "approved",
+        });
+      }
+      const data = await load({ locals, params, url } as never);
+      expect(data?.mappingReviews?.[0]).toMatchObject({
+        status: "Needs review",
+        sizeKb: null,
+        mappingReview: { continueMember: "one" },
+      });
+      expect(data?.mappingReviews?.[0]?.repositories).toMatchObject([
+        { migrationId: "one" },
+        { migrationId: "two" },
+      ]);
+      await expect(
+        post({ ...locals, user: { id: "operator", role: "operator" } }),
+      ).rejects.toMatchObject({ status: 403 });
+      getDb().run("UPDATE migrations SET owner_user_id='revoked-owner'");
+      expect(await post()).toMatchObject({ status: 409 });
+      getDb().run("UPDATE migrations SET owner_user_id=NULL");
+      await expect(post(locals, "another-batch")).rejects.toMatchObject({ status: 404 });
+      getDb().run("UPDATE migrations SET target_repo='changed' WHERE id='two'");
+      expect(await post()).toMatchObject({ status: 409 });
+      getDb().run("UPDATE migrations SET target_repo='two' WHERE id='two'");
+      insertSavedMigration({
+        ...migration("busy"),
+        batchId: null,
+        targetPlatform: "ghes",
+        state: "running",
+      });
+      expect(await post()).toEqual({ queued: true });
+      expect(await post()).toMatchObject({ status: 409 });
+      getDb().run("UPDATE migrations SET source_org='unassigned' WHERE id='two'");
+      getDb().run("DELETE FROM migrations WHERE id='busy'");
+      drainQueue();
+      await Bun.sleep(0);
+      for (const id of ["one", "two"])
+        expect(migrationDetail(id, locals as App.Locals).migration.state).toBe(
+          "reconciliation_required",
+        );
+    } finally {
+      setGroupedMemberPolicy(previous);
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
-  }
-});
+  },
+);
 
 test("projects administrator archive failures and withholds restart for unknown outcomes", async () => {
   const locals = { authEnabled: true, user: { id: "admin", role: "admin" } };

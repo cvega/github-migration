@@ -2,6 +2,7 @@ export const GHES_IMPORT_JOB_PHASES = [
   "pending",
   "exporting",
   "archive_ready",
+  "archive_review",
   "transferring",
   "preparing",
   "mapping",

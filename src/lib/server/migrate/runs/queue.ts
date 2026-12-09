@@ -1,7 +1,11 @@
 import type { CreateMigrationRequest, Migration, MigrationEvent } from "$lib/migrate/types";
 import { getDb } from "$lib/server/core/db";
 import { hasStepSinceRestart, insertEvent, insertQueuedGhesWaitSteps } from "../database/events";
-import { groupedImportMembers, hasGroupedMappingCheckpoint } from "../database/grouped-imports";
+import {
+  groupedImportMembers,
+  hasGroupedMappingCheckpoint,
+  localReviewDecisions,
+} from "../database/grouped-imports";
 import {
   getMigration,
   getNextQueuedMigration,
@@ -202,6 +206,7 @@ export function requeueGroupedMapping(
             activeMigrationRuns.hasClaim(id) ||
             member?.state !== "reconciliation_required" ||
             !authorize(member) ||
+            (id === leader && !!localReviewDecisions(member)?.length) ||
             (id !== leader && hasSavedRemoteWork(id))
           );
         })

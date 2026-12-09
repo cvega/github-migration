@@ -1473,8 +1473,12 @@ test("the public GitLab hostname from the prepared repository resolves an approv
   expect(sent).toContain(`user,${reported},https://ghes.example/chosen,map`);
 });
 
-test.each([EDITIONS[0]!, EDITIONS[2]!])(
-  "$name: a shared GUID holds every member for one decision, then maps both destinations in one call",
+test.each(
+  [EDITIONS[0]!, EDITIONS[2]!].flatMap((edition) =>
+    [false, true].map((local) => ({ ...edition, local })),
+  ),
+)(
+  "$name: shared review (local=$local) holds every member for one decision, then maps both destinations in one call",
   async (edition) => {
     const h = harness(edition, "single");
     const base = new URL(edition.apiUrl).origin;
@@ -1518,6 +1522,10 @@ test.each([EDITIONS[0]!, EDITIONS[2]!])(
     updateMigrationState("single", "succeeded");
     files["repositories_1.json"] = JSON.stringify(repos);
     files["organizations_1.json"] = JSON.stringify([{ url: repos[0]!.owner }]);
+    if (edition.local) {
+      files["users_1.json"] = JSON.stringify([{ url: edition.user }]);
+      files["teams_1.json"] = JSON.stringify([{ url: edition.team }]);
+    }
     await Bun.write(archivePath, Bun.gzipSync(await new Bun.Archive(files).bytes()));
     saveGroupedImportPlan("shared", [["first", "second"], ["later"]]);
     const claim = () => claimNextGroupedImport()!;
@@ -1526,7 +1534,9 @@ test.each([EDITIONS[0]!, EDITIONS[2]!])(
       for (const c of claims) activeMigrationRuns.finish(c.id, c.token);
     };
     const worker = h.source.createWorker(h.source.getConfig("ghes", edition.apiUrl));
+    let exports = 0;
     worker.submit = async (request) => {
+      exports++;
       expect(request.additionalRepositories).toEqual(["group/second"]);
       expect(request.lockSource).toBe(false);
       return { jobId: "exp" };
@@ -1560,11 +1570,18 @@ test.each([EDITIONS[0]!, EDITIONS[2]!])(
       finish();
       const checkpoint = getGhesImportJobByMigrationId("first");
       expect(checkpoint).toMatchObject({
-        phase: "mapping_review",
-        ghesImportId: GUID,
+        phase: edition.local ? "archive_review" : "mapping_review",
+        ghesImportId: edition.local ? null : GUID,
         archivePath,
         sourceWasArchived: null,
       });
+      if (edition.local) {
+        expect(h.calls.some((call) => call.startsWith("ssh."))).toBe(false);
+        expect(requeueGroupedMapping("first", () => true)).toBe(false);
+        approve(h, edition, "user", "approved-login");
+        expect(requeueGroupedMapping("first", () => true)).toBe(false);
+        approve(h, edition, "team", "approved-team");
+      }
       expect(isGhesSlotHeld()).toBe(false);
       const later = claim();
       expect(later.map((member) => member.id)).toEqual(["later"]);
@@ -1597,6 +1614,25 @@ test.each([EDITIONS[0]!, EDITIONS[2]!])(
       expect(getGhesImportJobByMigrationId("first")).toEqual(checkpoint);
       approve(h, edition, "user", "approved-login");
       approve(h, edition, "team", "approved-team");
+      if (edition.local) {
+        const readSpace = h.ssh.availableUploadBytes;
+        h.ssh.availableUploadBytes = async () => {
+          getDb().run("DELETE FROM migration_identity_mappings WHERE source_kind LIKE '%:team'");
+          return 1e9;
+        };
+        expect((await map()).state).toBe("reconciliation_required");
+        expect(getGhesImportJobByMigrationId("first")).toMatchObject({
+          phase: "archive_review",
+          ghesImportId: null,
+          archivePath,
+        });
+        expect(h.calls.some((call) => call.startsWith("ssh.upload"))).toBe(false);
+        finish();
+        h.ssh.availableUploadBytes = readSpace;
+        approve(h, edition, "team", "approved-team");
+        expect(requeueGroupedMapping("first", () => true)).toBe(true);
+        claims = claim();
+      }
       const maps: string[] = [];
       h.ssh.map = async (guid, csv) => {
         expect(guid).toBe(GUID);
@@ -1604,6 +1640,7 @@ test.each([EDITIONS[0]!, EDITIONS[2]!])(
         return EMPTY;
       };
       expect((await map()).state).toBe("succeeded");
+      expect(exports).toBe(1);
       expect(maps).toHaveLength(1);
       for (const repo of ["first", "second"])
         expect(maps[0]).toContain(

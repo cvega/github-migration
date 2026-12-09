@@ -12,6 +12,7 @@ interface Selection {
   sourceProvider: ExporterSourceProvider;
   sourceWebUrl: string;
   targetWebUrl: string;
+  visitIdentity?: (kind: "user" | "team", url: unknown) => void;
   repositories: readonly { path: string; visibility: Visibility }[];
 }
 
@@ -75,19 +76,25 @@ function noteDirectory(
   entries.set(key, root!);
 }
 
-async function readGroup(path: string, signal?: AbortSignal) {
+async function readGroup(
+  path: string,
+  visitIdentity: Selection["visitIdentity"],
+  signal?: AbortSignal,
+) {
   const directories = new Map<string, string>();
   const explicitRoots = new Set<string>();
   const owners = new Set<unknown>();
   const records = new Map<string, ArchiveRow>();
   await readManifests(
     path,
-    true,
+    !visitIdentity,
     (model, rows) => {
       for (const item of rows) {
         if (!item || typeof item !== "object") throw new Error("Invalid shared export manifest");
         const row = item as ArchiveRow;
-        if (model === "organizations") owners.add(row.url);
+        if (model === "users" || model === "teams")
+          visitIdentity?.(model === "users" ? "user" : "team", row.url);
+        else if (model === "organizations") owners.add(row.url);
         else {
           if (typeof row.url !== "string")
             throw new Error("Missing repository identity in shared export");
@@ -114,7 +121,7 @@ export async function checkGroupedArchive(
   signal?: AbortSignal,
 ) {
   const members = expectedMembers(selection);
-  const { directories, owners, records } = await readGroup(path, signal);
+  const { directories, owners, records } = await readGroup(path, selection.visitIdentity, signal);
   const problems = new Map<string, string>();
   const missing: string[] = [];
   for (const member of members) {
