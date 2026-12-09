@@ -3,7 +3,7 @@ import { getDb, lenientText, parseIdentifiedRow } from "$lib/server/core/db";
 import { type GhesImportJob, type GhesImportJobPhase, isGhesImportJobPhase } from "../ghes/job";
 
 const IMPORT_JOB_COLS = `id, migration_id, phase, exporter_job_id, archive_path,
-	archive_sha256, ghes_import_id, source_was_archived, failure_reason, created_at, updated_at, requires_suspension`;
+	archive_sha256, ghes_import_id, source_was_archived, failure_reason, created_at, updated_at, requires_identity_audit`;
 
 /** Columns in the order they are checked, so the first failure keeps its established name. */
 const importJobRow = z.object({
@@ -20,14 +20,14 @@ const importJobRow = z.object({
   source_was_archived: z
     .unknown()
     .transform((value) => (value === 0 ? false : value === 1 ? true : null)),
-  requires_suspension: z.union([z.literal(0), z.literal(1)]),
+  requires_identity_audit: z.union([z.literal(0), z.literal(1)]),
   failure_reason: lenientText,
 });
 
 function rowToGhesImportJob(row: unknown): GhesImportJob {
   const job = parseIdentifiedRow(importJobRow, row, "GHES import job");
   return {
-    ...(job.requires_suspension ? { requiresSuspension: true as const } : {}),
+    ...(job.requires_identity_audit ? { requiresIdentityAudit: true as const } : {}),
     id: job.id,
     migrationId: job.migration_id,
     phase: job.phase,
@@ -60,7 +60,7 @@ export function insertGhesImportJob(job: GhesImportJob): void {
       job.failureReason,
       job.createdAt,
       job.updatedAt,
-      Number(job.requiresSuspension ?? false),
+      Number(job.requiresIdentityAudit ?? false),
     );
 }
 
@@ -103,7 +103,7 @@ export function updateGhesImportJobCheckpoint(
   id: string,
   phase: GhesImportJobPhase,
   extras: {
-    requiresSuspension?: boolean;
+    requiresIdentityAudit?: boolean;
     exporterJobId?: string;
     archivePath?: string;
     archiveSha256?: string;
@@ -117,7 +117,7 @@ export function updateGhesImportJobCheckpoint(
     .prepare(
       `UPDATE ghes_import_jobs SET
 				 phase = $phase,
-         requires_suspension = COALESCE($requires_suspension, requires_suspension),
+         requires_identity_audit = COALESCE($requires_identity_audit, requires_identity_audit),
 				 exporter_job_id = COALESCE($exporter_job_id, exporter_job_id),
 				 archive_path = COALESCE($archive_path, archive_path),
 				 archive_sha256 = COALESCE($archive_sha256, archive_sha256),
@@ -130,8 +130,8 @@ export function updateGhesImportJobCheckpoint(
     .run({
       $id: id,
       $phase: phase,
-      $requires_suspension:
-        extras.requiresSuspension === undefined ? null : Number(extras.requiresSuspension),
+      $requires_identity_audit:
+        extras.requiresIdentityAudit === undefined ? null : Number(extras.requiresIdentityAudit),
       $exporter_job_id: extras.exporterJobId ?? null,
       $archive_path: extras.archivePath ?? null,
       $archive_sha256: extras.archiveSha256 ?? null,

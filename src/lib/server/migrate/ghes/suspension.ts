@@ -1,9 +1,9 @@
 import { z } from "zod";
 import type { GhesTargetConnectionConfig } from "$lib/server/core/ghes-target";
 
-export class SuspensionUnconfirmed extends Error {
-  constructor(guid: string, login: string, detail: string) {
-    super(`GHES import ${guid} stays locked. An administrator must check ${login}: ${detail}.`);
+export class ImportedIdentityUnconfirmed extends Error {
+  constructor(guid: string, identity: string, detail: string) {
+    super(`GHES import ${guid} stays locked. An administrator must check ${identity}: ${detail}.`);
   }
 }
 
@@ -34,7 +34,7 @@ export async function suspendCreatedAccount(
     redirect: "error" as const,
     signal,
   };
-  const fail = (detail: string) => new SuspensionUnconfirmed(guid, login, detail);
+  const fail = (detail: string) => new ImportedIdentityUnconfirmed(guid, login, detail);
   async function read(expected: string) {
     try {
       const response = await send(url, { ...options, method: "GET" });

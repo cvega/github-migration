@@ -1365,7 +1365,11 @@ test.each(["auditing", "unlocking"] as const)(
   async (phase) => {
     const h = harness("suspension-interrupted");
     withSourceUnlock(h);
-    seedJob(h, phase, { ghesImportId: GUID, sourceWasArchived: false, requiresSuspension: true });
+    seedJob(h, phase, {
+      ghesImportId: GUID,
+      sourceWasArchived: false,
+      requiresIdentityAudit: true,
+    });
     const result = await h.resume();
     expect(result.state).toBe("reconciliation_required");
     expect(result.failureReason).toContain("original import checks are unavailable");

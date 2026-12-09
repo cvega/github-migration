@@ -72,7 +72,7 @@ function importSteps(status: BatchImport["status"], checked: boolean): BatchImpo
 }
 
 function administratorMessage(job: ReturnType<typeof getGhesImportJobByMigrationId>) {
-  if (job?.requiresSuspension && job.phase === "auditing" && job.failureReason)
+  if (job?.requiresIdentityAudit && job.phase === "auditing" && job.failureReason)
     return job.failureReason;
   return "Check the import on GHES before continuing. Its outcome requires manual verification.";
 }

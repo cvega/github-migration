@@ -258,23 +258,34 @@ function harness(edition: Edition, id: string, archived: Kind[] = []): Harness {
       }) as never,
     assertSource: () => {},
     createWorker: () => worker,
-    createSshClient: () => ({
-      ...ssh,
-      async map(guid, csv) {
-        for (const row of csv.split("\n"))
-          if (row.startsWith("user,") && row.endsWith(",rename"))
-            created.push(row.replace(/,rename$/, ",renamed"));
-        return ssh.map(guid, csv);
-      },
-      async mappingRecords(guid, all) {
-        if (created.length && calls.includes("ssh.import@importing"))
-          return {
-            stdout: "model_name,source_url,target_url,state\n" + created.join("\n"),
-            stderr: "",
-          };
-        return ssh.mappingRecords(guid, all);
-      },
-    }),
+    createSshClient: () => {
+      let imported = false;
+      return {
+        ...ssh,
+        async import(path, guid) {
+          const result = await ssh.import(path, guid);
+          imported = true;
+          return result;
+        },
+        async map(guid, csv) {
+          for (const row of csv.split("\n")) {
+            if (row.startsWith("team,"))
+              created.push(row.replace(/,import$/, ",imported").replace(/,merge$/, ",merged"));
+            if (row.startsWith("user,") && row.endsWith(",rename"))
+              created.push(row.replace(/,rename$/, ",renamed"));
+          }
+          return ssh.map(guid, csv);
+        },
+        async mappingRecords(guid, all) {
+          if (created.length && imported)
+            return {
+              stdout: "model_name,source_url,target_url,state\n" + [...new Set(created)].join("\n"),
+              stderr: "",
+            };
+          return ssh.mappingRecords(guid, all);
+        },
+      };
+    },
     accountFetch: async (url, init) =>
       init.method === "PUT"
         ? new Response(null, { status: 204 })
@@ -1884,8 +1895,7 @@ test("a local shared archive check records missing members together and preserve
   }
 });
 
-async function sharedExecutorFixture(separateLogin?: string) {
-  const edition = EDITIONS[0]!;
+async function sharedExecutorFixture(separateLogin?: string, edition = EDITIONS[0]!) {
   const h = harness(edition, "fixture");
   updateMigrationState("fixture", "succeeded");
   const base = new URL(edition.apiUrl).origin;
@@ -1905,10 +1915,13 @@ async function sharedExecutorFixture(separateLogin?: string) {
     for (const c of claims) activeMigrationRuns.finish(c.id, c.token);
   };
   const path = join(scratch, "group.tgz");
-  const owner = base + "/groups/group";
+  const bitbucket = edition.provider === "bitbucket-server";
+  const owner = base + (bitbucket ? "/projects/group" : "/groups/group");
+  const sourceRepoUrl = (name: string) =>
+    bitbucket ? owner + "/repos/" + name : base + "/group/" + name;
   async function archive(names: string[]) {
     const repo = (name: string) => ({
-      url: base + "/group/" + name,
+      url: sourceRepoUrl(name),
       owner,
       private: true,
       git_url: "tarball://root/repositories/group/" + name + ".git",
@@ -1942,7 +1955,7 @@ async function sharedExecutorFixture(separateLogin?: string) {
       names
         .map(
           (name) =>
-            `repository,${base}/group/${name},https://ghes.example/target/${name},imported\n`,
+            `repository,${sourceRepoUrl(name)},https://ghes.example/target/${name},imported\n`,
         )
         .join(""),
     stderr: "",
@@ -2368,4 +2381,57 @@ describe("standalone archive review", () => {
       }
     },
   );
+});
+
+test.each(
+  [false, true].flatMap((grouped) =>
+    ["collision", "suffixed", "merge"].map((scenario) => ({ grouped, scenario })),
+  ),
+)("Bitbucket team outcome $scenario (grouped=$grouped)", async ({ grouped, scenario }) => {
+  const edition = EDITIONS[2]!;
+  const group = grouped ? await sharedExecutorFixture(undefined, edition) : undefined;
+  const h = group ?? harness(edition, scenario, ["team"]);
+  approve(h, edition, "team", NAME.team, scenario === "merge" ? "map" : "create");
+  h.source.targetTeamExists = async () => false;
+  h.source.createSshClient = () => h.ssh;
+  const second = edition.team.replace(/#.*$/, "#PROF02");
+  const original = h.ssh.mappingRecords;
+  let imported = false;
+  let unlocked = false;
+  h.ssh.import = async () => {
+    imported = true;
+    return EMPTY;
+  };
+  h.ssh.unlock = async () => {
+    unlocked = true;
+    return EMPTY;
+  };
+  h.ssh.mappingRecords = async (...args) => {
+    const rows = await original(...args);
+    if (imported)
+      rows.stdout =
+        "model_name,source_url,target_url,state\n" +
+        (scenario === "merge"
+          ? [edition.team, second]
+              .map((source) => `team,${source},${TARGET.team},merged\n`)
+              .join("")
+          : `team,${edition.team},${TARGET.team}-1,imported\n`);
+    else {
+      if (grouped) rows.stdout += `team,${edition.team},,exported\n`;
+      if (scenario !== "suffixed") rows.stdout += `team,${second},,exported\n`;
+    }
+    return rows;
+  };
+  const result = await h.run().finally(() => group?.finish());
+  expect(unlocked).toBe(scenario === "merge");
+  expect(imported).toBe(scenario !== "collision");
+  if (scenario === "merge") expect(result.state).toBe("succeeded");
+  if (!imported) expect(result.failureReason).toContain("Multiple archived teams");
+  if (scenario === "suffixed") {
+    expect(result.state).toBe("reconciliation_required");
+    expect(getGhesImportJobByMigrationId(grouped ? "first" : h.record.id)).toMatchObject({
+      phase: "auditing",
+      ghesImportId: GUID,
+    });
+  }
 });

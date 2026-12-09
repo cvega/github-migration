@@ -312,6 +312,27 @@ export function auditedRepositories(csv: string, webUrl: string) {
   });
 }
 
+/** Verify each submitted team URL against this GUID's completed audit. */
+export function confirmedTeams(
+  csv: string,
+  expected: ReadonlyMap<string, ApprovedIdentity>,
+  webUrl: string,
+  org: string,
+  conflictBased: boolean,
+) {
+  const seen = new Set<string>();
+  for (const row of parseRows(csv)) {
+    if (row.model_name !== "team") continue;
+    const binding = expected.get(row.source_url);
+    if (!binding && conflictBased) continue;
+    if (!binding || seen.has(row.source_url)) return false;
+    if (row.target_url !== targetUrl(webUrl, "orgs", org, "teams", binding.target)) return false;
+    if (row.state !== (binding.decision === "create" ? "imported" : "merged")) return false;
+    seen.add(row.source_url);
+  }
+  return seen.size === expected.size;
+}
+
 /** Every suspension requires one unambiguous creation row for the submitted source and target. */
 export function unconfirmedCreation(csv: string, expected: Map<string, string>, webUrl: string) {
   const users = parseRows(csv).filter((row) => row.model_name === "user");
