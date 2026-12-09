@@ -642,10 +642,9 @@ async function readMappingRecords(
   appliance: Appliance,
   archivePath: string,
   guid: string,
-  upfront: boolean,
 ): Promise<string> {
   const readLocal = run.source.localMappingRecords?.bind(run.source);
-  if (!upfront || !readLocal || run.sharedSourceWebUrl)
+  if (!readLocal || run.sharedSourceWebUrl)
     return exactOutput(run, guid, appliance.ssh.mappingRecords(guid, true));
   const start = performance.now();
   try {
@@ -818,13 +817,12 @@ async function applyMappingPass(
   job: GhesImportJob,
   guid: string,
   mapping: string,
-  upfront: boolean,
 ): Promise<string> {
   updateGhesImportJobCheckpoint(job.id, "mapping");
-  if (upfront) announce(run, "mapping", "Applying mappings on GHES for this repository's import");
+  announce(run, "mapping", "Applying mappings on GHES for this repository's import");
   await appliance.ssh.map(guid, mapping);
   run.signal?.throwIfAborted();
-  if (upfront) announce(run, "mapping", "Checking GHES for remaining conflicts");
+  announce(run, "mapping", "Checking GHES for remaining conflicts");
   const conflicts = await exactOutput(run, guid, appliance.ssh.conflicts(guid));
   run.signal?.throwIfAborted();
   requireExactRows(run, guid, conflicts, "conflicts");
@@ -863,8 +861,7 @@ function mappingDecisions(run: StartedImport, records: string) {
 }
 
 /**
- * Bitbucket archives send approved mappings upfront; other sources start from
- * GHES conflicts. Each pass may reveal new conflicts, so passes repeat until
+ * Apply approved archive mappings first. Each pass may reveal new conflicts, so passes repeat until
  * none remain, a mapping repeats, or the pass limit is reached.
  */
 async function applyMappings(
@@ -875,13 +872,10 @@ async function applyMappings(
   job: GhesImportJob,
 ): Promise<void> {
   announce(run, "mapping", "Generating and applying GHES mappings");
-  const ghesRoute = getSourceProviderAdapter(run.source.provider).ghes;
-  const upfront = ghesRoute.status !== "unsupported" && ghesRoute.mappingsUpfront;
-  let conflicts =
-    upfront && !run.sharedSourceWebUrl
-      ? ""
-      : await exactOutput(run, guid, appliance.ssh.conflicts(guid));
-  const audit = await readMappingRecords(run, appliance, archivePath, guid, upfront);
+  let conflicts = run.sharedSourceWebUrl
+    ? await exactOutput(run, guid, appliance.ssh.conflicts(guid))
+    : "";
+  const audit = await readMappingRecords(run, appliance, archivePath, guid);
   run.signal?.throwIfAborted();
   requireExactRows(run, guid, conflicts, "conflicts");
   requireExactRows(run, guid, audit, "mapping records");
@@ -922,7 +916,7 @@ async function applyMappings(
       announce(run, "mapping", "Resolving conflicts revealed by GHES target mappings");
     applied.add(mapping);
     previousConflicts = conflicts;
-    conflicts = await applyMappingPass(run, appliance, job, guid, mapping, upfront);
+    conflicts = await applyMappingPass(run, appliance, job, guid, mapping);
     records = "";
   }
 }

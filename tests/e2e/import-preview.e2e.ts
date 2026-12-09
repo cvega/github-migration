@@ -5,7 +5,7 @@ import type { BatchImportPreview } from "../../src/lib/migrate/batch-import-prev
 const targetOrg = "engineering-platform-and-shared-infrastructure";
 const longName = "platform-services-and-shared-developer-infrastructure-for-enterprise-deployments";
 
-async function openWorkflow(page: Page) {
+async function openWorkflow(page: Page, provider = "bitbucket-server") {
 	const hydrated = page.waitForRequest("**/api/rate-limits");
 	await page.goto("/migrate");
 	await hydrated;
@@ -15,8 +15,9 @@ async function openWorkflow(page: Page) {
 		const node = payload.nodes[0];
 		const data = parse(JSON.stringify(node.data));
 		data.bitbucketSourceAuthReady = true;
+		data.gitlabSourceAuthReady = true;
 		const target = data.targetProfiles.find((profile: { platform: string }) => profile.platform === "ghes");
-		target.capabilities = [{ sourceProvider: "bitbucket-server", status: "ready", reasons: [] }];
+		target.capabilities = [{ sourceProvider: provider, status: "ready", reasons: [] }];
 		target.organizations = [targetOrg];
 		node.data = JSON.parse(stringify(data));
 		await route.fulfill({ response, json: payload });
@@ -28,7 +29,7 @@ async function openWorkflow(page: Page) {
 		anchor.click();
 		anchor.remove();
 	});
-	await page.getByText("Bitbucket Server", { exact: true }).click();
+	await page.getByText(provider === "gitlab" ? "GitLab" : "Bitbucket Server", { exact: true }).click();
 	await page.getByRole("button", { name: /GitHub Enterprise Server/ }).click();
 	await page.getByRole("button", { name: "Continue", exact: true }).click();
 	await page.getByRole("button", { name: "Batch", exact: true }).click();
@@ -101,4 +102,35 @@ for (const width of [1440, 390]) {
 			expect(launched).toBe(false);
 		});
 	}
+}
+
+for (const width of [1440, 390]) {
+	test(`GitLab mapping readiness at ${width}px`, async ({ page }, info) => {
+		await page.setViewportSize({ width, height: 900 });
+		const message = "2 people and 1 team in this batch need a decision";
+		let decisions: NonNullable<BatchImportPreview["decisions"]> = { complete: false, message };
+		await page.route("**/api/migrate/batches/preview", route =>
+			route.fulfill({ json: { repositoryCount: 1, imports: [], decisions } }),
+		);
+		await openWorkflow(page, "gitlab");
+		await page.getByRole("textbox", { name: /Repository list/ }).fill(`platform/${longName}`);
+		for (const step of ["source access", "target", "options", "readiness"]) {
+			await page.getByRole("button", { name: `Continue to ${step}` }).click();
+		}
+		const launch = page.getByRole("button", { name: "Start migration" });
+		await expect(launch).toBeDisabled();
+		await expect(page.getByText(message)).toBeVisible();
+		await expect(page.getByText(/Profile coverage is incomplete/)).toBeVisible();
+		await page.getByRole("link", { name: "Review mappings" }).focus();
+		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+		await page.screenshot({ path: info.outputPath(`gitlab-readiness-${width}.png`), fullPage: true });
+		decisions = { complete: false, message: null };
+		await page.getByRole("button", { name: "Back", exact: true }).click();
+		await page.getByRole("button", { name: "Continue to readiness" }).click();
+		await expect(launch).toBeEnabled();
+		await expect(page.getByText("All people and teams are mapped")).toHaveCount(0);
+		decisions = { complete: true, message: null };
+		await page.getByRole("switch", { name: "Group repositories into shared imports" }).press("Space");
+		await expect(page.getByText("All people and teams are mapped")).toBeVisible();
+	});
 }

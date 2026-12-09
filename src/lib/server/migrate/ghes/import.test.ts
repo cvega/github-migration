@@ -539,7 +539,7 @@ describe("GHES import execution", () => {
       calls.push("audit");
       return {
         stdout:
-          "model_name,source_url,target_url,state\nrepository,https://gitlab.example/group/project,,exported\n",
+          "model_name,source_url,target_url,state\nrepository,https://gitlab.example/group/project,,exported\nuser,https://gitlab.example/users/alice,,exported\n",
         stderr: "",
       };
     };
@@ -581,6 +581,8 @@ describe("GHES import execution", () => {
       ["transferring", null],
       ["preparing", null],
       ["mapping", null],
+      ["mapping", null],
+      ["mapping", null],
       ["importing", "IMPORTING_GIT"],
       ["auditing", null],
       ["unlocking", null],
@@ -588,8 +590,6 @@ describe("GHES import execution", () => {
     ]);
     expect(getGhesImportJobByMigrationId(record.id)?.phase).toBe("succeeded");
     expect(calls).toEqual([
-      "conflicts-start",
-      "conflicts-end",
       "audit",
       "conflicts-start",
       "conflicts-end",
@@ -628,7 +628,6 @@ describe("GHES import execution", () => {
     const ssh = source.createSshClient({} as never);
     const header = "model_name,source_url,target_url,recommended_action\n";
     const conflicts = [
-      header,
       `${header}team,https://gitlab.example/groups/admin,https://ghes.example/orgs/target/teams/admin,merge\n`,
       header,
     ];
@@ -662,19 +661,12 @@ describe("GHES import execution", () => {
     );
 
     expect(result.state).toBe("succeeded");
-    expect(calls).toEqual([
-      "conflicts",
-      "map-organization",
-      "conflicts",
-      "merge-team",
-      "conflicts",
-      "import",
-    ]);
+    expect(calls).toEqual(["map-organization", "conflicts", "merge-team", "conflicts", "import"]);
     expect(result.targetCounts).toEqual(targetCounts);
   });
 
   test.each([
-    { changing: false, cancel: false, expectedPasses: 1 },
+    { changing: false, cancel: false, expectedPasses: 2 },
     { changing: true, cancel: false, expectedPasses: 3 },
     { changing: false, cancel: true, expectedPasses: 1 },
   ])(
@@ -818,7 +810,7 @@ describe("GHES import execution", () => {
     ]);
   });
 
-  test.each(["initial", "late-missing", "late-unmapped", "late-valid"])(
+  test.each(["late-missing", "late-unmapped", "late-valid"])(
     "validates and discovers users on the %s conflict pass",
     async (scenario) => {
       const record = migration("ghes-missing-user");
@@ -844,14 +836,7 @@ describe("GHES import execution", () => {
         });
       const header = "model_name,source_url,target_url,recommended_action\n";
       const user = `${header}user,https://gitlab.example/users/alice,,rename\n`;
-      const csvs =
-        scenario === "initial"
-          ? [user]
-          : [
-              `${header}organization,https://gitlab.example/group,https://ghes.example/target,map\n`,
-              user,
-              header,
-            ];
+      const csvs = [user, header];
       const calls: string[] = [];
       ssh.conflicts = async () => ({ stdout: csvs.shift() ?? header, stderr: "" });
       ssh.map = async (_, csv) => {
@@ -886,7 +871,7 @@ describe("GHES import execution", () => {
         expect(calls).toEqual(["map-org"]);
       } else {
         expect(result.failureReason).toContain("migration-guid-123 reached");
-        expect(calls).toEqual(scenario === "initial" ? ["verify"] : ["map-org", "verify"]);
+        expect(calls).toEqual(["map-org", "verify"]);
       }
     },
   );

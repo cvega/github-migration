@@ -8,12 +8,11 @@ import { getMigration } from "$lib/server/migrate/database/migrations";
 import {
   checkGhesRows,
   getGhesIdentityConflicts,
-  gitlabArchiveBase,
   MalformedGhesRow,
 } from "$lib/server/migrate/ghes/mapping";
 import { GhesOutputEncodingError, GhesSshClient } from "$lib/server/migrate/ghes/ssh";
 import { reportedKey } from "$lib/server/migrate/source-identity";
-import { getSourceProviderAdapter } from "$lib/source-provider";
+import { getMigrationExecutor } from "$lib/source-provider";
 
 function recordConflicts(
   targetApiUrl: string,
@@ -21,7 +20,6 @@ function recordConflicts(
   sourceProvider: string,
   api: string,
   conflicts: string,
-  publicBase?: string,
 ): { users: number; teams: number; rejected: number } {
   // A row that could be used only by trimming or cleaning it is refused before anything is recorded.
   checkGhesRows(conflicts, "conflicts", `ghe-migrator:${sourceProvider}`);
@@ -34,7 +32,7 @@ function recordConflicts(
     const keys = [...new Set(getGhesIdentityConflicts(conflicts, model))];
     const identities = new Set<string>();
     for (const raw of keys) {
-      const key = reportedKey(kind, api, raw, publicBase);
+      const key = reportedKey(kind, api, raw);
       if (!key) {
         rejected++;
         continue;
@@ -76,6 +74,8 @@ export async function discoverConflicts(formData: FormData) {
     target?.platform !== "ghes" ||
     !target.organizations.includes(organization) ||
     !migration ||
+    getMigrationExecutor(migration.sourceProvider, "ghes", migration.sourceApiUrl) ===
+      "gitlab-ghes" ||
     migration.state !== "failed" ||
     migration.targetApiUrl !== target.apiUrl ||
     migration.targetOrg.toLowerCase() !== organization.toLowerCase() ||
@@ -92,22 +92,12 @@ export async function discoverConflicts(formData: FormData) {
     ssh = new GhesSshClient(config);
     await ssh.connect();
     const conflicts = (await ssh.conflicts(job.ghesImportId)).stdout;
-    const route = getSourceProviderAdapter(migration.sourceProvider).ghes;
-    const base =
-      route.identityOrigin === "repository"
-        ? gitlabArchiveBase(
-            (await ssh.mappingRecords(job.ghesImportId)).stdout,
-            migration.sourceOrg,
-            migration.sourceRepo,
-          )
-        : undefined;
     const found = recordConflicts(
       target.apiUrl,
       organization,
       migration.sourceProvider,
       migration.sourceApiUrl,
       conflicts,
-      base,
     );
     return { success: discoveryResult(found) };
   } catch (error) {

@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { authStore } from "$lib/server/core/auth/schema";
-import { closeStore, initStore } from "$lib/server/core/db";
+import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import * as targetOrganizations from "$lib/server/core/target-organizations";
+import { saveApprovedMapping } from "$lib/server/migrate/database/identity-mappings.fixture";
 import { getMigration } from "$lib/server/migrate/database/migrations";
 import { migrateStore } from "$lib/server/migrate/database/schema";
 import { getRegisteredMigrationExecutor } from "$lib/server/migrate/executors/registry";
 import * as sourceRuntime from "$lib/server/migrate/ports/source-runtime";
 import { setGroupedMemberPolicy } from "$lib/server/migrate/runs/queue";
+import { completeProfileRun, createProfileRun } from "$lib/server/profile/database/runs";
+import { profileStore } from "$lib/server/profile/database/schema";
+import { mappingKey } from "$lib/source/mapping-key";
+import { POST as startSingle } from "../../+server";
 import { __setBatchRouteDependenciesForTests, GET, POST as start } from "../+server";
 import { POST as preview } from "./+server";
 
@@ -39,7 +45,7 @@ let env: typeof process.env;
 beforeEach(() => {
   env = { ...process.env };
   Object.assign(process.env, settings);
-  initStore(":memory:", [authStore, migrateStore]);
+  initStore(":memory:", [authStore, migrateStore, profileStore]);
   targetCheck.mockReset();
   targetCheck.mockResolvedValue(null);
   restore = __setBatchRouteDependenciesForTests({ targetAdministrationError: targetCheck });
@@ -138,9 +144,80 @@ test("preview rejects operators and requires administration of the target organi
 test("disabling grouping skips the planner while preserving the normalized count", async () => {
   using sizes = spyOn(sourceRuntime, "profiledExportBytes").mockReturnValue(null);
   const response = await preview(event({ ...request, groupRepositories: false }));
-  expect(await response.json()).toEqual({ repositoryCount: 2, imports: [] });
+  expect(await response.json()).toEqual({
+    repositoryCount: 2,
+    imports: [],
+    decisions: { complete: false, message: null },
+  });
   expect(sizes).not.toHaveBeenCalled();
   const grouped = await preview(event(request));
   expect(grouped.status).toBe(400);
   expect((await grouped.json()).error).toContain("export size is unknown");
 });
+
+test.each(["exact", "at-least"] as const)(
+  "GitLab launch checks every observed identity with %s coverage",
+  async (kind) => {
+    createProfileRun({
+      id: "profile",
+      sourceProvider: "gitlab",
+      sourceApiUrl: request.sourceApiUrl,
+      org: "acme",
+    });
+    completeProfileRun("profile");
+    const db = getDb();
+    db.run(
+      "INSERT INTO profile_source_inventories (run_id,project_count,summary,fetched_at) VALUES ('profile','{}','{}','today')",
+    );
+    const identity = (name: string) => ({
+      sourceIdentity: mappingKey(request.sourceApiUrl, name),
+      displayName: name,
+    });
+    for (const [i, path] of ["acme/a/one", "acme/z/two", "acme/unselected"].entries())
+      db.run("INSERT INTO profile_source_inventory_projects VALUES ('profile',?,?,?,?,?)", [
+        i,
+        JSON.stringify({
+          people: { kind, records: [identity(i === 2 ? "outside" : "alice")] },
+          teams: { kind: "exact", records: [identity("ops")] },
+        }),
+        String(i),
+        path,
+        "{}",
+      ]);
+    const body = { ...request, groupRepositories: false };
+    const decisions = async () => (await (await preview(event(body))).json()).decisions;
+    const message = "1 person and 1 team in this batch need a decision";
+    expect(await decisions()).toEqual({ message, complete: kind === "exact" });
+    using administration = spyOn(
+      targetOrganizations,
+      "targetAdministrationError",
+    ).mockResolvedValue(null);
+    const single = await startSingle(
+      event({ ...request, repos: undefined, sourceRepo: request.repos[0] }),
+    );
+    expect(single.status).toBe(409);
+    expect(administration).toHaveBeenCalledTimes(1);
+    expect(await single.json()).toEqual({ error: message });
+    const refused = await start(event(body));
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: message });
+    const mapping = {
+      targetApiUrl: "https://ghes.example.com/api/v3",
+      targetOrg: "other",
+      sourceKind: "ghe-migrator:gitlab",
+      sourceIdentity: identity("alice").sourceIdentity,
+      targetLogin: "alice",
+    };
+    saveApprovedMapping(mapping);
+    const team = {
+      ...mapping,
+      sourceKind: mapping.sourceKind + ":team",
+      sourceIdentity: identity("ops").sourceIdentity,
+      targetLogin: "ops",
+    };
+    saveApprovedMapping(team);
+    expect((await decisions()).message).toBe("0 people and 1 team in this batch need a decision");
+    saveApprovedMapping({ ...team, targetOrg: request.targetOrg });
+    expect(await decisions()).toEqual({ message: null, complete: kind === "exact" });
+  },
+);

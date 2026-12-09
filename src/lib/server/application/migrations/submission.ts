@@ -11,6 +11,7 @@ import {
 import { start } from "$lib/server/migrate/manager";
 import { createMigrationSchema, validateBody } from "$lib/server/migrate/schemas";
 import { operationResult } from "../operation-result";
+import { profileDecisions } from "./profile-decisions";
 
 export async function submitMigration(locals: App.Locals, request: Request) {
   const parsed = await parseAuthenticatedBody(request, (data) =>
@@ -20,6 +21,8 @@ export async function submitMigration(locals: App.Locals, request: Request) {
   const targetError = await targetAdministrationError(parsed.body);
   if (targetError) return operationResult({ error: targetError }, { status: 403 });
   try {
+    const blocked = profileDecisions(parsed.body)?.message;
+    if (blocked) return operationResult({ error: blocked }, { status: 409 });
     const migration = start(parsed.body, undefined, locals?.user?.id ?? null);
     recordOperatorAuditEvent(locals, {
       action: "migration.started",

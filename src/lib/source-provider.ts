@@ -59,7 +59,6 @@ type GhesRoute =
       status: "supported";
       executor: MigrationExecutor;
       /** Approved mappings are applied before conflicts are read from the archive. */
-      mappingsUpfront: boolean;
       archiveBase(apiUrl: string): string;
       identityOrigin: "repository" | "configured";
       ownerLabel: "GitLab group" | "Bitbucket project";
@@ -337,7 +336,6 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
     ghes: {
       status: "supported",
       executor: "gitlab-ghes",
-      mappingsUpfront: false,
       archiveBase: (apiUrl) => apiWebBaseUrl(apiUrl, "/api/v4"),
       identityOrigin: "repository",
       ownerLabel: "GitLab group",
@@ -412,7 +410,6 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
     ghes: {
       status: "supported",
       executor: "bitbucket-server-ghes",
-      mappingsUpfront: true,
       archiveBase: (apiUrl) => apiWebBaseUrl(apiUrl, "/rest/api/1.0"),
       identityOrigin: "configured",
       ownerLabel: "Bitbucket project",

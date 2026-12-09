@@ -410,7 +410,6 @@ describe("provider rules carried by the adapters", () => {
     expect(getSourceProviderAdapter("gitlab").ghes).toEqual({
       status: "supported",
       executor: "gitlab-ghes",
-      mappingsUpfront: false,
       archiveBase: expect.any(Function),
       identityOrigin: "repository",
       ownerLabel: "GitLab group",
@@ -420,7 +419,6 @@ describe("provider rules carried by the adapters", () => {
     expect(getSourceProviderAdapter("bitbucket-server").ghes).toEqual({
       status: "supported",
       executor: "bitbucket-server-ghes",
-      mappingsUpfront: true,
       archiveBase: expect.any(Function),
       identityOrigin: "configured",
       ownerLabel: "Bitbucket project",

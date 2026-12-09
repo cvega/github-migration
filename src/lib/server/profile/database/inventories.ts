@@ -206,6 +206,31 @@ const identityRow = z
   .object({ path: z.string(), identities: z.string().nullable() })
   .describe("private repository identities");
 
+/** The selected profile, or the latest completed observation of each selected repository. */
+export function selectedRepositoryIdentities(
+  provider: SourceProvider,
+  apiUrl: string,
+  paths: string[],
+  runId?: string,
+) {
+  return queryAll(
+    getDb().query(`SELECT path, identities FROM (
+    SELECT i.path, i.identities, row_number() OVER (PARTITION BY i.path ORDER BY r.completed_at DESC, r.id DESC) AS rank
+    FROM profile_source_inventory_projects i JOIN profile_runs r ON r.id = i.run_id
+    WHERE r.state = 'completed' AND r.source_provider = ? AND r.source_api_url = ?
+    AND i.path IN (SELECT value FROM json_each(?)) AND (? IS NULL OR r.id = ?)
+  ) WHERE rank = 1`),
+    identityRow,
+    provider,
+    apiUrl,
+    JSON.stringify(paths),
+    runId ?? null,
+    runId ?? null,
+  ).map(({ identities }) =>
+    identities === null ? null : repositoryIdentitiesSchema.parse(JSON.parse(identities)),
+  );
+}
+
 /** Read private identity observations for server-side mapping. A namespace selects direct repositories only. */
 export function getProfileRepositoryIdentities(runId: string, namespace?: string) {
   const scope = repositoryNamespace("path", namespace);
