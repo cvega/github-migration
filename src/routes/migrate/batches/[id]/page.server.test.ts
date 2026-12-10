@@ -224,8 +224,8 @@ test("projects administrator archive failures and withholds restart for unknown 
   for (const id of ["one", "two", "three", "four"]) {
     insertSavedMigration({
       ...migration(id),
-      sourceProvider: "gitlab",
-      sourceApiUrl: "https://gitlab.example/api/v4",
+      sourceProvider: "bitbucket-server",
+      sourceApiUrl: "https://bb.example/rest/api/1.0",
       targetPlatform: "ghes",
       targetProfileId: "enterprise",
       targetApiUrl: "https://ghes.example/api/v3",
@@ -274,6 +274,18 @@ test("projects administrator archive failures and withholds restart for unknown 
     },
     { number: 3, status: "Waiting", actions: { canRestart: false, canCancel: true } },
   ]);
+  const outstanding =
+    "1 team grants from the source weren't applied on ghes.example: readers on group/three (pull). Add them on GHES, then mark this resolved.";
+  getDb().run(
+    "UPDATE ghes_import_jobs SET phase='restoring_grants', failure_reason=? WHERE migration_id='three'",
+    [outstanding],
+  );
+  const review = await load({ locals, params, url } as never);
+  expect(review?.imports?.[1]).toMatchObject({
+    status: "Needs an administrator",
+    failureMessage: outstanding,
+    actions: { canRestart: false },
+  });
   expect(JSON.stringify(data?.imports)).not.toContain("nonpublic-archive");
   expect(JSON.stringify(data?.imports)).not.toContain("unknown-guid");
   expect(() => load({ locals: { authEnabled: true }, params, url } as never)).toThrow(

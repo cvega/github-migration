@@ -725,7 +725,7 @@ const blockingImportRow = z.object({ id: z.string() }).describe("unreconciled GH
 const UNRECONCILED_GHES_IMPORT = `SELECT m.id FROM migrations m
   JOIN ghes_import_jobs job ON job.migration_id = m.id
   WHERE m.state = 'reconciliation_required'
-    AND (job.phase IN ('mapping', 'importing', 'auditing', 'unlocking')
+    AND (job.phase IN ('mapping', 'importing', 'auditing', 'unlocking', 'restoring_grants')
       OR (job.ghes_import_id IS NULL AND job.phase = 'preparing'))`;
 
 export function ghesQueueBlockers(

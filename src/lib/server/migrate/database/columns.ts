@@ -94,7 +94,7 @@ export const CONTRADICTORY_ROUTE_EVIDENCE_REASON =
 
 export const MANUAL_GHES_IMPORT_SQL = `(target_platform = 'ghes' AND EXISTS (
   SELECT 1 FROM ghes_import_jobs job WHERE job.migration_id = migrations.id
-  AND (job.phase = 'importing'
+  AND (job.phase IN ('importing', 'restoring_grants')
     OR (job.phase IN ('mapping', 'auditing', 'unlocking') AND COALESCE(job.ghes_import_id, '') = '')
     OR (job.phase IN ('failed', 'cancelled', 'reconciliation_required') AND COALESCE(job.ghes_import_id, '') != ''))))`;
 

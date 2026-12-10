@@ -77,6 +77,7 @@ import {
   targetUrl,
   unconfirmedMappings,
 } from "./mapping";
+import { type GrantFetch, recordedGrants, restoreTeamGrants } from "./restore-team-grants";
 import {
   ChangedArchiveUpload,
   type GhesCommandResult,
@@ -234,6 +235,7 @@ export interface ExporterGhesSourceAdapter {
   createWorker(config: GhesTargetConnectionConfig): ExporterWorker;
   createSshClient(config: GhesTargetConnectionConfig): GhesImportClient;
   verifyTargetUser?(config: GhesTargetConnectionConfig, login: string): Promise<void>;
+  grantFetch?: GrantFetch;
   readCreatedTeam?: typeof readCreatedTeam;
   targetTeamExists?(
     config: GhesTargetConnectionConfig,
@@ -1212,7 +1214,7 @@ async function executeShared(
   await importArchive(run, appliance, job, guid);
   await auditImport(run, appliance, guid);
   await verifyGroup(run, members, appliance, guid);
-  await unlockGuid(run, appliance, job, guid);
+  await unlockGuid(run, appliance, job, guid, claims);
   await removeArchives(appliance, job.archivePath!);
   return settled(run.migration, "succeeded");
 }
@@ -1305,6 +1307,8 @@ async function settleLocalGroupExport(run: StartedImport, job: GhesImportJob, er
 async function settleShared(run: StartedImport, error: unknown) {
   const { migration, signal } = run;
   const job = getGhesImportJobByMigrationId(migration.id);
+  if (job?.phase === "restoring_grants")
+    return settled(migration, "reconciliation_required", job.failureReason);
   if (isMigrationRetirement(signal))
     return settled(migration, "reconciliation_required", RETIRED_REASON);
   if (job && stoppedBeforeGroupUpload(job, error, signal))
@@ -1476,13 +1480,23 @@ async function unlockGuid(
   appliance: Appliance,
   job: GhesImportJob,
   guid: string,
+  claims?: Claims,
 ) {
   run.signal?.throwIfAborted();
   await verifyImportedIdentities(run, appliance, guid);
   run.signal?.throwIfAborted();
+  const grants = recordedGrants(
+    job,
+    guid,
+    claims ? claimedGroupMembers(claims, run.source.provider) : [run.migration],
+    run.teamBindings,
+    run.archiveRows ?? [],
+    run.config.profile.webUrl,
+  );
   updateGhesImportJobCheckpoint(job.id, "unlocking");
   announce(run, "unlocking", "Unlocking imported GHES repository");
   await appliance.ssh.unlock(guid);
+  await restoreTeamGrants(job, guid, grants, run.config, claims, run.signal, run.source.grantFetch);
   updateGhesImportJobCheckpoint(job.id, "succeeded");
 }
 
@@ -1770,6 +1784,8 @@ async function settleInterruptedImport(run: ImportRun, error: unknown): Promise<
   // another reason. Ownership is the saved observation; nothing else changes.
   if (error instanceof KnownPreImportStop || current?.phase === "pending")
     run.sourceUnlockRequired = false;
+  if (current?.phase === "restoring_grants")
+    return settled(run.migration, "reconciliation_required", current.failureReason);
   const cause = await stopCancelledExporter(run, current, error);
   const failure = classifyImportFailure(cause, current, run.signal?.aborted === true);
   if (current) {
