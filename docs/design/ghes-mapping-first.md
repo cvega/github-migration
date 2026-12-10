@@ -17,12 +17,30 @@ Verification found GitLab imports creating teams under their source names, with 
 - Heading: "<n> people and <k> teams need a decision", with the source projects, the target and the profile date.
 - Suggestions, grouped:
   - "Matched to an existing GHES account": same login or verified email. "Map to @<login>", with the reason ("Same email: <email>").
-  - "Keep as former users": no GHES account. A new suspended account keeps their history and uses no seat. Named the way GHES names people through SSO, from their email (john.doe@corp.example becomes @john-doe); without an email, from the source username.
-  - "Needs your choice": more than one possible account, or the name belongs to someone else on GHES. Never decided automatically.
+  - "Left the company": inactive at the source (Bitbucket DC user `active` false; GitLab user state blocked or deactivated) with no matching GHES account. Handled by the target's "People who left" setting (below): either "Map to @<login> (suspended)" when their own suspended account exists, or "Needs a suspended account on GHES"; or "Map to ghost".
+  - "Needs your choice": active at the source but no single matching GHES account (none, or more than one). Never decided automatically, never sent to ghost by the setting.
   - "Teams": "Merge into <org>/<team>" when a team with that name exists in the target organization; otherwise "Create <org>/<team>", with its members and repository access as exported.
 - Each row has "Change". One button approves every suggestion: "Approve <n> suggestions"; rows that need a choice are left out and named beside it.
 - Decisions are saved once and reused by every later import to the same GHES instance.
-- Note on the page, "If a former user joins later": unsuspend the account in GHES Site admin and use "Update SAML NameID" to link their sign-in; with SCIM provisioning that field can't be edited, so link them through the identity provider. The page keeps which source person each placeholder belongs to.
+- Note on the page, "Mapping is permanent": "Pull requests, reviews and comments can't be moved to another account after migration. Commits keep their original author. The app never creates accounts: every person maps to one that already exists on GHES."
+- The app never creates GHES accounts and never sends rename or map_or_rename for people. Every person is mapped with plain map to an existing account, active or suspended, or to ghost.
+
+## People who left: a setting per GHES target
+
+- Setup, on each GHES target, under Repository visibility: "People who left", "Inactive in Bitbucket or GitLab, with no matching account on this GHES target". Two choices, no default:
+  - "Map to their own suspended account": "Their name stays on their pull requests, reviews and comments, and the account can be handed back if they return. You create the suspended accounts on GHES; readiness lists who still needs one." Matching to their own account uses the same login or verified email rules as active people.
+  - "Map to ghost": "Their pull requests, reviews and comments show as a deleted user. Nothing to set up. This is permanent: they can't be moved to another account later. Commits keep their original author."
+- Not chosen: "Not chosen yet. Migrations that include people who left stop at readiness until it is." Changing it later affects only migrations that haven't started.
+- Per-person overrides in Mappings win over the setting (for example, map one person who left to a real account).
+- Both behaviors were verified on GHES 3.22.5: a suspended account mapped with plain map stays suspended after import and unlock; plain map to ghost is accepted and credits ghost.
+
+### Readiness for people who left
+
+- Setting not chosen: "<n> people in this batch left the company", "Choose how <host> maps people who left. It's chosen once for this target.", with "Choose in Setup" and a disabled "Start migration".
+- Own suspended account, some missing: "<k> people who left need a suspended account on GHES", "<m> already have one. Create the rest on <host>, suspended, then check again. The list has each person's name, source username, email and a suggested GHES username." Actions "Download list (CSV)", "Check again", disabled "Start migration". CSV columns: source, source username, name, email, suggested GHES username (from the email the way GHES names people through SSO: john.doe@corp.example becomes john-doe; without an email, the source username).
+- Ghost: "<n> people who left will be mapped to ghost", "This target's setting. Override anyone in Mappings before launching; after migration it can't be changed." Nothing blocks.
+
+![People who left: a setting per GHES target](mockups/mapping-first/people-who-left.png)
 
 ## Readiness
 
