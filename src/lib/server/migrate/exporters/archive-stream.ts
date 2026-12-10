@@ -13,6 +13,7 @@ export async function walkArchive(
   visit: (entry: ArchiveEntry) => Promise<void>,
   compressed?: (chunk: Buffer) => void,
   decoded?: (chunk: Buffer) => void,
+  deadlineMs?: (compressedBytes: number) => number,
 ) {
   signal?.throwIfAborted();
   const tar = extract();
@@ -20,7 +21,12 @@ export async function walkArchive(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
-  if (!(await file.stat()).isFile()) throw new Error("Unsupported archive file");
+  const stat = await file.stat();
+  if (!stat.isFile()) throw new Error("Unsupported archive file");
+  if (deadlineMs) {
+    const timeout = AbortSignal.timeout(deadlineMs(stat.size));
+    signal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  }
   const input = file.createReadStream({ highWaterMark: archiveChunkSize, autoClose: false });
   const gzip = createGunzip();
   if (compressed) input.on("data", (chunk) => compressed(chunk as Buffer));

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,5 +67,19 @@ test("refuses a symlink to a retained archive", async () => {
   await archive({ "export.log": "complete" }, async (path) => {
     await symlink(path, path + ".link");
     await expect(scan(path + ".link")).rejects.toThrow("source credential check");
+  });
+});
+
+test("the credential scan sizes its deadline from the compressed file and refuses a timeout", async () => {
+  await archive({ "export.log": "finished" }, async (path) => {
+    const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
+    try {
+      await expect(scan(path)).rejects.toThrow("source credential check");
+      expect(timeout).toHaveBeenCalledWith(
+        60_000 + Math.ceil((Bun.file(path).size * 60_000) / 1e9),
+      );
+    } finally {
+      timeout.mockRestore();
+    }
   });
 });

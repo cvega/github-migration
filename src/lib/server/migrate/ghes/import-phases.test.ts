@@ -1488,3 +1488,29 @@ test("stops before mapping or importing when the prepared owner differs from the
   ).toBe(false);
   expect(job(h)).toMatchObject({ phase: "preparing", ghesImportId: GUID });
 });
+
+test.each(["fresh", "expired recovery"])(
+  "%s passes caller cancellation into the completed export scan",
+  async (mode) => {
+    const h = harness("export-scan");
+    const caller = new AbortController();
+    const inspect = h.worker.inspect;
+    h.worker.inspect = async (jobId, migrationId, pollSignal, beginArchiveScan) => {
+      expect(pollSignal).toBeDefined();
+      expect(pollSignal).not.toBe(caller.signal);
+      expect(beginArchiveScan?.()).toBe(caller.signal);
+      expect(job(h)?.phase).toBe("exporting");
+      return inspect(jobId, migrationId);
+    };
+    if (mode === "expired recovery") {
+      seedJob(h, "exporting", {
+        createdAt: new Date(0).toISOString(),
+        archivePath: null,
+        archiveSha256: null,
+      });
+    }
+    const result = await (mode === "fresh" ? h.run : h.resume)(caller.signal);
+    expect(result.state).toBe("succeeded");
+    expect(h.calls).toContain("ssh.upload@transferring");
+  },
+);

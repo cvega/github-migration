@@ -359,6 +359,7 @@ export class DockerExporterWorker implements ExporterWorker {
     jobId: string,
     migrationId: string,
     signal?: AbortSignal,
+    beginArchiveScan?: () => AbortSignal | undefined,
   ): Promise<ExporterJobStatus> {
     const state = await this.ownedContainer(jobId, migrationId, signal);
     if (!state) return { jobId, state: "failed", failureReason: exporterFailures.stopped };
@@ -370,6 +371,7 @@ export class DockerExporterWorker implements ExporterWorker {
     if (state.ExitCode !== 0) {
       return { jobId, state: "failed", failureReason: exporterFailures.exit };
     }
+    const scanSignal = beginArchiveScan ? beginArchiveScan() : signal;
     const path = resolve(this.config.archiveDirectory, `${jobId}.tar.gz`);
     const archive = await this.dependencies.stat(path);
     if (!archive.isFile() || archive.isSymbolicLink())
@@ -377,7 +379,7 @@ export class DockerExporterWorker implements ExporterWorker {
     return {
       jobId,
       state: "succeeded",
-      archive: { path, sha256: (await this.scanArchive(path, signal)).sha256 },
+      archive: { path, sha256: (await this.scanArchive(path, scanSignal)).sha256 },
     };
   }
   async cancel(jobId: string, migrationId: string, signal?: AbortSignal): Promise<void> {

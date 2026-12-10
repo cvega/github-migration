@@ -37,6 +37,12 @@ a temporary CA, a local HTTPS server and read-only sandboxed exporters.
 
 Playwright starts its own server with seeded `.e2e-data`. Preserve project dependencies, including scoped-dashboard after chromium. Use an environment that supports the configured POSIX server command. Set a different `E2E_PORT` per parallel worker. Use isolated development data for seed or reset commands. For six months of synthetic migration fixtures, use `bun run seed --migrations-only` and start with `MIGRATION_RETENTION_DAYS=190` to retain them.
 
+### Docker exporter archive credential scan
+
+Each credential scan gets 60 seconds plus 60 seconds per decimal GB of compressed archive, starting when the scanner opens the file and reads its size. The exporter polling deadline ends when inspection confirms the container exited successfully. Recovery and pre-upload scans get the same budget, and caller cancellation still interrupts the scan.
+
+On Bun 1.4.5, a local gzip level 1 tar containing 1,074,790,400 bytes of random data in one Git pack entry, with a synthetic credential at its end, measured 1,075,117,469 compressed bytes. A full scan took 8.27 seconds (7.69 seconds per compressed GB) against a 124.51-second budget. At that rate, an 80 GB archive would take about 10 minutes 15 seconds against an 81-minute budget (7.9× headroom). The 80 GB figure is a linear extrapolation. Disk throughput, compression ratio and entry mix affect scan time.
+
 ## Quality Gates
 
 Follow the [submission rules](../AGENTS.md#parallel-orca-workers). The local and CI manifest lives in [scripts/gates.ts](../scripts/gates.ts). Run `bun run verify` for the full suite, or `bun run verify docs format` when every change is Markdown or under `docs/`. Select individual gates during development.
