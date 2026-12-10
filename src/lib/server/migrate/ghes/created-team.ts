@@ -1,0 +1,95 @@
+import { z } from "zod";
+import type { GhesTargetConnectionConfig } from "$lib/server/core/ghes-target";
+import { createSingleClient } from "$lib/server/core/github";
+import { parseLinkRelations } from "$lib/server/core/http/link-header";
+import type { ApprovedIdentities } from "./mapping";
+
+const levels = ["admin", "maintain", "push", "triage", "pull"] as const;
+const exported = z.object({
+  name: z.string(),
+  members: z.array(z.object({ user: z.string(), role: z.enum(["member", "maintainer"]) })),
+  permissions: z.array(z.object({ repository: z.string(), access: z.enum(levels) })),
+});
+
+interface TeamReadback {
+  slug: string;
+  org: string;
+  members: string[];
+  repositories: string[];
+}
+
+// Octokit's paginate helper turns a 409 into an empty final page. An unlock needs
+// a successful read of every page, including when the export has no members.
+async function teamPages<T>(
+  get: (page: number) => Promise<{ data: T[]; headers: { link?: string }; status: number }>,
+) {
+  const rows: T[] = [];
+  for (let page = 1; ; page++) {
+    const response = await get(page);
+    const links = parseLinkRelations(response.headers.link ?? "");
+    if (response.status !== 200 || !Array.isArray(response.data) || !links)
+      throw new Error("Incomplete GHES team readback");
+    rows.push(...response.data);
+    if (!links.some((link) => link.relations.includes("next"))) return rows;
+  }
+}
+
+export async function readCreatedTeam(
+  config: GhesTargetConnectionConfig,
+  org: string,
+  slug: string,
+  signal?: AbortSignal,
+  request?: Parameters<typeof createSingleClient>[2],
+): Promise<TeamReadback> {
+  const api = createSingleClient({ token: config.siteAdminToken }, config.profile.apiUrl, request);
+  const params = { org, team_slug: slug, per_page: 100, request: { signal, retries: 0 } };
+  const { data: team } = await api.teams.getByName(params);
+  const members: string[] = [];
+  for (const role of ["member", "maintainer"] as const) {
+    const users = await teamPages((page) => api.teams.listMembersInOrg({ ...params, role, page }));
+    for (const user of users) members.push(`${role}/${user.login.toLowerCase()}`);
+  }
+  const repos = await teamPages((page) => api.teams.listReposInOrg({ ...params, page }));
+  return {
+    slug: team.slug,
+    org: team.organization.login,
+    members,
+    repositories: repos.map((repo) => {
+      const permissions = repo.permissions;
+      if (!permissions || !levels.every((level) => typeof permissions[level] === "boolean"))
+        throw new Error("Incomplete team repository permission");
+      const level = levels.find((level) => permissions[level]);
+      return `${repo.full_name.toLowerCase()}/${level}`;
+    }),
+  };
+}
+
+function sameSet(expected: string[], actual: string[]) {
+  const values = new Set(expected);
+  return values.size === actual.length && actual.every((value) => values.delete(value));
+}
+
+export function matchesExportedTeam(
+  raw: unknown,
+  org: string,
+  slug: string,
+  users: ApprovedIdentities,
+  destinations: readonly { model_name: string; source_url: string; target_url: string }[],
+  actual: TeamReadback,
+) {
+  const team = exported.parse(raw);
+  if (actual.slug !== slug || actual.org.toLowerCase() !== org.toLowerCase()) return false;
+  const members = team.members.map(({ user, role }) => {
+    const binding = users.get(user);
+    if (!binding) throw new Error("Missing exported member mapping");
+    return `${role}/${binding.target.toLowerCase()}`;
+  });
+  const repositories = team.permissions.map(({ repository, access }) => {
+    const row = destinations.find(
+      (r) => r.model_name === "repository" && r.source_url === repository,
+    );
+    if (!row) throw new Error("Missing exported repository mapping");
+    return `${new URL(row.target_url).pathname.slice(1).toLowerCase()}/${access}`;
+  });
+  return sameSet(members, actual.members) && sameSet(repositories, actual.repositories);
+}

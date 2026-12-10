@@ -1162,6 +1162,45 @@ describe("ghe-migrator output bytes at import", () => {
   });
 });
 
+async function addTeamManifest(
+  path: string,
+  edition: Edition,
+  name: string,
+  repo = edition.repository,
+  includeMember = true,
+  scenario = "",
+) {
+  const files = Object.fromEntries(
+    await new Bun.Archive(Bun.gunzipSync(await Bun.file(path).bytes())).files(),
+  );
+  const orgFile = Object.keys(files).find((key) => key.startsWith("organizations_"))!;
+  const [{ url: owner }] = JSON.parse(await files[orgFile]!.text());
+  const organization = { url: owner, login: "exported-source" };
+  const team = {
+    url: edition.team,
+    organization: scenario === "missing archived owner" ? undefined : owner,
+    name,
+    members: includeMember ? [{ user: edition.user, role: "member" }] : [],
+    permissions: [{ repository: repo, access: "push" }],
+  };
+  await Bun.write(
+    path,
+    Bun.gzipSync(
+      await new Bun.Archive({
+        ...files,
+        [orgFile]: JSON.stringify(
+          scenario === "duplicate archived owner" ? [organization, organization] : [organization],
+        ),
+        "teams_1.json": JSON.stringify(
+          scenario === "duplicate archived team" ? [team, team] : [team],
+        ),
+        "users_1.json": JSON.stringify(includeMember ? [{ url: edition.user }] : []),
+      }).bytes(),
+    ),
+  );
+  return owner as string;
+}
+
 describe("GHES team decisions at import", () => {
   function observe(h: Harness) {
     const maps: string[] = [];
@@ -1207,7 +1246,40 @@ describe("GHES team decisions at import", () => {
           targetLogin: slug,
           decision: "create",
         });
+        await addTeamManifest(
+          join(scratch, h.record.id + ".tar.gz"),
+          edition,
+          source.split("/").at(-1)!,
+        );
+        approve(h, edition, "user", NAME.user);
+        h.source.createSshClient = () => h.ssh;
+        const original = h.ssh.mappingRecords;
         const { maps } = observe(h);
+        h.ssh.mappingRecords = async (...args) => {
+          expect(args[0]).toBe(GUID);
+          const result = await original(...args);
+          if (!maps.length) result.stdout += `user,${edition.user},,exported\n`;
+          else {
+            const imported = h.calls.some((c) => c.startsWith("ssh.import"));
+            result.stdout =
+              result.stdout
+                .replace(
+                  `organization,${edition.organization},,exported`,
+                  `organization,${edition.organization},https://ghes.example/target,map`,
+                )
+                .replace(
+                  `team,${edition.team},,exported`,
+                  `team,${edition.team},https://ghes.example/orgs/${imported ? "target" : "exported-source"}/teams/${slug},${imported ? "imported" : "import"}`,
+                ) + `user,${edition.user},${TARGET.user},map\n`;
+          }
+          return result;
+        };
+        h.source.readCreatedTeam = async () => ({
+          org: "target",
+          slug,
+          members: ["member/jsmith"],
+          repositories: ["target/project/push"],
+        });
         const checked: string[] = [];
         h.source.targetTeamExists = async (_config, org, slug) => {
           checked.push(`${org}/${slug}`);
@@ -1221,9 +1293,7 @@ describe("GHES team decisions at import", () => {
           expect(h.calls.some((call) => call.startsWith("ssh.import"))).toBe(false);
         } else {
           expect(result.state).toBe("succeeded");
-          expect(maps.join("")).toContain(
-            `team,${edition.team},https://ghes.example/orgs/target/teams/${slug},import\n`,
-          );
+          expect(maps.join("")).not.toContain(`team,${edition.team},`);
         }
       }
     },
@@ -2093,6 +2163,15 @@ test.each(
   approve(h, edition, "team", NAME.team, scenario === "merge" ? "map" : "create");
   h.source.targetTeamExists = async () => false;
   h.source.createSshClient = () => h.ssh;
+  let teamOwner = "";
+  if (scenario === "suffixed")
+    teamOwner = await addTeamManifest(
+      group?.path ?? join(scratch, h.record.id + ".tar.gz"),
+      edition,
+      NAME.team,
+      edition.repository,
+      false,
+    );
   const second = edition.team.replace(/#.*$/, "#PROF02");
   const original = h.ssh.mappingRecords;
   let imported = false;
@@ -2124,13 +2203,18 @@ test.each(
       if (grouped) rows.stdout += `team,${edition.team},,exported\n`;
       if (scenario !== "suffixed") rows.stdout += `team,${second},,exported\n`;
     }
-    if (mapped && !imported)
+    if (mapped && !imported) {
+      if (scenario === "suffixed")
+        rows.stdout =
+          rows.stdout.replace(/^organization,.*\n/gm, "") +
+          `organization,${teamOwner},https://ghes.example/target,map\n`;
       rows.stdout = rows.stdout
         .replaceAll(
           /(team,[^,]+),,exported/g,
-          `$1,${TARGET.team},${scenario === "merge" ? "merge" : "import"}`,
+          `$1,${scenario === "merge" ? TARGET.team : TARGET.team.replace("/target/", "/exported-source/")},${scenario === "merge" ? "merge" : "import"}`,
         )
         .replace("recommended_action", "state");
+    }
     return rows;
   };
   const result = await h.run().finally(() => group?.finish());
@@ -2199,3 +2283,123 @@ test("requested target URL with import action cannot confirm an existing user", 
   expect(result.failureReason).toContain("jsmith");
   expect(h.calls.some((call) => call.startsWith("ssh.import"))).toBe(false);
 });
+
+test.each(
+  [EDITIONS[0]!, EDITIONS[2]!].flatMap((edition) =>
+    [true, false].flatMap((grouped) =>
+      [
+        "matching readback",
+        "wrong pending owner",
+        "wrong pending slug",
+        "wrong mapped org",
+        "wrong source org",
+        "wrong org state",
+        "duplicate org row",
+        "missing org row",
+        "missing archived owner",
+        "duplicate archived owner",
+        "duplicate archived team",
+        "wrong-archive-slug",
+        "member",
+        "access",
+        "unknown",
+      ].map((scenario) => ({ edition, grouped, scenario })),
+    ),
+  ),
+)(
+  "$edition.name team create $scenario (grouped=$grouped)",
+  async ({ edition, grouped, scenario }) => {
+    const group = grouped ? await sharedExecutorFixture(edition) : undefined;
+    const h = group ?? harness(edition, "create", ["team", "user"]);
+    approve(h, edition, "user", "mapped-member");
+    approve(h, edition, "team", NAME.team, "create");
+    const repo = grouped
+      ? new URL(edition.apiUrl).origin +
+        (edition.provider === "gitlab" ? "/group/second" : "/projects/group/repos/second")
+      : edition.repository;
+    const owner = await addTeamManifest(
+      group?.path ?? join(scratch, "create.tar.gz"),
+      edition,
+      scenario === "wrong-archive-slug" ? "other" : NAME.team,
+      repo,
+      true,
+      scenario,
+    );
+    const original = h.ssh.mappingRecords;
+    let mapped = false,
+      imported = false,
+      unlocked = false,
+      read = false;
+    h.source.createSshClient = () => h.ssh;
+    h.source.targetTeamExists = async () => false;
+    const sourceUnlocks: string[] = [];
+    h.source.sourceWasLocked = async () => false;
+    h.source.unlockSource = async (migration) => {
+      sourceUnlocks.push(migration.id);
+    };
+    h.ssh.map = async (_, csv) => {
+      expect(csv).not.toMatch(/^team,/m);
+      mapped = true;
+      return EMPTY;
+    };
+    h.ssh.mappingRecords = async (...args) => {
+      expect(args[0]).toBe(GUID);
+      const rows = await original(...args);
+      const prefix =
+        rows.stdout
+          .split("\n")
+          .filter((row) => row && !/^(organization|team|user),/.test(row))
+          .join("\n")
+          .replace("recommended_action", "state") + "\n";
+      const orgRow = `organization,${mapped && scenario === "wrong source org" ? owner + "-other" : owner},https://ghes.example/${scenario === "wrong mapped org" ? "other" : "target"},${scenario === "wrong org state" ? "import" : "map"}\n`;
+      let url = TARGET.team;
+      if (!imported && scenario !== "wrong pending owner")
+        url = url.replace("/target/", "/exported-source/");
+      if (scenario === "wrong pending slug") url += "-1";
+      return {
+        stdout:
+          prefix +
+          (scenario === "missing org row"
+            ? ""
+            : orgRow.repeat(scenario === "duplicate org row" ? 2 : 1)) +
+          `user,${edition.user},${mapped ? "https://ghes.example/mapped-member,map" : ",exported"}\nteam,${edition.team},${mapped ? url : ""},${imported ? "imported" : mapped ? "import" : "exported"}\n`,
+        stderr: "",
+      };
+    };
+    h.ssh.import = async () => {
+      imported = true;
+      return EMPTY;
+    };
+    h.ssh.unlock = async () => {
+      unlocked = true;
+      return EMPTY;
+    };
+    h.source.readCreatedTeam = async (_, org, slug) => {
+      expect(imported).toBe(true);
+      read = true;
+      if (scenario === "unknown") throw new Error("unavailable");
+      return {
+        org,
+        slug,
+        members: scenario === "member" ? [] : ["member/mapped-member"],
+        repositories: [
+          `target/${grouped ? "second" : "project"}/${scenario === "access" ? "admin" : "push"}`,
+        ],
+      };
+    };
+    const result = await h.run().finally(() => group?.finish());
+    expect(imported).toBe(["matching readback", "member", "access", "unknown"].includes(scenario));
+    expect(read).toBe(imported);
+    expect(unlocked).toBe(scenario === "matching readback");
+    if (!grouped && scenario === "duplicate archived owner") {
+      expect(mapped).toBe(false);
+      expect(result.failureReason).toContain("wasn't uploaded");
+      expect(sourceUnlocks).toEqual([h.record.id]);
+      return;
+    }
+    if (!grouped) expect(sourceUnlocks).toEqual(unlocked ? [h.record.id] : []);
+    if (unlocked) expect(result.state).toBe("succeeded");
+    else if (imported) expect(result.state).toBe("reconciliation_required");
+    else expect(result.failureReason).toContain("Nothing was imported");
+  },
+);

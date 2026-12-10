@@ -1,5 +1,7 @@
 import { rm } from "node:fs/promises";
+import { z } from "zod";
 import { mappingReviewMessage } from "$lib/migrate/batch-imports";
+import { teamSlug } from "$lib/migrate/ghes-decisions";
 import { tryParsePersistedRequestOptions } from "$lib/migrate/request-options";
 import type { Migration, Phase } from "$lib/migrate/types";
 import { config } from "$lib/server/core/config";
@@ -43,6 +45,7 @@ import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-
 import { type ArchivedIdentity, archiveIdentity } from "./archive-identities";
 import { inspectRepositoryArchive, UnreadableArchive } from "./archive-records";
 import { checkArchiveUploadSpace } from "./archive-space";
+import { matchesExportedTeam, readCreatedTeam } from "./created-team";
 import { checkGroupedArchive } from "./grouped-archive";
 import {
   checkDecisions,
@@ -69,6 +72,7 @@ import {
   gitlabArchiveBase,
   MalformedGhesRow,
   rejectedMappingRows,
+  targetUrl,
   unconfirmedMappings,
 } from "./mapping";
 import {
@@ -227,6 +231,7 @@ export interface ExporterGhesSourceAdapter {
   createWorker(config: GhesTargetConnectionConfig): ExporterWorker;
   createSshClient(config: GhesTargetConnectionConfig): GhesImportClient;
   verifyTargetUser?(config: GhesTargetConnectionConfig, login: string): Promise<void>;
+  readCreatedTeam?: typeof readCreatedTeam;
   targetTeamExists?(
     config: GhesTargetConnectionConfig,
     org: string,
@@ -266,6 +271,9 @@ interface ImportRun {
 interface StartedImport extends ImportRun {
   config: GhesTargetConnectionConfig;
   archived: Record<"user" | "team", Set<unknown>>;
+  exportedTeams: Map<unknown, unknown>;
+  organizationLogins: Map<unknown, string | null>;
+  approvedUsers?: ApprovedIdentities;
   teamBindings: Map<string, ApprovedIdentity>;
   sharedSourceWebUrl?: string;
   archiveRows?: ReturnType<typeof archiveDestinationRows>;
@@ -355,6 +363,8 @@ function startImport(run: ImportRun): StartedImport {
     config,
     worker,
     archived: { user: new Set<unknown>(), team: new Set<unknown>() },
+    exportedTeams: new Map(),
+    organizationLogins: new Map(),
     teamBindings: new Map<string, ApprovedIdentity>(),
   });
 }
@@ -889,6 +899,7 @@ function mappingDecisions(run: StartedImport, records: string) {
       ? (run.sharedSourceWebUrl ?? gitlabArchiveBase(records, sourceOrg, sourceRepo))
       : undefined;
   const users = approvedMappings(run.migration, sourceKind, publicBase);
+  run.approvedUsers = users;
   const teams = approvedMappings(run.migration, `${sourceKind}:team`, publicBase);
   return {
     users,
@@ -990,6 +1001,8 @@ async function applyMappings(
   await confirmPreparedMappings(run, appliance, guid, applied, name);
 }
 
+const exportedTeamOwner = z.object({ name: z.string(), organization: z.string() });
+
 async function confirmPreparedMappings(
   run: StartedImport,
   appliance: Appliance,
@@ -997,10 +1010,34 @@ async function confirmPreparedMappings(
   applied: Set<string>,
   name: ReturnType<typeof mappingDecisions>["name"],
 ) {
+  const creates = [...run.teamBindings]
+    .filter(([, binding]) => binding.decision === "create")
+    .flatMap(([source_url, binding]) => {
+      const team = exportedTeamOwner.safeParse(run.exportedTeams.get(source_url));
+      const login = team.success && run.organizationLogins.get(team.data.organization);
+      const identity = { model_name: "team", source_url };
+      if (!login || teamSlug(team.data.name) !== binding.target)
+        throw new MappingAuditStop(guid, [name(identity)]);
+      const { webUrl } = run.config.profile;
+      // The pending team still belongs to its exported organization until GHES imports it.
+      return [
+        {
+          ...identity,
+          target_url: targetUrl(webUrl, "orgs", login, "teams", binding.target),
+          recommended_action: "import",
+        },
+        {
+          model_name: "organization",
+          source_url: team.data.organization,
+          target_url: targetUrl(webUrl, run.migration.targetOrg),
+          recommended_action: "map",
+        },
+      ];
+    });
   let failures: string[];
   try {
     const prepared = await appliance.ssh.mappingRecords(guid, true);
-    failures = unconfirmedMappings(prepared.stdout, applied, run.archived, name);
+    failures = unconfirmedMappings(prepared.stdout, applied, run.archived, name, creates);
   } catch {
     run.signal?.throwIfAborted();
     throw new MappingAuditStop(guid, ["unavailable GUID audit"]);
@@ -1021,7 +1058,7 @@ async function sharedArchiveRows(
       sourceProvider: run.source.provider,
       sourceWebUrl,
       targetWebUrl: run.config.profile.webUrl,
-      visitIdentity: (kind, url) => run.archived[kind].add(url),
+      visitIdentity: collectIdentity(run),
       repositories: groupedRepositories(members),
     },
     run.signal,
@@ -1030,6 +1067,7 @@ async function sharedArchiveRows(
     throw new ReconciliationRequiredError(
       "The prepared shared archive no longer matches its admitted repositories.",
     );
+  run.organizationLogins = checked.organizationLogins;
   return checked.members.flatMap(({ owner, repository }, index) =>
     archiveDestinationRows(
       { organization: owner, repository },
@@ -1391,15 +1429,39 @@ async function verifyImportedIdentities(run: StartedImport, appliance: Appliance
       run.migration.targetOrg,
       !!run.source.conflictBasedCloudTeams,
     );
+    if (teamsConfirmed) teamsConfirmed = await confirmCreatedTeams(run);
   } catch {
-    // Keep the repository locked if the team audit is unavailable.
+    teamsConfirmed = false;
+    // Keep the repository locked if either independent check is unavailable.
   }
   if (!teamsConfirmed)
     throw new ImportedIdentityUnconfirmed(
       guid,
       "the imported teams",
-      "the audit did not confirm their approved destinations",
+      "the audit or team readback did not confirm the exported teams, members and repository access",
     );
+}
+
+async function confirmCreatedTeams(run: StartedImport) {
+  const read = run.source.readCreatedTeam ?? readCreatedTeam;
+  const org = run.migration.targetOrg;
+  for (const [source, binding] of run.teamBindings) {
+    if (binding.decision !== "create") continue;
+    const actual = await read(run.config, org, binding.target, run.signal);
+    if (
+      !run.approvedUsers ||
+      !matchesExportedTeam(
+        run.exportedTeams.get(source),
+        org,
+        binding.target,
+        run.approvedUsers,
+        run.archiveRows ?? [],
+        actual,
+      )
+    )
+      return false;
+  }
+  return true;
 }
 
 async function unlockGuid(
@@ -1423,6 +1485,13 @@ async function removeArchives(appliance: Appliance, archivePath: string): Promis
   await rm(archivePath, { force: true }).catch(() => {});
 }
 
+function collectIdentity(run: StartedImport) {
+  return (kind: "user" | "team", url: unknown, record: unknown) => {
+    run.archived[kind].add(url);
+    if (kind === "team") run.exportedTeams.set(url, run.exportedTeams.has(url) ? null : record);
+  };
+}
+
 async function checkArchivePreflight(run: StartedImport, job: GhesImportJob, path: string) {
   const { sourceOrg, sourceRepo, requestOptions } = run.migration;
   const repo = `${sourceOrg}/${sourceRepo}`;
@@ -1433,20 +1502,17 @@ async function checkArchivePreflight(run: StartedImport, job: GhesImportJob, pat
     throw new GhesImportDiagnostic(
       "The kept export changed. Restart the migration to export again.",
     );
-  const { allPrivate, ownership, noOrganization } = await inspectRepositoryArchive(
-    path,
-    run.signal,
-    (kind, url) => raw[kind].add(url),
-  ).catch((error) => {
-    if (job.phase === "preparing" && job.ghesImportId && error instanceof UnreadableArchive) {
-      throw new SavedArchiveReview(
-        KnownFailure.uploadedArchiveUnreadable(repo, run.config.profile.webUrl),
-      );
-    }
-    if (!["archive_ready", "archive_review"].includes(job.phase)) throw new SavedArchiveReview();
-    run.signal?.throwIfAborted();
-    throw KnownFailure.archiveVisibilityUnknown(repo);
-  });
+  const { allPrivate, ownership, noOrganization, organizationLogins } =
+    await inspectRepositoryArchive(path, run.signal, collectIdentity(run)).catch((error) => {
+      if (job.phase === "preparing" && job.ghesImportId && error instanceof UnreadableArchive) {
+        throw new SavedArchiveReview(
+          KnownFailure.uploadedArchiveUnreadable(repo, run.config.profile.webUrl),
+        );
+      }
+      if (!["archive_ready", "archive_review"].includes(job.phase)) throw new SavedArchiveReview();
+      run.signal?.throwIfAborted();
+      throw KnownFailure.archiveVisibilityUnknown(repo);
+    });
   if (!allPrivate && choice !== "public") {
     if (!["archive_ready", "archive_review"].includes(job.phase)) throw new SavedArchiveReview();
     throw KnownFailure.archiveTooOpen(repo, run.config.profile.webUrl, choice);
@@ -1464,6 +1530,7 @@ async function checkArchivePreflight(run: StartedImport, job: GhesImportJob, pat
       throw new SavedArchiveReview(detail);
     throw detail;
   }
+  run.organizationLogins = organizationLogins;
   run.archiveRows = archiveDestinationRows(
     ownership,
     run.config.profile.webUrl,

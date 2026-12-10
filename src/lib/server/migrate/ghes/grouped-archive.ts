@@ -6,13 +6,13 @@ import {
   groupedArchiveIdentity,
 } from "$lib/source-provider";
 import type { ExporterSourceProvider } from "../exporters/worker";
-import { readManifests } from "./archive-records";
+import { readManifests, recordOrganizationLogin } from "./archive-records";
 
 interface Selection {
   sourceProvider: ExporterSourceProvider;
   sourceWebUrl: string;
   targetWebUrl: string;
-  visitIdentity?: (kind: "user" | "team", url: unknown) => void;
+  visitIdentity?: (kind: "user" | "team", url: unknown, record: unknown) => void;
   repositories: readonly { path: string; visibility: Visibility }[];
 }
 
@@ -42,7 +42,7 @@ type ArchiveRow = Record<string, unknown>;
 function recordProblem(
   member: Member,
   row: ArchiveRow,
-  owners: Set<unknown>,
+  owners: Map<unknown, string | null>,
   selection: Selection,
 ) {
   if (typeof row.private !== "boolean") return KnownFailure.archiveVisibilityUnknown(member.path);
@@ -83,7 +83,7 @@ async function readGroup(
 ) {
   const directories = new Map<string, string>();
   const explicitRoots = new Set<string>();
-  const owners = new Set<unknown>();
+  const owners = new Map<unknown, string | null>();
   const records = new Map<string, ArchiveRow>();
   await readManifests(
     path,
@@ -93,8 +93,8 @@ async function readGroup(
         if (!item || typeof item !== "object") throw new Error("Invalid shared export manifest");
         const row = item as ArchiveRow;
         if (model === "users" || model === "teams")
-          visitIdentity?.(model === "users" ? "user" : "team", row.url);
-        else if (model === "organizations") owners.add(row.url);
+          visitIdentity?.(model === "users" ? "user" : "team", row.url, row);
+        else if (model === "organizations") recordOrganizationLogin(owners, row);
         else {
           if (typeof row.url !== "string")
             throw new Error("Missing repository identity in shared export");
@@ -156,5 +156,5 @@ export async function checkGroupedArchive(
   else if (missing.length) message = missingMessage(missing[0]!);
   else if (problems.size)
     message = `Nothing from this import was uploaded because ${problems.size} of its repositories can't be imported. Each one's reason is on its row.`;
-  return { message, problems, missing, members };
+  return { message, problems, missing, members, organizationLogins: owners };
 }
