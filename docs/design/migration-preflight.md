@@ -30,6 +30,7 @@ These appear on the import card on the batch page; a repository's own message al
 - Any other refusal before upload: "Nothing from this import was uploaded because <count> of its repositories can't be imported. Each one's reason is on its row." The row shows that repository's message from the sections above.
 - People or teams not mapped: "<count> people in this import aren't mapped on <host>: <names>. Nothing has been imported. Map them, then continue the import." Name at most five, then "and <k> more". Teams use the same sentence with "teams".
 - Failed after the import started: "This import stopped after it started on <host>. Its repositories stay locked there. An administrator needs to check the import on <host> before it can go further." Under it: "Later imports in this batch wait until an administrator resolves this one." Status pill: "Needs an administrator".
+- Bitbucket Data Center team grants unconfirmed after unlock: "<count> team grants from the source weren't applied on <host>: <team> on <repo> (<permission>), … Add them on GHES, then mark this resolved." Status pill: "Needs an administrator".
 - Waiting: "Starts when import <n> finishes. <host> runs one import at a time."
 - Readiness, repository over the size limit: "On its own: over the 20 GB import limit".
 
