@@ -203,10 +203,7 @@ test("confirms both sides of the GHES panel and returns keyboard focus", async (
         await expect(control.getByRole("radio")).toHaveCount(2);
         await expect(page.getByRole("radio", {name:"Merge into an existing team"})).toBeVisible();
       } else {
-        const options = await control.locator("label").evaluateAll(labels => labels.map(label => label.clientWidth));
-        expect(options).toHaveLength(2);
-        expect(Math.abs(options[0]! - options[1]!)).toBeLessThanOrEqual(1);
-        expect((await control.boundingBox())!.y).toBeLessThan((await input.boundingBox())!.y);
+        await expect(page.getByText("Map to an existing user", {exact:true})).toBeVisible();
       }
       const [sourceBox, targetBox] = await Promise.all([input.boundingBox(), target.boundingBox()]);
       if (width > 760) {
@@ -233,7 +230,7 @@ test("mapping lookup feedback follows the current name and decision", async ({ p
     if (name === "offline") return route.fulfill({ status: 502 });
     if (name === "invalid!") return route.fulfill({ status: 400 });
     return route.fulfill({ contentType: "application/json", body: JSON.stringify(
-      name === "taken" || name === "slow" ? { name: "Taken", detail: "Exists on GHES" } : null
+      name === "taken" || name === "slow" ? { name: "Taken (suspended)", detail: "Exists on GHES" } : null
     ) });
   });
   await page.getByRole("button", { name: "Add user mapping" }).click();
@@ -250,13 +247,9 @@ test("mapping lookup feedback follows the current name and decision", async ({ p
   await expect(page.getByText("No GHES user named absent")).toBeVisible();
   pending.resolve();
   await expect(save).toBeDisabled();
-  await page.getByRole("radio", {name:"Map to"}).press("ArrowRight");
-  await expect(page.getByLabel("New GHES username")).toHaveValue("absent");
-  await expect(page.getByText("Will be imported as a new suspended user", {exact:true})).toBeVisible();
-  await expect(save).toBeEnabled();
   await login.fill("taken");
-  await expect(page.getByText("taken already exists on GHES")).toBeVisible();
-  await expect(save).toBeDisabled();
+  await expect(page.getByText("Taken (suspended) exists on GHES")).toBeVisible();
+  await expect(save).toBeEnabled();
   for (const width of [1280,390]) {
     await page.setViewportSize({width,height:900});
     const panel = page.locator("form").filter({has:login});
@@ -268,14 +261,12 @@ test("mapping lookup feedback follows the current name and decision", async ({ p
   await expect(save).toBeDisabled();
   await login.fill("offline");
   await expect(page.getByText("Couldn’t check GHES right now.")).toBeVisible();
-  await expect(save).toBeEnabled();
-  await page.getByRole("radio", {name:/Keep.*separate/i}).press("ArrowLeft");
-  await expect(page.getByText("Couldn’t check GHES right now.")).toBeVisible();
-  await expect(save).toBeEnabled();
+  await expect(save).toBeDisabled();
   await page.getByRole("button",{name:"Cancel"}).press("Enter");
   await page.getByRole("button",{name:/^Teams/}).click();
   await page.getByRole("button",{name:"Add team mapping"}).click();
   await page.getByLabel("Group", {exact:true}).fill("team");
+  await page.getByRole("radio",{name:"Merge into an existing team"}).check({force:true});
   await page.getByLabel("Existing team",{exact:true}).fill("absent");
   await expect(page.getByText("No GHES team named absent")).toBeVisible();
   await expect(save).toBeDisabled();

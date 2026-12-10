@@ -2,10 +2,9 @@ import { parse } from "csv-parse/sync";
 import { stringify } from "csv-stringify/sync";
 import { MAX_CSV_ROWS } from "$lib/migrate/csv-limits";
 import {
-  canKeepSeparate,
   exportedTeamSlug,
   type GhesDecision,
-  isReservedGhesLogin,
+  isInstanceWideDecision,
 } from "$lib/migrate/ghes-decisions";
 import { mappingKey, mappingParts, mappingSource } from "$lib/source/mapping-key";
 import { MAX_SOURCE_IDENTITY_LENGTH } from "./source-identity";
@@ -99,22 +98,9 @@ export function isReclaimLogin(login: string): boolean {
   return login.length <= 39 && /^[a-z0-9][a-z0-9-]*(?:_[a-z0-9]{3,8})?$/i.test(login);
 }
 
-/**
- * The target login or team slug for this decision. Only a GHES user can be
- * kept separate: ghe-migrator's documented team actions are `import` and
- * `merge`, so no supported mapping creates a conflicting team under a new slug.
- * A kept-separate login cannot be one GitHub reserves, because GHES would
- * refuse to create it.
- */
 function validateTarget(kind: IdentitySourceKind, targetLogin: string, decision: GhesDecision) {
   if (decision === "create" && !kind.endsWith(":team"))
     throw new Error("Only GHES teams can be created.");
-  if (decision === "separate" && !canKeepSeparate(kind))
-    throw new Error(
-      kind.endsWith(":team")
-        ? "Choose merge or create for a GHES team."
-        : "Only GHES users can be kept separate.",
-    );
   if (kind.endsWith(":team")) {
     if (!/^[a-z0-9][a-z0-9_-]{0,99}$/.test(targetLogin))
       throw new Error("Enter the exact target GitHub team slug.");
@@ -123,27 +109,10 @@ function validateTarget(kind: IdentitySourceKind, targetLogin: string, decision:
       ? isReclaimLogin(targetLogin)
       : /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/.test(targetLogin))
   ) {
-    throw new Error(
-      decision === "separate"
-        ? "Enter a valid new GitHub login."
-        : "Enter a valid target GitHub username.",
-    );
-  } else if (decision === "separate" && isReservedGhesLogin(targetLogin)) {
-    throw new Error(`${targetLogin} is reserved on GitHub. Choose another login to keep separate.`);
+    throw new Error("Enter a valid target GitHub username.");
   }
 }
 
-/** The decision words a Mappings CSV uses, as the interface says them; `rename` is ghe-migrator's term. */
-const CSV_DECISIONS: Record<string, GhesDecision> = {
-  map: "map",
-  keep_separate: "separate",
-  create: "create",
-};
-const CSV_DECISION_WORDS: Record<GhesDecision, string> = {
-  map: "map",
-  separate: "keep_separate",
-  create: "create",
-};
 export interface ParsedIdentityCsv {
   mappings: IdentityInput[];
   /** Rows exported as pending and still left without a target or decision. */
@@ -153,15 +122,14 @@ export interface ParsedIdentityCsv {
 function csvHeader(kind: IdentitySourceKind) {
   if (kind.endsWith(":team"))
     return ["source", "source_group", "organization", "ghes_team", "decision"];
-  if (canKeepSeparate(kind)) return ["source", "source_username", "ghes_username", "decision"];
+  if (isInstanceWideDecision(kind))
+    return ["source", "source_username", "ghes_username", "decision"];
   return ["source_identity", "target_username"];
 }
 
 function csvDecision(word: string): GhesDecision {
-  if (word === "") return "map";
-  const decision = Object.hasOwn(CSV_DECISIONS, word) ? CSV_DECISIONS[word] : undefined;
-  if (!decision) throw new Error("Enter map or keep_separate as the decision.");
-  return decision;
+  if (word === "" || word === "map") return "map";
+  throw new Error("Enter map as the user decision.");
 }
 
 function csvTeamDecision(word: string | undefined): GhesDecision {
@@ -183,7 +151,7 @@ function csvRow(kind: IdentitySourceKind, row: string[], api: string, organizati
     targetLogin,
     ...(team
       ? { decision: csvTeamDecision(row[4]) }
-      : canKeepSeparate(kind)
+      : isInstanceWideDecision(kind)
         ? { decision: csvDecision(row[3] ?? "") }
         : {}),
   });
@@ -276,7 +244,7 @@ export function writeIdentityCsv(
       /^['=+@-]/.test(parts.name) ? `'${parts.name}` : parts.name,
       ...(kind.endsWith(":team")
         ? [organization, row.targetLogin, row.targetLogin ? row.decision : ""]
-        : [row.targetLogin, row.targetLogin ? CSV_DECISION_WORDS[row.decision] : ""]),
+        : [row.targetLogin, row.targetLogin ? row.decision : ""]),
     ];
   });
   return stringify([[...csvHeader(kind), ...(origin ? ["source_origin"] : [])], ...records]);

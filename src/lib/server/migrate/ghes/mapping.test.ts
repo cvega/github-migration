@@ -12,7 +12,7 @@ import {
   MalformedGhesRow,
 } from "./mapping";
 
-/** Approved decisions for the given exact keys; `map` unless a test keeps one separate. */
+/** Approved decisions for the given exact keys; defaults to `map`. */
 function mapped(
   entries: [string, string][],
   decision: GhesDecision = "map",
@@ -214,16 +214,16 @@ describe("GHES migration mapping", () => {
   });
 });
 
-describe("GHES keep-separate decisions in the map", () => {
-  test("renames a user kept separate beside a map, and only ever merges a team", () => {
+describe("GHES user decisions in the map", () => {
+  test("uses plain map for both users and merge for a team", () => {
     const conflicts =
-      `${header}user,https://gitlab.example/users/jsmith,https://ghes.example/jsmith,map\n` +
+      `${header}user,https://gitlab.example/users/jsmith,https://ghes.example/jsmith,map_or_rename\n` +
       `user,https://gitlab.example/users/alee,https://ghes.example/alee,map\n` +
       `team,https://gitlab.example/groups/qa,https://ghes.example/orgs/org/teams/qa,merge\n`;
     const users = new Map([
       [
         "https://gitlab.example/users/jsmith",
-        { target: "jsmith-gitlab", decision: "separate" as const },
+        { target: "jsmith-gitlab", decision: "map" as const },
       ],
       ["https://gitlab.example/users/alee", { target: "alee", decision: "map" as const }],
     ]);
@@ -232,42 +232,14 @@ describe("GHES keep-separate decisions in the map", () => {
       buildGhesMigrationMap(conflicts, "", "https://ghes.example", "org", "repo", users, teams),
     ).toBe(
       "model_name,source_url,target_url,recommended_action\n" +
-        "user,https://gitlab.example/users/jsmith,https://ghes.example/jsmith-gitlab,rename\n" +
+        "user,https://gitlab.example/users/jsmith,https://ghes.example/jsmith-gitlab,map\n" +
         "user,https://gitlab.example/users/alee,https://ghes.example/alee,map\n" +
         "team,https://gitlab.example/groups/qa,https://ghes.example/orgs/org/teams/qa,merge\n",
     );
   });
 
-  test("never sends a team as rename, which ghe-migrator does not support for teams", () => {
-    // Storage refuses a separate team; were one ever to reach the map, nothing is sent for it.
-    for (const [conflicts, records] of [
-      [
-        `${header}team,https://gitlab.example/groups/ops,https://ghes.example/orgs/org/teams/ops,merge\n`,
-        "",
-      ],
-      ["", `${header}team,https://bb/projects/P/groups/ops,,exported\n`],
-    ] as const)
-      expect(() =>
-        buildGhesMigrationMap(
-          conflicts,
-          records,
-          "https://ghes.example",
-          "org",
-          "repo",
-          new Map(),
-          mapped(
-            [
-              ["https://gitlab.example/groups/ops", "ops-gitlab"],
-              ["https://bb/projects/P/groups/ops", "ops-bitbucket"],
-            ],
-            "separate",
-          ),
-        ),
-      ).toThrow("choose merge or create");
-  });
-
-  test("a kept-separate decision counts as decided and keeps the Bitbucket record", () => {
-    const users = mapped([["https://bb/users/jsmith", "jsmith-bitbucket"]], "separate");
+  test("an approved user mapping counts as decided and keeps the Bitbucket record", () => {
+    const users = mapped([["https://bb/users/jsmith", "jsmith-bitbucket"]], "map");
     const records = `${header}repository,https://bb/projects/P/repos/r,,exported\nuser,https://bb/users/jsmith,,exported\n`;
     expect(
       getGhesPendingDecisions(
@@ -279,9 +251,7 @@ describe("GHES keep-separate decisions in the map", () => {
         "https://bb/rest/api/1.0",
       ),
     ).toEqual([]);
-    expect(archiveMappingRecords(records, { users, teams: new Map() })).toContain(
-      "user,https://bb/users/jsmith",
-    );
+    expect(archiveMappingRecords(records, new Map())).toContain("user,https://bb/users/jsmith");
   });
 
   test("marks an undecided user whose source or GHES login is reserved", () => {
@@ -289,7 +259,7 @@ describe("GHES keep-separate decisions in the map", () => {
       `${header}user,http://bitbucket:7990/users/admin,,rename\n` +
       `user,http://bitbucket:7990/users/ROOT,,rename\n` +
       `user,https://bitbucket.org/1f2e3d4c,https://ghes.example/ghost,map\n` +
-      `user,http://bitbucket:7990/users/jsmith,https://ghes.example/jsmith,map\n` +
+      `user,http://bitbucket:7990/users/jsmith,https://ghes.example/jsmith,map_or_rename\n` +
       `team,http://bitbucket:7990/admin/groups/view?name=admin#P,,merge\n`;
     expect(
       getGhesPendingDecisions(
@@ -379,7 +349,7 @@ describe("exact ghe-migrator source keys", () => {
     ]);
   });
 
-  test("Bitbucket upfront records keep only exact approved keys", () => {
+  test("Bitbucket Cloud upfront records retain all users and only exact approved teams", () => {
     const records =
       "model_name,source_url,target_url,state\n" +
       "repository,https://bb.example/projects/P/repos/r,,exported\n" +
@@ -387,14 +357,12 @@ describe("exact ghe-migrator source keys", () => {
       "user,https://bb.example/users/Jane,,exported\n" +
       "team,https://bb.example/admin/groups/view?name=Release%20Team#P,,exported\n" +
       "team,https://bb.example/admin/groups/view?name=Release+Team#P,,exported\n";
-    const output = archiveMappingRecords(records, {
-      users: mapped([["https://bb.example/users/jane", "jane"]]),
-      teams: mapped([
-        ["https://bb.example/admin/groups/view?name=Release%20Team#P", "release-team"],
-      ]),
-    });
+    const output = archiveMappingRecords(
+      records,
+      mapped([["https://bb.example/admin/groups/view?name=Release%20Team#P", "release-team"]]),
+    );
     expect(output).toContain("user,https://bb.example/users/jane,");
-    expect(output).not.toContain("users/Jane");
+    expect(output).toContain("users/Jane");
     expect(output).toContain("name=Release%20Team#P");
     expect(output).not.toContain("Release+Team");
   });

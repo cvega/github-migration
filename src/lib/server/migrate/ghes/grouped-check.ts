@@ -3,7 +3,7 @@ import type { Migration, MigrationEvent } from "$lib/migrate/types";
 import { getDb } from "$lib/server/core/db";
 import { insertEvent } from "../database/events";
 import { groupedImportMembers, pauseGroupedMapping } from "../database/grouped-imports";
-import { discoverIdentityMapping, listIdentityMappings } from "../database/identity-mappings";
+import { discoverIdentityMapping } from "../database/identity-mappings";
 import {
   getGhesImportJobByMigrationId,
   updateGhesImportJobCheckpoint,
@@ -114,14 +114,9 @@ function recordArchiveFailure(
   }
 }
 
-export function checkDecisions(
-  migration: Migration,
-  all: ArchivedIdentity[],
-  standalone = false,
-  occupied?: string | null,
-) {
+export function checkDecisions(migration: Migration, all: ArchivedIdentity[], standalone = false) {
   const missing = missingArchiveDecisions(migration, all);
-  if (!missing.length && !occupied) return null;
+  if (!missing.length) return null;
   for (const row of missing) {
     if (row.key)
       discoverIdentityMapping(
@@ -131,47 +126,9 @@ export function checkDecisions(
         row.key,
       );
   }
-  const reason = occupied ?? archiveReviewMessage(missing);
+  const reason = archiveReviewMessage(missing);
   pauseGroupedMapping(migration.id, null, reason, all, standalone);
   return reason;
-}
-
-function separateTargets(migration: Migration, identities: ArchivedIdentity[]) {
-  const keys = new Set(identities.filter((row) => row.kind === "user").map((row) => row.key));
-  const mappings = listIdentityMappings(
-    migration.targetApiUrl,
-    migration.targetOrg,
-    new URL(migration.sourceApiUrl).origin,
-  );
-  return new Set(
-    mappings.flatMap((m) =>
-      m.status === "approved" &&
-      m.decision === "separate" &&
-      m.sourceKind === identitySourceKind(migration, "user") &&
-      keys.has(m.sourceIdentity) &&
-      m.targetLogin
-        ? [m.targetLogin]
-        : [],
-    ),
-  );
-}
-
-// Only logins actually checked against the target can pass the final synchronous upload guard.
-export async function checkSeparateTargets(
-  migration: Migration,
-  identities: ArchivedIdentity[],
-  exists: (login: string) => Promise<boolean>,
-) {
-  const free = new Set<string>();
-  for (const login of separateTargets(migration, identities))
-    if ((await exists(login).catch(() => undefined)) === false) free.add(login);
-  return () => {
-    for (const login of separateTargets(migration, identities)) {
-      if (free.has(login)) continue;
-      return `The kept-separate login ${login} was not confirmed free on GHES. Review its mapping before upload. The export is kept.`;
-    }
-    return null;
-  };
 }
 
 function localArchiveJob(leader: string) {
@@ -193,7 +150,6 @@ export async function checkGroupedExportBeforeUpload(
   sourceProvider: ExporterSourceProvider,
   sourceWebUrl: string,
   targetWebUrl: string,
-  exists: (login: string) => Promise<boolean>,
 ) {
   const members = claimedGroupMembers(claims, sourceProvider);
   const leader = members[0]!.id;
@@ -221,10 +177,7 @@ export async function checkGroupedExportBeforeUpload(
     requireLocalCheckpoint(leader, job, members);
   }
   const all = [...identities.values()];
-  const checkFree = !result.message
-    ? await checkSeparateTargets(members[0]!, all, exists)
-    : undefined;
-  const check = () => checkDecisions(members[0]!, all, false, checkFree?.());
+  const check = () => checkDecisions(members[0]!, all);
   const events: MigrationEvent[] = [];
   getDb()
     .transaction(() => {

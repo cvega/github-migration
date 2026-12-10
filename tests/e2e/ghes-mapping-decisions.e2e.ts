@@ -1,9 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { expect, type Page, test } from "@playwright/test";
 
-// Mappings decisions for names that already exist on GHES: a user is mapped to an
-// existing login or kept separate as a new suspended user, and nobody starts with a
-// decision chosen. Teams can merge into an existing team or import with exported access.
+// GHES maps people to existing users and either creates or merges teams.
 const MAPPINGS = "/mannequins?target=enterprise&org=bitbucket-migration-test";
 // The second test saves decisions the first one shows as pending; the third
 // exports what the second saved and imports decisions for the rest.
@@ -18,7 +16,7 @@ function noHorizontalScroll(page: Page) {
 	return page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
 }
 
-test("offers map or keep separate for GHES users and merge for teams at every size", async ({ page }, info) => {
+test("offers existing accounts for users and create or merge for teams at every size", async ({ page }, info) => {
 	const browserErrors: string[] = [];
 	page.on("console", (message) => {
 		if (message.type() === "error" || message.type() === "warning")
@@ -42,7 +40,6 @@ test("offers map or keep separate for GHES users and merge for teams at every si
 		await expect(page.getByText("Bitbucket Data Center · bitbucket.invalid", { exact: true })).toHaveCount(4);
 		await expect(page.getByText("Reserved login on GitHub", { exact: true })).toBeVisible();
 		await expect(page.getByText("@alee-bitbucket", { exact: true })).toBeVisible();
-		await expect(page.getByText("Kept separate as a new suspended user", { exact: true })).toBeVisible();
 		await expect(page.getByText(/rename/i)).toHaveCount(0);
 		expect(await noHorizontalScroll(page)).toBe(true);
 		await shot("users-pending");
@@ -50,25 +47,15 @@ test("offers map or keep separate for GHES users and merge for teams at every si
 		await page.getByRole("button", { name: "Decide jsmith in ghes.example" }).click();
 		await expect(page.getByRole("heading", { name: "Decide jsmith" })).toBeVisible();
 		await expect(page.getByText("In ghes.example. User decisions apply to this GHES instance.", { exact: true })).toBeVisible();
-		const mapTo = page.getByRole("radio", { name: "Map to" });
-		const keep = page.getByRole("radio", { name: "Keep separate" });
-		await expect(mapTo).not.toBeChecked();
-		await expect(keep).not.toBeChecked();
-		await expect(mapTo).toBeFocused();
-		await expect(page.getByRole("textbox", { name: /login|username/ })).toHaveCount(0);
-		await shot("user-undecided");
-		await keep.check({ force: true });
-		await expect(page.getByLabel("New login")).toHaveValue("jsmith-bitbucket");
-		await expect(page.getByText("Imported as a new suspended user.", { exact: true })).toBeVisible();
-		await shot("user-keep-separate");
-		await mapTo.check({ force: true });
-		await expect(page.getByLabel("Existing GHES username")).toHaveValue("");
-		await expect(page.getByText("Their history is attributed to this account.", { exact: true })).toBeVisible();
+		await expect(page.getByText("Map to an existing user", {exact:true})).toBeVisible();
+		await expect(page.getByLabel("Existing GHES username")).toBeFocused();
+		await expect(page.getByText(/Mapping is permanent/)).toBeVisible();
+		await shot("map-user");
 		await page.getByRole("button", { name: "Cancel" }).click();
 
 		await page.getByRole("button", { name: "Decide admin in ghes.example" }).click();
 		await expect(
-			page.getByText("admin is reserved on GitHub, so it can only be mapped or kept separate.", { exact: true }),
+			page.getByText("admin is reserved on GitHub, so map it to an existing account.", { exact: true }),
 		).toBeVisible();
 		await page.getByRole("button", { name: "Cancel" }).click();
 
@@ -109,38 +96,20 @@ test("offers map or keep separate for GHES users and merge for teams at every si
 	expect(browserErrors).toEqual([]);
 });
 
-test("saves keep-separate and merge decisions from the keyboard and refuses a reserved login", async ({ page }, info) => {
+test("saves user mappings and team merges from the keyboard", async ({ page }, info) => {
 	await page.setViewportSize({ width: 390, height: 844 });
 	await open(page);
 
-	// A reserved login is refused as the new login; the suggestion is not.
-	await page.getByRole("button", { name: "Decide admin in ghes.example" }).click();
-	await page.getByRole("radio", { name: "Keep separate" }).check({ force: true });
-	const login = page.getByLabel("New login");
-	await expect(login).toHaveValue("admin-bitbucket");
-	await login.fill("root");
-	await page.getByRole("button", { name: "Save decision" }).click();
-	await expect(page.getByRole("status")).toHaveText("root is reserved on GitHub. Choose another login to keep separate.");
-	// The refusal keeps the selected destination, whose pending rows stay listed.
-	await expect(page).toHaveURL(/target=enterprise&org=bitbucket-migration-test/);
-	await page.screenshot({ path: info.outputPath("ghes-reserved-refused-390x844.png"), fullPage: true });
-	await page.getByRole("button", { name: "Cancel" }).click();
 
-	// Keyboard: open, choose with arrows, move to the login, save.
+	// Keyboard: open the editor, enter the destination login and save.
 	const decide = page.getByRole("button", { name: "Decide jsmith in ghes.example" });
 	await decide.focus();
 	await page.keyboard.press("Enter");
-	await expect(page.getByRole("radio", { name: "Map to" })).toBeFocused();
-	await page.keyboard.press("ArrowRight");
-	const keep = page.getByRole("radio", { name: "Keep separate" });
-	await expect(keep).toBeChecked();
-	await expect(keep).toBeFocused();
-	await page.keyboard.press("Tab");
-	await expect(page.getByLabel("New login")).toBeFocused();
+	await expect(page.getByLabel("Existing GHES username")).toBeFocused();
+	await page.keyboard.type("jsmith-bitbucket");
 	await page.keyboard.press("Enter");
 	await expect(page.getByRole("status")).toHaveText("Saved mapping for jsmith.");
 	await expect(page.getByText("@jsmith-bitbucket", { exact: true })).toBeVisible();
-	await expect(page.getByText("Kept separate as a new suspended user")).toHaveCount(2);
 
 	await page.getByRole("button", { name: /^Teams/ }).click();
 	const decideTeam = page.getByRole("button", { name: "Decide release_managers in ghes.example/bitbucket-migration-test" });
@@ -200,8 +169,8 @@ test("exports user decisions with exact keys and imports filled-in rows back", a
 		[
 			"source,source_username,ghes_username,decision",
 			"Bitbucket Data Center · bitbucket.invalid,admin,,",
-			"Bitbucket Data Center · bitbucket.invalid,alee,alee-bitbucket,keep_separate",
-			"Bitbucket Data Center · bitbucket.invalid,jsmith,jsmith-bitbucket,keep_separate",
+			"Bitbucket Data Center · bitbucket.invalid,alee,alee-bitbucket,map",
+			"Bitbucket Data Center · bitbucket.invalid,jsmith,jsmith-bitbucket,map",
 			`${automation},,`,
 			"",
 		].join("\n"),
@@ -210,7 +179,7 @@ test("exports user decisions with exact keys and imports filled-in rows back", a
 	await page.getByRole("button", { name: "Cancel" }).click();
 
 	// Fill one pending row in the exported file and import it unchanged otherwise.
-	const filled = csv.replace("admin,,", "admin,admin-bitbucket,keep_separate");
+	const filled = csv.replace("admin,,", "admin,admin-bitbucket,map");
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.getByRole("button", { name: "Import CSV" }).click();
 	await page.getByLabel("Source identity type").selectOption({ label: "Bitbucket Data Center · bitbucket.invalid" });

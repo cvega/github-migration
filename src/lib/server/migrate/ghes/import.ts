@@ -47,7 +47,6 @@ import { checkGroupedArchive } from "./grouped-archive";
 import {
   checkDecisions,
   checkGroupedExportBeforeUpload,
-  checkSeparateTargets,
   claimedGroupMembers,
   groupedRepositories,
 } from "./grouped-check";
@@ -69,7 +68,6 @@ import {
   getGhesPendingDecisions,
   gitlabArchiveBase,
   MalformedGhesRow,
-  unconfirmedCreation,
 } from "./mapping";
 import {
   type GhesCommandResult,
@@ -77,11 +75,12 @@ import {
   GhesOutputEncodingError,
   type GhesSshClient,
 } from "./ssh";
-import {
-  type AccountFetch,
-  ImportedIdentityUnconfirmed,
-  suspendCreatedAccount,
-} from "./suspension";
+
+class ImportedIdentityUnconfirmed extends Error {
+  constructor(guid: string, identity: string, detail: string) {
+    super(`GHES import ${guid} stays locked. An administrator must check ${identity}: ${detail}.`);
+  }
+}
 
 const EXPORT_POLL_INTERVAL_MS = 5_000;
 const exportTimeoutMs = config.timeouts.ghesExportMs;
@@ -224,16 +223,14 @@ export interface ExporterGhesSourceAdapter {
   assertSource(migration: Migration): void;
   createWorker(config: GhesTargetConnectionConfig): ExporterWorker;
   createSshClient(config: GhesTargetConnectionConfig): GhesImportClient;
-  accountFetch?: AccountFetch;
   verifyTargetUser?(config: GhesTargetConnectionConfig, login: string): Promise<void>;
   targetTeamExists?(
     config: GhesTargetConnectionConfig,
     org: string,
     slug: string,
   ): Promise<boolean>;
-  targetLoginExists?(config: GhesTargetConnectionConfig, login: string): Promise<boolean>;
-  /** Bitbucket Cloud resolves unapproved identities through the subsequent conflict pass. */
-  conflictBasedCloudIdentities?: boolean;
+  /** Bitbucket Cloud resolves unapproved teams through the subsequent conflict pass. */
+  conflictBasedCloudTeams?: boolean;
   localMappingRecords?(archivePath: string, signal?: AbortSignal): Promise<string>;
   readImportedRepository?: typeof readImportedRepository;
   fetchTargetCounts?: typeof fetchMigrationTargetCounts;
@@ -266,8 +263,6 @@ interface ImportRun {
 interface StartedImport extends ImportRun {
   config: GhesTargetConnectionConfig;
   teamBindings: Map<string, ApprovedIdentity>;
-  separate: Map<string, string>;
-  importStarted?: number;
   sharedSourceWebUrl?: string;
   archiveRows?: ReturnType<typeof archiveDestinationRows>;
   worker: ExporterWorker;
@@ -356,7 +351,6 @@ function startImport(run: ImportRun): StartedImport {
     config,
     worker,
     teamBindings: new Map<string, ApprovedIdentity>(),
-    separate: new Map<string, string>(),
   });
 }
 
@@ -700,18 +694,16 @@ function targetLookups(run: StartedImport) {
   return {
     async verifyUser(login: string): Promise<void> {
       if (run.source.verifyTargetUser) return run.source.verifyTargetUser(run.config, login);
-      await github().users.getByUsername({ username: login });
+      const { data } = await github().users.getByUsername({ username: login });
+      if (data.type === "Organization")
+        throw new Error(`@${login} is an organization. Choose a GHES user.`);
     },
-    /** Only a 404 proves a login is free; any other failure stops the run as it would before. */
-    async exists(login: string, kind: "user" | "team"): Promise<boolean> {
+    /** Only a 404 proves a team slug is free; any other failure stops the run as it would before. */
+    async teamExists(slug: string): Promise<boolean> {
       const org = run.migration.targetOrg;
-      if (kind === "team" && run.source.targetTeamExists)
-        return run.source.targetTeamExists(run.config, org, login);
-      if (kind === "user" && run.source.targetLoginExists)
-        return run.source.targetLoginExists(run.config, login);
+      if (run.source.targetTeamExists) return run.source.targetTeamExists(run.config, org, slug);
       try {
-        if (kind === "team") await github().teams.getByName({ org, team_slug: login });
-        else await github().users.getByUsername({ username: login });
+        await github().teams.getByName({ org, team_slug: slug });
         return true;
       } catch (error) {
         if (statusOf(error) === 404) return false;
@@ -745,13 +737,7 @@ function bindTeams(
   }
 }
 
-/**
- * Checks each approved user decision among the reported users against GHES: a
- * mapped login must exist, and a kept-separate login must not, since
- * ghe-migrator would otherwise land the import on an account nobody chose.
- * Returns the separate logins that are taken, as decisions to make again.
- * A create decision also requires a free team slug in the admitted organization.
- */
+/** Existing user accounts and available team slugs must match the approved decisions. */
 function decisionVerifier(
   run: StartedImport,
   users: ApprovedIdentities,
@@ -774,11 +760,9 @@ function decisionVerifier(
         if (decision.decision === "map") await lookups.verifyUser(decision.target);
         checked.set(
           key,
-          decision.decision !== "map" && (await lookups.exists(decision.target, kind)),
+          decision.decision !== "map" && (await lookups.teamExists(decision.target)),
         );
       }
-      if (kind === "user" && decision.decision === "separate")
-        run.separate.set(identity, decision.target);
       if (checked.get(key))
         taken.push({
           kind,
@@ -888,7 +872,7 @@ function mappingDecisions(run: StartedImport, records: string) {
     teams,
     archiveRecords: archiveMappingRecords(
       records,
-      run.source.conflictBasedCloudIdentities ? { users, teams } : undefined,
+      run.source.conflictBasedCloudTeams ? teams : undefined,
     ),
     verifyDecisions: decisionVerifier(run, users, teams, publicBase),
     pending: (conflicts: string, records: string) =>
@@ -1104,7 +1088,6 @@ async function executeShared(
       run.source.provider,
       base,
       run.config.profile.webUrl,
-      (login) => targetLookups(run).exists(login, "user"),
     );
     allowUpload = result.allowUpload;
     if (result.message) return getMigration(run.migration.id)!;
@@ -1245,10 +1228,9 @@ async function importArchive(
   guid: string,
 ): Promise<GhesImportJob> {
   updateGhesImportJobCheckpoint(job.id, "importing", {
-    requiresIdentityAudit: run.separate.size > 0 || run.teamBindings.size > 0,
+    requiresIdentityAudit: run.teamBindings.size > 0,
   });
   announce(run, "importing", "Importing archive into GHES", "IMPORTING_GIT");
-  run.importStarted = Date.now();
   await appliance.ssh.import(appliance.remoteArchivePath, guid);
   updateGhesImportJobCheckpoint(job.id, "auditing");
   run.signal?.throwIfAborted();
@@ -1331,41 +1313,26 @@ async function unlockRepository(
 
 async function verifyImportedIdentities(run: StartedImport, appliance: Appliance, guid: string) {
   if (!reloadJob(run.migration.id).requiresIdentityAudit) return;
-  // Recovery has no witnessed import start or approved source bindings. Keep the lock.
-  if (run.importStarted === undefined)
+  // A recovering worker has no original team bindings against which to verify the audit.
+  if (!run.teamBindings.size)
     throw new ImportedIdentityUnconfirmed(
       guid,
       "the imported identities",
       "the original import checks are unavailable",
     );
-  let teamsConfirmed = !run.teamBindings.size;
-  let suspect = [...run.separate.values()].slice(0, MAX_REASON_DECISIONS).join(", ");
+  let teamsConfirmed = false;
   try {
     const audit = await appliance.ssh.mappingRecords(guid, true);
-    if (run.teamBindings.size)
-      teamsConfirmed = confirmedTeams(
-        audit.stdout,
-        run.teamBindings,
-        run.config.profile.webUrl,
-        run.migration.targetOrg,
-        !!run.source.conflictBasedCloudIdentities,
-      );
-    suspect = unconfirmedCreation(audit.stdout, run.separate, run.config.profile.webUrl) ?? "";
-  } catch {
-    // Only the approved logins are safe to include in the administrator's diagnostic.
-  }
-  if (suspect)
-    throw new ImportedIdentityUnconfirmed(guid, suspect, "creation by this import is unconfirmed");
-  for (const login of run.separate.values())
-    await suspendCreatedAccount(
-      run.config,
-      guid,
-      login,
-      run.importStarted,
-      (message) => announce(run, "auditing", message),
-      run.signal,
-      run.source.accountFetch,
+    teamsConfirmed = confirmedTeams(
+      audit.stdout,
+      run.teamBindings,
+      run.config.profile.webUrl,
+      run.migration.targetOrg,
+      !!run.source.conflictBasedCloudTeams,
     );
+  } catch {
+    // Keep the repository locked if the team audit is unavailable.
+  }
   if (!teamsConfirmed)
     throw new ImportedIdentityUnconfirmed(
       guid,
@@ -1447,7 +1414,7 @@ async function checkArchivePreflight(run: StartedImport, job: GhesImportJob, pat
     : undefined;
 }
 
-async function decisionCheck(
+function decisionCheck(
   run: StartedImport,
   raw: Record<ArchivedIdentity["kind"], Set<unknown>>,
   repo: string,
@@ -1459,9 +1426,6 @@ async function decisionCheck(
   const identities: ArchivedIdentity[] = [];
   for (const kind of ["user", "team"] as const)
     for (const url of raw[kind]) identities.push(archiveIdentity(run.migration, base, kind, url));
-  const free = await checkSeparateTargets(run.migration, identities, (login) =>
-    targetLookups(run).exists(login, "user"),
-  );
   const localDecisions = supportsGroupedImports(
     run.migration.sourceProvider,
     run.migration.targetPlatform,
@@ -1469,13 +1433,6 @@ async function decisionCheck(
   );
   return () => {
     run.signal?.throwIfAborted();
-    const occupied = free();
-    if (occupied) {
-      if (priorTransfer)
-        throw new ReconciliationRequiredError("A prior transfer requires review. " + occupied);
-      pauseGroupedMapping(run.migration.id, null, occupied, identities, true);
-      throw new LocalArchiveReview(occupied);
-    }
     const reason =
       localDecisions && !priorTransfer && checkDecisions(run.migration, identities, true);
     if (reason) throw new LocalArchiveReview(reason);

@@ -22,7 +22,7 @@ function mapped(
 }
 
 describe("ghe-migrator CSV records", () => {
-  test("writes approved records back verbatim in the audit's own column order", () => {
+  test("writes retained records back verbatim in the audit's own column order", () => {
     const csv =
       "﻿source_url, notes ,model_name,target_url,state\n" +
       "https://old/org, kept ,organization,,pending\n" +
@@ -30,16 +30,14 @@ describe("ghe-migrator CSV records", () => {
       "https://old/users/amy,,user,,pending\n" +
       "https://old/users/bob,,user,,pending\n" +
       "https://old/groups/a,,team,,pending\n";
-    const output = archiveMappingRecords(csv, {
-      users: mapped([["https://old/users/amy", "amy"]]),
-      teams: mapped([["https://old/groups/a", "team-a"]]),
-    });
+    const output = archiveMappingRecords(csv, mapped([["https://old/groups/a", "team-a"]]));
     expect(output).toBe(
       // Columns that are never compared are passed back exactly as GHES wrote them.
       "source_url, notes ,model_name,target_url,state\n" +
         "https://old/org, kept ,organization,,pending\n" +
         "https://old/org/repo,,repository,,pending\n" +
         "https://old/users/amy,,user,,pending\n" +
+        "https://old/users/bob,,user,,pending\n" +
         "https://old/groups/a,,team,,pending\n",
     );
     expect(() => archiveMappingRecords(csv.split("\n")[0] ?? "")).toThrow(

@@ -189,12 +189,12 @@ describe("mannequin target selection", () => {
     const ref = jsmith;
     discoverIdentityMapping(api, "server-org", kind, jsmith);
     let lookups = 0;
-    // Another administrator keeps jsmith separate while this approval waits on GHES.
+    // Another administrator maps jsmith to a different account while this approval waits on GHES.
     const fakeFetch: typeof fetch = Object.assign(
       async () => {
         lookups += 1;
         saveIdentityMappings(api, "server-org", kind, [
-          { sourceIdentity: jsmith, targetLogin: "jsmith-gitlab", decision: "separate" },
+          { sourceIdentity: jsmith, targetLogin: "jsmith-gitlab", decision: "map" },
         ]);
         return Response.json({ login: "jsmith" });
       },
@@ -219,7 +219,7 @@ describe("mannequin target selection", () => {
           error: "The mapping changed or was removed. Reload before approving.",
         },
       });
-      const saved = [{ targetLogin: "jsmith-gitlab", decision: "separate", status: "approved" }];
+      const saved = [{ targetLogin: "jsmith-gitlab", decision: "map", status: "approved" }];
       expect(listIdentityMappings(api, "server-org")).toMatchObject(saved);
       expect(approvals.get()).toEqual({ n: 0 });
 
@@ -849,11 +849,11 @@ describe("exact Mappings form text", () => {
   });
 });
 
-describe("GHES keep-separate decisions in Mappings", () => {
+describe("GHES mapping decisions", () => {
   const api = "https://ghes.example.com/api/v3";
   const scope = { target: "ghes", organization: "server-org" };
 
-  test("suggests <name>-<source> and marks reserved logins from recognized sources only", async () => {
+  test("marks reserved logins from recognized sources only", async () => {
     discoverIdentityMapping(
       api,
       "server-org",
@@ -880,18 +880,17 @@ describe("GHES keep-separate decisions in Mappings", () => {
     expect(page?.identityMappings).toMatchObject([
       {
         sourceLabel: "admin",
-        suggestedSeparate: "admin-bitbucket",
         reservedLogin: true,
         decision: "map",
       },
-      { sourceLabel: "jsmith", suggestedSeparate: "jsmith-gitlab", reservedLogin: false },
+      { sourceLabel: "jsmith", reservedLogin: false },
       // A team is only merged, so nothing suggests creating one separately.
-      { sourceLabel: "platform/ops", suggestedSeparate: null, reservedLogin: false },
+      { sourceLabel: "platform/ops", reservedLogin: false },
     ]);
     expect(JSON.stringify(page)).not.toContain("inert");
   });
 
-  test("saves a pending user kept separate and merges a team, never creating one separately", async () => {
+  test("maps a pending user and merges a team", async () => {
     const user = mappingKey("https://gitlab.example/api/v4", "jsmith");
     const team = mappingKey("https://gitlab.example/api/v4", "ops");
     discoverIdentityMapping(api, "server-org", "ghe-migrator:gitlab", user);
@@ -907,7 +906,7 @@ describe("GHES keep-separate decisions in Mappings", () => {
         ...scope,
         sourceKind: "ghe-migrator:gitlab",
         sourceKey: user,
-        decision: "separate",
+        decision: "map",
         targetLogin: "jsmith-gitlab",
       }),
     ).toMatchObject({ success: "Saved mapping for jsmith." });
@@ -920,7 +919,7 @@ describe("GHES keep-separate decisions in Mappings", () => {
       }),
     ).toMatchObject({
       status: 400,
-      data: { error: "Choose merge or create for a GHES team." },
+      data: { error: "Choose a valid mapping decision." },
     });
     expect(listIdentityMappings(api, "server-org")).toContainEqual(
       expect.objectContaining({ sourceIdentity: team, targetLogin: null, status: "unmapped" }),
@@ -943,7 +942,7 @@ describe("GHES keep-separate decisions in Mappings", () => {
       }),
     ).toMatchObject({
       status: 400,
-      data: { error: "Choose merge or create for a GHES team." },
+      data: { error: "Choose a valid mapping decision." },
     });
     expect(
       listIdentityMappings(api, "server-org").map((row) => [
@@ -952,19 +951,19 @@ describe("GHES keep-separate decisions in Mappings", () => {
         row.decision,
       ]),
     ).toEqual([
-      [user, "jsmith-gitlab", "separate"],
+      [user, "jsmith-gitlab", "map"],
       [team, "ops", "map"],
     ]);
     const page = await load({
       url: new URL("http://localhost/mannequins?target=ghes&org=server-org"),
     } as never);
     expect(page?.identityMappings).toMatchObject([
-      { targetLogin: "jsmith-gitlab", decision: "separate", status: "approved" },
+      { targetLogin: "jsmith-gitlab", decision: "map", status: "approved" },
       { targetLogin: "ops", decision: "map", status: "approved" },
     ]);
   });
 
-  test("refuses a reserved kept-separate login, an unknown decision, and keep separate for a mannequin", async () => {
+  test("rejects removed and unknown user decisions for GHES and mannequins", async () => {
     const admin = mappingKey("https://bitbucket.example/rest/api/1.0", "admin");
     discoverIdentityMapping(api, "server-org", "ghe-migrator:bitbucket-server", admin);
     const pending = {
@@ -981,7 +980,7 @@ describe("GHES keep-separate decisions in Mappings", () => {
       }),
     ).toMatchObject({
       status: 400,
-      data: { error: "admin is reserved on GitHub. Choose another login to keep separate." },
+      data: { error: "Choose a valid mapping decision." },
     });
     expect(
       await post(actions.saveMappings, "saveMappings", {
@@ -989,7 +988,7 @@ describe("GHES keep-separate decisions in Mappings", () => {
         decision: "rename",
         targetLogin: "admin-bitbucket",
       }),
-    ).toMatchObject({ status: 400, data: { error: "Choose map or keep separate." } });
+    ).toMatchObject({ status: 400, data: { error: "Choose a valid mapping decision." } });
     expect(
       await post(actions.saveMappings, "saveMappings", {
         target: "ghec",
@@ -1001,22 +1000,22 @@ describe("GHES keep-separate decisions in Mappings", () => {
       }),
     ).toMatchObject({
       status: 400,
-      data: { error: "Only GHES users can be kept separate." },
+      data: { error: "Choose a valid mapping decision." },
     });
     expect(listIdentityMappings(api, "server-org")).toMatchObject([
       { targetLogin: null, status: "unmapped" },
     ]);
-    // A reserved source login can still be mapped or kept separate under another login.
+    // A reserved source login can still be mapped to another login.
     expect(
       await post(actions.saveMappings, "saveMappings", {
         ...pending,
-        decision: "separate",
+        decision: "map",
         targetLogin: "admin-bitbucket",
       }),
     ).toMatchObject({ success: "Saved mapping for admin." });
   });
 
-  test("edits between map and keep separate only from the decision the editor showed", async () => {
+  test("edits a mapping only from the login the editor showed", async () => {
     const user = mappingKey("https://gitlab.example/api/v4", "jsmith");
     saveIdentityMappings(api, "server-org", "ghe-migrator:gitlab", [
       { sourceIdentity: user, targetLogin: "jsmith" },
@@ -1026,12 +1025,16 @@ describe("GHES keep-separate decisions in Mappings", () => {
       sourceKind: "ghe-migrator:gitlab",
       sourceKey: user,
       previousLogin: "jsmith",
-      decision: "separate",
+      decision: "map",
       targetLogin: "jsmith-gitlab",
     };
 
     expect(
-      await post(actions.editMapping, "editMapping", { ...row, previousDecision: "separate" }),
+      await post(actions.editMapping, "editMapping", {
+        ...row,
+        previousDecision: "map",
+        previousLogin: "stale",
+      }),
     ).toMatchObject({
       status: 409,
     });
@@ -1041,12 +1044,12 @@ describe("GHES keep-separate decisions in Mappings", () => {
       success: "Mapping updated. Existing GitHub invitations are unchanged.",
     });
     expect(listIdentityMappings(api, "server-org")).toMatchObject([
-      { targetLogin: "jsmith-gitlab", decision: "separate" },
+      { targetLogin: "jsmith-gitlab", decision: "map" },
     ]);
     const audit = getDb()
       .query("SELECT metadata FROM audit_events WHERE action = 'migration.identity_mapping_edited'")
       .all();
-    expect(JSON.stringify(audit)).toContain('\\"decision\\":\\"separate\\"');
+    expect(JSON.stringify(audit)).toContain('\\"decision\\":\\"map\\"');
   });
 });
 

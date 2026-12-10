@@ -74,7 +74,7 @@ const adapter: ExporterGhesSourceAdapter = {
   },
   createWorker: cloudWorker,
   createSshClient: (settings) => new GhesSshClient(settings),
-  conflictBasedCloudIdentities: true,
+  conflictBasedCloudTeams: true,
   localMappingRecords: bitbucketArchiveRecords,
   wait: defaultGhesWait,
 };

@@ -1361,9 +1361,9 @@ test.each([
 });
 
 test.each(["auditing", "unlocking"] as const)(
-  "recovery holds both locks after a kept-separate import interrupted at %s",
+  "recovery holds both locks after an import with approved teams interrupted at %s",
   async (phase) => {
-    const h = harness("suspension-interrupted");
+    const h = harness("team-audit-interrupted");
     withSourceUnlock(h);
     seedJob(h, phase, {
       ghesImportId: GUID,

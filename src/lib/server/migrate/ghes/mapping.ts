@@ -240,16 +240,15 @@ export function getGhesPendingDecisions(
 
 export function archiveMappingRecords(
   csv: string,
-  cloudApprovals?: { users: ApprovedIdentities; teams: ApprovedIdentities },
+  cloudTeamApprovals?: ApprovedIdentities,
 ): string {
   const records = parseRows(csv).filter(
     (row) =>
       row.model_name === "organization" ||
       row.model_name === "repository" ||
-      (row.model_name === "user" &&
-        (!cloudApprovals || approvedTarget(row, cloudApprovals.users) !== undefined)) ||
+      row.model_name === "user" ||
       (row.model_name === "team" &&
-        (!cloudApprovals || approvedTarget(row, cloudApprovals.teams) !== undefined)),
+        (!cloudTeamApprovals || approvedTarget(row, cloudTeamApprovals) !== undefined)),
   );
   if (!records.some((row) => row.model_name === "repository"))
     throw new Error("GHES mapping audit returned no repository for the prepared archive");
@@ -333,25 +332,6 @@ export function confirmedTeams(
   return seen.size === expected.size;
 }
 
-/** Every suspension requires one unambiguous creation row for the submitted source and target. */
-export function unconfirmedCreation(csv: string, expected: Map<string, string>, webUrl: string) {
-  const users = parseRows(csv).filter((row) => row.model_name === "user");
-  for (const [source, login] of expected) {
-    const target = targetUrl(webUrl, login);
-    const matches = users.filter(
-      (row) => row.source_url === source || row.target_url.toLowerCase() === target.toLowerCase(),
-    );
-    const row = matches[0];
-    if (
-      matches.length !== 1 ||
-      row?.source_url !== source ||
-      row.target_url !== target ||
-      !["imported", "renamed"].includes(row.state ?? "")
-    )
-      return login;
-  }
-}
-
 function preparedRows(
   conflicts: string,
   records: string,
@@ -387,9 +367,8 @@ export function buildGhesMigrationMap(
     if (!(actionColumn in row)) throw new Error("ghe-migrator CSV is missing an action column");
     const user = row.model_name === "user" ? approvedTarget(row, userMappings) : undefined;
     if (user) {
-      // Suspension is verified separately after ghe-migrator creates the renamed user.
       row.target_url = targetUrl(webUrl, user.target);
-      row[actionColumn] = user.decision === "separate" ? "rename" : "map";
+      row[actionColumn] = "map";
     } else if (row.model_name === "team") {
       const team = approvedTeam(row, teamMappings);
       row.target_url = targetUrl(webUrl, "orgs", targetOrg, "teams", team.target);

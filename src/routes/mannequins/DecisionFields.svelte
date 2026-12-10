@@ -7,27 +7,22 @@
 		team, organization, sourceName, sourceKind, sourceOrigin,
 		decision = null,
 		targetLogin = null,
-		suggestedSeparate = null,
 		focusOnOpen = false,
 		disabled = false,
 	}: {
 		team: boolean; organization: string; sourceName: string; sourceKind: string; sourceOrigin: string;
 		decision?: GhesDecision | null;
 		targetLogin?: string | null;
-		suggestedSeparate?: string | null;
 		focusOnOpen?: boolean;
 		disabled?: boolean;
 	} = $props();
 
 	// The editor is keyed per row, so these start from the saved decision once and then belong to the form.
-	let choice = $state(untrack(() => decision));
+	let choice = $state(untrack(() => team ? decision : "map"));
 	let mapLogin = $state(untrack(() => (decision === "map" ? (targetLogin ?? "") : "")));
-	let separateLogin = $state(
-		untrack(() => (decision === "separate" ? (targetLogin ?? "") : (suggestedSeparate ?? ""))),
-	);
 	const slug = $derived(exportedTeamSlug(sourceName, sourceKind, sourceOrigin));
-	const options = $derived(team ? ["map", "create"] as const : ["map", "separate"] as const);
-	const labels = $derived({ map: team ? "Merge into an existing team" : "Map to", separate: "Keep separate", create: `Create on GHES as ${organization}/${slug || "team"}` });
+	const options = ["map", "create"] as const;
+	const labels = $derived({ map: "Merge into an existing team", create: `Create on GHES as ${organization}/${slug || "team"}` });
 	// Focus moves in only once, when the editor opens; switching the choice keeps focus on the choice.
 	let focused = false;
 	function initialFocus(element: HTMLInputElement) {
@@ -38,6 +33,7 @@
 </script>
 
 
+{#if team}
 	<fieldset class="min-w-0" {disabled}>
 		<legend class="text-sm font-medium">Decision</legend>
 		<div class={["decision-control", {team}]}>
@@ -57,6 +53,10 @@
 			{/each}
 		</div>
 	</fieldset>
+{:else}
+	<input type="hidden" name="decision" value="map" />
+	<p>Map to an existing user</p>
+{/if}
 {#if choice === "map"}
 	<label class="decision-field">{team ? "Existing team slug" : "Existing GHES username"}
 		<input name="targetLogin" bind:value={mapLogin} required maxlength={team ? 100 : 39} autocomplete="off" {disabled}
@@ -65,17 +65,11 @@
 	{#if team}
 		<p class="consequence"><Octicon name="alert" size={16} class="mt-0.5 shrink-0" />Members of this team get access to the imported repositories.</p>
 	{:else}
-		<p class="hint">Their history is attributed to this account.</p>
+		<p class="hint">Mapping is permanent. Pull requests, reviews and comments can't be moved to another account after migration. Commits keep their original author.</p>
 	{/if}
 {:else if choice === "create"}
 	<input type="hidden" name="targetLogin" value={slug} />
 	<p class="hint">Keeps the exported members and repository access.</p>
-{:else if choice === "separate"}
-	<label class="decision-field">New login
-		<input name="targetLogin" bind:value={separateLogin} required maxlength={39} autocomplete="off" {disabled}
-			{@attach (input) => initialFocus(input)} />
-	</label>
-	<p class="hint">Imported as a new suspended user.</p>
 {/if}
 
 <style>

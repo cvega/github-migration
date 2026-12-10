@@ -38,7 +38,6 @@
       const params = new URLSearchParams({ side, name, sourceKind, target: destination.target, org: organization });
       params.set("sourceOrigin", source.origin);
       if (reclaim) params.set("provider", source.provider);
-      if (side === "to") params.set("decision", decision);
       result = null;
       if (!name) return;
       const abort = new AbortController();
@@ -65,13 +64,11 @@
   const chosen = $derived(people.result?.card?.find(row => row.identity === personId));
   const unseenAccount = $derived(people.result?.card?.length === 0 && isAtlassianAccountId(query) ? query : "");
   const cloudIdentity = $derived(chosen?.identity ?? unseenAccount);
-  const sourceDisplayName = $derived(cloud ? chosen?.name ?? unseenAccount : sourceName);
   const creating = $derived(decision === "create");
   const slug = $derived(exportedTeamSlug(sourceName, sourceKind, source.origin));
   const targetName = $derived(creating ? slug : login);
   const to = lookup("to", () => targetName);
-  const separate = $derived(decision === "separate");
-  const checked = $derived(to.result && ((!reclaim && to.result.failure === "unavailable") || (!to.result.failure && (separate || creating ? !to.result.card : !!to.result.card))));
+  const checked = $derived(to.result && ((team && to.result.failure === "unavailable") || (!to.result.failure && (creating ? !to.result.card : !!to.result.card))));
 </script>
 
 {#snippet feedback(message: string, tone: "neutral" | "danger" | "success" = "neutral")}
@@ -91,16 +88,19 @@
     {#if reclaim}
       <input type="hidden" name="decision" value="map" />
       <p class="info"><Octicon name="info" /> Reclaim a mannequin as an organization member after import.</p>
-    {:else}
+    {:else if team}
       <fieldset><legend class="sr-only">Decision</legend>
-        {#each ["map", team ? "create" : "separate"] as value (value)}
+        {#each ["map", "create"] as value (value)}
           {@const teamLabel = value === "map" ? "Merge into an existing team" : `Create on GHES as ${organization}/${slug || "team"}`}
           <label><input type="radio" class="sr-only" name="decision" {value} bind:group={decision} />
-            <span class={["desktop-scope", {"team-option":team}]}>{team ? teamLabel : value === "map" ? "Map to an existing user" : "Keep as a separate user"}</span>
-            <span class="phone-scope">{team ? teamLabel : value === "map" ? "Map to existing" : "Keep separate"}</span>
+            <span class={["desktop-scope", {"team-option":team}]}>{teamLabel}</span>
+            <span class="phone-scope">{teamLabel}</span>
           </label>
         {/each}
       </fieldset>
+    {:else}
+      <input type="hidden" name="decision" value="map" />
+      <p>Map to an existing user</p>
     {/if}
     <div class="path">
       <section>
@@ -150,16 +150,15 @@
             {#each scopes.filter(s => s.target === destination.target) as s (s.organization)}<option>{s.organization}</option>{/each}
           </select>{/if}
         </div>
-        <label for="mapping-login">{reclaim ? "Organization member" : creating ? "New team" : team ? "Existing team" : separate ? "New GHES username" : "Existing GHES username"}</label>
-        <div class={["input-field", {user:!team}]}><input id="mapping-login" required name="targetLogin" maxlength={team ? 100 : 39} value={targetName} readonly={creating} oninput={e => login = e.currentTarget.value} aria-invalid={!!((separate || creating) && to.result?.card)} /></div>
+        <label for="mapping-login">{reclaim ? "Organization member" : creating ? "New team" : team ? "Existing team" : "Existing GHES username"}</label>
+        <div class={["input-field", {user:!team}]}><input id="mapping-login" required name="targetLogin" maxlength={team ? 100 : 39} value={targetName} readonly={creating} oninput={e => login = e.currentTarget.value} aria-invalid={!!((creating) && to.result?.card)} /></div>
         <div class="feedback" role="status">
           {#if targetName}
             {#if !to.result}{@render feedback("Checking…")}
             {:else if to.result.failure === "invalid"}{@render feedback("Enter a valid destination name.", "danger")}
             {:else if to.result.failure}{@render feedback(reclaim ? "Couldn’t check organization membership." : "Couldn’t check GHES right now.")}
-            {:else if (separate || creating) && to.result.card}{@render feedback(`${targetName} already exists on GHES`, "danger")}
+            {:else if (creating) && to.result.card}{@render feedback(`${targetName} already exists on GHES`, "danger")}
             {:else if creating}{@render feedback(`${targetName} is available on GHES`, "success")}
-            {:else if separate}{@render feedback("Will be imported as a new suspended user", "success")}
             {:else if to.result.card}{@render feedback(reclaim ? `${to.result.card.name} · ${to.result.card.detail}` : `${to.result.card.name} exists on GHES`, "success")}
             {:else if reclaim}{@render feedback(`No active member named ${login} in ${organization}`, "danger")}
             {:else}{@render feedback(`No GHES ${team ? "team" : "user"} named ${login}`, "danger")}{/if}
@@ -173,9 +172,7 @@
       {:else if team && decision === "map"}<Octicon name="alert" size={16} /> Members of this team get access to the imported repositories.
       {:else if team}Choose how to import this group.
       {:else if reclaim}After import, send an invitation for {#if login}<code>@{login}</code>{:else}the organization member{/if} to claim {sourceName ? `${sourceName}'s` : "this user's"} history. It moves when they accept.
-      {:else if separate}Imported as a new suspended user.
-      {:else if sourceDisplayName && login}{sourceDisplayName}'s pull requests, reviews and comments will be credited to <code>@{login}</code>.
-      {:else}Their history will be attributed to the existing GHES user.{/if}</p>
+      {:else}Mapping is permanent. Pull requests, reviews and comments can't be moved to another account after migration. Commits keep their original author.{/if}</p>
     <button type="button" onclick={close} disabled={busy}>Cancel</button><button type="submit" disabled={busy || !decision || !checked || !(cloud ? cloudIdentity : sourceName)}>Save mapping</button>
   </footer>
 </form>

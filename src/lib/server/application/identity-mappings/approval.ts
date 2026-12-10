@@ -105,6 +105,8 @@ async function verifiedGhesUser(
 ): Promise<{ login: string } | { failure: 400 | 502; error: string }> {
   try {
     const { data } = await getTargetMannequinClient(target).users.getByUsername({ username });
+    if (data.type === "Organization")
+      return { failure: 400, error: `@${username} is an organization. Choose a GHES user.` };
     return { login: data.login };
   } catch (error) {
     return statusOf(error) === 404

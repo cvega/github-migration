@@ -48,7 +48,6 @@
 		if (!isGhes(row.sourceKind) || row.targetLogin === null) return null;
 		const team = row.sourceKind.endsWith(":team");
 		if (row.decision === "create") return "Created with exported members and repository access";
-		if (row.decision === "separate") return "Kept separate as a new suspended user";
 		return team ? "Merged into the existing team" : "Mapped to the existing user";
 	}
 	let origin = $state("");
@@ -161,9 +160,9 @@
 			{#if !pending}<input type="hidden" name="previousLogin" value={editing.targetLogin} /><input type="hidden" name="previousDecision" value={editing.decision} />{/if}
 			{#key rowEditor}
 				{#if isGhes(editing.sourceKind)}
-					{#if editing.reservedLogin}<p class="text-sm text-gray-400">{editing.sourceLabel} is reserved on GitHub, so it can only be mapped or kept separate.</p>{/if}
+					{#if editing.reservedLogin}<p class="text-sm text-gray-400">{editing.sourceLabel} is reserved on GitHub, so map it to an existing account.</p>{/if}
 					<DecisionFields team={teams} organization={editing.organization} sourceName={editing.sourceLabel} sourceKind={editing.sourceKind} sourceOrigin={editing.sourceOrigin} decision={pending ? null : editing.decision} targetLogin={editing.targetLogin}
-						suggestedSeparate={editing.suggestedSeparate} focusOnOpen disabled={busy} />
+						focusOnOpen disabled={busy} />
 				{:else}
 					<label>{teams ? "Target team slug" : "Target username"}<input name="targetLogin" value={editing.targetLogin} required maxlength={teams ? 100 : 39} {@attach (input) => input.focus()} /></label>
 				{/if}
@@ -219,7 +218,7 @@
 				{/if}
 			{:else}
 				<label>CSV file<input type="file" name="csv" accept=".csv,text/csv" required /></label>
-				<p class="text-sm text-gray-400">Header: <code class="break-all">{csvHeader}</code>{isGhesUser(sourceKind) ? ", with map or keep_separate as each decision" : ""}. Up to {MAX_CSV_ROWS} mappings. An exported file imports as it is; rows left empty stay undecided.</p>
+				<p class="text-sm text-gray-400">Header: <code class="break-all">{csvHeader}</code>{isGhesUser(sourceKind) ? ", with map as each decision" : ""}. Up to {MAX_CSV_ROWS} mappings. An exported file imports as it is; rows left empty stay undecided.</p>
 			{/if}
 			<div class="flex justify-end gap-2"><button type="button" class="secondary" onclick={() => editor = null}>Cancel</button>
 				<button type="submit" class="primary" disabled={busy}>{editor === "csv" ? "Import mappings" : "Save mapping"}</button></div>
