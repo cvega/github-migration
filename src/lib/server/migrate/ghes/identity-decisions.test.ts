@@ -260,6 +260,7 @@ function harness(edition: Edition, id: string, archived: Kind[] = []): Harness {
     createWorker: () => worker,
     createSshClient: () => {
       let imported = false;
+      const prepared = new Set<string>();
       return {
         ...ssh,
         async import(path, guid) {
@@ -269,6 +270,7 @@ function harness(edition: Edition, id: string, archived: Kind[] = []): Harness {
         },
         async map(guid, csv) {
           for (const row of csv.split("\n")) {
+            if (row && !row.startsWith("model_name,")) prepared.add(row);
             if (row.startsWith("team,"))
               created.push(row.replace(/,import$/, ",imported").replace(/,merge$/, ",merged"));
             if (row.startsWith("user,") && row.endsWith(",rename"))
@@ -280,6 +282,11 @@ function harness(edition: Edition, id: string, archived: Kind[] = []): Harness {
           if (created.length && imported)
             return {
               stdout: "model_name,source_url,target_url,state\n" + [...new Set(created)].join("\n"),
+              stderr: "",
+            };
+          if (prepared.size && !imported)
+            return {
+              stdout: "model_name,source_url,target_url,state\n" + [...prepared].join("\n"),
               stderr: "",
             };
           return ssh.mappingRecords(guid, all);
@@ -2089,6 +2096,11 @@ test.each(
   const second = edition.team.replace(/#.*$/, "#PROF02");
   const original = h.ssh.mappingRecords;
   let imported = false;
+  let mapped = false;
+  h.ssh.map = async () => {
+    mapped = true;
+    return EMPTY;
+  };
   let unlocked = false;
   h.ssh.import = async () => {
     imported = true;
@@ -2112,6 +2124,13 @@ test.each(
       if (grouped) rows.stdout += `team,${edition.team},,exported\n`;
       if (scenario !== "suffixed") rows.stdout += `team,${second},,exported\n`;
     }
+    if (mapped && !imported)
+      rows.stdout = rows.stdout
+        .replaceAll(
+          /(team,[^,]+),,exported/g,
+          `$1,${TARGET.team},${scenario === "merge" ? "merge" : "import"}`,
+        )
+        .replace("recommended_action", "state");
     return rows;
   };
   const result = await h.run().finally(() => group?.finish());
@@ -2126,4 +2145,57 @@ test.each(
       ghesImportId: GUID,
     });
   }
+});
+
+test.each([false, true])("rejected map row stops before import (grouped=%s)", async (grouped) => {
+  const edition = EDITIONS[0]!;
+  const group = grouped ? await sharedExecutorFixture(edition) : undefined;
+  const h = group ?? harness(edition, "rejected-row", ["user"]);
+  approve(h, edition, "user", "existing");
+  h.conflicts.push(HEADER + conflictRow(edition, "user"));
+  h.ssh.map = async (guid, mapping) => {
+    const number = mapping.split("\n").findIndex((row) => row.startsWith("user,")) + 1;
+    const client = new GhesSshClient(
+      { remoteDirectory: "/remote" } as never,
+      byteConnection(() => ({
+        stdout: [utf8("No records processed.")],
+        stderr: [utf8(`row ${number}: couldn't map private-appliance-output`)],
+        exit: grouped ? 1 : 0,
+      })) as never,
+    );
+    await client.connect();
+    try {
+      return await client.map(guid, mapping);
+    } finally {
+      client.disconnect();
+    }
+  };
+  const result = await h.run().finally(() => group?.finish());
+  expect(result.state).toBe("reconciliation_required");
+  expect(result.failureReason).toContain("jsmith");
+  expect(result.failureReason).not.toContain("private-appliance-output");
+  expect(h.calls.some((call) => call.startsWith("ssh.import"))).toBe(false);
+  expect(getGhesImportJobByMigrationId(grouped ? "first" : h.record.id)?.ghesImportId).toBe(GUID);
+});
+
+test("requested target URL with import action cannot confirm an existing user", async () => {
+  const edition = EDITIONS[0]!;
+  const h = harness(edition, "audit-action", ["user"]);
+  approve(h, edition, "user", "existing");
+  h.source.createSshClient = () => h.ssh;
+  const records = h.ssh.mappingRecords;
+  h.ssh.mappingRecords = async (...args) => {
+    const result = await records(...args);
+    return {
+      ...result,
+      stdout: result.stdout.replace(
+        edition.user + ",,exported",
+        edition.user + ",https://ghes.example/existing,import",
+      ),
+    };
+  };
+  const result = await h.run();
+  expect(result.state).toBe("reconciliation_required");
+  expect(result.failureReason).toContain("jsmith");
+  expect(h.calls.some((call) => call.startsWith("ssh.import"))).toBe(false);
 });

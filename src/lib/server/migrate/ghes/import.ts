@@ -38,7 +38,7 @@ import {
 import type { MigrationEventEmitter } from "../github/monitor";
 import type { Claims } from "../runs/active";
 import { isMigrationRetirement } from "../runs/retirement";
-import { reportedKey } from "../source-identity";
+import { reportedKey, sourceIdentityText } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
 import { type ArchivedIdentity, archiveIdentity } from "./archive-identities";
 import { inspectRepositoryArchive, UnreadableArchive } from "./archive-records";
@@ -68,12 +68,15 @@ import {
   getGhesPendingDecisions,
   gitlabArchiveBase,
   MalformedGhesRow,
+  rejectedMappingRows,
+  unconfirmedMappings,
 } from "./mapping";
 import {
   type GhesCommandResult,
   GhesMigratorBusyError,
   GhesOutputEncodingError,
   type GhesSshClient,
+  RejectedGhesMapRows,
 } from "./ssh";
 
 class ImportedIdentityUnconfirmed extends Error {
@@ -262,6 +265,7 @@ interface ImportRun {
 /** A run whose target configuration and source were validated. */
 interface StartedImport extends ImportRun {
   config: GhesTargetConnectionConfig;
+  archived: Record<"user" | "team", Set<unknown>>;
   teamBindings: Map<string, ApprovedIdentity>;
   sharedSourceWebUrl?: string;
   archiveRows?: ReturnType<typeof archiveDestinationRows>;
@@ -350,6 +354,7 @@ function startImport(run: ImportRun): StartedImport {
   return Object.assign(run, {
     config,
     worker,
+    archived: { user: new Set<unknown>(), team: new Set<unknown>() },
     teamBindings: new Map<string, ApprovedIdentity>(),
   });
 }
@@ -713,6 +718,18 @@ function targetLookups(run: StartedImport) {
   };
 }
 
+class PreImportReview extends KnownPreImportStop {}
+
+class MappingAuditStop extends PreImportReview {
+  constructor(guid: string, names: string[]) {
+    const first = names.slice(0, MAX_REASON_DECISIONS);
+    const more = names.length - first.length;
+    super(
+      `GHES import ${guid} could not confirm mappings for ${first.join(", ")}${more ? ` and ${more} more` : ""}. Nothing was imported. The prepared archive is kept on GHES.`,
+    );
+  }
+}
+
 class TeamCreateCollision extends KnownPreImportStop {}
 
 /** Project-qualified source URLs can resolve to the same saved team decision. */
@@ -845,10 +862,16 @@ async function applyMappingPass(
   job: GhesImportJob,
   guid: string,
   mapping: string,
+  name: ReturnType<typeof mappingDecisions>["name"],
 ): Promise<string> {
   updateGhesImportJobCheckpoint(job.id, "mapping");
   announce(run, "mapping", "Applying mappings on GHES for this repository's import");
-  await appliance.ssh.map(guid, mapping);
+  try {
+    await appliance.ssh.map(guid, mapping);
+  } catch (error) {
+    if (!(error instanceof RejectedGhesMapRows)) throw error;
+    throw new MappingAuditStop(guid, rejectedMappingRows(error.rowNumbers, mapping, name));
+  }
   run.signal?.throwIfAborted();
   announce(run, "mapping", "Checking GHES for remaining conflicts");
   const conflicts = await exactOutput(run, guid, appliance.ssh.conflicts(guid));
@@ -870,6 +893,20 @@ function mappingDecisions(run: StartedImport, records: string) {
   return {
     users,
     teams,
+    name(row: { model_name: string; source_url: string }) {
+      const kind = row.model_name;
+      if (kind !== "user" && kind !== "team") {
+        const destination = run.archiveRows?.find(
+          (bound) => bound.model_name === kind && bound.source_url === row.source_url,
+        );
+        return destination
+          ? `${kind} ${new URL(destination.target_url).pathname.slice(1)}`
+          : "mapping row";
+      }
+      const type = sourceKind + (kind === "team" ? ":team" : "");
+      const key = reportedKey(type, sourceApiUrl, row.source_url, publicBase);
+      return `${kind} ${sourceIdentityText(type, key ?? "")}`;
+    },
     archiveRecords: archiveMappingRecords(
       records,
       run.source.conflictBasedCloudTeams ? teams : undefined,
@@ -907,7 +944,10 @@ async function applyMappings(
   run.signal?.throwIfAborted();
   requireExactRows(run, guid, conflicts, "conflicts");
   requireExactRows(run, guid, audit, "mapping records");
-  const { users, teams, pending, verifyDecisions, archiveRecords } = mappingDecisions(run, audit);
+  const { users, teams, pending, verifyDecisions, archiveRecords, name } = mappingDecisions(
+    run,
+    audit,
+  );
   let records = archiveRecords;
   const applied = new Set<string>();
   let previousConflicts: string | undefined;
@@ -930,7 +970,7 @@ async function applyMappings(
       teams,
       run.archiveRows && { rows: run.archiveRows, firstPass: applied.size === 0 },
     );
-    if (!mapping) return;
+    if (!mapping) break;
     if (
       applied.size >= (run.sharedSourceWebUrl ? 1 : MAX_MAPPING_PASSES) ||
       applied.has(mapping) ||
@@ -944,9 +984,29 @@ async function applyMappings(
       announce(run, "mapping", "Resolving conflicts revealed by GHES target mappings");
     applied.add(mapping);
     previousConflicts = conflicts;
-    conflicts = await applyMappingPass(run, appliance, job, guid, mapping);
+    conflicts = await applyMappingPass(run, appliance, job, guid, mapping, name);
     records = "";
   }
+  await confirmPreparedMappings(run, appliance, guid, applied, name);
+}
+
+async function confirmPreparedMappings(
+  run: StartedImport,
+  appliance: Appliance,
+  guid: string,
+  applied: Set<string>,
+  name: ReturnType<typeof mappingDecisions>["name"],
+) {
+  let failures: string[];
+  try {
+    const prepared = await appliance.ssh.mappingRecords(guid, true);
+    failures = unconfirmedMappings(prepared.stdout, applied, run.archived, name);
+  } catch {
+    run.signal?.throwIfAborted();
+    throw new MappingAuditStop(guid, ["unavailable GUID audit"]);
+  }
+  run.signal?.throwIfAborted();
+  if (failures.length) throw new MappingAuditStop(guid, failures);
 }
 
 async function sharedArchiveRows(
@@ -961,6 +1021,7 @@ async function sharedArchiveRows(
       sourceProvider: run.source.provider,
       sourceWebUrl,
       targetWebUrl: run.config.profile.webUrl,
+      visitIdentity: (kind, url) => run.archived[kind].add(url),
       repositories: groupedRepositories(members),
     },
     run.signal,
@@ -993,7 +1054,7 @@ async function mapShared(
     await applyMappings(run, appliance, job.archivePath!, guid, job);
     return "mapped";
   } catch (error) {
-    if (error instanceof TeamCreateCollision) {
+    if (error instanceof TeamCreateCollision || error instanceof MappingAuditStop) {
       pauseGroupedMapping(run.migration.id, guid, error.message);
       return "needs_review";
     }
@@ -1366,7 +1427,7 @@ async function checkArchivePreflight(run: StartedImport, job: GhesImportJob, pat
   const { sourceOrg, sourceRepo, requestOptions } = run.migration;
   const repo = `${sourceOrg}/${sourceRepo}`;
   const choice = tryParsePersistedRequestOptions(requestOptions)?.targetRepoVisibility ?? "private";
-  const raw = { user: new Set<unknown>(), team: new Set<unknown>() };
+  const raw = run.archived;
   const beforeUpload = job.phase !== "preparing";
   if (job.phase === "archive_review" && (await hashArchive(path, run.signal)) !== job.archiveSha256)
     throw new GhesImportDiagnostic(
@@ -1375,7 +1436,7 @@ async function checkArchivePreflight(run: StartedImport, job: GhesImportJob, pat
   const { allPrivate, ownership, noOrganization } = await inspectRepositoryArchive(
     path,
     run.signal,
-    beforeUpload ? (kind, url) => raw[kind].add(url) : undefined,
+    (kind, url) => raw[kind].add(url),
   ).catch((error) => {
     if (job.phase === "preparing" && job.ghesImportId && error instanceof UnreadableArchive) {
       throw new SavedArchiveReview(
@@ -1435,12 +1496,10 @@ function decisionCheck(
     run.signal?.throwIfAborted();
     const reason =
       localDecisions && !priorTransfer && checkDecisions(run.migration, identities, true);
-    if (reason) throw new LocalArchiveReview(reason);
+    if (reason) throw new PreImportReview(reason);
     return true;
   };
 }
-
-class LocalArchiveReview extends KnownPreImportStop {}
 
 // A prior transfer or prepare may already have written to the appliance.
 class SavedArchiveReview extends ReconciliationRequiredError {
@@ -1565,7 +1624,7 @@ function classifyImportFailure(
       error instanceof IdentityDecisionsNeeded && error.decisions.some((row) => row.archiveRecord);
     return {
       state:
-        error instanceof LocalArchiveReview || archiveNeedsReview
+        error instanceof PreImportReview || archiveNeedsReview
           ? "reconciliation_required"
           : "failed",
       reason: error.message,

@@ -88,6 +88,10 @@ test.each(["success", "lost import reply", "public source", "public chosen"])(
     );
     using prepare = spyOn(ssh, "prepare").mockResolvedValue("fixture-guid");
     using map = spyOn(ssh, "map").mockResolvedValue(reply);
+    using preparedAudit = spyOn(ssh, "mappingRecords").mockResolvedValue({
+      stdout: "model_name,source_url,target_url,state\nrepository,https://bitbucket.org/example/widget,https://ghes.invalid/landing/renamed,rename\n",
+      stderr: "",
+    });
     using conflicts = spyOn(ssh, "conflicts").mockResolvedValue(reply);
     using submit = spyOn(ssh, "import").mockImplementation(async () => {
       if (!success) throw new Error("fixture disconnect");
@@ -121,7 +125,7 @@ test.each(["success", "lost import reply", "public source", "public chosen"])(
         for (let i = 0; i < 500 && getMigration(first.id)?.state !== "failed"; i++)
           await Bun.sleep(5);
         expect(getMigration(first.id)?.failureReason).toBe("example/widget is Public at the source, and GHES imports keep the source's visibility, so it would be readable on ghes.invalid before it could be made Private. Choose Public, or make it private at the source, then restart.");
-        for (const command of [connect, capacity, upload, prepare, map, submit, audit, unlock, cleanup, counts])
+        for (const command of [connect, capacity, upload, prepare, map, preparedAudit, submit, audit, unlock, cleanup, counts])
           expect(command).not.toHaveBeenCalled();
         return;
       }
@@ -147,6 +151,7 @@ test.each(["success", "lost import reply", "public source", "public chosen"])(
       expect(capacity).toHaveBeenCalledTimes(1);
       expect(upload).toHaveBeenCalledTimes(1);
       expect(prepare).toHaveBeenCalledTimes(1);
+      expect(preparedAudit.mock.calls).toEqual([["fixture-guid", true]]);
       expect(submit).toHaveBeenCalledTimes(1);
       if (!success) {
         expect(() => restart(first.id, {})).toThrow("reconciliation_required");

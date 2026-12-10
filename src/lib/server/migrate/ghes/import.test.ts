@@ -465,7 +465,8 @@ describe("GHES import execution", () => {
             ? csv + "team,https://bb/admin/groups/view?name=unknown#PROJ,,exported\n"
             : csv.replace(
                 "known#PROJ,,exported",
-                "known#PROJ,https://ghes.example/orgs/target/teams/approved-team,merged",
+                "known#PROJ,https://ghes.example/orgs/target/teams/approved-team," +
+                  (calls.includes("import") ? "merged" : "merge"),
               ),
           stderr: "",
         };
@@ -497,7 +498,7 @@ describe("GHES import execution", () => {
         source,
       );
       expect(calls).toEqual(
-        blocked ? ["local", "audit"] : ["local", "map", "conflicts", "import", "audit"],
+        blocked ? ["local", "audit"] : ["local", "map", "conflicts", "audit", "import", "audit"],
       );
       // The unapproved team is a missing decision, named; nothing was imported.
       expect(result.state).toBe(blocked ? "reconciliation_required" : "succeeded");
@@ -546,7 +547,9 @@ describe("GHES import execution", () => {
       calls.push("audit");
       return {
         stdout:
-          "model_name,source_url,target_url,state\nrepository,https://gitlab.example/group/project,,exported\nuser,https://gitlab.example/users/alice,,exported\n",
+          "model_name,source_url,target_url,state\nrepository,https://gitlab.example/group/project,,exported\nuser,https://gitlab.example/users/alice," +
+          (mapped ? "https://ghes.example/octocat,map" : ",exported") +
+          "\n",
         stderr: "",
       };
     };
@@ -600,6 +603,7 @@ describe("GHES import execution", () => {
       "audit",
       "conflicts-start",
       "conflicts-end",
+      "audit",
       "unlock",
       "disconnect",
       "counts",
@@ -648,7 +652,10 @@ describe("GHES import execution", () => {
     ssh.mappingRecords = async () => ({
       stdout: calls.includes("import")
         ? "model_name,source_url,target_url,state\nteam,https://gitlab.example/groups/admin,https://ghes.example/orgs/target/teams/approved-team,merged\n"
-        : `${header}organization,https://gitlab.example/group,https://ghes.example/group,import\nrepository,https://gitlab.example/group/project,,rename\n`,
+        : `${header.replace("recommended_action", "state")}organization,https://gitlab.example/group,https://ghes.example/group,import\nrepository,https://gitlab.example/group/project,,rename\n` +
+          (calls.includes("merge-team")
+            ? "team,https://gitlab.example/groups/admin,https://ghes.example/orgs/target/teams/approved-team,merge\n"
+            : ""),
       stderr: "",
     });
     ssh.map = async (_guid, csv) => {
@@ -847,6 +854,14 @@ describe("GHES import execution", () => {
       const user = `${header}user,https://gitlab.example/users/alice,,rename\n`;
       const csvs = [user, header];
       const calls: string[] = [];
+      const records = ssh.mappingRecords;
+      ssh.mappingRecords = async (...args) => {
+        const result = await records(...args);
+        if (calls.includes("map-user"))
+          result.stdout +=
+            "user,https://gitlab.example/users/alice,https://ghes.example/missing,map\n";
+        return result;
+      };
       ssh.conflicts = async () => ({ stdout: csvs.shift() ?? header, stderr: "" });
       ssh.map = async (_, csv) => {
         calls.push(csv.includes("user,") ? "map-user" : "map-org");

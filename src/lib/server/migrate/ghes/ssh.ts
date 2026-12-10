@@ -23,6 +23,13 @@ function requireGuid(value: string): string {
   return value;
 }
 
+/** A completed map can reject individual CSV rows even when its exit status is zero. */
+export class RejectedGhesMapRows extends Error {
+  constructor(readonly rowNumbers: number[]) {
+    super("GHES rejected mapping rows");
+  }
+}
+
 export class GhesMigratorBusyError extends Error {
   constructor() {
     super("ghe-migrator is already running on GHES; retry after it finishes");
@@ -78,6 +85,13 @@ function channelResult(
     /ghe-migrator already running\b/i.test(`${stdout}\n${stderr}`)
   ) {
     throw new GhesMigratorBusyError();
+  }
+  if (exitCode !== null && command.startsWith("ghe-migrator map ")) {
+    const rejected = stderr.split("\n").filter((line) => /couldn't map/i.test(line));
+    if (rejected.length)
+      throw new RejectedGhesMapRows(
+        rejected.map((line) => Number(/\brow (\d+):/i.exec(line)?.[1])),
+      );
   }
   if (exitCode !== 0)
     throw new Error(stderr.trim() || stdout.trim() || `GHES command exited ${exitCode}`);

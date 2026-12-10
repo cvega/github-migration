@@ -234,8 +234,9 @@ class SyntheticAppliance extends EventEmitter {
             : `${CSV_HEADER}\norganization,${group},${ghesWeb}/subgroup,import\nrepository,${project},${ghesWeb}/subgroup/${this.tier.project},import\n`,
         };
       case "audit records":
+        if (this.#mapped) return { stdout: this.maps[0]!.replace("recommended_action", "state") };
         return {
-          stdout: `model_name,source_url,target_url,state\norganization,${group},,exported\nrepository,${project},,exported\n`,
+          stdout: `model_name,source_url,target_url,state\norganization,${group},,exported\nrepository,${project},,exported\nuser,${this.tier.origin}/fixture-author,,exported\n`,
         };
       case "repository audit":
         return {stdout: `model_name,source_url,target_url,state\nrepository,${project},${ghesWeb}/${targetOrg}/${targetRepo},renamed\n`};
@@ -445,6 +446,7 @@ async function setup(
   const workerConfigs: unknown[] = [];
   const providerNetwork = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(async (input: RequestInfo | URL) => {
+      if (String(input) === `${ghesWeb}/api/v3/users/fixture-author`) return Response.json({ login: "fixture-author", type: "User" });
       if (String(input) !== `${ghesWeb}/api/v3/repos/${targetOrg}/${targetRepo}`) throw new Error("Unexpected network request");
       return Response.json({ owner: { login: targetOrg, type: "Organization" }, name: targetRepo });
     }, { preconnect: fetch.preconnect }),
@@ -548,6 +550,7 @@ function expectedBoundaries(id: string, guid: string): Boundary[] {
     ["audit records", "source_export", "preparing", job, guid],
     ["ghe-migrator map", "source_export", "mapping", job, guid],
     ["ghe-migrator conflicts", "source_export", "mapping", job, guid],
+    ["audit records", "source_export", "mapping", job, guid],
     ["ghe-migrator import", "source_export", "importing", job, guid],
     ["audit failures", "source_export", "auditing", job, guid],
   ];
@@ -662,7 +665,7 @@ for (const tier of ghesTiers) {
         { host: "ghes.example.invalid", port: 122, username: "admin", pinned: true },
       ]);
       expect(migration.appliance.maps).toEqual([
-        `${CSV_HEADER}\norganization,${tier.origin}/${tier.namespace},${ghesWeb}/${targetOrg},map\nrepository,${projectWebUrl(tier)},${ghesWeb}/${targetOrg}/${targetRepo},rename\n`,
+        `${CSV_HEADER}\norganization,${tier.origin}/${tier.namespace},${ghesWeb}/${targetOrg},map\nrepository,${projectWebUrl(tier)},${ghesWeb}/${targetOrg}/${targetRepo},rename\nuser,${tier.origin}/fixture-author,${ghesWeb}/fixture-author,map\n`,
       ]);
       expect(
         migration.appliance.commands.filter((command) => command.startsWith("ghe-migrator import")),
@@ -692,7 +695,7 @@ for (const tier of ghesTiers) {
       expect(migration.countLookups.mock.calls.map((call) => call.slice(2))).toEqual([
         [targetOrg, targetRepo],
       ]);
-      expect(migration.providerNetwork).toHaveBeenCalledTimes(1);
+      expect(migration.providerNetwork).toHaveBeenCalledTimes(2);
       expectNoSecrets(id);
     });
 

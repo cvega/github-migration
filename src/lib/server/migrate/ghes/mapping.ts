@@ -402,6 +402,60 @@ export function buildGhesMigrationMap(
   });
 }
 
+type NameRecord = (row: MappingRow) => string;
+
+export function rejectedMappingRows(
+  numbers: number[],
+  mapping: string,
+  name: NameRecord,
+): string[] {
+  const submitted = parseRows(mapping);
+  return numbers.map((number) => {
+    const row = submitted[number - 2]; // GHES counts the CSV header as row one.
+    return row ? name(row) : "unidentified mapping row";
+  });
+}
+
+/** The GUID audit before import reports the pending action, including map for existing users. */
+export function unconfirmedMappings(
+  csv: string,
+  applied: ReadonlySet<string>,
+  archived: Record<"user" | "team", Set<unknown>>,
+  name: NameRecord,
+): string[] {
+  const expected = new Map<string, MappingRow>();
+  const key = (row: MappingRow) => row.model_name + "\0" + row.source_url;
+  const identity = (row: MappingRow) => row.model_name === "user" || row.model_name === "team";
+  for (const mapping of applied)
+    for (const row of parseRows(mapping).filter(identity)) expected.set(key(row), row);
+  const failures = new Set<string>();
+  for (const kind of ["user", "team"] as const) {
+    for (const url of archived[kind]) {
+      const row = {
+        model_name: kind,
+        source_url: typeof url === "string" ? url : "",
+        target_url: "",
+      };
+      if (!expected.has(key(row))) failures.add(name(row));
+    }
+  }
+  const rows = parseRows(csv);
+  if (!rows.some((row) => row.model_name === "repository"))
+    failures.add("repository audit missing");
+  for (const row of rows.filter(identity)) {
+    const binding = expected.get(key(row));
+    if (
+      !binding ||
+      row.target_url !== binding.target_url ||
+      row.state !== binding.recommended_action
+    )
+      failures.add(name(row));
+    expected.delete(key(row));
+  }
+  for (const row of expected.values()) failures.add(name(row));
+  return [...failures];
+}
+
 export function countGhesAuditFailures(csv: string): number {
   return parseRows(csv, null).length;
 }

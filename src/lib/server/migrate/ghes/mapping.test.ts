@@ -10,6 +10,7 @@ import {
   getGhesIdentityConflicts,
   getGhesPendingDecisions,
   MalformedGhesRow,
+  unconfirmedMappings,
 } from "./mapping";
 
 /** Approved decisions for the given exact keys; defaults to `map`. */
@@ -392,5 +393,49 @@ describe("exact ghe-migrator source keys", () => {
     expect(() => checkGhesRows(csv, "conflicts", "ghe-migrator:gitlab")).toThrow(
       /^Malformed ghe-migrator conflicts record 1 for user .+: source_url has (whitespace at the start or end|control characters)\.$/,
     );
+  });
+});
+
+describe("prepared GUID audit", () => {
+  const repo = "repository,https://old/org/project,https://new/org/project,rename";
+  const user = "user,https://old/users/sam,https://new/ghost,map";
+  const merge = "team,https://old/teams/admin,https://new/orgs/org/teams/admin,merge";
+  const create = "team,https://old/teams/dev,https://new/orgs/org/teams/new-dev,import";
+  const approved = new Set([
+    header.replace("state", "recommended_action") + [repo, user, merge, create].join("\n"),
+  ]);
+  const archive = {
+    user: new Set(["https://old/users/sam"]),
+    team: new Set(["https://old/teams/admin", "https://old/teams/dev"]),
+  };
+  const check = (rows: string[], archived = archive) =>
+    unconfirmedMappings(
+      header + [repo, ...rows].join("\n"),
+      approved,
+      archived,
+      (row) => row.source_url,
+    );
+
+  test("accepts map to ghost, merge to an existing team and import to the decided new slug", () => {
+    expect(check([user, merge, create])).toEqual([]);
+  });
+  test("names mismatched, missing and unexpected records", () => {
+    const extra = user.replace("users/sam", "users/pat");
+    expect(
+      check([extra, user.replace("/ghost,", "/other,"), merge.replace(/merge$/, "merged")]),
+    ).toEqual([
+      "https://old/users/pat",
+      "https://old/users/sam",
+      "https://old/teams/admin",
+      "https://old/teams/dev",
+    ]);
+  });
+  test("a user missing from both appliance reads still belongs to the archive", () => {
+    expect(
+      check([user, merge, create], {
+        ...archive,
+        user: new Set([...archive.user, "https://old/users/pat"]),
+      }),
+    ).toEqual(["https://old/users/pat"]);
   });
 });
