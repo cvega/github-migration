@@ -2,7 +2,7 @@ import { releaseStaging, reserveStaging } from "$lib/server/migrate/exporters/st
 import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { createReadStream } from "node:fs";
+import { scanExporterArchive } from "$lib/server/migrate/exporters/archive-credential";
 import { lstat, mkdtempDisposable, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -341,11 +341,7 @@ function containerRuntime(
     releaseStaging,
     resolveSourceHost: async () => null,
     run,
-    hash: async (path) => {
-      const digest = createHash("sha256");
-      for await (const chunk of createReadStream(path)) digest.update(chunk);
-      return digest.digest("hex");
-    },
+    scanArchive: scanExporterArchive,
     stat: lstat,
     statDirectory: stat,
     remove: (path) => rm(path, { force: true }),

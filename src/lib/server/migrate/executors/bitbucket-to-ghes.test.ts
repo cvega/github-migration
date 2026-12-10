@@ -97,7 +97,16 @@ test("fails before export when the configured Bitbucket source changed", async (
 
 // Synthetic Data Center archive and appliance replies. Exercise the actual exporter
 // command builder, archive reader, SCP writer and ghe-migrator SSH client offline.
-test.each(["import", "audit", "public source", "missing decision", "archive replaced"] as const)(
+const exporterOutcomes = [
+  "import",
+  "audit",
+  "public source",
+  "missing decision",
+  "archive replaced",
+  "credential in WAL",
+  "retained archive",
+] as const;
+test.each(exporterOutcomes)(
   "handles the Data Center archive and appliance outcome: %s",
   async (lost) => {
     const record = migration();
@@ -131,8 +140,10 @@ test.each(["import", "audit", "public source", "missing decision", "archive repl
         "repositories_1.json": JSON.stringify([
           { url: sourceRepo, owner: sourceOrg, private: lost !== "public source" },
         ]),
+        "db.sql-wal":
+          lost === "credential in WAL" ? "synthetic-bbdc-marker" : "synthetic-after-rotation",
         "teams_1.json": JSON.stringify(
-          lost === "missing decision"
+          lost === "missing decision" || lost === "retained archive"
             ? [{ url: sourceTeam }, { url: sourceTeam.replace("maintainers", "other") }]
             : [{ url: sourceTeam, organization: sourceOrg, name: "maintainers", permissions: [] }],
         ),
@@ -156,7 +167,7 @@ test.each(["import", "audit", "public source", "missing decision", "archive repl
       sshHostFingerprint: "",
       remoteDirectory: "/remote",
       bitbucketUsername: "fixture",
-      bitbucketPassword: "",
+      bitbucketPassword: "synthetic-bbdc-marker",
       exporterRuntime: "docker",
       exporterImage: "fixture",
       exporterArchiveVolume: "archives",
@@ -309,9 +320,9 @@ test.each(["import", "audit", "public source", "missing decision", "archive repl
           const ssh = new GhesSshClient(settings, connection as never, 1000);
           if (lost === "archive replaced") {
             const upload = ssh.uploadArchive.bind(ssh);
-            ssh.uploadArchive = async (path, signal, checksum) => {
+            ssh.uploadArchive = async (path, signal, checksum, checked) => {
               await Bun.write(path, "different bytes");
-              return upload(path, signal, checksum);
+              return upload(path, signal, checksum, checked);
             };
           }
           return ssh;
@@ -322,11 +333,27 @@ test.each(["import", "audit", "public source", "missing decision", "archive repl
         sourceProvider: record.sourceProvider,
         emit: () => {},
       });
+      if (lost === "credential in WAL") {
+        expect(first.state).toBe("failed");
+        expect(first.failureReason).toContain("source credential check");
+        expect(first.failureReason).not.toContain("synthetic-bbdc-marker");
+        expect(header).toBe("");
+        return;
+      }
       if (lost === "archive replaced") {
+        expect(chunks).toEqual([]);
         expect(header).toContain(file);
         expect(first.state).toBe("reconciliation_required");
         expect(trace.some((command) => command.startsWith("ghe-migrator prepare"))).toBe(false);
         expect(checkpoint()?.ghesImportId).toBeNull();
+        return;
+      }
+      if (lost === "retained archive") {
+        expect(checkpoint()?.phase).toBe("archive_review");
+        worker.definition.credential.token = "synthetic-after-rotation";
+        const resumed = await resumeBitbucketToGhesMigration(record, () => {});
+        expect(resumed.failureReason).toContain("source credential check");
+        expect(header).toBe("");
         return;
       }
       if (lost === "missing decision") {

@@ -15,6 +15,7 @@ export class GitLabExporterWorker extends DockerExporterWorker {
       config,
       {
         provider: "gitlab",
+        credential: { user: config.gitlabUsername, token: config.gitlabToken },
         jobPrefix: "gh-migrate-gl",
         displayName: "gl-exporter",
         command: (request, output) => ({

@@ -6,6 +6,9 @@ import { config } from "$lib/server/core/config";
 import type { GhesTargetConnectionConfig } from "$lib/server/core/ghes-target";
 import { verifySshHostKey } from "$lib/server/core/ssh-host-key";
 
+import type { CheckedArchive } from "../exporters/archive-credential";
+import { archiveChunkSize } from "../exporters/archive-stream";
+
 export interface GhesCommandResult {
   stdout: string;
   stderr: string;
@@ -298,11 +301,24 @@ export class GhesSshClient {
     return bytes;
   }
 
-  async uploadArchive(localPath: string, signal?: AbortSignal, expectedSha?: string) {
-    return this.#bounded(() => this.#uploadArchive(localPath, signal, expectedSha), signal);
+  async uploadArchive(
+    localPath: string,
+    signal?: AbortSignal,
+    expectedSha?: string,
+    checked?: CheckedArchive,
+  ) {
+    return this.#bounded(
+      () => this.#uploadArchive(localPath, signal, expectedSha, checked),
+      signal,
+    );
   }
 
-  async #uploadArchive(localPath: string, signal?: AbortSignal, expectedSha?: string) {
+  async #uploadArchive(
+    localPath: string,
+    signal?: AbortSignal,
+    expectedSha?: string,
+    checked?: CheckedArchive,
+  ) {
     signal?.throwIfAborted();
     const remotePath = this.remoteArchivePath(localPath);
     const archive = await lstat(localPath);
@@ -316,8 +332,12 @@ export class GhesSshClient {
       await acknowledger.next();
       await write(channel, `C0644 ${archive.size} ${basename(remotePath)}\n`);
       await acknowledger.next();
+      expectedSha ??= checked?.sha256;
       const digest = expectedSha ? new Bun.CryptoHasher("sha256") : undefined;
-      for await (const chunk of createReadStream(localPath)) {
+      let index = 0;
+      for await (const chunk of createReadStream(localPath, { highWaterMark: archiveChunkSize })) {
+        if (checked && !checked.verify(index++, chunk))
+          throw new ChangedArchiveUpload("The checked archive changed during transfer");
         digest?.update(chunk);
         signal?.throwIfAborted();
         await write(channel, chunk as Buffer);

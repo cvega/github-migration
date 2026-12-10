@@ -45,6 +45,7 @@ async function exerciseImages(url: string, trusted: boolean) {
       {
         provider,
         jobPrefix: "ca-probe",
+        credential: { user: "synthetic-user", token: "synthetic-marker" },
         displayName: "Fixture",
         command: () => ({
           environment:

@@ -33,7 +33,7 @@ test.each([0, 1, null])("inspects the sandboxed exporter with exit code %s", asy
       }
       return { exitCode: 0, stdout: args[1] === "create" ? id : "", stderr: "" };
     },
-    hash: async () => "a".repeat(64),
+    scanArchive: async () => ({ sha256: "a".repeat(64), verify: () => true }),
     stat: async () => ({ isFile: () => true, isSymbolicLink: () => false }),
     statDirectory: async () => ({ isDirectory: () => true, uid: 100, gid: 101 }),
     remove: async (path) => {
@@ -55,6 +55,7 @@ test.each([0, 1, null])("inspects the sandboxed exporter with exit code %s", asy
     {
       provider: "gitlab",
       jobPrefix: "gh-migrate-gl",
+      credential: { user: "synthetic-user", token: "synthetic-marker" },
       displayName: "GitLab",
       command: (_request, output) => ({
         environment: ["EXPORT_TOKEN=secret-value"],
@@ -123,6 +124,18 @@ test.each([0, 1, null])("inspects the sandboxed exporter with exit code %s", asy
     ["inspect", job],
     ["rm", id],
   ]);
+  const run = dependencies.run;
+  dependencies.run = (args, ...rest) =>
+    ["rm", "stop"].includes(args[1]!)
+      ? Promise.resolve({ exitCode: 7, stdout: "synthetic-marker", stderr: "synthetic-marker" })
+      : run(args, ...rest);
+  await expect(worker.cancel(job, request.migrationId)).rejects.toMatchObject({
+    message: "GitLab container stop failed: exit code 7",
+  });
+  await expect(worker.cleanup(job, request.migrationId)).rejects.toMatchObject({
+    message: "GitLab container cleanup failed: exit code 7",
+  });
+  dependencies.run = run;
   const destructiveCalls = calls.filter(({ args }) => ["stop", "rm"].includes(args[1]!)).length;
   // A different migration can normalize to exactly the same Docker name.
   owner = exitCode === 0 ? "migration-1" : exitCode === 1 ? null : request.migrationId;
