@@ -1,0 +1,7 @@
+# Wait for dependencies and generated types before delivering the worker task.
+scripts:
+  setup: |
+    set -e
+    bun install --frozen-lockfile
+    bunx --bun svelte-kit sync
+setupAgentStartupPolicy: wait-for-setup

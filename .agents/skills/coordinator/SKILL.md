@@ -17,7 +17,7 @@ You run the wave: plan it, dispatch builders and reviewers, merge, and keep the 
 
 1. In the main checkout, run `git checkout main && git pull` before planning the wave. Start workers from up-to-date main.
 2. For each issue, read the acceptance criteria with `bd show <issue-id>` and claim it with `bd update <issue-id> --claim`. Only the coordinator claims, closes, comments on dispatch and merge, and syncs issues.
-3. Start one worker per Beads issue with `--worktree new-child --name <issue-id>`. Assign each parallel worker a unique `E2E_PORT`.
+3. Start one worker per Beads issue with `--worktree new-child --name <issue-id> --setup run`. The repository asks Orca to wait for setup before task delivery. If the active setup differs from `orca.yaml`, have the worker verify dependencies and SvelteKit types before running checks. Assign each parallel worker a unique `E2E_PORT`.
 4. At dispatch, record the builder choice and reason in a Beads issue comment.
 5. As soon as the draft PR exists, apply `built-by: <codex|claude|copilot|qwen>`. After review, apply `reviewed-by: <codex|claude>`. Use `gh pr edit --add-label` for each and preserve all workflow-applied labels.
 6. Run one review worker per wave, started with the `reviewer` skill (see [Routing](references/routing.md#reviewer-selection)).
