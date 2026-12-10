@@ -177,8 +177,9 @@ Builders load neither.
 
 ## Parallel Orca workers
 
-- Start each worktree with `bun install --frozen-lockfile`. Use the unique
-  `E2E_PORT` assigned to your worker for its Playwright server.
+- Orca setup installs frozen dependencies and runs SvelteKit sync before task
+  delivery. If setup was skipped, run `bun install --frozen-lockfile` and
+  `bunx --bun svelte-kit sync`. Use your assigned `E2E_PORT` for Playwright.
 - Before submitting, run the shared local/CI gate manifest with `bun run verify`.
   A change is docs-only when every changed file is `*.md` or under `docs/`; for
   those, run `bun run verify docs format`.
