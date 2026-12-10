@@ -309,3 +309,26 @@ test("propagates cancellation during pagination", async () => {
     ),
   ).rejects.toThrow("cancelled");
 });
+
+test.each([
+  ["active", "blocked"],
+  ["deactivated", "active"],
+])(
+  "conflicting %s and %s sightings stay unknown after another explicit sighting",
+  async (first, second) => {
+    const { records } = await collect((path) => {
+      if (path === "/user") return Response.json(account("exporter"));
+      if (path === "/projects/7") return Response.json(project);
+      if (path.endsWith("/members"))
+        return Response.json(
+          [first, second, second].map((state) => ({ username: "alice", state, access_level: 30 })),
+        );
+      return Response.json([]);
+    });
+    expect(records?.people).toMatchObject({
+      records: expect.arrayContaining([
+        expect.objectContaining({ login: "alice", sourceState: "unknown" }),
+      ]),
+    });
+  },
+);

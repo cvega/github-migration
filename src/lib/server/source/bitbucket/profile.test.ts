@@ -864,44 +864,51 @@ describe("Data Center profile identities", () => {
     expect(inits.every((init) => init.method === "GET")).toBe(true);
   });
 
-  test("retains paged PR evidence when the admin check and permissions reads are forbidden", async () => {
-    const { client, calls } = clientWithResponses([
-      page([user("migration-user")]),
-      denied(),
-      denied(),
-      denied(),
-      denied(),
-      denied(),
-      denied(),
-      page([pr], { isLastPage: false, nextPageStart: 60 }),
-      page([{ id: "commit" }]),
-      page([{ action: "APPROVED", user: user("approver") }], {
-        isLastPage: false,
-        nextPageStart: 15,
-      }),
-      denied(),
-      page([{ ...pr, id: 13 }]),
-      page([{ id: "commit" }]),
-      page([{ action: "COMMENTED", comment: { author: user("second-page"), comments: [] } }]),
-      page([]),
-    ]);
-    const record = (await collectBitbucketIdentities(client, inventory(), {})).get("7");
-    expect(record?.people).toEqual({
-      kind: "at-least",
-      records: ["migration-user", "jane_work", "requested", "approver", "second-page"].map(
-        (login) => ({
-          login,
-          sourceState: login === "jane_work" ? "left" : "unknown",
-          displayName: login === "jane_work" ? "jane@work" : login,
-          sourceIdentity: mappingKey(client.apiUrl, login),
+  test.each([true, false])(
+    "retains partial paged PR evidence and conflicting active=%s sightings",
+    async (first) => {
+      const sighting = (active: boolean) => ({
+        ...pr,
+        author: { user: { ...pr.author.user, active } },
+      });
+      const { client, calls } = clientWithResponses([
+        page([user("migration-user")]),
+        denied(),
+        denied(),
+        denied(),
+        denied(),
+        denied(),
+        denied(),
+        page([sighting(first)], { isLastPage: false, nextPageStart: 60 }),
+        page([{ id: "commit" }]),
+        page([{ action: "APPROVED", user: user("approver") }], {
+          isLastPage: false,
+          nextPageStart: 15,
         }),
-      ),
-    });
-    expect(record?.teams).toEqual({ kind: "unavailable", reason: "forbidden" });
-    expect(record?.teamGrants).toEqual({ kind: "unavailable", reason: "forbidden" });
-    expect(calls[10]?.searchParams.get("start")).toBe("15");
-    expect(calls[11]?.searchParams.get("start")).toBe("60");
-  });
+        denied(),
+        page([{ ...sighting(!first), id: 13 }]),
+        page([{ id: "commit" }]),
+        page([{ action: "COMMENTED", comment: { author: user("second-page"), comments: [] } }]),
+        page([]),
+      ]);
+      const record = (await collectBitbucketIdentities(client, inventory(), {})).get("7");
+      expect(record?.people).toEqual({
+        kind: "at-least",
+        records: ["migration-user", "jane_work", "requested", "approver", "second-page"].map(
+          (login) => ({
+            login,
+            sourceState: "unknown",
+            displayName: login === "jane_work" ? "jane@work" : login,
+            sourceIdentity: mappingKey(client.apiUrl, login),
+          }),
+        ),
+      });
+      expect(record?.teams).toEqual({ kind: "unavailable", reason: "forbidden" });
+      expect(record?.teamGrants).toEqual({ kind: "unavailable", reason: "forbidden" });
+      expect(calls[10]?.searchParams.get("start")).toBe("15");
+      expect(calls[11]?.searchParams.get("start")).toBe("60");
+    },
+  );
 
   test("does not guess generated names when an access group cannot be resolved", async () => {
     const { client } = clientWithResponses([

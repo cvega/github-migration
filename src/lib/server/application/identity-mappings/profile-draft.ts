@@ -186,7 +186,7 @@ export function profileDraft(
   };
 }
 
-type Candidate = { login: string; suspended?: boolean };
+export type Candidate = { login: string; suspended?: boolean };
 
 async function confirmedUser(client: GitHubClient, login: string): Promise<Candidate | null> {
   try {
@@ -219,24 +219,17 @@ function nextUsersCursor(header: string, endpoint: URL, since: number) {
   return cursor;
 }
 
-async function userCandidates(
-  target: Target,
-  client: GitHubClient,
-  rows: { name?: string; reserved: boolean }[],
-) {
-  const wanted = new Set(
-    rows.flatMap(({ name, reserved }) => (name && !reserved ? [name.toLowerCase()] : [])),
-  );
-  const candidates = new Map<string, Candidate>();
+export async function userCandidates(target: Target, client: GitHubClient, logins: string[]) {
+  const wanted = new Set(logins.map((login) => login.toLowerCase()));
+  const candidates = new Map<string, Candidate | null>();
   const endpoint = new URL(`${target.apiUrl.replace(/\/$/, "")}/users`);
   let since: number | undefined;
   while (wanted.size) {
     const page = await client.users.list({ per_page: 100, ...(since ? { since } : {}) });
     for (const user of page.data) {
       const key = user.login.toLowerCase();
-      if (user.type !== "User" || !wanted.delete(key)) continue;
-      const confirmed = await confirmedUser(client, user.login);
-      if (confirmed) candidates.set(key, confirmed);
+      if (!wanted.delete(key)) continue;
+      candidates.set(key, user.type === "User" ? await confirmedUser(client, user.login) : null);
     }
     since = nextUsersCursor(page.headers.link ?? "", endpoint, since ?? 0);
     if (!since) break;
@@ -251,14 +244,19 @@ export async function draftCsvRows(
   draft: ReturnType<typeof profileDraft>,
   suggest = true,
 ) {
-  let candidates = new Map<string, Candidate>();
+  let candidates = new Map<string, Candidate | null>();
   try {
     if (suggest) {
       const client = getMigrationTargetClient(target);
       if (kind.endsWith(":team")) {
         const teams = await client.teams.list({ org, per_page: 100 });
         for (const { slug } of teams.data) candidates.set(slug.toLowerCase(), { login: slug });
-      } else candidates = await userCandidates(target, client, draft.rows);
+      } else
+        candidates = await userCandidates(
+          target,
+          client,
+          draft.rows.flatMap(({ name, reserved }) => (name && !reserved ? [name] : [])),
+        );
     }
   } catch {
     // An incomplete directory cannot establish a match for the draft.

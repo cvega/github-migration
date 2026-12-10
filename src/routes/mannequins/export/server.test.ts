@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { parse } from "csv-parse/sync";
 import { homeSummary } from "$lib/server/application/dashboard/home";
 import { identityMappingSummary } from "$lib/server/application/identity-mappings/catalog";
+import { classifyGhesPeople } from "$lib/server/application/identity-mappings/classify-people";
 import { assignGrant } from "$lib/server/application/self-service/grants";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import { savePeopleWhoLeftPolicy } from "$lib/server/core/people-who-left";
 import * as targets from "$lib/server/core/targets";
 import {
   discoverIdentityMapping,
@@ -319,6 +321,144 @@ describe("profile mapping drafts", () => {
     login,
     displayName: login,
     email: `${login}@example.com`,
+  });
+  test.each(["active", "left"] as const)(
+    "classifies only selected people and preserves contradictory %s evidence",
+    async (first) => {
+      const paths = ["platform/allowed/a", "platform/allowed/b", "platform/allowed/unselected"];
+      const row = (login: string, sourceState: "active" | "left" | "unknown" = "left") => ({
+        ...person(login),
+        sourceState,
+      });
+      const evidence = (records: ReturnType<typeof row>[]) => ({
+        people: { kind: "exact" as const, records },
+        teams: missing,
+      });
+      seedProfile(paths.slice(0, 1), [
+        evidence([
+          row("conflict", first),
+          row("former"),
+          row("manual"),
+          row("absent"),
+          row("unknown", "unknown"),
+          row("failed"),
+        ]),
+      ]);
+      seedProfile(
+        paths.slice(1),
+        [
+          evidence([row("conflict", first === "left" ? "active" : "left")]),
+          evidence([row("other"), row("absent", "active")]),
+        ],
+        "gitlab",
+        api,
+        "platform/allowed",
+        "nested",
+      );
+      const target = targets.requireMigrationTargetProfile("ghes");
+      saveIdentityMappings(API, "server-org", kind, [
+        { sourceIdentity: person("manual").sourceIdentity, targetLogin: "override" },
+      ]);
+      const spy = spyOn(targets, "getMigrationTargetClient").mockImplementation(
+        () =>
+          ({
+            users: {
+              list: async () => ({
+                data: ["Former", "failed"].map((login) => ({ login, type: "User" })),
+                headers: {},
+              }),
+              getByUsername: async ({ username }: { username: string }) => {
+                if (username === "failed") throw new Error("unavailable");
+                return { data: { login: "Former", type: "User", suspended_at: "2026-01-01" } };
+              },
+            },
+          }) as never,
+      );
+      const classify = () =>
+        classifyGhesPeople(
+          target.id,
+          "server-org",
+          { provider: "gitlab", apiUrl: api },
+          new Set(paths.slice(0, 2)),
+        );
+      try {
+        for (const [policy, absent] of [
+          [null, "choose-policy"],
+          ["suspended", "needs-suspended-account"],
+          ["ghost", "ghost"],
+        ] as const) {
+          if (policy) savePeopleWhoLeftPolicy(target, policy);
+          const { people, status } = await classify();
+          expect(status).toBe("exact");
+          expect(people.map((p) => [p.login, p.result]).sort()).toEqual(
+            Object.entries({
+              absent,
+              conflict: "needs-choice",
+              former: "same-login",
+              manual: "approved",
+              failed: "unavailable",
+              unknown: "needs-choice",
+            }).sort(),
+          );
+          expect(people.find((p) => p.login === "former")).toMatchObject({
+            targetLogin: "Former",
+            suspended: true,
+          });
+        }
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+  test("withholds policy for incomplete source coverage or a failed target directory read", async () => {
+    const selected = "platform/allowed/a";
+    seedProfile(
+      [selected],
+      [
+        {
+          people: { kind: "exact", records: [{ ...person("former"), sourceState: "left" }] },
+          teams: missing,
+        },
+      ],
+    );
+    const target = targets.requireMigrationTargetProfile("ghes");
+    savePeopleWhoLeftPolicy(target, "ghost");
+    const source = { provider: "gitlab", apiUrl: api } as const;
+    let failed = false;
+    const spy = spyOn(targets, "getMigrationTargetClient").mockImplementation(
+      () =>
+        ({
+          users: {
+            list: async () => {
+              if (failed) throw new Error("unavailable");
+              return { data: [], headers: {} };
+            },
+          },
+        }) as never,
+    );
+    try {
+      expect(
+        await classifyGhesPeople("ghes", "server-org", source, new Set([selected]), "different"),
+      ).toEqual({ people: [], status: "unavailable" });
+      await expect(
+        classifyGhesPeople("ghes", "other", source, new Set([selected])),
+      ).rejects.toThrow();
+      expect(spy).not.toHaveBeenCalled();
+      expect(
+        await classifyGhesPeople(
+          "ghes",
+          "server-org",
+          source,
+          new Set([selected, "platform/allowed/missing"]),
+        ),
+      ).toMatchObject({ people: [{ result: "needs-choice" }], status: "at-least" });
+      failed = true;
+      expect(
+        await classifyGhesPeople("ghes", "server-org", source, new Set([selected])),
+      ).toMatchObject({ people: [{ result: "unavailable" }], status: "exact" });
+    } finally {
+      spy.mockRestore();
+    }
   });
   async function checkName(
     name: string,

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { CollectionEvidence } from "$lib/server/core/http/collection-evidence";
 import { type ApiQuery, assertSafeApiPath } from "$lib/server/core/http/path";
 import { mappingKey } from "$lib/source/mapping-key";
+import { collectPersonStates } from "$lib/source/person-state";
 import type { NumericObservation, SourceNamespaceInventory } from "$lib/source/types";
 import {
   BitbucketServerApiError,
@@ -324,17 +325,16 @@ function personCollector(
   apiUrl: string,
   allowEmail: boolean,
 ): AddPerson {
+  const state = collectPersonStates();
   return (person) => {
     const sourceIdentity = mappingKey(apiUrl, person.slug);
     const previous = people.get(sourceIdentity);
     people.set(sourceIdentity, {
       ...previous,
-      sourceState:
-        person.active === false
-          ? "left"
-          : person.active === true
-            ? "active"
-            : (previous?.sourceState ?? "unknown"),
+      sourceState: state(
+        sourceIdentity,
+        person.active === false ? "left" : person.active === true ? "active" : "unknown",
+      ),
       sourceIdentity,
       displayName: person.displayName,
       login: person.slug,
