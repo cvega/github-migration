@@ -8,6 +8,7 @@ import {
 } from "$lib/server/application/self-service/target-catalog";
 import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
 import { config } from "$lib/server/core/config";
+import { peopleWhoLeftPolicy, savePeopleWhoLeftPolicy } from "$lib/server/core/people-who-left";
 import { listedOrganizations } from "$lib/server/core/target-list";
 import { credentialAdministrationError, pickerTarget } from "$lib/server/core/target-organizations";
 import { saveTargetVisibility, VisibilityError } from "$lib/server/core/target-visibility";
@@ -70,6 +71,7 @@ export const load: PageServerLoad = async ({ locals, parent }) => {
           host: new URL(profile.apiUrl).host,
           key: JSON.stringify([profile.id, profile.apiUrl]),
           visibility: profile.visibility,
+          peopleWhoLeft: cloud ? null : peopleWhoLeftPolicy(profile),
           pinned: profile.organizations.length > 0,
           organizations: listedOrganizations(profile),
           suggestions: !profile.organizations.length
@@ -115,6 +117,23 @@ async function edit({ request, locals }: RequestEvent, add: boolean) {
 }
 
 export const actions = {
+  async peopleWhoLeft({ request, locals }) {
+    requireAdminIfAuthEnabled(locals);
+    const fields = await request.formData();
+    const connection = String(fields.get("connection") ?? "");
+    const key = `peopleWhoLeft:${connection}`;
+    try {
+      const target = requireTargetConnection(connection);
+      if (target.platform !== "ghes")
+        return fail(400, { key, error: "Choose a GitHub Enterprise Server target." });
+      if (!savePeopleWhoLeftPolicy(target, fields.get("policy")))
+        return fail(400, { key, error: "Choose how to map people who left." });
+      return { key, success: "Setting saved." };
+    } catch (error) {
+      if (error instanceof TargetCatalogError) return fail(400, { key, error: error.message });
+      throw error;
+    }
+  },
   async visibility({ request, locals }) {
     requireAdminIfAuthEnabled(locals);
     const fields = await request.formData();

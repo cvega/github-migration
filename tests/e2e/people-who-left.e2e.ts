@@ -1,0 +1,30 @@
+import { expect, test } from "@playwright/test";
+
+test("Setup saves a GHES choice for people who left", async ({ page }, info) => {
+  await Promise.all([page.waitForRequest("**/api/rate-limits"), page.goto("/setup")]);
+  const group = page.getByRole("group", { name: "People who left" });
+  const suspended = group.getByRole("radio", { name: /^Map to their own suspended account/ });
+  const ghost = group.getByRole("radio", { name: /^Map to ghost/ });
+  await expect(suspended).not.toBeChecked();
+  await expect(ghost).not.toBeChecked();
+  await expect(page.locator("#target-ghec").getByRole("radio")).toHaveCount(0);
+  await group.evaluate((fieldset) => fieldset.closest("form")?.scrollIntoView({ block: "center", behavior: "instant" }));
+  await page.screenshot({ path: info.outputPath("desktop-unset.png") });
+  await suspended.focus();
+  await page.keyboard.press("Space");
+  await expect(page.getByText("Setting saved.")).toBeVisible();
+  await Promise.all([page.waitForRequest("**/api/rate-limits"), page.reload()]);
+  await expect(suspended).toBeChecked();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await ghost.evaluate((input: HTMLInputElement) => { input.value = "invalid"; });
+  await ghost.click();
+  await expect(page.getByRole("alert").filter({ hasText: "Choose how to map people who left." })).toBeVisible();
+  await expect(suspended).toBeChecked();
+  await ghost.check();
+  await expect(page.getByText("Setting saved.")).toBeVisible();
+  await Promise.all([page.waitForRequest("**/api/rate-limits"), page.reload()]);
+  await expect(ghost).toBeChecked();
+  await group.evaluate((fieldset) => fieldset.closest("form")?.scrollIntoView({ block: "center", behavior: "instant" }));
+  await page.screenshot({ path: info.outputPath("390-ghost.png") });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { saveMappingInput } from "$lib/server/application/identity-mappings/saved";
 import { submitMigration } from "$lib/server/application/migrations/submission";
 import { findUserById } from "$lib/server/core/auth/users";
-import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import { closeStore, getDb, initStore, validateSchema } from "$lib/server/core/db";
+import { peopleWhoLeftPolicy } from "$lib/server/core/people-who-left";
 import { targetAdministrationError } from "$lib/server/core/target-organizations";
 import { admittedVisibility } from "$lib/server/core/target-visibility";
 import { getMigration } from "$lib/server/migrate/database/migrations";
@@ -183,4 +184,31 @@ test("visibility settings require admin and preserve the last allowed GHES choic
   expect(admittedVisibility("fixture")).toBe("internal");
   expect(() => admittedVisibility("fixture", "public")).toThrow("Public isn’t allowed for");
   expect(admittedVisibility("ghec")).toBe("private");
+});
+
+test("people who left choices belong to one GHES connection", async () => {
+  const target = { id: "fixture", apiUrl: api };
+  const save = (key: string, policy: string, role = "admin") =>
+    actions.peopleWhoLeft(event(role, { connection: key, policy }));
+  expect(peopleWhoLeftPolicy(target)).toBeNull();
+  await expect(save(connection, "ghost", "reader")).rejects.toMatchObject({ status: 403 });
+  expect(await save(connection, "suspended")).toHaveProperty("success");
+  expect(await save(connection, "invalid")).toMatchObject({ status: 400 });
+  expect(await save(JSON.stringify(["ghec", "https://api.github.com"]), "ghost")).toMatchObject({
+    status: 400,
+  });
+  const second = { ...target, apiUrl: "https://second.invalid/api/v3" };
+  process.env.GHES_TARGET_URL = second.apiUrl;
+  expect(peopleWhoLeftPolicy(second)).toBeNull();
+  expect(await save(connection, "ghost")).toMatchObject({ status: 400 });
+  expect(await save(JSON.stringify([second.id, second.apiUrl]), "ghost")).toHaveProperty("success");
+  process.env.GHES_TARGET_URL = api;
+  expect(peopleWhoLeftPolicy(target)).toBe("suspended");
+  expect(peopleWhoLeftPolicy(second)).toBe("ghost");
+  expect(peopleWhoLeftPolicy({ ...target, id: "another" })).toBeNull();
+});
+
+test("opening auth schema 6 requires a fresh directory", () => {
+  getDb().run("UPDATE app_schema_versions SET version=6 WHERE domain='auth'");
+  expect(() => validateSchema(getDb(), DOMAIN_STORES)).toThrow("Start with a fresh data directory");
 });
