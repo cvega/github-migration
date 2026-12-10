@@ -2,6 +2,7 @@ import { z } from "zod";
 
 const persistedRequestOptionsSchema = z
   .object({
+    profileRunId: z.string().optional(),
     sourceApiUrl: z.string().optional(),
     sourceRepo: z.string().optional(),
     targetProfileId: z.string().optional(),

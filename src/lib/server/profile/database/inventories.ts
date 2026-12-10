@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ProfileInventorySummary } from "$lib/profile/types";
+import { config } from "$lib/server/core/config";
 import { getDb, queryAll, queryOne, storedNumber } from "$lib/server/core/db";
 import { parseConfiguredSourceInventory as parseSourceNamespaceInventory } from "$lib/server/core/source-url";
 import { storedProviderDetails } from "$lib/source/inventory";
@@ -205,6 +206,36 @@ export function saveProfileInventory(
 const identityRow = z
   .object({ path: z.string(), identities: z.string().nullable() })
   .describe("private repository identities");
+
+// A newer project run supersedes the whole inventory, even if it no longer lists this repo.
+export function profiledTeamGrants(
+  api: string,
+  project: string,
+  repo: string,
+  admitted: string,
+  selected?: string,
+) {
+  const days = config.retention.profileDays();
+  const cutoff = days ? new Date(Date.now() - days * 86_400_000).toISOString() : "";
+  const row = queryOne(
+    getDb().query(`WITH latest AS (
+    SELECT id, state, completed_at FROM profile_runs WHERE source_provider = 'bitbucket-server'
+    AND source_api_url = ? AND org = ? ORDER BY started_at DESC, id DESC LIMIT 1
+  ) SELECT i.path, i.identities FROM latest JOIN profile_source_inventory_projects i ON i.run_id = latest.id
+    WHERE latest.state = 'completed' AND latest.completed_at BETWEEN ? AND ?
+    AND latest.id = COALESCE(?,latest.id) AND i.path = ?`),
+    identityRow,
+    api,
+    project,
+    cutoff,
+    admitted,
+    selected ?? null,
+    `${project}/${repo}`,
+  );
+  return row?.identities
+    ? repositoryIdentitiesSchema.parse(JSON.parse(row.identities)).teamGrants
+    : undefined;
+}
 
 /** The selected profile, or the latest completed observation of each selected repository. */
 export function selectedRepositoryIdentities(

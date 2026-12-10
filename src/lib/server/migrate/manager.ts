@@ -16,7 +16,7 @@ import { getDb } from "$lib/server/core/db";
 import { safeErrorReason } from "$lib/server/core/safe-error";
 import { admittedVisibility, VisibilityError } from "$lib/server/core/target-visibility";
 import { getMigrationTargetProfile, requireMigrationTargetProfile } from "$lib/server/core/targets";
-import { getSourceProviderAdapter } from "$lib/source-provider";
+import { getMigrationExecutor, getSourceProviderAdapter } from "$lib/source-provider";
 import { normalizedBatchRequests } from "./batch-requests";
 import {
   getBatchItemKeys,
@@ -733,6 +733,12 @@ export function startBatch(
   const scopeError = validateCredentialScope(request);
   if (scopeError) throw new TypeError(scopeError);
   const batchId = requestedBatchId ?? Bun.randomUUIDv7();
+  if (
+    request.profileRunId &&
+    getMigrationExecutor(request.sourceProvider ?? "github", target.platform, sourceApiUrl) !==
+      "bitbucket-server-ghes"
+  )
+    request = { ...request, profileRunId: undefined };
   const items = normalizedBatchRequests(request, getBatchItemKeys(batchId));
   const plan =
     request.groupRepositories !== false &&
