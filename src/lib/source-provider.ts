@@ -497,13 +497,22 @@ export function getMigrationExecutor(
   return adapter.migrationExecutor;
 }
 
-export function supportsGroupedImports(
+export function groupedImportProvider(
   provider: SourceProvider,
   platform: TargetPlatform,
   sourceApiUrl: string,
 ) {
   const executor = getMigrationExecutor(provider, platform, sourceApiUrl);
-  return executor === "gitlab-ghes" || executor === "bitbucket-server-ghes";
+  if (executor === "gitlab-ghes") return "gitlab" as const;
+  if (executor === "bitbucket-server-ghes") return "bitbucket-server" as const;
+}
+
+export function supportsGroupedImports(
+  provider: SourceProvider,
+  platform: TargetPlatform,
+  sourceApiUrl: string,
+) {
+  return !!groupedImportProvider(provider, platform, sourceApiUrl);
 }
 
 export function getSourceProjectIdentity(

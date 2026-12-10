@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { tryParsePersistedRequestOptions } from "$lib/migrate/request-options";
 import type { Migration } from "$lib/migrate/types";
 import { listIdentityMappings } from "../database/identity-mappings";
 import { reportedKey, sourceIdentityText } from "../source-identity";
@@ -25,6 +26,10 @@ export function identitySourceKind(migration: Migration, kind: ArchivedIdentity[
   return `ghe-migrator:${migration.sourceProvider}${kind === "team" ? ":team" : ""}`;
 }
 
+export function policyPeople(migration: Migration) {
+  return new Map(tryParsePersistedRequestOptions(migration.requestOptions)?.policyPeople);
+}
+
 export function missingArchiveDecisions(migration: Migration, identities: ArchivedIdentity[]) {
   const approved = new Set(
     listIdentityMappings(
@@ -35,6 +40,8 @@ export function missingArchiveDecisions(migration: Migration, identities: Archiv
       .filter((row) => row.status === "approved" && row.targetLogin)
       .map((row) => `${row.sourceKind}\0${row.sourceIdentity}`),
   );
+  for (const key of policyPeople(migration).keys())
+    approved.add(`${identitySourceKind(migration, "user")}\0${key}`);
   return identities.filter(
     (row) => !row.key || !approved.has(`${identitySourceKind(migration, row.kind)}\0${row.key}`),
   );

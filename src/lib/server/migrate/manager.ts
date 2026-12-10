@@ -134,10 +134,11 @@ export function setOwnedDispatchPolicy(policy: OwnedDispatchPolicy): void {
 function ownedRequest(migration: Migration): CreateMigrationRequest {
   if (!ownedDispatchPolicy) throw new Error("Operator migration policy unavailable");
   const request = ownedDispatchPolicy(migration);
+  const saved = safeParsePersistedRequestOptions(migration.requestOptions);
   return {
     ...request,
-    targetRepoVisibility: safeParsePersistedRequestOptions(migration.requestOptions)
-      ?.targetRepoVisibility,
+    policyPeople: saved?.policyPeople,
+    targetRepoVisibility: saved?.targetRepoVisibility,
   };
 }
 
@@ -281,6 +282,7 @@ export function enqueueOwnedBatch(ownerUserId: string, requests: CreateMigration
       const migration = newMigration(input, batchId);
       migration.ownerUserId = ownerUserId;
       const request = ownedRequest(migration);
+      request.policyPeople = input.policyPeople;
       request.targetRepoVisibility = admittedVisibility(
         request.targetProfileId,
         input.targetRepoVisibility,

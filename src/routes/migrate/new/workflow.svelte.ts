@@ -2,7 +2,6 @@ import { describeRequestFailure, readApiErrorReason } from "$lib/api-error";
 import { createMigrationForm } from "$lib/migrate/migration-form.svelte";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import {
-  getMigrationExecutor,
   getSourceProviderAdapter,
   type SourceProvider,
   type SourceProviderAdapter,
@@ -574,7 +573,7 @@ export class NewMigrationController {
       this.mode === "single" &&
       this.sourceProvider &&
       this.selectedTargetIsGhes &&
-      getMigrationExecutor(this.sourceProvider, "ghes", this.sourceApiUrl) === "gitlab-ghes"
+      supportsGroupedImports(this.sourceProvider, "ghes", this.sourceApiUrl)
     ) {
       const { sourceRepo, ...body } = this.submissionPlan(this.sourceProvider).body;
       return JSON.stringify({ ...body, repos: [sourceRepo], groupRepositories: false });

@@ -19,6 +19,8 @@
 	let result = $state<{ body: string; data?: BatchImportPreview; error?: string }>();
 	const request = $derived(controller.batchPreviewRequest);
 	const preview = $derived(result?.body === request ? result.data ?? null : null);
+	const left = $derived(preview?.decisions?.left);
+	let refresh = $state(0);
 	const blocked = $derived(preview?.decisions?.message);
 	const ready = $derived(!request || (!!preview && !blocked));
 	const previewError = $derived(result?.body === request ? result.error ?? "" : "");
@@ -41,6 +43,7 @@
 	}
 
 	$effect(() => {
+		void refresh;
 		if (!request) return;
 		const abort = new AbortController();
 		void loadPreview(request, abort.signal);
@@ -49,23 +52,41 @@
 </script>
 
 {#if preview?.decisions}
-	<section class="mb-4 flex flex-wrap items-center justify-between gap-4 rounded-md border border-gray-700 border-t-2 bg-gray-950 px-5 py-4 {blocked ? 'border-t-amber-500' : 'border-t-gray-600'}" aria-live="polite">
-		<div class="flex items-start gap-3">
-			<Octicon name={blocked ? "alert" : "info"} size={16} class={blocked ? "text-amber-400" : "text-gray-400"} />
-			<div>
-				{#if blocked}
-					<h3 class="font-semibold text-gray-100">{blocked}</h3>
+	<section class="mb-4 flex flex-wrap items-center justify-between gap-4 rounded-md border border-gray-700 border-t-2 bg-gray-950 px-5 py-4 {blocked ? 'border-t-amber-500' : 'border-t-green-500'}" aria-live="polite">
+		<div class="flex min-w-0 items-start gap-3">
+			<Octicon name={blocked ? "alert" : "check"} size={16} class={blocked ? "shrink-0 text-amber-400" : "shrink-0 text-green-400"} />
+			<div class="min-w-0 break-words">
+				{#if left}
+					<h3 class="font-semibold text-gray-100">{left.heading}</h3>
+					<p class="mt-1 text-sm text-gray-400">
+						{#if left.mode === "unset"}Choose how {left.host} maps people who left. It's chosen once for this target.
+						{:else if left.mode === "suspended"}{left.existing} already have one. Create the rest on {left.host}, suspended, then check again. The list has each person's name, source username and email, and the GHES login to create (the same as the source username).
+						{:else}This target's setting. Override anyone in Mappings before launching; after migration it can't be changed.{/if}
+					</p>
+				{/if}
+				{#if preview.decisions.manual || (!left && blocked)}
+					<h3 class="font-semibold text-gray-100">{preview.decisions.manual || blocked}</h3>
 					<p class="mt-1 text-sm text-gray-400">Launch opens once everyone is decided.</p>
-				{:else if preview.decisions.complete}
+				{:else if !left && preview.decisions.complete}
 					<p class="font-semibold text-gray-100">All people and teams are mapped</p>
 				{/if}
+				{#if preview.decisions.lookupUnavailable}<p class="text-sm text-gray-400">GHES account lookup is unavailable. Check again before deciding.</p>{/if}
 				{#if !preview.decisions.complete}<p class="text-sm text-gray-400">Profile coverage is incomplete. The export will be checked before upload.</p>{/if}
 			</div>
 		</div>
-		{#if blocked}
-			<div class="flex flex-wrap gap-2">
-				<a class="rounded-md border border-gray-600 bg-gray-800 px-3 py-2 text-sm font-semibold text-gray-100 hover:bg-gray-700" href={`/mannequins?${new URLSearchParams({target: controller.targetProfileId, org: controller.targetOrg})}`}>Review mappings</a>
-				<button type="submit" disabled class="cursor-not-allowed rounded-md bg-gray-800 px-3 py-2 text-sm font-semibold text-gray-500">Start migration</button>
+		{#if blocked || left}
+			<div class="flex flex-wrap gap-2 text-sm font-semibold">
+				{#if left?.mode === "unset"}<a class="policy-action" href="/setup#targets">Choose in Setup</a>{/if}
+				{#if left?.csv}
+					<a class="policy-action" download="suspended-accounts.csv" href={`data:text/csv;charset=utf-8,${encodeURIComponent(left.csv)}`}>Download list (CSV)</a>
+				{/if}
+				{#if left?.csv || preview.decisions.lookupUnavailable}
+					<button class="policy-action" type="button" onclick={() => { result = undefined; refresh++; }}>Check again</button>
+				{/if}
+				{#if !left || left.mode === "ghost" || preview.decisions.manual}
+					<a class="policy-action" href={`/mannequins?${new URLSearchParams({target: controller.targetProfileId, org: controller.targetOrg})}`}>{left?.mode === "ghost" ? "Review in Mappings" : "Review mappings"}</a>
+				{/if}
+				<button type="submit" disabled={!!blocked || controller.submitting || !controller.readyForSubmission} class="rounded-md bg-green-600 px-3 py-2 text-white disabled:cursor-not-allowed disabled:bg-gray-800 disabled:text-gray-500">Start migration</button>
 			</div>
 		{/if}
 	</section>
@@ -252,7 +273,7 @@
 			<Octicon name="chevron-left" size={16} />
 			Back
 		</button>
-		{#if !blocked}
+		{#if !blocked && !left}
 		<button
 			type="submit"
 			disabled={controller.submitting || !controller.readyForSubmission || !ready}
@@ -274,3 +295,7 @@
 
 <MappingReview bind:open={repositoryReviewOpen} mappings={controller.reviewModel.allRepositoryMappings} />
 <LaunchConfirm bind:open={controller.productionConfirmationOpen} repositoryCount={controller.reviewModel.repositoryCount} submitting={controller.submitting} error={controller.error} onConfirm={() => controller.confirmProductionLaunch()} />
+
+<style>
+	.policy-action { border: 1px solid var(--color-gray-600); border-radius: .375rem; background: var(--color-gray-800); padding: .5rem .75rem; color: var(--color-gray-100); }
+</style>

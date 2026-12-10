@@ -44,7 +44,7 @@ import type { Claims } from "../runs/active";
 import { isMigrationRetirement } from "../runs/retirement";
 import { reportedKey, sourceIdentityText } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
-import { type ArchivedIdentity, archiveIdentity } from "./archive-identities";
+import { type ArchivedIdentity, archiveIdentity, policyPeople } from "./archive-identities";
 import { inspectRepositoryArchive, UnreadableArchive } from "./archive-records";
 import { checkArchiveUploadSpace } from "./archive-space";
 import { grantArchiveDigest, recordMissingTeamGrants } from "./bitbucket-grants";
@@ -661,6 +661,10 @@ function approvedMappings(
   publicBase?: string,
 ): ApprovedIdentities {
   const approvals = new Map<string, ApprovedIdentity>();
+  if (kind === `ghe-migrator:${migration.sourceProvider}`) {
+    for (const [source, target] of policyPeople(migration))
+      approvals.set(source, { target, decision: "map", requireSuspended: target !== "ghost" });
+  }
   const origin = new URL(migration.sourceApiUrl).origin;
   for (const mapping of listIdentityMappings(migration.targetApiUrl, migration.targetOrg, origin)) {
     if (mapping.status === "approved" && mapping.sourceKind === kind && mapping.targetLogin)
@@ -740,9 +744,18 @@ function targetLookups(run: StartedImport) {
       run.config.profile.apiUrl,
     ));
   return {
-    async verifyUser(login: string): Promise<void> {
+    async verifyUser(login: string, requireSuspended?: boolean): Promise<void> {
       if (run.source.verifyTargetUser) return run.source.verifyTargetUser(run.config, login);
       const { data } = await github().users.getByUsername({ username: login });
+      if (
+        requireSuspended &&
+        (data.login.toLowerCase() !== login.toLowerCase() ||
+          data.type !== "User" ||
+          !("suspended_at" in data && typeof data.suspended_at === "string" && data.suspended_at))
+      )
+        throw new PreImportReview(
+          "GHES no longer confirms the suspended account selected at launch. Check the account or approve a different mapping before continuing.",
+        );
       if (data.type === "Organization")
         throw new Error(`@${login} is an organization. Choose a GHES user.`);
     },
@@ -815,9 +828,10 @@ function decisionVerifier(
     for (const identity of reported) {
       const decision = (kind === "user" ? users : teams).get(identity);
       if (!decision || (kind === "team" && decision.decision !== "create")) continue;
-      const key = `${kind}\0${decision.decision}\0${decision.target.toLowerCase()}`;
+      const key = `${kind}\0${decision.decision}\0${!!decision.requireSuspended}\0${decision.target.toLowerCase()}`;
       if (!checked.has(key)) {
-        if (decision.decision === "map") await lookups.verifyUser(decision.target);
+        if (decision.decision === "map")
+          await lookups.verifyUser(decision.target, decision.requireSuspended);
         checked.set(
           key,
           decision.decision !== "map" && (await lookups.teamExists(decision.target)),

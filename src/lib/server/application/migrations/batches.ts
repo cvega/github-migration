@@ -90,7 +90,7 @@ export async function previewBatch(input: Record<string, unknown>) {
   try {
     admittedVisibility(body.targetProfileId, body.targetRepoVisibility);
     const items = normalizedBatchRequests(body);
-    const decisions = profileDecisions(body);
+    const decisions = (await profileDecisions(body))?.decisions;
     const plan =
       !decisions?.message && body.groupRepositories !== false
         ? planGhesImports({ ...body, sourceProvider, sourceApiUrl, targetPlatform, items })
@@ -113,9 +113,14 @@ export async function submitBatch(locals: App.Locals, input: Record<string, unkn
   if ("failure" in prepared) return prepared.failure;
   const { body } = prepared;
   try {
-    const blocked = profileDecisions(body)?.message;
+    const policy = await profileDecisions(body);
+    const blocked = policy?.decisions.message;
     if (blocked) return operationResult({ error: blocked }, { status: 409 });
-    const batch = startBatch(body, undefined, locals?.user?.id ?? null);
+    const batch = startBatch(
+      { ...body, policyPeople: policy?.policyPeople },
+      undefined,
+      locals?.user?.id ?? null,
+    );
     recordOperatorAuditEvent(locals, {
       action: "batch.started",
       resourceType: "batch",

@@ -2,6 +2,7 @@ import { z } from "zod";
 
 const persistedRequestOptionsSchema = z
   .object({
+    policyPeople: z.array(z.tuple([z.string(), z.string()])).optional(),
     profileRunId: z.string().optional(),
     sourceApiUrl: z.string().optional(),
     sourceRepo: z.string().optional(),

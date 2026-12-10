@@ -8,7 +8,12 @@ import type { SourcePersonState } from "$lib/source/person-state";
 import { type Candidate, userCandidates } from "./profile-draft";
 
 type Source = { provider: "gitlab" | "bitbucket-server"; apiUrl: string };
-type Person = { login?: string; displayName: string; sourceState: SourcePersonState };
+type Person = {
+  login?: string;
+  displayName: string;
+  email?: string;
+  sourceState: SourcePersonState;
+};
 
 function selectedPeople(source: Source, repositories: ReadonlySet<string>, runId?: string) {
   const rows = selectedRepositoryIdentities(
@@ -31,6 +36,7 @@ function selectedPeople(source: Source, repositories: ReadonlySet<string>, runId
       const state =
         previous && previous.sourceState !== person.sourceState ? "unknown" : person.sourceState;
       records.set(person.sourceIdentity, {
+        email: person.email,
         login: person.login,
         displayName: person.displayName,
         sourceState: state ?? "unknown",
@@ -103,7 +109,19 @@ export async function classifyGhesPeople(
     const decision = targetLogin
       ? { result: "approved" as const, targetLogin }
       : classifyUnmapped(login, status === "exact" ? record.sourceState : "unknown", match, policy);
-    return { sourceIdentity, login, displayName: record.displayName, ...decision };
+    return {
+      sourceIdentity,
+      login,
+      displayName: record.displayName,
+      email: record.email,
+      policySuspended:
+        policy === "suspended" &&
+        status === "exact" &&
+        record.sourceState === "left" &&
+        decision.result === "same-login" &&
+        decision.suspended,
+      ...decision,
+    };
   });
   return { people, status };
 }

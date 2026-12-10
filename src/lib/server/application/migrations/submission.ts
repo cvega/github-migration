@@ -21,9 +21,14 @@ export async function submitMigration(locals: App.Locals, request: Request) {
   const targetError = await targetAdministrationError(parsed.body);
   if (targetError) return operationResult({ error: targetError }, { status: 403 });
   try {
-    const blocked = profileDecisions(parsed.body)?.message;
+    const policy = await profileDecisions(parsed.body);
+    const blocked = policy?.decisions.message;
     if (blocked) return operationResult({ error: blocked }, { status: 409 });
-    const migration = start(parsed.body, undefined, locals?.user?.id ?? null);
+    const migration = start(
+      { ...parsed.body, policyPeople: policy?.policyPeople },
+      undefined,
+      locals?.user?.id ?? null,
+    );
     recordOperatorAuditEvent(locals, {
       action: "migration.started",
       resourceType: "migration",

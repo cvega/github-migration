@@ -3,13 +3,14 @@
 // import is submitted, and the GUID and mapping checkpoint stay so a restart
 // re-reads conflicts. Every GHES edition sends approved mappings upfront. Every remote
 // collaborator is an in-process fake; nothing reaches a provider.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exportedTeamSlug } from "$lib/migrate/ghes-decisions";
 import type { Migration, MigrationEvent } from "$lib/migrate/types";
 import { closeStore, getDb } from "$lib/server/core/db";
+import * as github from "$lib/server/core/github";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { mappingKey, mappingSource } from "$lib/source/mapping-key";
 import { openTestStore, seedBitbucketGrantProfile } from "../../../../test-store.fixture";
@@ -2672,5 +2673,54 @@ test.each(
     if (unlocked) expect(result.state).toBe("succeeded");
     else if (imported) expect(result.state).toBe("reconciliation_required");
     else expect(result.failureReason).toContain("Nothing was imported");
+  },
+);
+
+test.each(["ghost", "jsmith"])(
+  "applies the admitted policy as plain map to %s and honors a later manual override",
+  async (target) => {
+    const edition = EDITIONS[0]!;
+    for (const override of [false, true]) {
+      const h = harness(edition, `policy-${target}-${override}`, ["user"]);
+      const options = JSON.stringify({
+        policyPeople: [[mappingKey(edition.apiUrl, NAME.user), target]],
+      });
+      getDb().run("UPDATE migrations SET request_options=? WHERE id=?", [options, h.record.id]);
+      if (override) approve(h, edition, "user", "operator-choice");
+      const maps: string[] = [];
+      h.ssh.map = async (_guid, csv) => {
+        maps.push(csv);
+        return EMPTY;
+      };
+      expect((await h.run()).state).toBe("succeeded");
+      expect(maps.join("")).toContain(
+        `user,${edition.user},https://ghes.example/${override ? "operator-choice" : target},map`,
+      );
+    }
+  },
+);
+
+test.each([null, "today"])(
+  "rechecks the admitted same-login suspension before mapping (%s)",
+  async (suspended_at) => {
+    const edition = EDITIONS[0]!;
+    const h = harness(edition, "recheck-suspended", ["user"]);
+    const options = JSON.stringify({
+      policyPeople: [[mappingKey(edition.apiUrl, NAME.user), "JSmith"]],
+    });
+    getDb().run("UPDATE migrations SET request_options=? WHERE id=?", [options, h.record.id]);
+    delete h.source.verifyTargetUser;
+    using lookup = spyOn(github, "createSingleClient").mockReturnValue({
+      users: {
+        getByUsername: async () => ({ data: { type: "User", login: "jsmith", suspended_at } }),
+      },
+    } as unknown as ReturnType<typeof github.createSingleClient>);
+    const result = await h.run();
+    expect(lookup).toHaveBeenCalled();
+    expect(result.state).toBe(suspended_at ? "succeeded" : "reconciliation_required");
+    if (!suspended_at) {
+      expect(result.failureReason).toContain("no longer confirms the suspended account");
+      expect(h.calls.some((call) => call.startsWith("ssh.import@"))).toBe(false);
+    }
   },
 );
