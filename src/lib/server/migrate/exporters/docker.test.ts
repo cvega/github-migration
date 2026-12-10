@@ -7,6 +7,8 @@ test.each([0, 1, null])("inspects the sandboxed exporter with exit code %s", asy
     args: string[];
     environment?: Record<string, string>;
   }> = [];
+  const poll = new AbortController();
+  const caller = new AbortController();
   const removed: string[] = [];
   const id = "a".repeat(64);
   let owner: string | null = "Migration 1";
@@ -33,7 +35,12 @@ test.each([0, 1, null])("inspects the sandboxed exporter with exit code %s", asy
       }
       return { exitCode: 0, stdout: args[1] === "create" ? id : "", stderr: "" };
     },
-    scanArchive: async () => ({ sha256: "a".repeat(64), verify: () => true }),
+    scanArchive: async (_path, _user, _token, signal) => {
+      poll.abort();
+      signal?.throwIfAborted();
+      expect(signal).toBe(caller.signal);
+      return { sha256: "a".repeat(64), verify: () => true };
+    },
     stat: async () => ({ isFile: () => true, isSymbolicLink: () => false }),
     statDirectory: async () => ({ isDirectory: () => true, uid: 100, gid: 101 }),
     remove: async (path) => {
@@ -74,7 +81,12 @@ test.each([0, 1, null])("inspects the sandboxed exporter with exit code %s", asy
   };
 
   const submission = await worker.submit(request);
-  const status = await worker.inspect(submission.jobId, request.migrationId);
+  const status = await worker.inspect(
+    submission.jobId,
+    request.migrationId,
+    poll.signal,
+    () => caller.signal,
+  );
 
   expect(submission).toEqual({ jobId: "gh-migrate-gl-migration-1" });
   expect(removed).toEqual(["/archives/gh-migrate-gl-migration-1.tar.gz"]);

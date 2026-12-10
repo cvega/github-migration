@@ -61,7 +61,12 @@ export interface ExporterWorker {
     request: ExporterArchiveRequest,
   ): Promise<(signal?: AbortSignal) => Promise<{ jobId: string }>>;
   submit(request: ExporterArchiveRequest, signal?: AbortSignal): Promise<{ jobId: string }>;
-  inspect(jobId: string, migrationId: string, signal?: AbortSignal): Promise<ExporterJobStatus>;
+  inspect(
+    jobId: string,
+    migrationId: string,
+    signal?: AbortSignal,
+    beginArchiveScan?: () => AbortSignal | undefined,
+  ): Promise<ExporterJobStatus>;
   cancel(jobId: string, migrationId: string, signal?: AbortSignal): Promise<void>;
   cleanup?(jobId: string, migrationId: string): Promise<void>;
 }
@@ -158,9 +163,10 @@ export async function refreshExporterArchive(
   job: GhesImportJob,
   worker: ExporterWorker,
   signal?: AbortSignal,
+  beginArchiveScan?: () => AbortSignal | undefined,
 ): Promise<GhesImportJob> {
   if (!job.exporterJobId) throw new Error("Exporter job ID is missing");
-  const status = await worker.inspect(job.exporterJobId, job.migrationId, signal);
+  const status = await worker.inspect(job.exporterJobId, job.migrationId, signal, beginArchiveScan);
   if (status.jobId !== job.exporterJobId) {
     throw new Error("Exporter returned a status for a different job");
   }

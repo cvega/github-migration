@@ -480,7 +480,12 @@ async function inspectExporter(
   deadline: ExportDeadline,
 ): Promise<GhesImportJob> {
   try {
-    return await refreshExporterArchive(job, run.worker, deadline.signal);
+    return await refreshExporterArchive(job, run.worker, deadline.signal, () => {
+      // The owned container exited successfully. Its timer no longer governs local reads.
+      deadline.signal.throwIfAborted();
+      deadline.dispose();
+      return run.signal;
+    });
   } catch (error) {
     rethrowOwnershipError(error);
     run.signal?.throwIfAborted();

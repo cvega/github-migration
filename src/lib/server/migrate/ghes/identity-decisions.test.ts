@@ -2159,9 +2159,12 @@ describe("shared export restart", () => {
     async (confirmed) => {
       const h = await sharedExecutorFixture();
       const previous = setGroupedMemberPolicy(() => true);
-      h.worker.inspect = async () => {
+      let scanSignal: AbortSignal | undefined;
+      h.worker.inspect = async (_jobId, _migrationId, _pollSignal, beginArchiveScan) => {
+        scanSignal = beginArchiveScan?.();
         activeMigrationRuns.abort("second");
-        throw new Error("aborted");
+        scanSignal?.throwIfAborted();
+        throw new Error("Expected member cancellation during scan");
       };
       const cleaned: string[] = [];
       h.worker.cleanup = async (job, id) => {
@@ -2170,6 +2173,7 @@ describe("shared export restart", () => {
       };
       try {
         const result = await h.run();
+        expect(scanSignal?.aborted).toBe(true);
         expect(cleaned).toEqual(["export/first"]);
         expect(result.state).toBe(confirmed ? "cancelled" : "reconciliation_required");
         h.finish();

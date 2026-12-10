@@ -70,6 +70,11 @@ function credentialPatterns(user: string, token: string) {
   ].map((text) => Buffer.from(text));
 }
 
+// Allow setup and 60 seconds per decimal GB on the opened archive (see docs/development.md).
+function scanDeadlineMs(compressedBytes: number) {
+  return Math.min(2_147_483_647, 60_000 + Math.ceil((compressedBytes / 1e9) * 60_000));
+}
+
 export async function scanExporterArchive(
   path: string,
   user: string,
@@ -106,6 +111,7 @@ export async function scanExporterArchive(
         trailingZeros = chunk.length - start + (start === 0 ? trailingZeros : 0);
         raw.add(chunk);
       },
+      scanDeadlineMs,
     );
   } catch {
     signal?.throwIfAborted();
