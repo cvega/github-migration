@@ -1,7 +1,6 @@
 ---
 name: reviewer
 description: Review a pull request in this repository against its review bar. P0 to P4 findings, at most five per PR with file and line, blocking rules and re-review limits. Load only when started as a review worker.
-disable-model-invocation: true
 ---
 
 # Reviewer
