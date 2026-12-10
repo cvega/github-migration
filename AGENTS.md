@@ -165,7 +165,7 @@ Builders load neither.
 - Describe your route-matrix change in the PR body and do not edit
   `docs/route-matrix.md`.
 
-## Sensitive paths
+### Sensitive paths
 
 - `src/lib/server/migrate/**`, `src/lib/server/core/auth/**`
 - `src/lib/server/core/github.ts`, `src/lib/server/core/credential-scope.ts`,
