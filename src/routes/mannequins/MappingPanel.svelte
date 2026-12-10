@@ -7,13 +7,13 @@
   import { getSourceProviderAdapter } from "$lib/source-provider";
   import type { PageData } from "./$types";
 
-  let { destination, scopes, sources, team, action, submit, close, busy }: {
+  let { destination, scopes, sources, team, action, submit, close, busy, initialName = "", initialSource = "" }: {
     destination: PageData["scopes"][number]; scopes: PageData["scopes"]; sources: (PageData["reclaimSources"][number] & { workspace?: string })[];
-    team: boolean; action: string; submit: NonNullable<Parameters<typeof enhance>[1]>; close: () => void; busy: boolean;
+    initialName?: string; initialSource?: string; team: boolean; action: string; submit: NonNullable<Parameters<typeof enhance>[1]>; close: () => void; busy: boolean;
   } = $props();
-  let selectedSource = $state("");
+  let selectedSource = $state(untrack(() => initialSource));
   let selectedOrg = $state("");
-  let sourceName = $state("");
+  let sourceName = $state(untrack(() => initialName));
   let login = $state("");
   let decision = $state(untrack(() => team ? "" : "map"));
   const source = $derived(sources.find(s => s.label === selectedSource) ?? sources[0]!);

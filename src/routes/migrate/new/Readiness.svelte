@@ -26,6 +26,12 @@
 	const previewError = $derived(result?.body === request ? result.error ?? "" : "");
 	const previewPending = $derived(!!request && !preview && !previewError);
 
+  const reviewUrl = $derived.by(() => {
+    const params = new URLSearchParams({target:controller.targetProfileId,org:controller.targetOrg,provider:controller.sourceProvider,sourceOrigin:URL.parse(controller.sourceApiUrl)?.origin ?? ""});
+    for (const repo of controller.mode === "single" ? [controller.effectiveSourceRepo] : controller.validRepos) params.append("repo",repo);
+    return `/mannequins?${params}`;
+  });
+
 	async function loadPreview(body: string, signal: AbortSignal) {
 		try {
 			const response = await fetch("/api/migrate/batches/preview", {
@@ -83,9 +89,7 @@
 				{#if left?.csv || preview.decisions.lookupUnavailable}
 					<button class="policy-action" type="button" onclick={() => { result = undefined; refresh++; }}>Check again</button>
 				{/if}
-				{#if !left || left.mode === "ghost" || preview.decisions.manual}
-					<a class="policy-action" href={`/mannequins?${new URLSearchParams({target: controller.targetProfileId, org: controller.targetOrg})}`}>{left?.mode === "ghost" ? "Review in Mappings" : "Review mappings"}</a>
-				{/if}
+				<a class="policy-action" href={reviewUrl}>Review suggestions</a>
 				<button type="submit" disabled={!!blocked || controller.submitting || !controller.readyForSubmission} class="rounded-md bg-green-600 px-3 py-2 text-white disabled:cursor-not-allowed disabled:bg-gray-800 disabled:text-gray-500">Start migration</button>
 			</div>
 		{/if}

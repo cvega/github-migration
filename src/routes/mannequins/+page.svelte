@@ -5,14 +5,18 @@
 	import { page } from "$app/state";
 	import Octicon from "$lib/components/Octicon.svelte";
 	import { MAX_CSV_ROWS } from "$lib/migrate/csv-limits";
+	import { mappingParts } from "$lib/source/mapping-key";
 	import DecisionFields from "./DecisionFields.svelte";
 	import DraftExport from "./DraftExport.svelte";
 	import MappingPanel from "./MappingPanel.svelte";
+	import Suggestions from "./Suggestions.svelte";
 
 	let { data, form } = $props();
 	type RowEditor = { row: (typeof data.identityMappings)[number]; trigger: HTMLButtonElement };
 	let interactive = $state(false);
 	onMount(() => { interactive = true; });
+	let initialName = $state("");
+	let initialSource = $state("");
 	let manualName = $state("");
 	let teams = $state(false);
 	let editor = $state.raw<"manual" | "csv" | "export" | RowEditor | null>(null);
@@ -106,7 +110,21 @@
 <svelte:head><title>Mappings - GitHub Migration Toolkit</title></svelte:head>
 <div class="mx-auto max-w-5xl space-y-5" class:panel-open={editor === "manual" && scope && panelSources.length}>
 	<header><h1 class="text-2xl font-semibold text-gray-50">Mappings</h1>
-		<p class="mt-1 text-sm text-gray-400">Match source users and teams to GitHub identities across repositories.</p></header>
+		<p class="mt-1 text-sm text-gray-400">{data.review ? "Suggestions come from the selected projects and GHES. Saved decisions apply to later imports to this GHES instance." : "Match source users and teams to GitHub identities across repositories."}</p></header>
+  {#if data.review && data.organization}
+    <Suggestions review={data.review} destination={data.target.webUrl} org={data.organization} action={action("approveSuggestions")} {busy} {submit}
+      change={async (row) => {
+        teams = row.group === "Teams"; selection = key({target:data.target.id,organization:data.organization!});
+        initialSource = data.review!.source; initialName = mappingParts(row.sourceIdentity)?.name ?? row.login; editor = "manual";
+        await tick(); document.getElementById("mapping-source")?.focus();
+      }} />
+  {:else if data.reports.length}
+    <nav aria-label="Review suggestions" class="flex flex-wrap gap-3 text-sm"><strong>Review suggestions</strong>
+      {#each data.reports as report (report.id)}
+        <a class="text-blue-400 underline" href={`/mannequins?${new URLSearchParams({target:data.target.id,org:data.organization!,provider:report.sourceProvider,sourceOrigin:new URL(report.sourceApiUrl).origin,run:report.id})}`}>{report.namespace} · {new URL(report.sourceApiUrl).host}</a>
+      {/each}
+    </nav>
+  {/if}
 	<fieldset class="flex flex-wrap items-center gap-2 rounded-md border border-gray-700 bg-gray-900 px-4 py-3"><legend class="sr-only">Mapping type</legend>
 		{#each (scope?.platform === "ghec" ? [false] : [false, true]) as isTeam (isTeam)}
 			<button type="button" disabled={!interactive || busy} aria-pressed={teams === isTeam} onclick={() => {teams = isTeam; editor = null;}}
@@ -143,7 +161,7 @@
 		{/if}
 		<button type="button" class="secondary" disabled={!interactive || !options.length || busy} onclick={() => editor = "export"}>Export CSV</button>
 		<button type="button" class="secondary" disabled={!interactive || !options.length || busy} onclick={() => editor = "csv"}>Import CSV</button>
-		<button type="button" bind:this={addButton} hidden={editor === "manual"} class="primary" disabled={!interactive || !options.length || busy} onclick={() => editor = "manual"}>Add {kind} mapping</button>
+		<button type="button" bind:this={addButton} hidden={editor === "manual"} class="primary" disabled={!interactive || !options.length || busy} onclick={() => {initialName = ""; initialSource = ""; editor = "manual";}}>Add {kind} mapping</button>
 	</div>
 	<noscript><p class="text-sm text-gray-400">Enable JavaScript to add, import, or edit mappings and to switch mapping type.</p></noscript>
 	{#if !options.length}<p class="text-sm text-gray-400">{teams ? "Team merges are supported for GHES imports only." : "No target organizations configured."} <a href="/setup#targets" class="text-blue-400">Open Setup</a></p>{/if}
@@ -193,7 +211,7 @@
 			{/if}
 		</form>
 	{:else if editor === "manual" && scope && panelSources.length}
-		<MappingPanel destination={scope} scopes={data.scopes} sources={panelSources} team={teams} action={action("saveMappings")} {submit} close={closeEditor} {busy} />
+		{#key initialName + initialSource}<MappingPanel {initialName} {initialSource} destination={scope} scopes={data.scopes} sources={panelSources} team={teams} action={action("saveMappings")} {submit} close={closeEditor} {busy} />{/key}
 	{:else if editor && scope}
 		<form method="POST" enctype="multipart/form-data" action={action("saveMappings")} use:enhance={submit} class="space-y-3 rounded-md border border-gray-700 bg-gray-900 p-4">
 			<h3 class="font-semibold">{editor === "csv" ? `Import ${kind} mappings` : `Add ${kind} mapping`}</h3>

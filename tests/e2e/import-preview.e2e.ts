@@ -121,7 +121,7 @@ for (const width of [1440, 390]) {
 		await expect(launch).toBeDisabled();
 		await expect(page.getByText(message)).toBeVisible();
 		await expect(page.getByText(/Profile coverage is incomplete/)).toBeVisible();
-		await page.getByRole("link", { name: "Review mappings" }).focus();
+		await page.getByRole("link", { name: "Review suggestions" }).focus();
 		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 		await page.screenshot({ path: info.outputPath(`gitlab-readiness-${width}.png`), fullPage: true });
 		decisions = { complete: false, message: null };
@@ -175,4 +175,34 @@ for (const width of [1440, 390]) {
 		await expect(launch).toBeEnabled();
 		await page.screenshot({path:info.outputPath(`ghost-${width}.png`), fullPage:true});
 	});
+}
+
+for (const width of [1440,390]) {
+  test(`grouped mapping suggestions at ${width}px`, async ({page}, info) => {
+    await page.setViewportSize({width,height:900});
+    const hydrated=page.waitForRequest("**/api/rate-limits");
+    await page.goto("/migrate"); await hydrated;
+    await page.route("**/mannequins/__data.json*", async route=>{
+      const response=await route.fetch();
+      const payload=await response.json();
+      const node=payload.nodes.findLast((n:{type:string})=>n?.type==="data");
+      const data=parse(JSON.stringify(node.data));
+      const fixture=[
+        ["Matched to an existing GHES account","John Smith","jsmith","JSmith","Map to @JSmith · Same login: jsmith"],
+        ["Left the company","Raj Patel","rpatel","RPatel","Map to @RPatel (suspended) · Same login: rpatel"],
+        ["Needs your choice","Min Kim","mkim",null,"Choose an existing GHES account"],
+        ["Teams","platform-oncall","platform-oncall","platform-oncall","Create bitbucket-migration-test/platform-oncall"],
+      ];
+      data.review={source:"GitLab · gitlab.example.com",intent:"fixture",count:3,complete:true,date:"2026-12-08",repos:[`platform/${longName}`],rows:fixture.map(([group,name,login,targetLogin,detail])=>({group,name,login,targetLogin,detail,sourceIdentity:JSON.stringify(["https://gitlab.example.com/api/v4",login]),decision:"map"}))};
+      node.data=JSON.parse(stringify(data)); await route.fulfill({response,json:payload});
+    });
+    await page.evaluate(()=>{const a=document.createElement("a");a.href="/mannequins?target=enterprise&org=bitbucket-migration-test";document.body.append(a);a.click();a.remove();});
+    const approve=page.getByRole("button",{name:"Approve 3 suggestions"});
+    await expect(approve).toBeEnabled(); await approve.focus();
+    await expect(page.getByText("Still need a decision: mkim")).toBeVisible();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await page.screenshot({path:info.outputPath(`mapping-suggestions-${width}.png`),fullPage:true});
+    await page.getByRole("button",{name:"Change mapping for Min Kim"}).press("Enter");
+    await expect(page.getByLabel("Username",{exact:true})).toHaveValue("mkim");
+  });
 }

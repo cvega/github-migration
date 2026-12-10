@@ -25,7 +25,7 @@ type ProfileIdentity = {
   accountId?: string;
 };
 
-function authorizedRepositories(
+export function authorizedRepositories(
   run: ReturnType<typeof latestSourceReports>[number],
   target: Target,
   org: string,
