@@ -28,6 +28,7 @@ import {
   updateGhesImportJobCheckpoint,
 } from "../database/import-jobs";
 import { getMigration, updateCheckpoint } from "../database/migrations";
+import { type CheckedArchive, ExporterArchiveRefused } from "../exporters/archive-credential";
 import { hashArchive } from "../exporters/docker";
 import { ExporterSourceResolutionError } from "../exporters/source-host";
 import {
@@ -275,6 +276,7 @@ interface ImportRun {
 /** A run whose target configuration and source were validated. */
 interface StartedImport extends ImportRun {
   config: GhesTargetConnectionConfig;
+  checkedArchive?: CheckedArchive;
   archived: Record<"user" | "team", Set<unknown>>;
   exportedTeams: Map<unknown, unknown>;
   organizationLogins: Map<unknown, string | null>;
@@ -592,6 +594,18 @@ async function connectAppliance(run: StartedImport, archivePath: string): Promis
   return { ssh, remoteArchivePath: ssh.remoteArchivePath(archivePath) };
 }
 
+async function scanBeforeUpload(run: StartedImport, job: GhesImportJob) {
+  try {
+    run.checkedArchive = await run.worker.scanArchive?.(job.archivePath!, run.signal);
+    if (run.checkedArchive && run.checkedArchive.sha256 !== job.archiveSha256)
+      throw new ExporterArchiveRefused();
+  } catch (error) {
+    // Recovery may follow an earlier, interrupted SCP to this appliance.
+    if (job.phase === "transferring") throw new SavedArchiveReview();
+    throw error;
+  }
+}
+
 async function transferArchive(
   run: StartedImport,
   appliance: Appliance,
@@ -614,7 +628,12 @@ async function transferArchive(
     .query("SELECT 1 FROM ghes_import_jobs WHERE id = ? AND missing_team_grants IS NOT NULL")
     .get(job.id);
   const sha = planned ? job.archiveSha256! : undefined;
-  appliance.remoteArchivePath = await appliance.ssh.uploadArchive(archivePath, run.signal, sha);
+  appliance.remoteArchivePath = await appliance.ssh.uploadArchive(
+    archivePath,
+    run.signal,
+    sha,
+    run.checkedArchive,
+  );
   return true;
 }
 
@@ -1191,6 +1210,7 @@ async function executeShared(
       : await openGroupArchive(run, members, saved);
   let allowUpload: (() => boolean) | undefined;
   if (!continuing) {
+    await scanBeforeUpload(run, job);
     const result = await checkGroupedExportBeforeUpload(
       claims,
       run.source.provider,
@@ -1268,8 +1288,17 @@ function stoppedBeforeGroupUpload(job: GhesImportJob, error: unknown, signal?: A
   if (error instanceof ReconciliationRequiredError || error instanceof ExporterOwnershipError)
     return false;
   if (job.phase === "archive_ready" || job.phase === "archive_review")
-    return signal?.aborted || (isKnownFailure(error) && error.code === "appliance-capacity");
-  if (job.phase === "exporting") return signal?.aborted || error instanceof ExportFailedError;
+    return (
+      signal?.aborted ||
+      error instanceof ExporterArchiveRefused ||
+      (isKnownFailure(error) && error.code === "appliance-capacity")
+    );
+  if (job.phase === "exporting")
+    return (
+      signal?.aborted ||
+      error instanceof ExportFailedError ||
+      error instanceof ExporterArchiveRefused
+    );
   return (
     (job.phase === "failed" && error instanceof ExportFailedError) ||
     (job.phase === "cancelled" && error instanceof DOMException && error.name === "AbortError")
@@ -1621,6 +1650,8 @@ async function importFromCheckpoint(run: StartedImport, opened: GhesImportJob): 
     throw new Error("GHES import archive checkpoint is missing");
   }
   if (job.phase === "archive_ready") await releaseExporter(run, job);
+  if (["archive_ready", "archive_review", "transferring"].includes(job.phase))
+    await scanBeforeUpload(run, job);
   const checkDecisionsBeforeUpload = [
     "archive_ready",
     "archive_review",
@@ -1658,6 +1689,7 @@ interface ImportFailure {
 function namesItsCause(error: unknown): error is Error {
   return (
     error instanceof ChangedArchiveUpload ||
+    error instanceof ExporterArchiveRefused ||
     error instanceof GhesImportDiagnostic ||
     error instanceof GhesMigratorBusyError ||
     error instanceof ExporterOwnershipError

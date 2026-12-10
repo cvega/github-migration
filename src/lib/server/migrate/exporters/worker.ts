@@ -51,6 +51,10 @@ export class ExporterOwnershipError extends Error {
 }
 
 export interface ExporterWorker {
+  scanArchive?(
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<import("./archive-credential").CheckedArchive>;
   resolveSourceHost?(url: string): Promise<string | null>;
   identify?(request: ExporterArchiveRequest): string;
   prepare?(

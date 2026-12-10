@@ -1,8 +1,5 @@
-import { createReadStream } from "node:fs";
-import { pipeline } from "node:stream/promises";
-import { createGunzip } from "node:zlib";
 import { stringify } from "csv-stringify/sync";
-import { extract } from "tar-stream";
+import { walkArchive } from "../exporters/archive-stream";
 
 const models = {
   organizations: "organization",
@@ -40,17 +37,18 @@ export async function readManifests(
   visitEntry?: (name: string, type: string) => void,
   digest?: Bun.CryptoHasher,
 ) {
-  const tar = extract();
   let total = 0;
-  const parse = async () => {
-    for await (const entry of tar) {
+  await walkArchive(
+    path,
+    signal,
+    async (entry) => {
       visitEntry?.(entry.header.name, entry.header.type ?? "file");
       const name = /^(?:\.\/)?(organizations|repositories|users|teams)_\d+\.json$/.exec(
         entry.header.name,
       )?.[1];
       if (!name || (ownershipOnly && name !== "repositories" && name !== "organizations")) {
         entry.resume();
-        continue;
+        return;
       }
       total += entry.header.size;
       if (
@@ -73,17 +71,13 @@ export async function readManifests(
         if (error instanceof SyntaxError) throw new ManifestError("Invalid mapping manifest JSON");
         throw new ManifestError(error instanceof Error ? error.message : "Invalid manifest");
       }
-    }
-  };
-  const input = createReadStream(path);
-  if (digest) input.on("data", (chunk) => digest.update(chunk));
-  await Promise.all([
-    pipeline(input, createGunzip(), tar, { signal }),
-    parse().catch((error) => {
-      tar.destroy(error);
-      throw error;
-    }),
-  ]);
+    },
+    digest
+      ? (chunk) => {
+          digest.update(chunk);
+        }
+      : undefined,
+  );
 }
 
 function manifestUrl(row: unknown) {

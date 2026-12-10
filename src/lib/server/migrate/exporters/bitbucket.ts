@@ -25,6 +25,7 @@ export class BitbucketExporterWorker extends DockerExporterWorker {
       config,
       {
         provider: "bitbucket-server",
+        credential: { user: config.bitbucketUsername, token: config.bitbucketPassword },
         jobPrefix: "gh-migrate-bbs",
         displayName: "bbs-exporter",
         validate(request) {

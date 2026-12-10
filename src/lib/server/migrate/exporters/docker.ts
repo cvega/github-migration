@@ -4,6 +4,7 @@ import { lstat, rm, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { childProcessEnvironment, config } from "$lib/server/core/config";
 import type { ExporterSandboxPolicy } from "$lib/server/core/exporter-sandbox";
+import { scanExporterArchive } from "./archive-credential";
 import { exporterHostOverride } from "./source-host";
 import { exportReservation, releaseStaging, reserveStaging } from "./staging";
 import type {
@@ -40,7 +41,7 @@ export interface DockerExporterDependencies {
     signal?: AbortSignal,
     environment?: Record<string, string>,
   ): Promise<CommandResult>;
-  hash(path: string, signal?: AbortSignal): Promise<string>;
+  scanArchive: typeof scanExporterArchive;
   stat(path: string): Promise<{ isFile(): boolean; isSymbolicLink(): boolean }>;
   statDirectory(path: string): Promise<{ isDirectory(): boolean; uid: number; gid: number }>;
   remove(path: string): Promise<void>;
@@ -49,6 +50,7 @@ export interface DockerExporterDefinition {
   provider: ExporterSourceProvider;
   jobPrefix: string;
   displayName: string;
+  credential: { user: string; token: string };
   validate?(request: ExporterArchiveRequest): void;
   command(
     request: ExporterArchiveRequest,
@@ -139,16 +141,14 @@ function defaults(): DockerExporterDependencies {
     },
     releaseStaging,
     run,
-    hash: hashArchive,
+    scanArchive: scanExporterArchive,
     stat: lstat,
     statDirectory: stat,
     remove: (path) => rm(path, { force: true }),
   };
 }
 function failure(name: string, action: string, result: CommandResult): Error {
-  return new Error(
-    `${name} container ${action} failed: ${result.stderr.trim() || result.stdout.trim() || `exit code ${result.exitCode}`}`,
-  );
+  return new Error(`${name} container ${action} failed: exit code ${result.exitCode}`);
 }
 
 /** Parses NAME=value entries; the value may itself contain "=". */
@@ -168,6 +168,29 @@ export class DockerExporterWorker implements ExporterWorker {
     readonly definition: DockerExporterDefinition,
     readonly dependencies: DockerExporterDependencies = defaults(),
   ) {}
+  scanArchive(path: string, signal?: AbortSignal) {
+    const { user, token } = this.definition.credential;
+    return this.dependencies.scanArchive(path, user, token, signal);
+  }
+  private async runCommand(
+    args: string[],
+    signal?: AbortSignal,
+    environment?: Record<string, string>,
+  ) {
+    try {
+      const result = await this.dependencies.run(args, signal, environment);
+      const { token } = this.definition.credential;
+      if (!token) return result;
+      return {
+        exitCode: result.exitCode,
+        stdout: result.stdout.replaceAll(token, "[redacted]"),
+        stderr: result.stderr.replaceAll(token, "[redacted]"),
+      };
+    } catch {
+      signal?.throwIfAborted();
+      throw new Error("Exporter runtime command failed");
+    }
+  }
   resolveSourceHost(url: string) {
     return this.dependencies.resolveSourceHost(url);
   }
@@ -251,6 +274,7 @@ export class DockerExporterWorker implements ExporterWorker {
       "--label",
       `${OWNER_LABEL}=${request.migrationId}`,
       "--read-only",
+      "--log-driver=none",
       "--user",
       `${archiveDirectory.uid}:${archiveDirectory.gid}`,
       "--tmpfs",
@@ -284,19 +308,19 @@ export class DockerExporterWorker implements ExporterWorker {
     environment: Record<string, string>,
     signal?: AbortSignal,
   ): Promise<void> {
-    const created = await this.dependencies.run(createArgs, signal, environment);
+    const created = await this.runCommand(createArgs, signal, environment);
     if (created.exitCode !== 0) throw failure(this.definition.displayName, "create", created);
     const id = created.stdout.trim();
     if (!CONTAINER_ID.test(id)) throw new ExporterOwnershipError();
     await this.dependencies.remove(resolve(this.config.archiveDirectory, archiveName));
-    const started = await this.dependencies.run([this.config.exporterRuntime, "start", id], signal);
+    const started = await this.runCommand([this.config.exporterRuntime, "start", id], signal);
     if (started.exitCode !== 0) throw failure(this.definition.displayName, "start", started);
   }
 
   private async ownedContainer(jobId: string, migrationId: string, signal?: AbortSignal) {
     let result: CommandResult;
     try {
-      result = await this.dependencies.run(
+      result = await this.runCommand(
         [
           this.config.exporterRuntime,
           "inspect",
@@ -353,13 +377,13 @@ export class DockerExporterWorker implements ExporterWorker {
     return {
       jobId,
       state: "succeeded",
-      archive: { path, sha256: await this.dependencies.hash(path, signal) },
+      archive: { path, sha256: (await this.scanArchive(path, signal)).sha256 },
     };
   }
   async cancel(jobId: string, migrationId: string, signal?: AbortSignal): Promise<void> {
     const container = await this.ownedContainer(jobId, migrationId, signal);
     if (!container) return;
-    const result = await this.dependencies.run(
+    const result = await this.runCommand(
       [this.config.exporterRuntime, "stop", "--time", "30", container.id],
       signal,
     );
@@ -370,7 +394,7 @@ export class DockerExporterWorker implements ExporterWorker {
     const container = await this.ownedContainer(jobId, migrationId, signal);
     if (!container)
       return this.dependencies.releaseStaging(this.config.archiveDirectory, migrationId);
-    const result = await this.dependencies.run(
+    const result = await this.runCommand(
       [this.config.exporterRuntime, "rm", "--force", container.id],
       signal,
     );

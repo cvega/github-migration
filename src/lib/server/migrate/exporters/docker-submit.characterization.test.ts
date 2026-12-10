@@ -59,7 +59,7 @@ function harness(
       }
       return { exitCode: 0, stdout: "", stderr: "" };
     },
-    hash: async () => "0".repeat(64),
+    scanArchive: async () => ({ sha256: "0".repeat(64), verify: () => true }),
     stat: async () => ({ isFile: () => true, isSymbolicLink: () => false }),
     statDirectory: async (path) => {
       operations.push(`stat:${path}`);
@@ -84,6 +84,7 @@ function harness(
     {
       provider: "gitlab",
       jobPrefix: "gh-migrate-gl",
+      credential: { user: "synthetic-user", token: "synthetic-marker" },
       displayName: "GitLab",
       validate: options.validate,
       command: (_request, output) => ({
@@ -114,6 +115,7 @@ test("submit creates the sandboxed container, clears a stale archive, then start
       "--label",
       "com.github-migration.migration-id=Migration 7",
       "--read-only",
+      "--log-driver=none",
       "--user",
       "7:8",
       "--tmpfs",
@@ -180,8 +182,8 @@ test.each([
 test.each([
   {
     name: "a failed create",
-    create: { exitCode: 125, stdout: "", stderr: "image missing\n" },
-    error: "GitLab container create failed: image missing",
+    create: { exitCode: 125, stdout: "", stderr: "synthetic-marker\n" },
+    error: "GitLab container create failed: exit code 125",
     writes: ["create"],
   },
   {
@@ -198,8 +200,8 @@ test.each([
   },
   {
     name: "a failed start",
-    start: { exitCode: 1, stdout: "start output" },
-    error: "GitLab container start failed: start output",
+    start: { exitCode: 1, stdout: "synthetic-marker" },
+    error: "GitLab container start failed: exit code 1",
     writes: ["create", "remove:/srv/archives/gh-migrate-gl-migration-7.tar.gz", "start"],
   },
 ])("submit cleans up the owned container after $name", async ({ create, start, error, writes }) => {
