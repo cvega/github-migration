@@ -12,7 +12,7 @@ interface Selection {
   sourceProvider: ExporterSourceProvider;
   sourceWebUrl: string;
   targetWebUrl: string;
-  visitIdentity?: (kind: "user" | "team", url: unknown) => void;
+  visitIdentity?: (kind: "user" | "team", url: unknown, record: unknown) => void;
   repositories: readonly { path: string; visibility: Visibility }[];
 }
 
@@ -93,7 +93,7 @@ async function readGroup(
         if (!item || typeof item !== "object") throw new Error("Invalid shared export manifest");
         const row = item as ArchiveRow;
         if (model === "users" || model === "teams")
-          visitIdentity?.(model === "users" ? "user" : "team", row.url);
+          visitIdentity?.(model === "users" ? "user" : "team", row.url, row);
         else if (model === "organizations") owners.add(row.url);
         else {
           if (typeof row.url !== "string")

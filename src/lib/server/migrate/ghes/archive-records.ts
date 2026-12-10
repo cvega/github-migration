@@ -109,7 +109,7 @@ function repositoryRecords(records: unknown[]) {
 export async function inspectRepositoryArchive(
   path: string,
   signal?: AbortSignal,
-  visitIdentity?: (kind: "user" | "team", url: unknown) => void,
+  visitIdentity?: (kind: "user" | "team", url: unknown, record: unknown) => void,
 ) {
   const organizations: unknown[] = [];
   const repositories: { owner: unknown; url: unknown; name: unknown }[] = [];
@@ -123,7 +123,7 @@ export async function inspectRepositoryArchive(
           const url = manifestUrl(row);
           if (typeof url !== "string" || !url.isWellFormed())
             throw new Error("Invalid archive identity");
-          visitIdentity?.(models[name], url);
+          visitIdentity?.(models[name], url, row);
         }
         return;
       }

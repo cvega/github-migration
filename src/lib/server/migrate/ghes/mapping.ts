@@ -126,7 +126,7 @@ export function checkGhesRows(csv: string, source: GhesCsvSource, sourceKind: st
   parseRows(csv, { source, sourceKind });
 }
 
-function targetUrl(webUrl: string, ...segments: string[]): string {
+export function targetUrl(webUrl: string, ...segments: string[]): string {
   return `${webUrl.replace(/\/+$/, "")}/${segments.map(encodeURIComponent).join("/")}`;
 }
 
@@ -371,8 +371,9 @@ export function buildGhesMigrationMap(
       row[actionColumn] = "map";
     } else if (row.model_name === "team") {
       const team = approvedTeam(row, teamMappings);
+      if (team.decision === "create") continue;
       row.target_url = targetUrl(webUrl, "orgs", targetOrg, "teams", team.target);
-      row[actionColumn] = team.decision === "create" ? "import" : "merge";
+      row[actionColumn] = "merge";
     } else if (row.model_name === "user") {
       throw new Error(
         "GHES user conflict requires a target URL; add an approved user mapping in Mappings before restarting.",
@@ -422,12 +423,14 @@ export function unconfirmedMappings(
   applied: ReadonlySet<string>,
   archived: Record<"user" | "team", Set<unknown>>,
   name: NameRecord,
+  creates: Iterable<MappingRow> = [],
 ): string[] {
   const expected = new Map<string, MappingRow>();
   const key = (row: MappingRow) => row.model_name + "\0" + row.source_url;
   const identity = (row: MappingRow) => row.model_name === "user" || row.model_name === "team";
   for (const mapping of applied)
     for (const row of parseRows(mapping).filter(identity)) expected.set(key(row), row);
+  for (const row of creates) expected.set(key(row), row);
   const failures = new Set<string>();
   for (const kind of ["user", "team"] as const) {
     for (const url of archived[kind]) {
