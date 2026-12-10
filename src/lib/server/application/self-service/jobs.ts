@@ -91,7 +91,11 @@ export const ownBatchSelection = z.strictObject({
   groupRepositories: z.boolean().optional(),
 });
 
-export function submitOwnBatch(userId: string, selection: z.infer<typeof ownBatchSelection>) {
+export function submitOwnBatch(
+  userId: string,
+  selection: z.infer<typeof ownBatchSelection>,
+  policyPeople?: CreateMigrationRequest["policyPeople"],
+) {
   if (!ownBatchSelection.safeParse(selection).success) throw denied();
   const grant = listGrants(userId).find((g) => g.id === selection.grantId);
   if (!grant?.canMigrate) throw denied();
@@ -100,7 +104,7 @@ export function submitOwnBatch(userId: string, selection: z.infer<typeof ownBatc
     // Match exactly; do not normalize user input into an authorized name.
     if (targets.has(repo.toLowerCase())) throw denied();
     targets.add(repo.toLowerCase());
-    return requestFor(grant, repo);
+    return { ...requestFor(grant, repo), policyPeople };
   });
   const batch = enqueueOwnedBatch(userId, requests);
   recordAuditEvent({

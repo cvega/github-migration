@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import * as decisions from "$lib/server/application/migrations/profile-decisions";
 import { assignGrant, listGrants } from "$lib/server/application/self-service/grants";
 import * as jobs from "$lib/server/application/self-service/jobs";
 import {
@@ -6,6 +7,7 @@ import {
   listOwnProfileRuns,
 } from "$lib/server/application/self-service/profiles";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import * as organizations from "$lib/server/core/target-organizations";
 import { settleProfileInventoryRun } from "$lib/server/profile/database/inventories";
 import { createProfileRun } from "$lib/server/profile/database/runs";
 import { DOMAIN_STORES } from "$lib/server/schemas";
@@ -201,10 +203,7 @@ test("profile submission rejects destination overrides, missing paths, read-only
     const response = await POST(event("mine", "", { repos: ["direct"], grantId }));
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({ id: "batch" });
-    expect(submit).toHaveBeenCalledWith("alice", {
-      grantId,
-      repos: ["direct"],
-    });
+    expect(submit).toHaveBeenCalledWith("alice", { grantId, repos: ["direct"] }, undefined);
   } finally {
     submit.mockRestore();
     targetRead.mockRestore();
@@ -221,6 +220,42 @@ test("profile submission rejects destination overrides, missing paths, read-only
   expect((await POST(event("mine", "", { repos: ["direct"], grantId }))).status).toBe(403);
   getDb().run("DELETE FROM self_service_grants");
   expect((await POST(event("mine", "", { repos: ["direct"] }))).status).toBe(404);
+});
+
+test("policy feedback is scoped to the admitted grant and suppresses private CSV names", async () => {
+  snapshot("mine", [`${grant.namespace}/direct`]);
+  const grantId = listGrants("alice")[0]!.id;
+  const selection = () => POST(event("mine", "", { repos: ["direct"], grantId }));
+  using administration = spyOn(organizations, "targetAdministrationError").mockResolvedValue(null);
+  using policy = spyOn(decisions, "profileDecisions").mockResolvedValue({
+    policyPeople: [],
+    decisions: {
+      complete: true,
+      message: "1 person who left needs a suspended account on GHES",
+      manual: undefined,
+      lookupUnavailable: undefined,
+      left: {
+        mode: "suspended",
+        host: "ghes.example",
+        heading: "1 person who left needs a suspended account on GHES",
+        existing: 0,
+        csv: "private-person",
+      },
+    },
+  });
+  const response = await selection();
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({
+    error:
+      "1 person who left needs a suspended account on GHES. Ask an administrator to create the missing suspended accounts, then try again.",
+  });
+  expect(policy).toHaveBeenCalledTimes(1);
+  administration.mockImplementationOnce(async () => {
+    getDb().run("UPDATE self_service_grants SET can_migrate=0");
+    return null;
+  });
+  expect((await selection()).status).toBe(403);
+  expect(policy).toHaveBeenCalledTimes(1);
 });
 
 test("report submissions reject ambiguous, cross-source and read-only choices before creating jobs", async () => {

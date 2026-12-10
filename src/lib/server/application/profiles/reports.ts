@@ -18,6 +18,7 @@ import {
   getProfileStatus,
 } from "$lib/server/profile/service";
 import { getSourceProviderAdapter } from "$lib/source-provider";
+import { profileDecisions } from "../migrations/profile-decisions";
 import { operationResult } from "../operation-result";
 import { parseProfileDetailOptions } from "./query";
 
@@ -128,7 +129,27 @@ export async function submitProfileSelection(id: string, request: Request, local
   const targetError = await targetAdministrationError(grant);
   if (targetError) return operationResult({ error: targetError }, { status: 403 });
   try {
-    const batch = submitOwnBatch(locals.user.id, selection.data);
+    const stillGranted = () =>
+      resolveOwnProfile(locals.user!.id, id)?.grants.some((g) => g.id === grantId && g.canMigrate);
+    if (!stillGranted())
+      return operationResult({ error: "Migration not permitted" }, { status: 403 });
+    const policy = await profileDecisions({
+      ...grant,
+      profileRunId: id,
+      repos: selection.data.repos.map((name) => `${grant.namespace}/${name}`),
+    });
+    if (!stillGranted())
+      return operationResult({ error: "Migration not permitted" }, { status: 403 });
+    if (policy?.decisions.message) {
+      const action =
+        policy.decisions.left?.mode === "unset"
+          ? "Ask an administrator to choose the People who left setting for this target."
+          : policy.decisions.left?.mode === "suspended"
+            ? "Ask an administrator to create the missing suspended accounts, then try again."
+            : "Ask an administrator to review the mappings for this selection, then try again.";
+      return operationResult({ error: `${policy.decisions.message}. ${action}` }, { status: 409 });
+    }
+    const batch = submitOwnBatch(locals.user.id, selection.data, policy?.policyPeople);
     return operationResult({ id: batch.batchId }, { status: 201 });
   } catch {
     return operationResult(

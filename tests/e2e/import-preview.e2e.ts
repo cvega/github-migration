@@ -134,3 +134,45 @@ for (const width of [1440, 390]) {
 		await expect(page.getByText("All people and teams are mapped")).toBeVisible();
 	});
 }
+
+for (const width of [1440, 390]) {
+	test(`people who left policy at ${width}px`, async ({ page }, info) => {
+		await page.setViewportSize({ width, height: 900 });
+		const host = "ghes.example";
+		const sourceRepo = `PLATFORM/${longName}`;
+		let left: NonNullable<NonNullable<BatchImportPreview["decisions"]>["left"]> = {
+			mode: "unset", host, heading: "54 people in this batch left the company",
+		};
+		await page.route("**/api/migrate/batches/preview", route => route.fulfill({ json: {
+			repositoryCount: 1,
+			imports: left.mode === "ghost" ? [{sizeBytes: 500, oversized: false, repositories: [{sourceRepo, targetRepo: longName, sizeBytes: 500}]}] : [],
+			decisions: {complete: true, message: left.mode === "ghost" ? null : left.heading, left},
+		} }));
+		await openWorkflow(page);
+		await page.getByRole("textbox", { name: /Repository list/ }).fill(sourceRepo);
+		for (const step of ["source access", "target", "options", "readiness"]) {
+			await page.getByRole("button", { name: `Continue to ${step}` }).click();
+		}
+		const launch = page.getByRole("button", { name: "Start migration" });
+		await expect(launch).toBeDisabled();
+		await expect(page.getByRole("link", {name:"Choose in Setup"})).toHaveAttribute("href", "/setup#targets");
+		await page.screenshot({path:info.outputPath(`unset-${width}.png`), fullPage:true});
+		left = { mode: "suspended", host, existing: 17, heading: "37 people who left need a suspended account on GHES",
+			csv: "source,source username,name,email,GHES login to create\nsource,former,Former,,former" };
+		await page.getByRole("button", { name: "Back", exact: true }).click();
+		await page.getByRole("button", { name: "Continue to readiness" }).click();
+		await expect(launch).toBeDisabled();
+		const download = page.waitForEvent("download");
+		await page.getByRole("link", {name:"Download list (CSV)"}).click();
+		expect((await download).suggestedFilename()).toBe("suspended-accounts.csv");
+		const check = page.getByRole("button", {name:"Check again"});
+		await check.focus();
+		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+		await page.screenshot({path:info.outputPath(`suspended-${width}.png`), fullPage:true});
+		left = {mode:"ghost", host, heading:"54 people who left will be mapped to ghost"};
+		await check.press("Enter");
+		await expect(page.getByText(left.heading)).toBeVisible();
+		await expect(launch).toBeEnabled();
+		await page.screenshot({path:info.outputPath(`ghost-${width}.png`), fullPage:true});
+	});
+}

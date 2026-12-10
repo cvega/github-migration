@@ -7,6 +7,7 @@ import { reportedKey, sourceIdentityText } from "../source-identity";
 export interface ApprovedIdentity {
   target: string;
   decision: GhesDecision;
+  requireSuspended?: boolean;
 }
 
 export type ApprovedIdentities = Pick<ReadonlyMap<string, ApprovedIdentity>, "get">;

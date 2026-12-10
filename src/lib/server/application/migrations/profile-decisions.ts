@@ -1,50 +1,142 @@
+import { stringify } from "csv-stringify/sync";
 import type { BatchMigrationRequest, CreateMigrationRequest } from "$lib/migrate/types";
+import { classifyGhesPeople } from "$lib/server/application/identity-mappings/classify-people";
 import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
 import { resolveEffectiveSourceApiUrl } from "$lib/server/migrate/ports/source-runtime";
 import { selectedRepositoryIdentities } from "$lib/server/profile/database/inventories";
-import { getMigrationExecutor } from "$lib/source-provider";
+import { mappingSource } from "$lib/source/mapping-key";
+import { groupedImportProvider } from "$lib/source-provider";
 
-export function profileDecisions(body: BatchMigrationRequest | CreateMigrationRequest) {
+type People = Awaited<ReturnType<typeof classifyGhesPeople>>["people"];
+const countPeople = (n: number) => `${n} ${n === 1 ? "person" : "people"}`;
+
+function peopleWhoLeft(people: People, source: string, host: string) {
+  const unset = people.filter((p) => p.result === "choose-policy").length;
+  if (unset)
+    return {
+      mode: "unset" as const,
+      heading: `${countPeople(unset)} in this batch left the company`,
+      host,
+    };
+  const missing = people.filter((p) => p.result === "needs-suspended-account");
+  if (missing.length) {
+    const csv = stringify(
+      missing.map((p) => [source, p.login, p.displayName, p.email, p.login]),
+      {
+        header: true,
+        columns: ["source", "source username", "name", "email", "GHES login to create"],
+        escape_formulas: true,
+      },
+    );
+    return {
+      mode: "suspended" as const,
+      heading: `${countPeople(missing.length)} who left ${missing.length === 1 ? "needs" : "need"} a suspended account on GHES`,
+      host,
+      csv,
+      existing: people.filter((p) => p.policySuspended).length,
+    };
+  }
+  const ghost = people.filter((p) => p.result === "ghost").length;
+  if (ghost)
+    return {
+      mode: "ghost" as const,
+      heading: `${countPeople(ghost)} who left will be mapped to ghost`,
+      host,
+    };
+}
+
+function teamDecisions(
+  targetApi: string,
+  org: string,
+  provider: "gitlab" | "bitbucket-server",
+  api: string,
+  paths: Set<string>,
+  runId?: string,
+) {
+  const approvedTeams = new Set(
+    listIdentityMappings(targetApi, org, new URL(api).origin)
+      .filter(
+        (row) =>
+          row.sourceKind === `ghe-migrator:${provider}:team` &&
+          row.status === "approved" &&
+          row.targetLogin,
+      )
+      .map((row) => row.sourceIdentity),
+  );
+  const rows = selectedRepositoryIdentities(provider, api, [...paths], runId);
+  const teams = new Set(
+    rows
+      .flatMap((row) =>
+        row?.teams.kind === "unavailable"
+          ? []
+          : (row?.teams.records.map((t) => t.sourceIdentity) ?? []),
+      )
+      .filter((key) => !approvedTeams.has(key)),
+  ).size;
+  return {
+    teams,
+    exact: rows.length === paths.size && rows.every((row) => row?.teams.kind === "exact"),
+  };
+}
+
+function admittedPeople(people: People) {
+  const policyPeople: [string, string][] = [];
+  let missing = 0;
+  for (const p of people) {
+    if (p.result === "approved") continue;
+    if (p.result === "ghost" || (p.result === "same-login" && p.policySuspended))
+      policyPeople.push([p.sourceIdentity, p.targetLogin]);
+    else if (p.result !== "choose-policy" && p.result !== "needs-suspended-account") missing++;
+  }
+  return { policyPeople, missing };
+}
+
+export async function profileDecisions(body: BatchMigrationRequest | CreateMigrationRequest) {
   if (!body.sourceProvider) return;
   const target = requireMigrationTargetProfile(body.targetProfileId);
   if (target.platform !== "ghes") return;
   const api = resolveEffectiveSourceApiUrl(body);
-  if (getMigrationExecutor(body.sourceProvider, target.platform, api) !== "gitlab-ghes") return;
+  const provider = groupedImportProvider(body.sourceProvider, target.platform, api);
+  if (!provider) return;
   const paths = new Set(
-    "sourceRepo" in body
-      ? [body.sourceRepo]
-      : (body.items?.map((item) => item.sourceRepo) ?? body.repos),
+    "sourceRepo" in body ? [body.sourceRepo] : (body.items?.map((i) => i.sourceRepo) ?? body.repos),
   );
-  const rows = selectedRepositoryIdentities(
-    body.sourceProvider,
+  const classified = await classifyGhesPeople(
+    target.id,
+    body.targetOrg,
+    { provider, apiUrl: api },
+    paths,
+    body.profileRunId,
+  );
+  const { teams, exact } = teamDecisions(
+    target.apiUrl,
+    body.targetOrg,
+    provider,
     api,
-    [...paths],
-    "profileRunId" in body ? body.profileRunId : undefined,
+    paths,
+    body.profileRunId,
   );
-  const approved = listIdentityMappings(target.apiUrl, body.targetOrg, new URL(api).origin).filter(
-    (row) => row.status === "approved" && row.targetLogin,
+  const complete = classified.status === "exact" && exact;
+  const { policyPeople, missing } = admittedPeople(classified.people);
+  const left = peopleWhoLeft(
+    classified.people,
+    mappingSource(provider, api),
+    new URL(target.apiUrl).host,
   );
-  let complete = rows.length === paths.size;
-  const remaining = (kind: "people" | "teams", sourceKind: string) => {
-    const decisions = new Set(
-      approved.filter((row) => row.sourceKind === sourceKind).map((row) => row.sourceIdentity),
-    );
-    const missing = new Set<string>();
-    for (const row of rows) {
-      const observation = row?.[kind];
-      if (observation?.kind !== "exact") complete = false;
-      if (!observation || observation.kind === "unavailable") continue;
-      for (const { sourceIdentity } of observation.records)
-        if (!decisions.has(sourceIdentity)) missing.add(sourceIdentity);
-    }
-    return missing.size;
-  };
-  const people = remaining("people", "ghe-migrator:gitlab");
-  const teams = remaining("teams", "ghe-migrator:gitlab:team");
-  const message =
-    people || teams
-      ? `${people} ${people === 1 ? "person" : "people"} and ${teams} ${teams === 1 ? "team" : "teams"} in this batch need a decision`
+  const manual =
+    missing || teams
+      ? `${countPeople(missing)} and ${teams} ${teams === 1 ? "team" : "teams"} in this batch need a decision`
       : null;
-  return { complete, message };
+  const message = left && left.mode !== "ghost" ? left.heading : manual;
+  return {
+    policyPeople,
+    decisions: {
+      complete,
+      message,
+      left,
+      manual: left ? manual : undefined,
+      lookupUnavailable: classified.people.some((p) => p.result === "unavailable") || undefined,
+    },
+  };
 }

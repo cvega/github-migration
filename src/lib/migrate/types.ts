@@ -445,6 +445,7 @@ export interface MigrationOptions {
 }
 
 export interface CreateMigrationRequest extends MigrationOptions {
+  policyPeople?: [string, string][];
   profileRunId?: string;
   sourceProvider?: SourceProvider;
   sourceApiUrl?: string;
@@ -468,6 +469,7 @@ interface BatchMigrationItem {
 }
 
 export interface BatchMigrationRequest extends MigrationOptions {
+  policyPeople?: [string, string][];
   groupRepositories?: boolean;
   profileRunId?: string;
   sourceProvider?: SourceProvider;

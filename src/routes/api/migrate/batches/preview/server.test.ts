@@ -6,6 +6,7 @@ import { saveApprovedMapping } from "$lib/server/migrate/database/identity-mappi
 import { getMigration } from "$lib/server/migrate/database/migrations";
 import { migrateStore } from "$lib/server/migrate/database/schema";
 import { getRegisteredMigrationExecutor } from "$lib/server/migrate/executors/registry";
+import { missingArchiveDecisions } from "$lib/server/migrate/ghes/archive-identities";
 import * as sourceRuntime from "$lib/server/migrate/ports/source-runtime";
 import { setGroupedMemberPolicy } from "$lib/server/migrate/runs/queue";
 import { completeProfileRun, createProfileRun } from "$lib/server/profile/database/runs";
@@ -221,3 +222,84 @@ test.each(["exact", "at-least"] as const)(
     expect(await decisions()).toEqual({ message: null, complete: kind === "exact" });
   },
 );
+
+test("launch blocks unset policy and readiness lists only missing suspended accounts", async () => {
+  const { getMigrationTargetClient, requireMigrationTargetProfile } = await import(
+    "$lib/server/core/targets"
+  );
+  const targets = await import("$lib/server/core/targets");
+  const { savePeopleWhoLeftPolicy } = await import("$lib/server/core/people-who-left");
+  using lookup = spyOn(targets, "getMigrationTargetClient").mockReturnValue({
+    users: { list: async () => ({ data: [], headers: {} }) },
+  } as unknown as ReturnType<typeof getMigrationTargetClient>);
+  createProfileRun({
+    id: "profile",
+    sourceProvider: "gitlab",
+    sourceApiUrl: request.sourceApiUrl,
+    org: "acme",
+  });
+  completeProfileRun("profile");
+  getDb().run(
+    "INSERT INTO profile_source_inventories (run_id,project_count,summary,fetched_at) VALUES ('profile','{}','{}','today')",
+  );
+  const person = {
+    sourceIdentity: mappingKey(request.sourceApiUrl, "former"),
+    login: "former",
+    displayName: "Former Person",
+    email: "former@example.org",
+    sourceState: "left",
+  };
+  getDb().run("INSERT INTO profile_source_inventory_projects VALUES ('profile',?,?,?,?,?)", [
+    0,
+    JSON.stringify({
+      people: { kind: "exact", records: [person] },
+      teams: { kind: "exact", records: [] },
+    }),
+    "0",
+    request.repos[0],
+    "{}",
+  ]);
+  const body = { ...request, repos: [request.repos[0]], groupRepositories: false };
+  expect(await (await start(event(body))).json()).toEqual({
+    error: "1 person in this batch left the company",
+  });
+  savePeopleWhoLeftPolicy(requireMigrationTargetProfile("enterprise"), "suspended");
+  expect((await (await preview(event(body))).json()).decisions).toMatchObject({
+    message: "1 person who left needs a suspended account on GHES",
+    left: { csv: expect.stringContaining("former,Former Person,former@example.org,former") },
+  });
+  using administration = spyOn(targetOrganizations, "targetAdministrationError").mockResolvedValue(
+    null,
+  );
+  const single = {
+    ...request,
+    repos: undefined,
+    sourceRepo: request.repos[0],
+    policyPeople: [["unknown", "ghost"]],
+  };
+  expect((await startSingle(event(single))).status).toBe(409);
+  savePeopleWhoLeftPolicy(requireMigrationTargetProfile("enterprise"), "ghost");
+  expect((await (await preview(event(body))).json()).decisions).toMatchObject({
+    message: null,
+    left: { mode: "ghost", heading: "1 person who left will be mapped to ghost" },
+  });
+  const executor = getRegisteredMigrationExecutor({ ...request, targetPlatform: "ghes" });
+  using run = spyOn(executor, "run").mockImplementation(async ({ id }) => ({
+    ...getMigration(id!)!,
+    state: "succeeded",
+  }));
+  const launched = await startSingle(event(single));
+  expect(launched.status).toBe(201);
+  const migration = getMigration((await launched.json()).id)!;
+  expect(JSON.parse(migration.requestOptions!).policyPeople).toEqual([
+    [person.sourceIdentity, "ghost"],
+  ]);
+  const unknown = { kind: "user" as const, key: mappingKey(request.sourceApiUrl, "late") };
+  expect(
+    missingArchiveDecisions(migration, [{ kind: "user", key: person.sourceIdentity }, unknown]),
+  ).toEqual([unknown]);
+  await Bun.sleep(0);
+  expect(administration).toHaveBeenCalled();
+  expect(run).toHaveBeenCalled();
+  expect(lookup).toHaveBeenCalled();
+});
