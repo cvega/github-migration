@@ -3,7 +3,7 @@ import { teamSlug } from "$lib/migrate/ghes-decisions";
 import { CollectionEvidence } from "$lib/server/core/http/collection-evidence";
 import type { ApiQuery } from "$lib/server/core/http/path";
 import { mappingKey } from "$lib/source/mapping-key";
-import type { SourcePersonState } from "$lib/source/person-state";
+import { collectPersonStates, type SourcePersonState } from "$lib/source/person-state";
 import type { NumericObservation } from "$lib/source/types";
 import { GitLabApiError, type GitLabClient, GitLabRequestBudgetError } from "./client";
 
@@ -194,16 +194,14 @@ async function projectIdentities(
   const people = new Map<string, ReturnType<typeof person>>();
   const evidence = new CollectionEvidence(unavailable);
   const allowEmail = "is_admin" in account && account.is_admin === true;
+  const state = collectPersonStates();
   function addPerson(user: Account) {
     const record = person(client.apiUrl, user, allowEmail);
     const previous = people.get(record.sourceIdentity);
     people.set(record.sourceIdentity, {
       ...previous,
       ...record,
-      sourceState:
-        record.sourceState === "unknown"
-          ? (previous?.sourceState ?? "unknown")
-          : record.sourceState,
+      sourceState: state(record.sourceIdentity, record.sourceState),
       displayName: user.name || previous?.displayName || record.displayName,
     });
   }

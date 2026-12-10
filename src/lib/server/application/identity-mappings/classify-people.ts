@@ -1,0 +1,109 @@
+import { isReservedGhesLogin } from "$lib/migrate/ghes-decisions";
+import { validateCredentialScope } from "$lib/server/core/credential-scope";
+import { peopleWhoLeftPolicy } from "$lib/server/core/people-who-left";
+import { getMigrationTargetClient, requireMigrationTargetProfile } from "$lib/server/core/targets";
+import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
+import { selectedRepositoryIdentities } from "$lib/server/profile/database/inventories";
+import type { SourcePersonState } from "$lib/source/person-state";
+import { type Candidate, userCandidates } from "./profile-draft";
+
+type Source = { provider: "gitlab" | "bitbucket-server"; apiUrl: string };
+type Person = { login?: string; displayName: string; sourceState: SourcePersonState };
+
+function selectedPeople(source: Source, repositories: ReadonlySet<string>, runId?: string) {
+  const rows = selectedRepositoryIdentities(
+    source.provider,
+    source.apiUrl,
+    [...repositories],
+    runId,
+  );
+  const records = new Map<string, Person>();
+  let complete = rows.length === repositories.size;
+  let observed = false;
+  for (const row of rows) {
+    const people = row?.people;
+    if (people?.kind !== "exact") complete = false;
+    if (!people || people.kind === "unavailable") continue;
+    observed = true;
+    for (const person of people.records) {
+      const previous = records.get(person.sourceIdentity);
+      // A stored unknown may already represent contradictory explicit sightings.
+      const state =
+        previous && previous.sourceState !== person.sourceState ? "unknown" : person.sourceState;
+      records.set(person.sourceIdentity, {
+        login: person.login,
+        displayName: person.displayName,
+        sourceState: state ?? "unknown",
+      });
+    }
+  }
+  const status = !observed ? "unavailable" : complete ? "exact" : "at-least";
+  return { records, status } as const;
+}
+
+function classifyUnmapped(
+  login: string | undefined,
+  sourceState: SourcePersonState,
+  candidate: Candidate | null | undefined,
+  policy: ReturnType<typeof peopleWhoLeftPolicy>,
+) {
+  if (!login || isReservedGhesLogin(login)) return { result: "needs-choice" } as const;
+  if (candidate === null) return { result: "unavailable" } as const;
+  if (candidate)
+    return {
+      result: "same-login",
+      targetLogin: candidate.login,
+      suspended: !!candidate.suspended,
+    } as const;
+  if (sourceState !== "left") return { result: "needs-choice" } as const;
+  if (policy === "ghost") return { result: "ghost", targetLogin: "ghost" } as const;
+  return { result: policy === "suspended" ? "needs-suspended-account" : "choose-policy" } as const;
+}
+
+/** Classify the caller's admitted batch without saving decisions or starting work. */
+export async function classifyGhesPeople(
+  targetId: string,
+  org: string,
+  source: Source,
+  repositories: ReadonlySet<string>,
+  runId?: string,
+) {
+  const target = requireMigrationTargetProfile(targetId);
+  const scopeError = validateCredentialScope({
+    sourceProvider: source.provider,
+    sourceApiUrl: source.apiUrl,
+    repos: [...repositories],
+    targetProfileId: target.id,
+    targetOrg: org,
+  });
+  if (target.platform !== "ghes" || scopeError)
+    throw new Error("Choose an admitted GHES migration scope.");
+  const kind = `ghe-migrator:${source.provider}` as const;
+  const { records, status } = selectedPeople(source, repositories, runId);
+  const approved = new Map(
+    listIdentityMappings(target.apiUrl, org, new URL(source.apiUrl).origin)
+      .filter((row) => row.sourceKind === kind && row.status === "approved" && row.targetLogin)
+      .map((row) => [row.sourceIdentity, row.targetLogin]),
+  );
+  const wanted = Array.from(records).flatMap(([key, { login }]) =>
+    !approved.has(key) && login && !isReservedGhesLogin(login) ? [login] : [],
+  );
+  let matches: Awaited<ReturnType<typeof userCandidates>> | undefined;
+  try {
+    if (wanted.length)
+      matches = await userCandidates(target, getMigrationTargetClient(target), wanted);
+  } catch {
+    // Only a completed directory traversal can establish absence.
+  }
+  const policy = peopleWhoLeftPolicy(target);
+  const people = Array.from(records, ([sourceIdentity, record]) => {
+    const login = record.login;
+    const targetLogin = approved.get(sourceIdentity);
+    const match = matches && login ? matches.get(login.toLowerCase()) : null;
+    const decision = targetLogin
+      ? { result: "approved" as const, targetLogin }
+      : classifyUnmapped(login, status === "exact" ? record.sourceState : "unknown", match, policy);
+    return { sourceIdentity, login, displayName: record.displayName, ...decision };
+  });
+  return { people, status };
+}
