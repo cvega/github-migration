@@ -3,6 +3,7 @@ import { teamSlug } from "$lib/migrate/ghes-decisions";
 import { CollectionEvidence } from "$lib/server/core/http/collection-evidence";
 import type { ApiQuery } from "$lib/server/core/http/path";
 import { mappingKey } from "$lib/source/mapping-key";
+import type { SourcePersonState } from "$lib/source/person-state";
 import type { NumericObservation } from "$lib/source/types";
 import { GitLabApiError, type GitLabClient, GitLabRequestBudgetError } from "./client";
 
@@ -15,6 +16,7 @@ const segment = z
   .refine((part) => part !== "." && part !== "..");
 const user = z.object({
   username: segment,
+  state: z.unknown().optional(),
   name: z.string().nullish(),
   email: z.string().nullish(),
 });
@@ -35,7 +37,6 @@ const project = z.object({
 const projectMember = user.extend({ access_level: z.number().int() });
 const groupMember = projectMember.extend({
   membership_state: z.string().optional(),
-  state: z.string().optional(),
 });
 const issue = z.object({
   iid: z.number().int().positive(),
@@ -68,10 +69,17 @@ function unavailable(error: unknown): Unavailable {
   return { kind: "unavailable", reason: error.status === 200 ? "malformed" : "transient-failure" };
 }
 
+function sourceState(state: unknown): SourcePersonState {
+  if (state === "blocked" || state === "deactivated") return "left";
+  if (state === "active") return "active";
+  return "unknown";
+}
+
 function person(base: string, account: z.infer<typeof user>, allowEmail: boolean) {
   return {
     sourceIdentity: mappingKey(base, account.username),
     login: account.username,
+    sourceState: sourceState(account.state),
     displayName: account.name || account.username,
     ...(allowEmail && account.email ? { email: account.email } : {}),
     ...(/^(project|group)_\d+_bot_/.test(account.username) ? { bot: true } : {}),
@@ -192,6 +200,10 @@ async function projectIdentities(
     people.set(record.sourceIdentity, {
       ...previous,
       ...record,
+      sourceState:
+        record.sourceState === "unknown"
+          ? (previous?.sourceState ?? "unknown")
+          : record.sourceState,
       displayName: user.name || previous?.displayName || record.displayName,
     });
   }

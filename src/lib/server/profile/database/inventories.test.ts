@@ -86,6 +86,7 @@ describe("profile source inventories", () => {
       login,
       displayName: login,
       email: `${login}@example.com`,
+      sourceState: "left" as const,
     });
     const team = {
       sourceIdentity: mappingKey("https://gitlab.example.com/api/v4", "operations"),
@@ -135,6 +136,10 @@ describe("profile source inventories", () => {
       teams: { kind: "exact", value: 1 },
     });
     expect(JSON.stringify(snapshot)).not.toContain("shared");
+    getDb().run(
+      "UPDATE profile_source_inventory_projects SET identities = json_set(identities, '$.people.records[0].sourceState', 'invalid')",
+    );
+    expect(() => getProfileRepositoryIdentities("run")).toThrow();
   });
 
   test("rejects invalid private records atomically and reports missing repository evidence", () => {

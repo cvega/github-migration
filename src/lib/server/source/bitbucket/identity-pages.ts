@@ -1,8 +1,10 @@
+import type { SourcePersonState } from "$lib/source/person-state";
 import type { NumericObservation } from "$lib/source/types";
 
 export interface Identity {
   sourceIdentity: string;
   displayName: string;
+  sourceState?: SourcePersonState;
   login?: string;
   email?: string;
   accountId?: string;

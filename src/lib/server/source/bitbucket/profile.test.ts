@@ -588,7 +588,7 @@ describe("Data Center profile identities", () => {
   const pr = {
     id: 12,
     state: "OPEN",
-    author: { user: user("jane@work", "jane_work") },
+    author: { user: { ...user("jane@work", "jane_work"), active: false } },
     reviewers: [
       { ...member("requested"), status: "UNAPPROVED" },
       { ...member("stale"), status: "APPROVED" },
@@ -708,11 +708,11 @@ describe("Data Center profile identities", () => {
           action: "COMMENTED",
           user: user("thread-actor"),
           comment: {
-            author: user("commenter"),
+            author: { ...user("commenter"), active: false },
             comments: [
               {
-                author: user("thread-reply"),
-                comments: [{ author: user("nested"), comments: [] }],
+                author: { ...user("thread-reply"), active: true },
+                comments: [{ author: { ...user("nested"), active: "false" }, comments: [] }],
               },
             ],
           },
@@ -803,6 +803,11 @@ describe("Data Center profile identities", () => {
         login,
         displayName: login === "jane_work" ? "jane@work" : login,
         sourceIdentity: mappingKey(client.apiUrl, login),
+        sourceState: ["jane_work", "commenter"].includes(login)
+          ? "left"
+          : login === "thread-reply"
+            ? "active"
+            : "unknown",
         email: `${login}@example.test`,
       })),
     });
@@ -886,6 +891,7 @@ describe("Data Center profile identities", () => {
       records: ["migration-user", "jane_work", "requested", "approver", "second-page"].map(
         (login) => ({
           login,
+          sourceState: login === "jane_work" ? "left" : "unknown",
           displayName: login === "jane_work" ? "jane@work" : login,
           sourceIdentity: mappingKey(client.apiUrl, login),
         }),

@@ -11,7 +11,13 @@ import {
 import type { Identity } from "./identity-pages";
 
 const name = z.string().min(1);
-const user = z.object({ name, slug: name, displayName: name, emailAddress: z.string().nullish() });
+const user = z.object({
+  name,
+  slug: name,
+  displayName: name,
+  active: z.unknown().optional(),
+  emailAddress: z.string().nullish(),
+});
 type AddPerson = (account: z.infer<typeof user>) => void;
 const participant = z.object({ user });
 const member = participant.extend({ permission: name });
@@ -320,8 +326,15 @@ function personCollector(
 ): AddPerson {
   return (person) => {
     const sourceIdentity = mappingKey(apiUrl, person.slug);
+    const previous = people.get(sourceIdentity);
     people.set(sourceIdentity, {
-      ...people.get(sourceIdentity),
+      ...previous,
+      sourceState:
+        person.active === false
+          ? "left"
+          : person.active === true
+            ? "active"
+            : (previous?.sourceState ?? "unknown"),
       sourceIdentity,
       displayName: person.displayName,
       login: person.slug,
