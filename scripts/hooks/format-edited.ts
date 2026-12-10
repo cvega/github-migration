@@ -14,6 +14,7 @@ export function editedFiles(input: unknown): string[] {
 
   let previous: string | undefined;
   for (const [, action, path] of patch.matchAll(PATCH_FILE)) {
+    if (!path) continue;
     if (action === "Move to" && previous) files.delete(previous);
     if (action === "Delete File") files.delete(path);
     else files.add(path);
