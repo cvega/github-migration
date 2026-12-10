@@ -46,7 +46,13 @@ test.each([
       "/user": { ...account("exporter"), is_admin: admin },
       "/projects/7": project,
       "/projects/7/members": [
-        { ...account("alice"), name: "Alice", email: "alice@example.test", access_level: 30 },
+        {
+          ...account("alice"),
+          name: "Alice",
+          state: "active",
+          email: "alice@example.test",
+          access_level: 30,
+        },
         { ...account("project_7_bot_build"), access_level: 30 },
         { ...account("skipped-collaborator"), access_level: 0 },
       ],
@@ -62,8 +68,8 @@ test.each([
       "/projects/7/merge_requests": [
         {
           iid: 13,
-          author: account("mr-author"),
-          assignee: account("mr-assignee"),
+          author: { ...account("mr-author"), state: "blocked" },
+          assignee: { ...account("mr-assignee"), state: "pending" },
           assignees: [account("another-assignee")],
           reviewers: [account("group_7_bot_review")],
           merge_user: account("merger"),
@@ -75,7 +81,9 @@ test.each([
           merged_by: account("legacy-merger"),
         },
       ],
-      "/projects/7/merge_requests/13/notes": [{ author: account("review-commenter") }],
+      "/projects/7/merge_requests/13/notes": [
+        { author: { ...account("review-commenter"), state: "deactivated" } },
+      ],
       "/projects/7/merge_requests/13/approvals": { approved_by: [{ user: account("approver") }] },
       "/projects/7/merge_requests/14/notes": [],
       "/projects/7/merge_requests/14/approvals": { approved_by: [] },
@@ -157,8 +165,17 @@ test.each([
       displayName: "Alice",
       sourceIdentity: mappingKey(`${base}/api/v4`, "alice"),
       login: "alice",
+      sourceState: "active",
       ...(admin ? { email: "alice@example.test" } : {}),
     });
+    for (const [login, sourceState] of [
+      ["mr-author", "left"],
+      ["review-commenter", "left"],
+      ["mr-assignee", "unknown"],
+      ["exporter", "unknown"],
+    ]) {
+      expect(people.records.find((p) => p.login === login)).toMatchObject({ sourceState });
+    }
     expect(people.records.filter((p) => p.bot).map((p) => p.login)).toEqual([
       "project_7_bot_build",
     ]);

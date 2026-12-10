@@ -1,12 +1,14 @@
 import { z } from "zod";
 import { mappingParts } from "$lib/source/mapping-key";
 import { OBSERVATION_UNAVAILABLE_REASONS } from "$lib/source/numeric-observation";
+import { SOURCE_PERSON_STATES } from "$lib/source/person-state";
 
 const sourceIdentity = z.string().refine((key) => mappingParts(key) !== null);
 const account = z.object({ sourceIdentity, displayName: z.string().min(1) }).strict();
 const person = account.extend({
   login: z.string().optional(),
   email: z.string().optional(),
+  sourceState: z.enum(SOURCE_PERSON_STATES).optional(),
   bot: z.boolean().optional(),
   accountId: z.string().optional(),
   nickname: z.string().optional(),
