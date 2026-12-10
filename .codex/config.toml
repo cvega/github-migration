@@ -1,0 +1,7 @@
+# Project settings apply in trusted checkouts.
+commit_attribution = ""
+
+# Keep the Svelte MCP version in step with .mcp.json.
+[mcp_servers.svelte]
+command = "npx"
+args = ["-y", "@sveltejs/mcp@0.1.31"]

@@ -177,6 +177,10 @@ Builders load neither.
 
 ## Parallel Orca workers
 
+Claude Code project read rules reduce accidental access to local secrets. Keep
+credentials out of agent-visible command output and artifacts. Shell and subprocess
+filesystem isolation depends on the runtime sandbox.
+
 - Orca setup installs frozen dependencies and runs SvelteKit sync before task
   delivery. If setup was skipped, run `bun install --frozen-lockfile` and
   `bunx --bun svelte-kit sync`. Use your assigned `E2E_PORT` for Playwright.

@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "attribution": {
+    "commit": "",
+    "pr": "",
+    "sessionUrl": false
+  },
+  "permissions": {
+    "allow": [
+      "Bash(bun install --frozen-lockfile)",
+      "Bash(bunx --bun svelte-kit sync)",
+      "Bash(bunx --bun biome *)",
+      "Bash(bun test *)",
+      "Bash(bun run check *)",
+      "Bash(bun run typecheck *)",
+      "Bash(bun run lint *)",
+      "Bash(bun run format *)",
+      "Bash(bun run docs:check *)",
+      "Bash(bun run docs:sync *)",
+      "Bash(bun run test *)",
+      "Bash(bun run test:changed *)",
+      "Bash(bun run test:e2e *)",
+      "Bash(bun run verify *)",
+      "Bash(bun run build *)",
+      "Bash(bun scripts/packaging/generate-icons.ts *)",
+      "Bash(git status *)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(git show *)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(git switch *)",
+      "Bash(git checkout -b *)",
+      "Bash(git fetch *)",
+      "Bash(gh pr create *)",
+      "Bash(gh pr view *)",
+      "Bash(gh pr diff *)",
+      "Bash(gh pr checks *)",
+      "Bash(gh pr edit *)",
+      "Bash(gh run list *)",
+      "Bash(gh run view *)",
+      "Bash(bd show *)",
+      "Bash(bd list *)",
+      "Bash(bd ready *)",
+      "Bash(bd blocked *)",
+      "Bash(orca status *)",
+      "Bash(orca worktree current *)",
+      "Bash(orca worktree set *)",
+      "Bash(orca orchestration send *)",
+      "Bash(orca orchestration check *)",
+      "Bash(orca orchestration ask *)",
+      "Bash(orca orchestration task-list *)",
+      "Bash(orca orchestration worker-show *)",
+      "Bash(orca orchestration worker-read *)",
+      "Bash(orcacompass agents *)",
+      "Bash(orcacompass verify *)",
+      "Bash(bd prime)"
+    ],
+    "deny": [
+      "Read(/.env)",
+      "Read(/.env.local)",
+      "Read(/.provider-state/**)",
+      "Bash(git push * main)",
+      "Bash(git push * HEAD:main)",
+      "Bash(git push * refs/heads/main)",
+      "Bash(git push * *:refs/heads/main)",
+      "Bash(bd dolt push *)"
+    ]
+  },
+  "enabledMcpjsonServers": [
+    "svelte"
+  ],
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"${CLAUDE_PROJECT_DIR}/scripts/hooks/format-edited.ts\" --report",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
