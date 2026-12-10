@@ -42,6 +42,19 @@ export interface BitbucketMigrationSourceClient {
 }
 
 export interface MigrationSourceRuntime {
+  profiledTeamGrants(
+    api: string,
+    project: string,
+    repo: string,
+    admitted: string,
+    selected?: string,
+  ):
+    | {
+        kind: "exact";
+        records: { sourceIdentity: string; permission: "pull" | "push" | "admin" }[];
+      }
+    | { kind: "at-least" | "unavailable" }
+    | undefined;
   profiledExportBytes(provider: SourceProvider, apiUrl: string, path: string): number | null;
   buildCloudArchive(workspace: string, slug: string, signal?: AbortSignal): Promise<string>;
   migrationConnectionError(provider: SourceProvider, apiUrl: string): string | null;
@@ -98,6 +111,12 @@ export function getBitbucketMigrationSourceClient(): BitbucketMigrationSourceCli
 
 export function getBitbucketMigrationSourceConfig(): { apiUrl: string; authAvailable: boolean } {
   return getRuntime().getBitbucketMigrationSourceConfig();
+}
+
+export function profiledTeamGrants(
+  ...args: Parameters<MigrationSourceRuntime["profiledTeamGrants"]>
+) {
+  return getRuntime().profiledTeamGrants(...args);
 }
 
 export function profiledExportBytes(provider: SourceProvider, apiUrl: string, path: string) {

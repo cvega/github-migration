@@ -5,6 +5,7 @@ import { teamSlug } from "$lib/migrate/ghes-decisions";
 import { tryParsePersistedRequestOptions } from "$lib/migrate/request-options";
 import type { Migration, Phase } from "$lib/migrate/types";
 import { config } from "$lib/server/core/config";
+import { getDb } from "$lib/server/core/db";
 import type { GhesTargetConnectionConfig } from "$lib/server/core/ghes-target";
 import { createSingleClient } from "$lib/server/core/github";
 import { isKnownFailure, KnownFailure } from "$lib/server/core/known-failure";
@@ -45,6 +46,7 @@ import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-
 import { type ArchivedIdentity, archiveIdentity } from "./archive-identities";
 import { inspectRepositoryArchive, UnreadableArchive } from "./archive-records";
 import { checkArchiveUploadSpace } from "./archive-space";
+import { grantArchiveDigest, recordMissingTeamGrants } from "./bitbucket-grants";
 import { matchesExportedTeam, readCreatedTeam } from "./created-team";
 import { checkGroupedArchive } from "./grouped-archive";
 import {
@@ -76,6 +78,7 @@ import {
   unconfirmedMappings,
 } from "./mapping";
 import {
+  ChangedArchiveUpload,
   type GhesCommandResult,
   GhesMigratorBusyError,
   GhesOutputEncodingError,
@@ -605,7 +608,11 @@ async function transferArchive(
   if (allowUpload && !allowUpload()) return false;
   updateGhesImportJobCheckpoint(job.id, "transferring");
   announce(run, "transferring", "Transferring archive to GHES with SCP");
-  appliance.remoteArchivePath = await appliance.ssh.uploadArchive(archivePath, run.signal);
+  const planned = getDb()
+    .query("SELECT 1 FROM ghes_import_jobs WHERE id = ? AND missing_team_grants IS NOT NULL")
+    .get(job.id);
+  const sha = planned ? job.archiveSha256! : undefined;
+  appliance.remoteArchivePath = await appliance.ssh.uploadArchive(archivePath, run.signal, sha);
   return true;
 }
 
@@ -1496,14 +1503,15 @@ async function checkArchivePreflight(run: StartedImport, job: GhesImportJob, pat
   const { sourceOrg, sourceRepo, requestOptions } = run.migration;
   const repo = `${sourceOrg}/${sourceRepo}`;
   const choice = tryParsePersistedRequestOptions(requestOptions)?.targetRepoVisibility ?? "private";
-  const raw = run.archived;
   const beforeUpload = job.phase !== "preparing";
   if (job.phase === "archive_review" && (await hashArchive(path, run.signal)) !== job.archiveSha256)
     throw new GhesImportDiagnostic(
       "The kept export changed. Restart the migration to export again.",
     );
-  const { allPrivate, ownership, noOrganization, organizationLogins } =
-    await inspectRepositoryArchive(path, run.signal, collectIdentity(run)).catch((error) => {
+  const digest = grantArchiveDigest(run.migration);
+  const inspection = inspectRepositoryArchive(path, run.signal, collectIdentity(run), digest);
+  const { allPrivate, ownership, noOrganization, organizationLogins } = await inspection.catch(
+    (error) => {
       if (job.phase === "preparing" && job.ghesImportId && error instanceof UnreadableArchive) {
         throw new SavedArchiveReview(
           KnownFailure.uploadedArchiveUnreadable(repo, run.config.profile.webUrl),
@@ -1512,7 +1520,8 @@ async function checkArchivePreflight(run: StartedImport, job: GhesImportJob, pat
       if (!["archive_ready", "archive_review"].includes(job.phase)) throw new SavedArchiveReview();
       run.signal?.throwIfAborted();
       throw KnownFailure.archiveVisibilityUnknown(repo);
-    });
+    },
+  );
   if (!allPrivate && choice !== "public") {
     if (!["archive_ready", "archive_review"].includes(job.phase)) throw new SavedArchiveReview();
     throw KnownFailure.archiveTooOpen(repo, run.config.profile.webUrl, choice);
@@ -1537,33 +1546,43 @@ async function checkArchivePreflight(run: StartedImport, job: GhesImportJob, pat
     run.migration.targetOrg,
     run.migration.targetRepo,
   );
-  return beforeUpload
-    ? decisionCheck(run, raw, repo, ownership.repository, job.phase === "transferring")
-    : undefined;
+  if (!beforeUpload) return;
+  const archiveHash =
+    ownership.repository === `${ownership.organization}/repos/${sourceRepo}`
+      ? digest?.digest("hex")
+      : undefined;
+  return decisionCheck(run, job, repo, ownership.repository, archiveHash);
 }
 
 function decisionCheck(
   run: StartedImport,
-  raw: Record<ArchivedIdentity["kind"], Set<unknown>>,
+  job: GhesImportJob,
   repo: string,
   repository: string,
-  priorTransfer: boolean,
+  archiveHash?: string,
 ) {
   const suffix = `/${repo}`;
   const base = repository.endsWith(suffix) ? repository.slice(0, -suffix.length) : "";
   const identities: ArchivedIdentity[] = [];
   for (const kind of ["user", "team"] as const)
-    for (const url of raw[kind]) identities.push(archiveIdentity(run.migration, base, kind, url));
-  const localDecisions = supportsGroupedImports(
-    run.migration.sourceProvider,
-    run.migration.targetPlatform,
-    run.migration.sourceApiUrl,
-  );
-  return () => {
+    for (const url of run.archived[kind])
+      identities.push(archiveIdentity(run.migration, base, kind, url));
+  const localDecisions =
+    job.phase !== "transferring" &&
+    supportsGroupedImports(
+      run.migration.sourceProvider,
+      run.migration.targetPlatform,
+      run.migration.sourceApiUrl,
+    );
+  return (upload = true) => {
     run.signal?.throwIfAborted();
-    const reason =
-      localDecisions && !priorTransfer && checkDecisions(run.migration, identities, true);
+    const reason = localDecisions && checkDecisions(run.migration, identities, true);
     if (reason) throw new PreImportReview(reason);
+    if (upload && archiveHash && job.phase !== "transferring") {
+      const save = () =>
+        recordMissingTeamGrants(job, archiveHash, [run.migration], [repository], run.exportedTeams);
+      getDb().transaction(save).immediate();
+    }
     return true;
   };
 }
@@ -1596,7 +1615,7 @@ async function importFromCheckpoint(run: StartedImport, opened: GhesImportJob): 
   ].includes(job.phase)
     ? await checkArchivePreflight(run, job, archivePath)
     : undefined;
-  checkDecisionsBeforeUpload?.();
+  checkDecisionsBeforeUpload?.(false);
   const appliance = await connectAppliance(run, archivePath);
   if (["archive_ready", "archive_review", "transferring"].includes(job.phase)) {
     await transferArchive(run, appliance, job, archivePath, checkDecisionsBeforeUpload);
@@ -1624,6 +1643,7 @@ interface ImportFailure {
 
 function namesItsCause(error: unknown): error is Error {
   return (
+    error instanceof ChangedArchiveUpload ||
     error instanceof GhesImportDiagnostic ||
     error instanceof GhesMigratorBusyError ||
     error instanceof ExporterOwnershipError
@@ -1633,6 +1653,7 @@ function namesItsCause(error: unknown): error is Error {
 /** Whether the appliance may have applied a step whose result this process never saw. */
 function uncertainApplianceStep(error: unknown, current: GhesImportJob | null): boolean {
   const phase = current?.phase;
+  if (error instanceof ChangedArchiveUpload) return true;
   if (!phase) return false;
   if (AFTER_IMPORT_PHASES.includes(phase) || phase === "mapping" || phase === "importing")
     return true;

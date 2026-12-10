@@ -24,6 +24,7 @@ import {
   identitySourceKind,
   missingArchiveDecisions,
 } from "./archive-identities";
+import { grantArchiveDigest, recordMissingTeamGrants } from "./bitbucket-grants";
 import { checkGroupedArchive } from "./grouped-archive";
 import type { GhesImportJob } from "./job";
 
@@ -143,6 +144,18 @@ function localArchiveJob(leader: string) {
   return job;
 }
 
+function groupIdentities(leader: Migration, sourceWebUrl: string) {
+  const identities = new Map<string, ArchivedIdentity>();
+  const digest = grantArchiveDigest(leader);
+  const teams = new Map<unknown, unknown>();
+  function visitIdentity(kind: ArchivedIdentity["kind"], url: unknown, record: unknown) {
+    if (digest && kind === "team") teams.set(url, teams.has(url) ? null : record);
+    const row = archiveIdentity(leader, sourceWebUrl, kind, url);
+    identities.set(`${kind}\0${row.key ?? url}`, row);
+  }
+  return { digest, teams, visitIdentity, identities };
+}
+
 // Separate from the prepared-GUID mapping check: only the leader's local archive
 // may establish that nothing was uploaded. Recheck claims and checkpoints after I/O.
 export async function checkGroupedExportBeforeUpload(
@@ -155,11 +168,7 @@ export async function checkGroupedExportBeforeUpload(
   const leader = members[0]!.id;
   const job = localArchiveJob(leader);
   const signal = AbortSignal.any(claims.map((claim) => claim.signal));
-  const identities = new Map<string, ArchivedIdentity>();
-  function visitIdentity(kind: ArchivedIdentity["kind"], url: unknown) {
-    const row = archiveIdentity(members[0]!, sourceWebUrl, kind, url);
-    identities.set(`${kind}\0${row.key ?? url}`, row);
-  }
+  const { digest, teams, visitIdentity, identities } = groupIdentities(members[0]!, sourceWebUrl);
   const result = await checkGroupedArchive(
     job.archivePath!,
     {
@@ -167,17 +176,18 @@ export async function checkGroupedExportBeforeUpload(
       sourceWebUrl,
       targetWebUrl,
       visitIdentity,
+      digest,
       repositories: groupedRepositories(members),
     },
     signal,
   ).catch(() => unreadableArchive(signal));
+  const archiveHash = digest?.digest("hex");
   function validate() {
     signal.throwIfAborted();
     claimedGroupMembers(claims, sourceProvider);
     requireLocalCheckpoint(leader, job, members);
   }
-  const all = [...identities.values()];
-  const check = () => checkDecisions(members[0]!, all);
+  const check = () => checkDecisions(members[0]!, [...identities.values()]);
   const events: MigrationEvent[] = [];
   getDb()
     .transaction(() => {
@@ -190,11 +200,14 @@ export async function checkGroupedExportBeforeUpload(
     })
     .immediate();
   for (const event of events) broadcastMigrationEvent(event.migrationId, event);
+  const repositories = "members" in result ? result.members.map((m) => m.repository) : [];
   function allowUpload() {
     return getDb()
       .transaction(() => {
         validate();
-        return !check();
+        if (check()) return false;
+        if (archiveHash) recordMissingTeamGrants(job, archiveHash, members, repositories, teams);
+        return true;
       })
       .immediate();
   }

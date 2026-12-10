@@ -12,6 +12,7 @@ interface Selection {
   sourceProvider: ExporterSourceProvider;
   sourceWebUrl: string;
   targetWebUrl: string;
+  digest?: Bun.CryptoHasher;
   visitIdentity?: (kind: "user" | "team", url: unknown, record: unknown) => void;
   repositories: readonly { path: string; visibility: Visibility }[];
 }
@@ -76,11 +77,7 @@ function noteDirectory(
   entries.set(key, root!);
 }
 
-async function readGroup(
-  path: string,
-  visitIdentity: Selection["visitIdentity"],
-  signal?: AbortSignal,
-) {
+async function readGroup(path: string, { visitIdentity, digest }: Selection, signal?: AbortSignal) {
   const directories = new Map<string, string>();
   const explicitRoots = new Set<string>();
   const owners = new Map<unknown, string | null>();
@@ -106,6 +103,7 @@ async function readGroup(
     },
     signal,
     (name, type) => noteDirectory(directories, explicitRoots, name, type),
+    digest,
   );
   return { directories, owners, records };
 }
@@ -121,7 +119,7 @@ export async function checkGroupedArchive(
   signal?: AbortSignal,
 ) {
   const members = expectedMembers(selection);
-  const { directories, owners, records } = await readGroup(path, selection.visitIdentity, signal);
+  const { directories, owners, records } = await readGroup(path, selection, signal);
   const problems = new Map<string, string>();
   const missing: string[] = [];
   for (const member of members) {

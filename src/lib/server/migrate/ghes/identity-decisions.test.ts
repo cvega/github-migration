@@ -9,10 +9,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exportedTeamSlug } from "$lib/migrate/ghes-decisions";
 import type { Migration, MigrationEvent } from "$lib/migrate/types";
-import { authStore } from "$lib/server/core/auth/schema";
-import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import { closeStore, getDb } from "$lib/server/core/db";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { mappingKey, mappingSource } from "$lib/source/mapping-key";
+import { openTestStore, seedBitbucketGrantProfile } from "../../../../test-store.fixture";
 import { getEvents, insertEvent } from "../database/events";
 import { groupedArchiveFailures, saveGroupedImportPlan } from "../database/grouped-imports";
 import { listIdentityMappings, saveIdentityMappings } from "../database/identity-mappings";
@@ -27,7 +27,6 @@ import {
   updateMigrationState,
 } from "../database/migrations";
 import { insertSavedMigration } from "../database/saved-destination.fixture";
-import { migrateStore } from "../database/schema";
 import type { ExporterWorker } from "../exporters/worker";
 import { parseIdentityCsv } from "../identity-input";
 import { confirmRestart, continueArchiveReview, restart as restartGroup } from "../manager";
@@ -143,7 +142,7 @@ const SCOPE = { user: "on ghes.example", team: "in target" };
 let scratch: string;
 
 beforeEach(() => {
-  initStore(":memory:", [authStore, migrateStore]);
+  openTestStore();
   scratch = mkdtempSync(join(tmpdir(), "ghes-identity-decisions-"));
 });
 afterEach(() => {
@@ -1767,7 +1766,7 @@ async function sharedExecutorFixture(edition = EDITIONS[0]!) {
   const owner = base + (bitbucket ? "/projects/group" : "/groups/group");
   const sourceRepoUrl = (name: string) =>
     bitbucket ? owner + "/repos/" + name : base + "/group/" + name;
-  async function archive(names: string[]) {
+  async function archive(names: string[], team?: unknown) {
     const repo = (name: string) => ({
       url: sourceRepoUrl(name),
       owner,
@@ -1778,6 +1777,7 @@ async function sharedExecutorFixture(edition = EDITIONS[0]!) {
       "repositories_1.json": JSON.stringify(names.map(repo)),
       "organizations_1.json": JSON.stringify([{ url: owner }]),
     };
+    if (team) files["teams_1.json"] = JSON.stringify([team]);
     for (const name of names)
       files["repositories/group/" + name + ".git/HEAD"] = "ref: refs/heads/main";
     h.ssh.mappingRecords = async () => ({
@@ -1818,6 +1818,111 @@ async function sharedExecutorFixture(edition = EDITIONS[0]!) {
     },
   };
 }
+
+test.each([
+  "merge",
+  "create",
+  "partial",
+  "unavailable",
+  "superseded",
+  "expired",
+  "other profile",
+  "checksum",
+])("grouped Bitbucket readers plan at the upload boundary: %s", async (scenario) => {
+  const edition = EDITIONS[2]!;
+  const h = await sharedExecutorFixture(edition);
+  const db = getDb();
+  const api = edition.apiUrl;
+  const owner = `${new URL(api).origin}/projects/group`;
+  const team = `${new URL(api).origin}/admin/groups/view?name=readers#group`;
+  const sourceIdentity = mappingKey(api, "readers");
+  const targetTeam = scenario === "create" ? "readers" : "existing-readers";
+  const decision = scenario === "create" ? "create" : "map";
+  try {
+    await h.archive(["first", "second"], {
+      url: team,
+      organization: owner,
+      name: "readers",
+      permissions: [{ repository: `${owner}/repos/first`, access: "pull" }],
+    });
+    const hash = new Bun.CryptoHasher("sha256")
+      .update(await Bun.file(h.path).arrayBuffer())
+      .digest("hex");
+    h.worker.inspect = async (jobId) => ({
+      jobId,
+      state: "succeeded",
+      archive: { path: h.path, sha256: scenario === "checksum" ? "a".repeat(64) : hash },
+    });
+    saveApprovedMapping({
+      targetApiUrl: h.record.targetApiUrl,
+      targetOrg: "target",
+      sourceKind: sourceKind(edition, "team"),
+      sourceIdentity,
+      targetLogin: targetTeam,
+      decision,
+    });
+    const completed = new Date(Date.parse(h.record.startedAt) - 3600_000).toISOString();
+    if (scenario === "other profile")
+      db.run(
+        `UPDATE migrations SET request_options = json_set(request_options,'$.profileRunId','other') WHERE batch_id='shared'`,
+      );
+    const exact = { kind: "exact", records: [{ sourceIdentity, permission: "pull" }] };
+    const second =
+      scenario === "partial"
+        ? { kind: "at-least" }
+        : scenario === "unavailable"
+          ? { kind: "unavailable", reason: "forbidden" }
+          : exact;
+    seedBitbucketGrantProfile(api, "group", scenario === "expired" ? "2020-01-02" : completed, {
+      first: exact,
+      second,
+    });
+    if (scenario === "superseded")
+      db.run(
+        `INSERT INTO profile_runs(id,source_provider, source_api_url,org,state,started_at,completed_at)
+        VALUES ('new','bitbucket-server',?,'group','completed',?,?)`,
+        [api, h.record.startedAt, h.record.startedAt],
+      );
+    let uploaded = false;
+    let plan: unknown;
+    let uploadChecksum: string | undefined;
+    h.ssh.uploadArchive = async (_path, _signal, expectedHash) => {
+      uploadChecksum = expectedHash;
+      uploaded = true;
+      const row = db
+        .query<{ missing_team_grants: string | null }, []>(
+          "SELECT missing_team_grants FROM ghes_import_jobs WHERE migration_id='first' AND phase='transferring'",
+        )
+        .get();
+      plan = row?.missing_team_grants ? JSON.parse(row.missing_team_grants) : null;
+      throw new Error("stop at test upload");
+    };
+    await h.run();
+    expect(uploaded).toBe(scenario !== "checksum");
+    expect(uploadChecksum).toBe(scenario === "create" || scenario === "merge" ? hash : undefined);
+    if (scenario === "create" || scenario === "merge")
+      expect(plan).toEqual({
+        archiveSha256: hash,
+        grants: [
+          {
+            migrationId: "second",
+            sourceApiUrl: api,
+            sourceTeam: team,
+            sourceRepository: `${owner}/repos/second`,
+            decision,
+            targetApiUrl: h.record.targetApiUrl,
+            targetOrg: "target",
+            targetRepo: "second",
+            targetTeam,
+            permission: "pull",
+          },
+        ],
+      });
+    else if (uploaded) expect(plan).toBeNull();
+  } finally {
+    h.finish();
+  }
+});
 
 test.each(["import", "audit", "extra", "missing", "destination"])(
   "shared %s failure keeps the GUID for an administrator",

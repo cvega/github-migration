@@ -445,6 +445,7 @@ export interface MigrationOptions {
 }
 
 export interface CreateMigrationRequest extends MigrationOptions {
+  profileRunId?: string;
   sourceProvider?: SourceProvider;
   sourceApiUrl?: string;
   targetProfileId?: string;

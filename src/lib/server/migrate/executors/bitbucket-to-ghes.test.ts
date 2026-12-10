@@ -6,13 +6,13 @@ import { join } from "node:path";
 import { parse } from "csv-parse/sync";
 import type { Migration } from "$lib/migrate/types";
 import { config } from "$lib/server/core/config";
-import { closeStore, initStore } from "$lib/server/core/db";
+import { closeStore } from "$lib/server/core/db";
 import type { BitbucketGhesTargetExecutionConfig } from "$lib/server/core/ghes-target";
 import { mappingKey } from "$lib/source/mapping-key";
+import { openTestStore, seedBitbucketGrantProfile } from "../../../../test-store.fixture";
 import { saveApprovedMapping } from "../database/identity-mappings.fixture";
 import { getGhesImportJobByMigrationId, insertGhesImportJob } from "../database/import-jobs";
 import { insertMigration } from "../database/migrations";
-import { migrateStore } from "../database/schema";
 import { BitbucketExporterWorker } from "../exporters/bitbucket";
 import { reserveStaging } from "../exporters/staging";
 import { GhesSshClient } from "../ghes/ssh";
@@ -25,7 +25,7 @@ import {
 
 let restore = () => {};
 
-beforeEach(() => initStore(":memory:", [migrateStore]));
+beforeEach(() => openTestStore());
 afterEach(() => {
   restore();
   restore = () => {};
@@ -97,7 +97,7 @@ test("fails before export when the configured Bitbucket source changed", async (
 
 // Synthetic Data Center archive and appliance replies. Exercise the actual exporter
 // command builder, archive reader, SCP writer and ghe-migrator SSH client offline.
-test.each(["import", "audit", "public source", "missing decision"] as const)(
+test.each(["import", "audit", "public source", "missing decision", "archive replaced"] as const)(
   "handles the Data Center archive and appliance outcome: %s",
   async (lost) => {
     const record = migration();
@@ -115,6 +115,16 @@ test.each(["import", "audit", "public source", "missing decision"] as const)(
       sourceIdentity: mappingKey(record.sourceApiUrl, "maintainers"),
       targetLogin: "service-owners",
     });
+    if (lost === "archive replaced") {
+      seedBitbucketGrantProfile(record.sourceApiUrl, record.sourceOrg, record.startedAt, {
+        service: {
+          kind: "exact",
+          records: [
+            { sourceIdentity: mappingKey(record.sourceApiUrl, "maintainers"), permission: "push" },
+          ],
+        },
+      });
+    }
     const archive = Bun.gzipSync(
       await new Bun.Archive({
         "organizations_1.json": JSON.stringify([{ url: sourceOrg }]),
@@ -124,7 +134,7 @@ test.each(["import", "audit", "public source", "missing decision"] as const)(
         "teams_1.json": JSON.stringify(
           lost === "missing decision"
             ? [{ url: sourceTeam }, { url: sourceTeam.replace("maintainers", "other") }]
-            : [{ url: sourceTeam }],
+            : [{ url: sourceTeam, organization: sourceOrg, name: "maintainers", permissions: [] }],
         ),
       }).bytes(),
     );
@@ -295,13 +305,30 @@ test.each(["import", "audit", "public source", "missing decision"] as const)(
           authAvailable: true,
         }),
         createWorker: () => worker,
-        createSshClient: () => new GhesSshClient(settings, connection as never, 1000),
+        createSshClient: () => {
+          const ssh = new GhesSshClient(settings, connection as never, 1000);
+          if (lost === "archive replaced") {
+            const upload = ssh.uploadArchive.bind(ssh);
+            ssh.uploadArchive = async (path, signal, checksum) => {
+              await Bun.write(path, "different bytes");
+              return upload(path, signal, checksum);
+            };
+          }
+          return ssh;
+        },
       });
       const first = await runBitbucketToGhesMigration({
         id: record.id,
         sourceProvider: record.sourceProvider,
         emit: () => {},
       });
+      if (lost === "archive replaced") {
+        expect(header).toContain(file);
+        expect(first.state).toBe("reconciliation_required");
+        expect(trace.some((command) => command.startsWith("ghe-migrator prepare"))).toBe(false);
+        expect(checkpoint()?.ghesImportId).toBeNull();
+        return;
+      }
       if (lost === "missing decision") {
         expect(first.failureReason).toContain("1 team in this export has no decision: other.");
         expect(checkpoint()).toMatchObject({ phase: "archive_review", ghesImportId: null });

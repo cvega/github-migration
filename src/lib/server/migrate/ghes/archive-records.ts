@@ -38,6 +38,7 @@ export async function readManifests(
   visit: (name: Model, records: unknown[]) => void,
   signal?: AbortSignal,
   visitEntry?: (name: string, type: string) => void,
+  digest?: Bun.CryptoHasher,
 ) {
   const tar = extract();
   let total = 0;
@@ -74,8 +75,10 @@ export async function readManifests(
       }
     }
   };
+  const input = createReadStream(path);
+  if (digest) input.on("data", (chunk) => digest.update(chunk));
   await Promise.all([
-    pipeline(createReadStream(path), createGunzip(), tar, { signal }),
+    pipeline(input, createGunzip(), tar, { signal }),
     parse().catch((error) => {
       tar.destroy(error);
       throw error;
@@ -116,6 +119,7 @@ export async function inspectRepositoryArchive(
   path: string,
   signal?: AbortSignal,
   visitIdentity?: (kind: "user" | "team", url: unknown, record: unknown) => void,
+  digest?: Bun.CryptoHasher,
 ) {
   const organizationLogins = new Map<unknown, string | null>();
   let organizationCount = 0;
@@ -144,6 +148,8 @@ export async function inspectRepositoryArchive(
       if (rows.some((row) => !row.private)) allPrivate = false;
     },
     signal,
+    undefined,
+    digest,
   ).catch((error) => {
     signal?.throwIfAborted();
     if (error instanceof ManifestError) throw error;

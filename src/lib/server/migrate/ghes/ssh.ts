@@ -220,6 +220,8 @@ async function write(channel: ClientChannel, chunk: Buffer | string): Promise<vo
 // Bound at module scope: the constructor parameter named `config` shadows the import.
 const configuredCommandDeadlineMs = config.timeouts.ghesSshCommandMs;
 
+export class ChangedArchiveUpload extends Error {}
+
 export class GhesSshClient {
   readonly #config: GhesTargetConnectionConfig;
   readonly #client: Client;
@@ -296,11 +298,11 @@ export class GhesSshClient {
     return bytes;
   }
 
-  async uploadArchive(localPath: string, signal?: AbortSignal): Promise<string> {
-    return this.#bounded(() => this.#uploadArchive(localPath, signal), signal);
+  async uploadArchive(localPath: string, signal?: AbortSignal, expectedSha?: string) {
+    return this.#bounded(() => this.#uploadArchive(localPath, signal, expectedSha), signal);
   }
 
-  async #uploadArchive(localPath: string, signal?: AbortSignal): Promise<string> {
+  async #uploadArchive(localPath: string, signal?: AbortSignal, expectedSha?: string) {
     signal?.throwIfAborted();
     const remotePath = this.remoteArchivePath(localPath);
     const archive = await lstat(localPath);
@@ -314,10 +316,14 @@ export class GhesSshClient {
       await acknowledger.next();
       await write(channel, `C0644 ${archive.size} ${basename(remotePath)}\n`);
       await acknowledger.next();
+      const digest = expectedSha ? new Bun.CryptoHasher("sha256") : undefined;
       for await (const chunk of createReadStream(localPath)) {
+        digest?.update(chunk);
         signal?.throwIfAborted();
         await write(channel, chunk as Buffer);
       }
+      if (digest && digest.digest("hex") !== expectedSha)
+        throw new ChangedArchiveUpload("The planned archive changed during transfer");
       await write(channel, Buffer.from([0]));
       await acknowledger.next();
       channel.end();
