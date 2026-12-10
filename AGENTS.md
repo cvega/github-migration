@@ -100,9 +100,9 @@ Read only the skill relevant to the work:
 
 | Work | Skill file |
 |---|---|
-| Backend policy, migrations, providers, persistence, auth, analysis worker | `.agents/skills/github-migration-development/SKILL.md` |
-| Product workflow, visual composition, Svelte implementation and responsive behavior | [.github/skills/svelte-frontend-engineering/SKILL.md](.github/skills/svelte-frontend-engineering/SKILL.md) |
-| Styleguide, live specimens, fonts and text hierarchy | [.github/skills/design-system-reference/SKILL.md](.github/skills/design-system-reference/SKILL.md) |
+| Backend policy, migrations, providers, persistence, auth, analysis worker | [.agents/skills/github-migration-development/SKILL.md](.agents/skills/github-migration-development/SKILL.md) |
+| Product workflow, visual composition, Svelte implementation and responsive behavior | [.agents/skills/svelte-frontend-engineering/SKILL.md](.agents/skills/svelte-frontend-engineering/SKILL.md) |
+| Styleguide, live specimens, fonts and text hierarchy | [.agents/skills/design-system-reference/SKILL.md](.agents/skills/design-system-reference/SKILL.md) |
 
 If Svelte MCP is unavailable, use project checks and browser tooling and report the limitation. Follow [Migration Workbench](docs/design-system/migration-workbench.md), use approved client-safe DTOs, and test the affected interaction at desktop and 390px with long names, keyboard use and relevant empty/error states.
 

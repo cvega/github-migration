@@ -60,7 +60,7 @@ Count and paginate rows in SQLite using the request's filters and access scope. 
 
 ## Svelte Work
 
-Follow the [frontend skill](../.github/skills/svelte-frontend-engineering/SKILL.md) and [Migration Workbench](design-system/migration-workbench.md). For reference pages, live specimens and font roles use the [design system skill](../.github/skills/design-system-reference/SKILL.md).
+Follow the [frontend skill](../.agents/skills/svelte-frontend-engineering/SKILL.md) and [Migration Workbench](design-system/migration-workbench.md). For reference pages, live specimens and font roles use the [design system skill](../.agents/skills/design-system-reference/SKILL.md).
 
 ## Documentation
 
