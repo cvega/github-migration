@@ -584,7 +584,7 @@ describe("Data Center profile identities", () => {
     user: user(name),
     permission,
   });
-  const group = (name: string) => ({ group: { name }, permission: "REPO_READ" });
+  const group = (name: string, permission = "PROJECT_READ") => ({ group: { name }, permission });
   const pr = {
     id: 12,
     state: "OPEN",
@@ -597,6 +597,83 @@ describe("Data Center profile identities", () => {
   };
   const denied = () => jsonResponse({}, 403);
 
+  test("retains the readers project grant on both selected repositories with repository overrides", async () => {
+    const input = inventory();
+    input.projects.push({ ...input.projects[0]!, path: "PC/second", sourceId: "8" });
+    input.projectCount = { kind: "exact", value: 2 };
+    const responses = [page([user("migration-user")]), page([])];
+    for (const permission of [null, "REPO_WRITE"]) {
+      responses.push(
+        page([]),
+        page([]),
+        page([
+          { group: { name: "readers" }, permission: "PROJECT_READ" },
+          { group: { name: "ops" }, permission: "PROJECT_READ" },
+        ]),
+        page([{ name: "Readers" }]),
+        page([{ name: "Ops" }]),
+        page(permission ? [{ group: { name: "Ops" }, permission }] : []),
+        page([{ groups: ["branch-only"] }]),
+        page([]),
+        page([]),
+        page([]),
+        page([]),
+        page([]),
+      );
+    }
+    const { client } = clientWithResponses(responses);
+    const records = await collectBitbucketIdentities(client, input, {});
+    for (const [id, permission] of [
+      ["7", "pull"],
+      ["8", "push"],
+    ] as const) {
+      expect(records.get(id)?.teamGrants).toEqual({
+        kind: "exact",
+        records: [
+          { sourceIdentity: mappingKey(client.apiUrl, "Readers"), permission: "pull" },
+          { sourceIdentity: mappingKey(client.apiUrl, "Ops"), permission },
+        ],
+      });
+    }
+  });
+
+  test("preserves team identity when a named permission is missing", async () => {
+    const { client } = clientWithResponses([
+      page([user("migration-user")]),
+      page([]),
+      page([]),
+      page([]),
+      page([{ group: { name: "Readers" } }]),
+      page([{ name: "Readers" }]),
+      page([]),
+      page([]),
+      page([]),
+      page([]),
+      page([]),
+    ]);
+    const record = (await collectBitbucketIdentities(client, inventory(), {})).get("7");
+    expect(record?.teams).toMatchObject({ kind: "exact", records: [{ displayName: "Readers" }] });
+    expect(record?.teamGrants).toEqual({ kind: "unavailable", reason: "malformed" });
+  });
+
+  test("withholds effective levels when repository permissions are incomplete", async () => {
+    const { client } = clientWithResponses([
+      page([user("migration-user")]),
+      page([]),
+      page([]),
+      page([]),
+      page([{ group: { name: "readers" }, permission: "PROJECT_ADMIN" }]),
+      page([{ name: "Readers" }]),
+      denied(),
+      page([]),
+      page([]),
+      page([]),
+      page([]),
+    ]);
+    const record = (await collectBitbucketIdentities(client, inventory(), {})).get("7");
+    expect(record?.teamGrants).toEqual({ kind: "at-least" });
+  });
+
   test("collects the accounts and teams carried by the pinned exporter", async () => {
     const { client, calls, inits } = clientWithResponses([
       page([user("migration-user")]),
@@ -606,7 +683,7 @@ describe("Data Center profile identities", () => {
       page([group("project_read_access"), group("deleted")]),
       page([{ name: "PROJECT_READ_ACCESS" }]),
       page([]),
-      page([group("release team")]),
+      page([group("release team", "REPO_READ")]),
       page([{ name: "Release Team" }]),
       page([
         { type: "read-only", groups: [], users: [user("restriction-only"), user("approver")] },
@@ -815,6 +892,7 @@ describe("Data Center profile identities", () => {
       ),
     });
     expect(record?.teams).toEqual({ kind: "unavailable", reason: "forbidden" });
+    expect(record?.teamGrants).toEqual({ kind: "unavailable", reason: "forbidden" });
     expect(calls[10]?.searchParams.get("start")).toBe("15");
     expect(calls[11]?.searchParams.get("start")).toBe("60");
   });

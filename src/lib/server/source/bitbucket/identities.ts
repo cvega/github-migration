@@ -21,7 +21,7 @@ const pull = z.object({
   author: participant.nullish(),
   reviewers: z.array(z.object({ status: name, user: z.unknown() })),
 });
-const groupPermission = z.object({ group: z.object({ name }) });
+const groupPermission = z.object({ group: z.object({ name }), permission: z.unknown().optional() });
 const restriction = z.object({ groups: z.array(name) });
 const activity = z.looseObject({
   action: name,
@@ -226,30 +226,71 @@ function collectPullRequests(
   );
 }
 
-async function accessTeams(
+const levels = ["pull", "push", "admin"] as const;
+type GrantLevel = (typeof levels)[number];
+
+function grantLevel(permission: unknown, scope: "PROJECT" | "REPO") {
+  return levels[
+    ["READ", "WRITE", "ADMIN"].findIndex((level) => permission === `${scope}_${level}`)
+  ];
+}
+
+async function namedAccessGroups(
   read: Reader,
   project: string,
   repo: string,
+  evidence: CollectionEvidence,
+  apiUrl: string,
+) {
+  const accessGroups = new Map<string, string>();
+  const grants = new Map<string, { sourceIdentity: string; permission: GrantLevel }>();
+  const grantEvidence = new CollectionEvidence(unavailable);
+  for (const [path, scope] of [
+    [project, "PROJECT"],
+    [repo, "REPO"],
+  ] as const) {
+    await read.list(evidence, `${path}/permissions/groups`, async (entry) => {
+      const { group, permission } = groupPermission.parse(entry);
+      const key = group.name.toLowerCase();
+      let canonical = accessGroups.get(key);
+      if (!canonical) {
+        // The exporter skips deleted groups and uses the spelling returned by /admin/groups.
+        const match = await read.find(
+          "/admin/groups",
+          { filter: group.name },
+          z.object({ name }),
+          (row) => row.name.toLowerCase() === key,
+        );
+        if (!match) return;
+        canonical = match.name;
+        accessGroups.set(key, canonical);
+      }
+      const level = grantLevel(permission, scope);
+      if (!level) {
+        grantEvidence.recordUnavailable({ kind: "unavailable", reason: "malformed" });
+        return;
+      }
+      const previous = grants.get(key);
+      if (!previous || levels.indexOf(level) > levels.indexOf(previous.permission))
+        grants.set(key, { sourceIdentity: mappingKey(apiUrl, canonical), permission: level });
+    });
+  }
+  const coverage = evidence.observation(grants);
+  const observation = coverage.kind === "exact" ? grantEvidence.observation(grants) : coverage;
+  const teamGrants =
+    observation.kind === "unavailable"
+      ? observation
+      : observation.kind === "exact"
+        ? ({ kind: "exact", records: observation.records } as const)
+        : ({ kind: "at-least" } as const);
+  return { accessGroups, teamGrants };
+}
+
+function generatedTeams(
   permissions: ReadonlyMap<string, string>,
   evidence: CollectionEvidence,
   accessGroups: Map<string, string>,
 ) {
-  for (const path of [project, repo]) {
-    await read.list(evidence, `${path}/permissions/groups`, async (entry) => {
-      const { group } = groupPermission.parse(entry);
-      const key = group.name.toLowerCase();
-      if (accessGroups.has(key)) return;
-      // The exporter skips deleted groups and uses the spelling returned by /admin/groups.
-      const match = await read.find(
-        "/admin/groups",
-        { filter: group.name },
-        z.object({ name }),
-        (row) => row.name.toLowerCase() === key,
-      );
-      if (match) accessGroups.set(key, match.name);
-    });
-  }
-
   // A failed lookup could hide a collision with a generated name.
   if (evidence.observation(accessGroups).kind !== "exact") return [];
   return [...permissions.keys()].map((permission) => {
@@ -272,6 +313,23 @@ async function projectAccess(read: Reader, path: string, add: AddPerson) {
   return { permissions, membership: evidence.observation(permissions) };
 }
 
+function personCollector(
+  people: Map<string, Identity>,
+  apiUrl: string,
+  allowEmail: boolean,
+): AddPerson {
+  return (person) => {
+    const sourceIdentity = mappingKey(apiUrl, person.slug);
+    people.set(sourceIdentity, {
+      ...people.get(sourceIdentity),
+      sourceIdentity,
+      displayName: person.displayName,
+      login: person.slug,
+      ...(allowEmail && person.emailAddress ? { email: person.emailAddress } : {}),
+    });
+  };
+}
+
 async function repositoryIdentities(
   client: BitbucketServerClient,
   read: Reader,
@@ -283,17 +341,7 @@ async function repositoryIdentities(
   const people = new Map<string, Identity>();
   const teams = new Map<string, Identity>();
   const teamEvidence = new CollectionEvidence(unavailable);
-  const accessGroups = new Map<string, string>();
-  const add: AddPerson = (person) => {
-    const sourceIdentity = mappingKey(client.apiUrl, person.slug);
-    people.set(sourceIdentity, {
-      ...people.get(sourceIdentity),
-      sourceIdentity,
-      displayName: person.displayName,
-      login: person.slug,
-      ...(account.allowEmail && person.emailAddress ? { email: person.emailAddress } : {}),
-    });
-  };
+  const add = personCollector(people, client.apiUrl, account.allowEmail);
   const team = (displayName: string) => {
     const sourceIdentity = mappingKey(client.apiUrl, displayName);
     teams.set(sourceIdentity, { sourceIdentity, displayName });
@@ -305,7 +353,14 @@ async function repositoryIdentities(
   await read.list(peopleEvidence, `${repo}/permissions/users`, (row) =>
     add(participant.parse(row).user),
   );
-  const generated = await accessTeams(read, project, repo, permissions, teamEvidence, accessGroups);
+  const { accessGroups, teamGrants } = await namedAccessGroups(
+    read,
+    project,
+    repo,
+    teamEvidence,
+    client.apiUrl,
+  );
+  const generated = generatedTeams(permissions, teamEvidence, accessGroups);
   if (membership.kind !== "exact") teamEvidence.markIncomplete();
   const groups = new Set(accessGroups.values());
   // The exporter serializes restriction groups and their members as archive records.
@@ -324,7 +379,11 @@ async function repositoryIdentities(
   if (groupCoverage.kind === "unavailable") peopleEvidence.recordUnavailable(groupCoverage);
   await collectPullRequests(read, repo, peopleEvidence, add);
   await collectCommitComments(read, repo, peopleEvidence, add);
-  return { people: peopleEvidence.observation(people), teams: teamEvidence.observation(teams) };
+  return {
+    teamGrants,
+    people: peopleEvidence.observation(people),
+    teams: teamEvidence.observation(teams),
+  };
 }
 
 export async function collectBitbucketIdentities(
