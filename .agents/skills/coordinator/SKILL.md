@@ -29,6 +29,27 @@ You run the wave: plan it, dispatch builders and reviewers, merge, and keep the 
 - At most three full `bun run verify` runs at once.
 - Never run two builders at the same time on overlapping sensitive paths (listed in `AGENTS.md`), or on the dispatch, restart and recovery code (`src/lib/server/migrate/manager.ts`, `src/lib/server/migrate/runs/**`, `src/lib/server/migrate/database/**`). Sequence that work: start the next one after the previous one merges.
 
+## Setup source
+
+For this project, select `shared-only` in Orca to use the checked-in
+`orca.yaml`. Check the effective command source with `orca repo show`.
+A project set to `local-only` uses its saved script even with `--setup run`.
+After changing the source, verify in a fresh worktree that dependencies and
+SvelteKit route metadata are present on the worker's first check.
+
+## Estimate decision gate
+
+Pilot this on the next real estimate over the limit in `AGENTS.md`. When the
+builder reports the estimate, have them stop before editing. Open an Orca
+decision gate on that task with the estimate in production lines (tests
+excluded), the proposed split, and the decision needed.
+
+Use `orca orchestration gate-create --task <task-id> --question <question>`.
+Wait for the human's decision. Record it with the task, and relay the approved
+scope to the builder before work resumes. If the human responds outside the
+gate, use `orca orchestration gate-resolve --id <gate-id> --resolution <decision>`
+to record that decision. If the gate is unavailable, ask the human directly.
+
 ## Findings and merging
 
 - Apply the review bar in the `reviewer` skill when deciding whether a PR can merge.
