@@ -240,16 +240,15 @@ export function getGhesPendingDecisions(
 
 export function archiveMappingRecords(
   csv: string,
-  cloudApprovals?: { users: ApprovedIdentities; teams: ApprovedIdentities },
+  cloudTeamApprovals?: ApprovedIdentities,
 ): string {
   const records = parseRows(csv).filter(
     (row) =>
       row.model_name === "organization" ||
       row.model_name === "repository" ||
-      (row.model_name === "user" &&
-        (!cloudApprovals || approvedTarget(row, cloudApprovals.users) !== undefined)) ||
+      row.model_name === "user" ||
       (row.model_name === "team" &&
-        (!cloudApprovals || approvedTarget(row, cloudApprovals.teams) !== undefined)),
+        (!cloudTeamApprovals || approvedTarget(row, cloudTeamApprovals) !== undefined)),
   );
   if (!records.some((row) => row.model_name === "repository"))
     throw new Error("GHES mapping audit returned no repository for the prepared archive");

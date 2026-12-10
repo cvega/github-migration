@@ -249,7 +249,7 @@ function harness(edition: Edition, id: string, archived: Kind[] = []): Harness {
   };
   const created: string[] = [];
   const source: ExporterGhesSourceAdapter = {
-    conflictBasedCloudIdentities: edition.apiUrl === BITBUCKET_CLOUD_API_URL,
+    conflictBasedCloudTeams: edition.apiUrl === BITBUCKET_CLOUD_API_URL,
     provider: edition.provider,
     displayName: edition.name,
     getConfig: () =>
@@ -393,6 +393,21 @@ describe("GHES identity decisions missing at import", () => {
       );
     },
   );
+
+  test("an undecided archive-only Bitbucket Cloud user stops the first map and import", async () => {
+    const edition = EDITIONS.find((edition) => edition.apiUrl === BITBUCKET_CLOUD_API_URL)!;
+    const h = harness(edition, "cloud-archive-user", ["user", "team"]);
+    const result = await h.run();
+    expect(h.calls.filter((call) => /ssh\.(map|import)@/.test(call))).toEqual([]);
+    expect(result.failureReason).toContain("jsmith has no approved mapping");
+    expect(decisionSteps(h.record.id)).toEqual([
+      { count: 1, names: [{ kind: "user", name: "jsmith" }] },
+    ]);
+    expect(getGhesImportJobByMigrationId(h.record.id)).toMatchObject({
+      ghesImportId: GUID,
+      phase: "preparing",
+    });
+  });
 
   test("a GitLab archive identity also reported as a conflict still needs review", async () => {
     const edition = EDITIONS[0]!;

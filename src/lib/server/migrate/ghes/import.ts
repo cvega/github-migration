@@ -229,8 +229,8 @@ export interface ExporterGhesSourceAdapter {
     org: string,
     slug: string,
   ): Promise<boolean>;
-  /** Bitbucket Cloud resolves unapproved identities through the subsequent conflict pass. */
-  conflictBasedCloudIdentities?: boolean;
+  /** Bitbucket Cloud resolves unapproved teams through the subsequent conflict pass. */
+  conflictBasedCloudTeams?: boolean;
   localMappingRecords?(archivePath: string, signal?: AbortSignal): Promise<string>;
   readImportedRepository?: typeof readImportedRepository;
   fetchTargetCounts?: typeof fetchMigrationTargetCounts;
@@ -872,7 +872,7 @@ function mappingDecisions(run: StartedImport, records: string) {
     teams,
     archiveRecords: archiveMappingRecords(
       records,
-      run.source.conflictBasedCloudIdentities ? { users, teams } : undefined,
+      run.source.conflictBasedCloudTeams ? teams : undefined,
     ),
     verifyDecisions: decisionVerifier(run, users, teams, publicBase),
     pending: (conflicts: string, records: string) =>
@@ -1328,7 +1328,7 @@ async function verifyImportedIdentities(run: StartedImport, appliance: Appliance
       run.teamBindings,
       run.config.profile.webUrl,
       run.migration.targetOrg,
-      !!run.source.conflictBasedCloudIdentities,
+      !!run.source.conflictBasedCloudTeams,
     );
   } catch {
     // Keep the repository locked if the team audit is unavailable.

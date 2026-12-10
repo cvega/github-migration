@@ -251,9 +251,7 @@ describe("GHES user decisions in the map", () => {
         "https://bb/rest/api/1.0",
       ),
     ).toEqual([]);
-    expect(archiveMappingRecords(records, { users, teams: new Map() })).toContain(
-      "user,https://bb/users/jsmith",
-    );
+    expect(archiveMappingRecords(records, new Map())).toContain("user,https://bb/users/jsmith");
   });
 
   test("marks an undecided user whose source or GHES login is reserved", () => {
@@ -351,7 +349,7 @@ describe("exact ghe-migrator source keys", () => {
     ]);
   });
 
-  test("Bitbucket upfront records keep only exact approved keys", () => {
+  test("Bitbucket Cloud upfront records retain all users and only exact approved teams", () => {
     const records =
       "model_name,source_url,target_url,state\n" +
       "repository,https://bb.example/projects/P/repos/r,,exported\n" +
@@ -359,14 +357,12 @@ describe("exact ghe-migrator source keys", () => {
       "user,https://bb.example/users/Jane,,exported\n" +
       "team,https://bb.example/admin/groups/view?name=Release%20Team#P,,exported\n" +
       "team,https://bb.example/admin/groups/view?name=Release+Team#P,,exported\n";
-    const output = archiveMappingRecords(records, {
-      users: mapped([["https://bb.example/users/jane", "jane"]]),
-      teams: mapped([
-        ["https://bb.example/admin/groups/view?name=Release%20Team#P", "release-team"],
-      ]),
-    });
+    const output = archiveMappingRecords(
+      records,
+      mapped([["https://bb.example/admin/groups/view?name=Release%20Team#P", "release-team"]]),
+    );
     expect(output).toContain("user,https://bb.example/users/jane,");
-    expect(output).not.toContain("users/Jane");
+    expect(output).toContain("users/Jane");
     expect(output).toContain("name=Release%20Team#P");
     expect(output).not.toContain("Release+Team");
   });
