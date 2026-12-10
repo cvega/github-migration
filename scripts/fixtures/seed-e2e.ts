@@ -218,7 +218,7 @@ db.prepare(
      'mapped-contributor', 'destination-member', 'approved', ?)`,
 ).run(completedAt);
 
-// GHES names that already exist without a decision, and one kept separate, for
+// GHES names that already exist without a decision, and one mapped, for
 // Mappings. Identities belong to the configured Bitbucket source.
 // A user decision covers the whole GHES instance (empty organization); a team
 // merge belongs to its organization.
@@ -236,7 +236,7 @@ for (const [kind, name, login, decision, status] of [
     "map",
     "unmapped",
   ],
-  ["ghe-migrator:bitbucket-server", "alee", "alee-bitbucket", "separate", "approved"],
+  ["ghe-migrator:bitbucket-server", "alee", "alee-bitbucket", "map", "approved"],
   ["ghe-migrator:bitbucket-server:team", "project_admin_access", null, "map", "unmapped"],
   ["ghe-migrator:bitbucket-server:team", "release_managers", null, "map", "unmapped"],
 ] as const) {

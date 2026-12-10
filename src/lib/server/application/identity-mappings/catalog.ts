@@ -1,9 +1,5 @@
 import { error } from "@sveltejs/kit";
-import {
-  canKeepSeparate,
-  isReservedGhesLogin,
-  suggestedSeparateLogin,
-} from "$lib/migrate/ghes-decisions";
+import { isInstanceWideDecision, isReservedGhesLogin } from "$lib/migrate/ghes-decisions";
 import {
   isMannequinTargetAuthAvailable,
   mannequinTargetCredentialError,
@@ -28,23 +24,6 @@ function selectedOrganization(url: URL, organizations: string[]): string | null 
 }
 
 type TargetProfile = ReturnType<typeof getListedTargets>[number];
-
-/**
- * What the editor may suggest for a GHES user, from its recognized source
- * login only: the `<login>-<source>` login to keep it separate, and whether
- * GitHub reserves its login. Teams are only merged, so they get neither, and
- * anything unrecognized suggests nothing.
- */
-function ghesSuggestion(mapping: IdentityMapping) {
-  const kind = mapping.sourceKind;
-  const name = canKeepSeparate(kind) ? (mappingParts(mapping.sourceIdentity)?.name ?? null) : null;
-  if (name === null) return { suggestedSeparate: null, reservedLogin: false };
-  const source = kind.includes("bitbucket") ? "bitbucket" : "gitlab";
-  return {
-    suggestedSeparate: suggestedSeparateLogin(name, source),
-    reservedLogin: isReservedGhesLogin(name),
-  };
-}
 
 function sourceOriginLabel(mapping: IdentityMapping) {
   if (!mapping.sourceOrigin) return null;
@@ -79,7 +58,8 @@ function mappingRow(profile: TargetProfile, organization: string, mapping: Ident
     targetLogin: mapping.targetLogin,
     decision: mapping.decision,
     status: mapping.status,
-    ...ghesSuggestion(mapping),
+    reservedLogin:
+      isInstanceWideDecision(mapping.sourceKind) && !!parts && isReservedGhesLogin(parts.name),
   };
 }
 

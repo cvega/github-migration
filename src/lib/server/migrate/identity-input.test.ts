@@ -5,23 +5,6 @@ import { parseIdentityCsv, validateIdentityInput, writeIdentityCsv } from "./ide
 test("validates the login or slug a decision names", () => {
   const user = mappingKey("https://gitlab.example/api/v4", "jsmith");
   expect(
-    validateIdentityInput("ghe-migrator:gitlab", {
-      sourceIdentity: user,
-      targetLogin: "jsmith-gitlab",
-      decision: "separate",
-    }),
-  ).toEqual({ sourceIdentity: user, targetLogin: "jsmith-gitlab", decision: "separate" });
-  // A reserved login can be mapped to, but GHES cannot create one for a person kept separate.
-  for (const login of ["admin", "Root"]) {
-    expect(() =>
-      validateIdentityInput("ghe-migrator:bitbucket-server", {
-        sourceIdentity: mappingKey("https://bb.example/rest/api/1.0", "admin"),
-        targetLogin: login,
-        decision: "separate",
-      }),
-    ).toThrow(`${login} is reserved on GitHub. Choose another login to keep separate.`);
-  }
-  expect(
     validateIdentityInput("ghe-migrator:bitbucket-server", {
       sourceIdentity: mappingKey("https://bb.example/rest/api/1.0", "admin"),
       targetLogin: "admin",
@@ -32,26 +15,9 @@ test("validates the login or slug a decision names", () => {
     validateIdentityInput("ghe-migrator:gitlab", {
       sourceIdentity: user,
       targetLogin: "jsmith.gitlab",
-      decision: "separate",
+      decision: "map",
     }),
-  ).toThrow("Enter a valid new GitHub login.");
-  // ghe-migrator can only import or merge a team, so no team is created separately, whatever its slug.
-  for (const [kind, sourceIdentity] of [
-    ["ghe-migrator:gitlab:team", mappingKey("https://gitlab.example/api/v4", "ops")],
-    ["ghe-migrator:bitbucket-server:team", mappingKey("https://bb.example/rest/api/1.0", "ops")],
-  ] as const)
-    for (const targetLogin of ["ops-gitlab", "Ops Team"])
-      expect(() =>
-        validateIdentityInput(kind, { sourceIdentity, targetLogin, decision: "separate" }),
-      ).toThrow("Choose merge or create for a GHES team.");
-  // Mannequins are attributed after a GHEC import; there is nothing to keep separate.
-  expect(() =>
-    validateIdentityInput("mannequin-login", {
-      sourceIdentity: "alice",
-      targetLogin: "alice-separate",
-      decision: "separate",
-    }),
-  ).toThrow("Only GHES users can be kept separate.");
+  ).toThrow("Enter a valid target GitHub username.");
 });
 
 test("exports the scoped names accepted by CSV import", () => {
@@ -100,10 +66,10 @@ test.each(["=formula", "+name", "@name", "'group"])(
 
 test("rejects an unrecognized decision for a filled GHES user", () => {
   const csv =
-    "source,source_username,ghes_username,decision\nGitLab · gitlab.example,alice,alice,merge\n";
+    "source,source_username,ghes_username,decision\nGitLab · gitlab.example,alice,alice,keep_separate\n";
   expect(() =>
     parseIdentityCsv("ghe-migrator:gitlab", csv, "https://gitlab.example/api/v4"),
-  ).toThrow("CSV row 2: Enter map or keep_separate as the decision.");
+  ).toThrow("CSV row 2: Enter map as the user decision.");
 });
 
 test("accepts managed organization member logins for mannequin reclaims", () => {

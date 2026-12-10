@@ -18,7 +18,7 @@ export interface IdentityMapping {
   sourceIdentity: string;
   sourceLabel?: string | null;
   targetLogin: string | null;
-  /** Mannequin mappings are always `map`; only GHES identities may be kept separate. */
+  /** Mannequin mappings are always `map`; GHES teams may also be created. */
   decision: GhesDecision;
   status: "unmapped" | "approved" | "invitation_pending" | "invitation_sent";
 }

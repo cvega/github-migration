@@ -235,7 +235,7 @@ describe("Mappings CSV scope", () => {
     expect(await upload("ghec", "cloud-org", "mannequin-login", csv)).toEqual({
       success: "Saved mapping for ghost.",
     });
-    // A mannequin file has no decision column; keep separate is for GHES users only.
+    // A mannequin file has no decision column; its target is an organization member.
     expect(
       await upload(
         "ghec",
@@ -469,6 +469,10 @@ describe("profile mapping drafts", () => {
           const path = new URL(input instanceof Request ? input.url : input).pathname;
           if (path.endsWith("/orgs/server-org/teams/review"))
             return Response.json({ name: "Reviewers", members_count: 4 });
+          if (path.endsWith("/users/engineering"))
+            return Response.json({ login: "engineering", type: "Organization" });
+          if (path.endsWith("/users/former"))
+            return Response.json({ name: "Former", suspended_at: "2020-01-01T00:00:00Z" });
           if (path.endsWith("/users/alice"))
             return Response.json({ name: "Alice", site_admin: true });
           return Response.json({}, { status: path.endsWith("denied") ? 403 : 404 });
@@ -485,9 +489,8 @@ describe("profile mapping drafts", () => {
         name: "Alice",
         detail: "Exists on GHES · site administrator",
       });
-      await expect(checkName("root", "to", kind, "server-org", "separate")).rejects.toMatchObject({
-        status: 400,
-      });
+      expect(await checkName("engineering", "to")).toBeNull();
+      expect(await checkName("former", "to")).toMatchObject({ name: "Former (suspended)" });
       expect(await checkName("unknown", "to")).toBeNull();
       await expect(checkName("denied", "to")).rejects.toMatchObject({ status: 502 });
     } finally {

@@ -34,7 +34,7 @@ function formDecision(data: FormData, field = "decision"): GhesDecision {
   const value = data.get(field);
   if (value === null && !String(data.get("sourceKind")).endsWith(":team")) return "map";
   if (value === null) throw new Error("Choose merge or create for a GHES team.");
-  if (!isGhesDecision(value)) throw new Error("Choose map or keep separate.");
+  if (!isGhesDecision(value)) throw new Error("Choose a valid mapping decision.");
   return value;
 }
 
@@ -294,7 +294,6 @@ export async function saveMappingInput(data: FormData, locals: App.Locals) {
         organization,
         sourceKind,
         count: mappings.length,
-        separate: mappings.filter((mapping) => mapping.decision === "separate").length,
         undecided,
       },
     });

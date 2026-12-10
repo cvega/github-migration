@@ -67,8 +67,8 @@ mapping**, **Add team mapping** (GHES only) or **Import CSV**. Mappings can be
 saved before the target user or mannequin exists.
 
 - **GHES** applies mappings while preparing the import. For each user, choose
-  **Map to** an existing login or **Keep separate** to create a new suspended
-  user. Merge a team into an existing team or create it with its exported members and repository access. If a needed decision
+  **Map to an existing user** and enter an active or suspended account.
+  Merge a team into an existing team or create it with its exported members and repository access. If a needed decision
   is missing, the run stops before import and names it; save it and restart.
   User decisions apply across the GHES instance; team decisions apply to one
   organization.
@@ -87,8 +87,8 @@ order (up to 5,000 rows).
 | GHEC mannequins | `source_identity,target_username` |
 
 - GHES users: keep the exported `source` label and username. Put an existing
-  login in `ghes_username` with `decision` blank or `map`, or a new login with
-  `keep_separate`. Leave the target blank to stay undecided.
+  login in `ghes_username` with `decision` blank or `map`.
+  Leave the target blank to stay undecided.
 - GHES teams: keep `organization`. Set `ghes_team` to an existing slug with decision `map`, or to the exported slug with decision `create`.
   A blank `ghes_team` leaves that row undecided and it is skipped.
 - GHEC: choose **Mannequin login** or **Mannequin node ID** as the identity

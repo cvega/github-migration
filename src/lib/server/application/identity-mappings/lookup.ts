@@ -28,8 +28,9 @@ async function destination(target: MappingTarget, org: string, team: boolean, na
       };
     }
     const { data } = await client.users.getByUsername({ username: name });
+    if (data.type === "Organization") return null;
     return {
-      name: data.name || data.login,
+      name: `${data.name || data.login}${"suspended_at" in data && data.suspended_at ? " (suspended)" : ""}`,
       detail: `Exists on GHES${data.site_admin ? " · site administrator" : ""}`,
     };
   } catch (cause) {
@@ -77,7 +78,6 @@ export async function lookupMapping(params: URLSearchParams) {
       validateIdentityInput(kind, {
         sourceIdentity: mappingKey(source.apiUrl, "lookup"),
         targetLogin: name,
-        decision: params.get("decision") === "separate" ? "separate" : "map",
       });
     } catch {
       error(400, "Enter a valid destination name.");

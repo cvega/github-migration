@@ -1,16 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import {
-  canKeepSeparate,
-  isGhesDecision,
-  isReservedGhesLogin,
-  suggestedSeparateLogin,
-} from "./ghes-decisions";
+import { isGhesDecision, isInstanceWideDecision, isReservedGhesLogin } from "./ghes-decisions";
 
 describe("GHES decisions", () => {
-  test("accepts only map and separate", () => {
-    expect(["map", "separate", "rename", "merge", "", null].map(isGhesDecision)).toEqual([
+  test("accepts only map and create", () => {
+    expect(["map", "create", "separate", "rename", "merge", "", null].map(isGhesDecision)).toEqual([
       true,
       true,
+      false,
       false,
       false,
       false,
@@ -24,7 +20,7 @@ describe("GHES decisions", () => {
     ).toEqual([true, true, true, false, false]);
   });
 
-  test("lets only GHES users be kept separate, never teams or mannequins", () => {
+  test("scopes only GHES user decisions to the instance", () => {
     expect(
       [
         "ghe-migrator:bitbucket-server",
@@ -33,29 +29,7 @@ describe("GHES decisions", () => {
         "ghe-migrator:gitlab:team",
         "mannequin-login",
         "mannequin-id",
-      ].map(canKeepSeparate),
+      ].map(isInstanceWideDecision),
     ).toEqual([true, true, false, false, false, false]);
-  });
-
-  test("suggests <name>-<source> for a user", () => {
-    expect(suggestedSeparateLogin("jsmith", "bitbucket")).toBe("jsmith-bitbucket");
-    expect(suggestedSeparateLogin("jsmith", "gitlab")).toBe("jsmith-gitlab");
-    expect(suggestedSeparateLogin("admin", "bitbucket")).toBe("admin-bitbucket");
-  });
-
-  test("reduces a suggestion to characters GitHub accepts and keeps the suffix", () => {
-    expect(suggestedSeparateLogin("j.smith@corp", "gitlab")).toBe("j-smith-corp-gitlab");
-    expect(suggestedSeparateLogin("_svc__bot.", "bitbucket")).toBe("svc-bot-bitbucket");
-    const long = suggestedSeparateLogin("a".repeat(60), "bitbucket");
-    expect(long).toBe(`${"a".repeat(29)}-bitbucket`);
-    expect(long?.length).toBe(39);
-    expect(suggestedSeparateLogin(`${"b".repeat(28)}-x`, "bitbucket")).toBe(
-      `${"b".repeat(28)}-bitbucket`,
-    );
-  });
-
-  test("suggests nothing when no usable character remains", () => {
-    expect(suggestedSeparateLogin("...", "gitlab")).toBeNull();
-    expect(suggestedSeparateLogin("日本", "bitbucket")).toBeNull();
   });
 });
