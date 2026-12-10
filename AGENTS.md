@@ -110,7 +110,7 @@ A UI change must name its design reference: a `docs/design/*.md` file on
 `design/mappings-panel-mockups`, read with
 `git show origin/design/mappings-panel-mockups:<path>`. If a UI issue has no
 design reference, stop before editing and ask for one. Builders follow the
-reference; Claude reviews the result against it.
+reference; the reviewer checks the result against it.
 
 ## Verification and generated files
 
@@ -142,28 +142,49 @@ Report the behavior changed, meaningful verification actually run, and any
 remaining limitation. Development authorization does not itself authorize a live
 migration, identity invitation, deployment, or production data reset.
 
-## Branch rules for Orca workers
+## Roles
 
-- In the main checkout, the coordinator runs `git checkout main && git pull`
-  before planning each wave. Start workers from up-to-date main.
-- Start one worker per Beads issue with `--worktree new-child --name <issue-id>`.
-  Workers commit on their own branches. The coordinator handles merges.
-- The worker pushes its branch and opens a draft PR with the exact Beads issue
-  title.
-- The coordinator closes all referenced issues after merge, including when one
-  PR covers multiple issues. After each merge, check `bd list --status in_progress`
-  and `bd blocked` for stale entries.
-- After every merge, the coordinator checks main's CI run for that commit.
-  If any job fails, stop merging and report the failing job and its first error
-  line before continuing.
+Orca runs this repository with one coordinator, builders and reviewers. This
+file applies to everyone. Builders follow this file and load the applicable
+task skill. The coordinator session
+starts with the `coordinator` skill (`/coordinator` in Claude Code,
+`$coordinator` in Codex). Review workers start with the `reviewer` skill.
+Builders load neither.
+
+## Working as a builder
+
+- Work in your own worktree, started from up-to-date main. Commit only on your
+  own branch; the coordinator handles merges.
+- Push your branch and open a draft PR with the exact Beads issue title.
+- Read your issue with `BEADS_DIR=<main checkout>/.beads bd show <id>`. Outside
+  the main checkout, run every `bd` command with that `BEADS_DIR`.
+- Never push main, rebase main, or run `bd dolt push`. Only the coordinator
+  claims, closes, comments on dispatch and merge, and syncs issues.
+- If the scope grows to include a sensitive path, stop and report it so the
+  coordinator can reroute the work.
+- Describe your route-matrix change in the PR body and do not edit
+  `docs/route-matrix.md`.
+
+## Sensitive paths
+
+- `src/lib/server/migrate/**`, `src/lib/server/core/auth/**`
+- `src/lib/server/core/github.ts`, `src/lib/server/core/credential-scope.ts`,
+  `src/lib/server/core/db.ts`, `**/database/schema.ts`
+- `src/hooks.server.ts`, `src/routes/login/**`, `src/routes/account/**`
+- `src/lib/server/schemas.ts`, `src/lib/server/core/auth.ts`,
+  `src/lib/server/core/ghes-target.ts`, `src/lib/server/core/targets.ts`,
+  `src/lib/server/application/self-service/**`
+
+## Parallel Orca workers
+
+- Start each worktree with `bun install --frozen-lockfile`. Use the unique
+  `E2E_PORT` assigned to your worker for its Playwright server.
+- Before submitting, run the shared local/CI gate manifest with `bun run verify`.
+  A change is docs-only when every changed file is `*.md` or under `docs/`; for
+  those, run `bun run verify docs format`.
 
 ## Commits, PRs, and Beads issues
 
-- Never merge a PR whose hosted "Required checks" is not green, whatever local verification says.
-- At dispatch, the coordinator records the builder and applies
-  `built-by: <codex|claude|copilot|qwen>` as soon as the draft PR exists.
-  After review, apply `reviewed-by: <codex|claude>`. Use `gh pr edit --add-label`
-  for each and preserve all workflow-applied labels.
 - Use Conventional Commits for commit subjects, PR titles, and Beads issue
   titles. Use the types in `cliff.toml`. Put issue IDs only in the
   `Refs: <issue-id>` footers of commit messages and PR bodies, one per issue.
@@ -174,144 +195,6 @@ migration, identity invitation, deployment, or production data reset.
 - For breaking changes, add `!` before the colon in the subject or title and
   include a `BREAKING CHANGE:` footer. Keep that footer as the last paragraph
   of the squash commit.
-- Outside the main checkout, run `BEADS_DIR=<main checkout>/.beads bd ...`.
-  Only the coordinator claims and closes issues. Before dispatch, the
-  coordinator reads the acceptance criteria with `bd show <issue-id>` and
-  claims the issue with `bd update <issue-id> --claim`.
-
-## Agent selection and review
-
-Compass routes only `claude` and `codex`. The coordinator explicitly selects
-`copilot` and `qwen-code`. For Compass dispatches, check installed and enabled
-agents with `orcacompass agents --json`, use a covering route's `launchArgs`,
-and use `--no-downgrade` when the task requires the requested capability.
-Route sensitive-path builds and reviews with `--tier frontier --no-downgrade`.
-
-For each Compass worker:
-
-1. Start the worker with the route's exact `launchArgs`; do not edit them.
-2. Run `orcacompass verify --dispatch <dispatch-id> --reservation
-   <reservation.id> --json` once, without `--wait` (default and cap 60s).
-3. On `started` or `reported`, continue. On `unknown`, report it once and keep
-   supervising without retrying. On `rejected`, `stalled` or `failed`, follow
-   the returned next steps.
-4. When the worker finishes or is stopped, run
-   `orcacompass release --dispatch <dispatch-id>`.
-5. Record the agent and model reported by `orca orchestration worker-show` in
-   the PR body.
-
-### Sensitive paths
-
-- `src/lib/server/migrate/**`, `src/lib/server/core/auth/**`
-- `src/lib/server/core/github.ts`, `src/lib/server/core/credential-scope.ts`,
-  `src/lib/server/core/db.ts`, `**/database/schema.ts`
-- `src/hooks.server.ts`, `src/routes/login/**`, `src/routes/account/**`
-- `src/lib/server/schemas.ts`, `src/lib/server/core/auth.ts`,
-  `src/lib/server/core/ghes-target.ts`, `src/lib/server/core/targets.ts`,
-  `src/lib/server/application/self-service/**`
-
-### Builder, in this order
-
-1. Route P0–P1 work and work touching any sensitive path to Codex or Claude
-   Code through OrcaCompass. Stop and reroute here if the scope grows to
-   include a sensitive path. Wait for Compass capacity when needed. Copilot
-   and Qwen are ineligible for this work.
-2. Work is on the critical path if it blocks other ready work or the user is
-   waiting for it. Route critical-path work to Codex or Claude Code through
-   OrcaCompass. If Compass shows Codex or Claude Code near its usage limit,
-   use Copilot for non-sensitive P2–P4 critical-path work.
-3. Route remaining work to Codex or Claude Code through OrcaCompass too. Use
-   Copilot only as overflow: for non-sensitive P2–P4 work that is ready while
-   every Codex and Claude Code builder slot is busy, or while Compass shows both
-   near their usage limits. Copilot never replaces an available Codex or Claude
-   Code builder. Run up to three Copilot builders concurrently. GitHub managed
-   policy may set its model. Record the models Copilot reports and select a
-   reviewer according to the reviewer selection rules. Pass `--model` only if
-   the installed Orca supports overriding the selected agent's model.
-4. Use Qwen only when the user asks, for one bounded, non-sensitive P3 task in an
-   isolated worktree with no credentials.
-
-Run at most three Codex builders and three Claude Code builders concurrently.
-Prioritize reviews over starting Codex or Claude Code builders. Run at most
-three full `bun run verify` runs concurrently.
-
-Never run two builders at the same time on overlapping sensitive paths, or on
-the dispatch, restart and recovery code (`src/lib/server/migrate/manager.ts`,
-`src/lib/server/migrate/runs/**`, `src/lib/server/migrate/database/**`).
-Sequence that work: start the next one after the previous one merges.
-Builders describe their route-matrix change in the PR body and do not edit
-`docs/route-matrix.md`. After each wave merges, the coordinator applies all of
-its matrix changes in one docs PR.
-
-### Reviewer selection
-
-Claude Code builds go to Codex, and Codex builds go to Claude Code. For Copilot
-builds whose reported models are all from one family, use the other family
-(Codex or Claude Code) as reviewer. If the models are mixed-family or unreported,
-use Codex or Claude Code, whichever has more headroom per OrcaCompass.
-A Copilot build reporting only a third family (such as Gemini or MAI) may use
-either Codex or Claude Code: both are outside the builder's family. Either may
-also review a future non-Copilot builder from a third family if it is approved
-for use. For Qwen-built work, either may review, with Claude Code preferred.
-For sensitive changes, use Claude Code or Codex directly with its strongest
-model at high effort. If an eligible reviewer is unavailable, wait or ask.
-
-### How reviews run
-
-Use one review worker per wave. Review only `git diff main...HEAD` and report
-at most five findings per PR with `file:line`, or report “sound.” After fixes,
-the same reviewer confirms that blockers are resolved, subject to the review bar.
-
-### Fallback
-
-Retry mechanical format, lint, and type failures with the same agent without
-counting them as stops. After two design-level failures, or if Copilot is
-unavailable, reroute to Codex through OrcaCompass, subject to the builder
-limits and review priority, and record why.
-
-### Record it
-
-At dispatch, record the builder choice and reason in a Beads issue comment.
-Record the effective builder and reviewer agents and models in every PR body.
-For managed Copilot builds, list every model Copilot reports in both the Beads
-issue comments and the PR body once the build finishes. If Copilot reports no
-model, write `unavailable` in both places rather than guessing.
-On merge, add a Beads comment with the time to PR readiness and the number of
-blocking review findings.
-
-## Review bar
-
-- Findings use the P0–P4 scale. Block only on P0–P1 findings with a concrete
-  failing scenario that a real operator could hit with real provider data or
-  normal use of the app; unauthorized access, credential exposure, and unsafe
-  handling of uncertain remote writes count even without a reproduced wrong
-  output.
-- A scenario that needs a constructed input a provider or operator would not
-  normally produce (malformed Unicode, crafted URLs, padded or control
-  characters, reserved-word collisions) is P3 at most, unless it leads to one
-  of the three exceptions above.
-- Also report as a finding a change that is much larger than the issue needs,
-  or that adds handling the issue did not ask for.
-- The coordinator files a P2 as its own issue, linked to the PR, only when an
-  operator would notice it in normal use; otherwise it stays a PR note. P2s
-  never block merge.
-- P3–P4 findings stay as notes on the PR and are never filed as issues.
-- Allow at most one re-review per PR. Skip areas that had no above-P3
-  findings in their last round. The PR is ready once blockers are resolved
-  and only non-blocking notes remain.
-- If a re-review finds a new P0–P1 introduced by the fix commits, stop and ask
-  the human instead of another round. A finding that is another instance of
-  the class the fix already covers (one more entry in the same list) is part
-  of the fix, not a new P1.
-- A P0-P1 that already exists on main gets filed as its own issue and doesn’t block an unrelated PR that doesn’t make it worse.
-
-## Parallel Orca workers
-
-- Start each worktree with `bun install --frozen-lockfile`. Assign each parallel
-  worker a unique `E2E_PORT` for its Playwright server.
-- Before submitting, run the shared local/CI gate manifest with `bun run verify`.
-  A change is docs-only when every changed file is `*.md` or under `docs/`; for
-  those, run `bun run verify docs format`.
 
 ## Fixing review findings
 
@@ -325,14 +208,8 @@ blocking review findings.
 ## Beads
 
 Issues live in Beads (bd), backed by a local Dolt server; run bd prime when
-context is missing.
-
-- Use bd for all task tracking; no markdown TODO lists or ad hoc memory files.
-- Only the coordinator claims, closes, comments on dispatch/merge, and syncs
-  issues.
-- Workers read issues with `BEADS_DIR=<main checkout>/.beads bd show <id>`,
-  commit and push only their own branch, and open a draft PR as described in
-  Branch rules. Workers never push main, rebase main, or run bd dolt push.
+context is missing. Use bd for all task tracking; no markdown TODO lists or ad
+hoc memory files.
 
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:1105d646 -->
 ## Beads Issue Tracker
