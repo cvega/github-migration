@@ -1,6 +1,8 @@
 import { isReservedGhesLogin } from "$lib/migrate/ghes-decisions";
 import type { MigrationTargetProfile } from "$lib/migration-target";
 import { validateCredentialScope } from "$lib/server/core/credential-scope";
+import type { GitHubClient } from "$lib/server/core/github";
+import { parseLinkRelations } from "$lib/server/core/http/link-header";
 import { getMigrationTargetClient } from "$lib/server/core/targets";
 import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
 import type { IdentitySourceKind } from "$lib/server/migrate/identity-input";
@@ -184,6 +186,64 @@ export function profileDraft(
   };
 }
 
+type Candidate = { login: string; suspended?: boolean };
+
+async function confirmedUser(client: GitHubClient, login: string): Promise<Candidate | null> {
+  try {
+    const { data } = await client.users.getByUsername({ username: login });
+    if (data.type !== "User" || data.login.toLowerCase() !== login.toLowerCase()) return null;
+    if (!("suspended_at" in data)) return null;
+    if (data.suspended_at === null) return { login: data.login };
+    if (typeof data.suspended_at === "string" && data.suspended_at.length > 0)
+      return { login: data.login, suspended: true };
+  } catch {
+    // A failed detail read leaves this identity for the operator to decide.
+  }
+  return null;
+}
+
+function nextUsersCursor(header: string, endpoint: URL, since: number) {
+  const links = parseLinkRelations(header);
+  if (!links) throw new Error("Invalid GHES pagination");
+  const next = links.find((link) => link.relations.includes("next"));
+  if (!next) return undefined;
+  const url = new URL(next.target, endpoint);
+  const cursor = Number(url.searchParams.get("since"));
+  if (
+    url.origin !== endpoint.origin ||
+    url.pathname !== endpoint.pathname ||
+    !Number.isSafeInteger(cursor) ||
+    cursor <= since
+  )
+    throw new Error("Invalid GHES users cursor");
+  return cursor;
+}
+
+async function userCandidates(
+  target: Target,
+  client: GitHubClient,
+  rows: { name?: string; reserved: boolean }[],
+) {
+  const wanted = new Set(
+    rows.flatMap(({ name, reserved }) => (name && !reserved ? [name.toLowerCase()] : [])),
+  );
+  const candidates = new Map<string, Candidate>();
+  const endpoint = new URL(`${target.apiUrl.replace(/\/$/, "")}/users`);
+  let since: number | undefined;
+  while (wanted.size) {
+    const page = await client.users.list({ per_page: 100, ...(since ? { since } : {}) });
+    for (const user of page.data) {
+      const key = user.login.toLowerCase();
+      if (user.type !== "User" || !wanted.delete(key)) continue;
+      const confirmed = await confirmedUser(client, user.login);
+      if (confirmed) candidates.set(key, confirmed);
+    }
+    since = nextUsersCursor(page.headers.link ?? "", endpoint, since ?? 0);
+    if (!since) break;
+  }
+  return candidates;
+}
+
 export async function draftCsvRows(
   target: Target,
   org: string,
@@ -191,23 +251,25 @@ export async function draftCsvRows(
   draft: ReturnType<typeof profileDraft>,
   suggest = true,
 ) {
-  const candidates = new Map<string, string>();
+  let candidates = new Map<string, Candidate>();
   try {
     if (suggest) {
       const client = getMigrationTargetClient(target);
-      const names = kind.endsWith(":team")
-        ? (await client.teams.list({ org, per_page: 100 })).data.map((team) => team.slug)
-        : (await client.users.list({ per_page: 100 })).data
-            .filter((user) => user.type === "User")
-            .map((user) => user.login);
-      for (const name of names) candidates.set(name.toLowerCase(), name);
+      if (kind.endsWith(":team")) {
+        const teams = await client.teams.list({ org, per_page: 100 });
+        for (const { slug } of teams.data) candidates.set(slug.toLowerCase(), { login: slug });
+      } else candidates = await userCandidates(target, client, draft.rows);
     }
   } catch {
-    // Suggestions are optional. Missing GHES access leaves every target blank.
+    // An incomplete directory cannot establish a match for the draft.
   }
-  return draft.rows.map(({ name, reserved, ...source }) => ({
-    ...source,
-    targetLogin: !reserved && name ? (candidates.get(name.toLowerCase()) ?? null) : null,
-    decision: "map" as const,
-  }));
+  return draft.rows.map(({ sourceIdentity, name, reserved }) => {
+    const candidate = !reserved && name ? candidates.get(name.toLowerCase()) : undefined;
+    return {
+      sourceIdentity,
+      targetLogin: candidate?.login ?? null,
+      decision: "map" as const,
+      suggestion: candidate?.suspended ? `Map to @${candidate.login} (suspended)` : undefined,
+    };
+  });
 }

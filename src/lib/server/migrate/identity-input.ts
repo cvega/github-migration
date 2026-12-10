@@ -190,6 +190,7 @@ export function parseIdentityCsv(
       throw new Error("Choose the source named in the CSV.");
   }
   if (!kind.startsWith("ghe-migrator:") && rows[0]?.[2] === "source") expected.push("source");
+  if (isInstanceWideDecision(kind) && rows[0]?.[4] === "suggestion") expected.push("suggestion");
   const columns =
     rows[0]?.length === expected.length && expected.every((field, i) => rows[0]?.[i] === field);
   if (!columns || rows.length < 2)
@@ -222,6 +223,7 @@ export function parseIdentityCsv(
 }
 
 export interface IdentityCsvRow {
+  suggestion?: string;
   sourceIdentity: string;
   /** Null for a pending GHES identity that has no decision yet. */
   targetLogin: string | null;
@@ -234,6 +236,7 @@ export function writeIdentityCsv(
   organization = "",
   origin = "",
 ) {
+  const annotated = rows.some((row) => row.suggestion);
   const records = rows.map((row) => {
     if (!kind.startsWith("ghe-migrator:"))
       return [row.sourceIdentity, row.targetLogin, ...(origin ? [origin] : [])];
@@ -245,7 +248,15 @@ export function writeIdentityCsv(
       ...(kind.endsWith(":team")
         ? [organization, row.targetLogin, row.targetLogin ? row.decision : ""]
         : [row.targetLogin, row.targetLogin ? row.decision : ""]),
+      ...(annotated ? [row.suggestion ?? ""] : []),
     ];
   });
-  return stringify([[...csvHeader(kind), ...(origin ? ["source_origin"] : [])], ...records]);
+  return stringify([
+    [
+      ...csvHeader(kind),
+      ...(origin ? ["source_origin"] : []),
+      ...(annotated ? ["suggestion"] : []),
+    ],
+    ...records,
+  ]);
 }

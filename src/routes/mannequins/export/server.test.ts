@@ -498,6 +498,110 @@ describe("profile mapping drafts", () => {
     }
   });
 
+  test("drafts a page-two suspended account and leaves unverified matches undecided", async () => {
+    const logins = ["former", "missing-state", "denied", "renamed", "email-only"];
+    seedProfile(
+      ["platform/allowed/a"],
+      [
+        {
+          people: { kind: "exact", records: logins.map((login) => person(login)) },
+          teams: missing,
+        },
+      ],
+    );
+    const requests: string[] = [];
+    const fake = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(
+        async (input: Parameters<typeof fetch>[0]) => {
+          const url = new URL(input instanceof Request ? input.url : input);
+          requests.push(url.href);
+          if (url.pathname.endsWith("/users") && !url.searchParams.has("since"))
+            return Response.json(
+              Array.from({ length: 100 }, (_, i) => ({
+                id: i + 1,
+                type: "User",
+                login: `first-${i}`,
+              })),
+              {
+                headers: { link: `<${API}/users?since=100&per_page=100>; rel="next"` },
+              },
+            );
+          if (url.pathname.endsWith("/users") && url.searchParams.get("since") === "100")
+            return Response.json(
+              ["Former", "missing-state", "denied", "renamed", "other"].map((login, i) => ({
+                id: 101 + i,
+                login,
+                type: "User",
+                email: "email-only@example.com",
+              })),
+            );
+          if (url.pathname.endsWith("/Former"))
+            return Response.json({
+              login: "Former",
+              type: "User",
+              suspended_at: "2026-01-01T00:00:00Z",
+            });
+          if (url.pathname.endsWith("/missing-state"))
+            return Response.json({ login: "missing-state", type: "User" });
+          if (url.pathname.endsWith("/renamed"))
+            return Response.json({ login: "replacement", type: "User", suspended_at: null });
+          return Response.json({}, { status: 403 });
+        },
+        { preconnect: fetch.preconnect },
+      ),
+    );
+    try {
+      const csv = await (await download("ghes", "server-org", kind, "csv")).text();
+      const rows = parse(csv, { columns: true });
+      expect(rows[0]).toMatchObject({
+        ghes_username: "Former",
+        decision: "map",
+        suggestion: "Map to @Former (suspended)",
+      });
+      expect(rows).toHaveLength(logins.length);
+      for (const row of rows.slice(1))
+        expect(row).toMatchObject({ ghes_username: "", decision: "" });
+      expect(requests.every((url) => url.startsWith(`${API}/users`))).toBe(true);
+      expect(requests).toHaveLength(6);
+      expect(listIdentityMappings(API, "server-org")).toEqual([]);
+      expect(await upload("ghes", "server-org", kind, csv)).toHaveProperty("success");
+    } finally {
+      fake.mockRestore();
+    }
+  });
+
+  test.each([
+    "https://other.example/api/v3/users?since=1",
+    `${API}/orgs?since=1`,
+    `${API}/users?since=0`,
+  ])("refuses an out-of-scope or stalled user cursor %s", async (next) => {
+    seedProfile(
+      ["platform/allowed/a"],
+      [{ people: { kind: "exact", records: [person("alice")] }, teams: missing }],
+    );
+    const requests: string[] = [];
+    const fake = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(
+        async (input: Parameters<typeof fetch>[0]) => {
+          requests.push(String(input));
+          return Response.json([{ id: 1, login: "other", type: "User" }], {
+            headers: { link: `<${next}>; rel="next"` },
+          });
+        },
+        { preconnect: fetch.preconnect },
+      ),
+    );
+    try {
+      const rows = parse(await (await download("ghes", "server-org", kind, "csv")).text(), {
+        columns: true,
+      });
+      expect(rows[0]).toMatchObject({ ghes_username: "" });
+      expect(requests).toHaveLength(1);
+    } finally {
+      fake.mockRestore();
+    }
+  });
+
   test("downloads only undecided identities in authorized nested namespaces and imports partial opaque references in scope", async () => {
     const opaque = person("hidden");
     const alice = person("alice");
@@ -529,9 +633,13 @@ describe("profile mapping drafts", () => {
       expect(target.apiUrl).toBe(API);
       return {
         users: {
+          getByUsername: async ({ username }: { username: string }) => ({
+            data: { login: username, type: "User", suspended_at: null },
+          }),
           list: async (args: unknown) => {
             requests.push(args);
             return {
+              headers: {},
               data: [
                 { login: "Alice", type: "User" },
                 { login: "admin", type: "User" },
