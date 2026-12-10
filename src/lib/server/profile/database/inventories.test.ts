@@ -233,6 +233,39 @@ describe("profile source inventories", () => {
     });
   });
 
+  test("keeps team grants in private repository records and validates their stored permission", () => {
+    const provider = "bitbucket-server";
+    const sourceApiUrl = "https://bb.example.com/rest/api/1.0";
+    createProfileRun({ id: "bb", org: "PC", sourceProvider: provider, sourceApiUrl });
+    const project = { ...inventory().projects[0]!, provider, path: "PC/api" } as const;
+    const grant = {
+      sourceIdentity: mappingKey(sourceApiUrl, "Readers"),
+      permission: "admin",
+    } as const;
+    const record: RepositoryIdentities = {
+      teams: {
+        kind: "exact",
+        records: [{ sourceIdentity: grant.sourceIdentity, displayName: "Readers" }],
+      },
+      people: unavailable,
+      teamGrants: { kind: "exact", records: [grant] },
+    };
+    settleProfileInventoryRun(
+      "bb",
+      inventory({ provider, sourceApiUrl, namespace: "PC", projects: [project] }),
+      1,
+      undefined,
+      undefined,
+      new Map([[project.sourceId, record]]),
+    );
+    expect(getProfileRepositoryIdentities("bb", "PC")).toEqual([{ path: project.path, ...record }]);
+    expect(JSON.stringify(getProfileDetail("bb"))).not.toContain("teamGrants");
+    getDb().run(
+      "UPDATE profile_source_inventory_projects SET identities = json_set(identities, '$.teamGrants.records[0].permission', 'invalid')",
+    );
+    expect(() => getProfileRepositoryIdentities("bb")).toThrow();
+  });
+
   test("counts LFS rules across captured Bitbucket repositories, excluding unavailable checks", () => {
     const provider = "bitbucket-server";
     const sourceApiUrl = "https://bb.example.com/rest/api/1.0";

@@ -29,7 +29,23 @@ function collection<T extends typeof account | typeof person>(schema: T) {
   ]);
 }
 
+const teamGrants = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("exact"),
+    records: z.array(
+      z.strictObject({ sourceIdentity, permission: z.enum(["pull", "push", "admin"]) }),
+    ),
+  }),
+  // Incomplete permission pages can hide a stronger grant for any observed team.
+  z.strictObject({ kind: z.literal("at-least") }),
+  unavailable,
+]);
+
 export const repositoryIdentitiesSchema = z
-  .object({ people: collection(person), teams: collection(account) })
+  .object({
+    people: collection(person),
+    teams: collection(account),
+    teamGrants: teamGrants.optional(),
+  })
   .strict();
 export type RepositoryIdentities = z.infer<typeof repositoryIdentitiesSchema>;

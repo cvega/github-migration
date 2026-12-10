@@ -317,7 +317,7 @@ export function pruneProfileHistory(
 /** Profile domain store descriptor — see `$lib/server/schemas`. */
 export const profileStore: DomainStore = {
   domain: "profile",
-  version: 5,
+  version: 6,
   tables: PROFILE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(PROFILE_DDL)).immediate();
