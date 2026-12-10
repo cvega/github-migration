@@ -2,6 +2,7 @@
 	import {enhance} from "$app/forms";
 	import Octicon from "$lib/components/Octicon.svelte";
 	import type { SourceEdition } from "$lib/source/editions";
+	import PeopleWhoLeft from "./PeopleWhoLeft.svelte";
 	import TargetVisibility from "./TargetVisibility.svelte";
 
 	let { data, form } = $props();
@@ -152,6 +153,9 @@
 					{/if}
 				</section>
 				<TargetVisibility connection={target.key} policy={target.visibility} cloud={target.cloud} feedback={form?.key === `visibility:${target.key}` ? form : undefined} />
+				{#if !target.cloud}
+					<PeopleWhoLeft connection={target.key} policy={target.peopleWhoLeft} feedback={form?.key === `peopleWhoLeft:${target.key}` ? form : undefined} />
+				{/if}
 				<table class="w-full table-fixed text-left text-sm">
 					<caption class="border-y border-gray-700 bg-gray-900 px-4 py-2 text-left text-gray-400">From each connected source</caption>
 					<tbody>

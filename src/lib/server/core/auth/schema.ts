@@ -32,6 +32,11 @@ export const AUTH_DURABLE_TABLES = [
     notes: "Grants inventory access with a separate migration permission",
   },
   {
+    name: "target_people_who_left",
+    purpose: "Mapping choice for people who left",
+    notes: "Scoped to one GHES target connection and API instance. An absent row means unset.",
+  },
+  {
     name: "target_visibility",
     purpose: "Allowed and preselected repository visibility",
     notes: "Scoped to one target connection and API instance",
@@ -99,6 +104,12 @@ const AUTH_DDL = `
   CREATE INDEX IF NOT EXISTS idx_audit_events_resource
     ON audit_events(resource_type, resource_id, created_at DESC);
 
+  CREATE TABLE IF NOT EXISTS target_people_who_left (
+    target_profile_id TEXT NOT NULL,
+    target_api_url TEXT NOT NULL,
+    policy TEXT NOT NULL CHECK (policy IN ('suspended', 'ghost')),
+    PRIMARY KEY (target_profile_id, target_api_url)
+  );
   CREATE TABLE IF NOT EXISTS target_visibility (
     target_profile_id TEXT NOT NULL,
     target_api_url TEXT NOT NULL,
@@ -134,7 +145,7 @@ const AUTH_DDL = `
 
 export const authStore: DomainStore = {
   domain: "auth",
-  version: 6,
+  version: 7,
   tables: AUTH_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(AUTH_DDL)).immediate();

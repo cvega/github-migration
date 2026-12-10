@@ -79,6 +79,7 @@ const routes: Record<string, Record<string, Access>> = {
     load: "admin",
     "actions.add": "admin",
     "actions.remove": "admin",
+    "actions.peopleWhoLeft": "admin",
     "actions.visibility": "admin",
   },
 };
