@@ -259,6 +259,7 @@ const AFTER_ARCHIVE_READY = [
   "ssh.mappingRecords@preparing",
   "ssh.map@mapping",
   "ssh.conflicts@mapping",
+  "ssh.mappingRecords@mapping",
   "ssh.import@importing",
   "ssh.auditFailures@auditing",
   "ssh.unlock@unlocking",
@@ -290,7 +291,11 @@ describe("GHES import phase transitions", () => {
       const audit = await mappingRecords(...args);
       return {
         ...audit,
-        stdout: audit.stdout.trimEnd() + "\nuser,https://gitlab.example/users/alice,,exported\n",
+        stdout:
+          audit.stdout.trimEnd() +
+          "\nuser,https://gitlab.example/users/alice," +
+          (mapped ? "https://ghes.example/octocat,map" : ",exported") +
+          "\n",
       };
     };
     let mapped = false;
@@ -324,6 +329,7 @@ describe("GHES import phase transitions", () => {
       "source.verify octocat@preparing",
       "ssh.map@mapping",
       "ssh.conflicts@mapping",
+      "ssh.mappingRecords@mapping",
       "ssh.import@importing",
       "ssh.auditFailures@auditing",
       "ssh.unlock@unlocking",
@@ -441,14 +447,14 @@ describe("GHES import recovery from each checkpoint", () => {
       guid: GUID,
       state: "succeeded",
       finalPhase: "succeeded",
-      calls: ["ssh.connect@auditing", ...AFTER_ARCHIVE_READY.slice(7)],
+      calls: ["ssh.connect@auditing", ...AFTER_ARCHIVE_READY.slice(8)],
     },
     {
       phase: "unlocking",
       guid: GUID,
       state: "succeeded",
       finalPhase: "succeeded",
-      calls: ["ssh.connect@unlocking", ...AFTER_ARCHIVE_READY.slice(8)],
+      calls: ["ssh.connect@unlocking", ...AFTER_ARCHIVE_READY.slice(9)],
     },
     {
       phase: "succeeded",

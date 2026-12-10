@@ -243,11 +243,18 @@ test.each(["import", "audit", "public source", "missing decision"] as const)(
             if (command === "LC_ALL=C df -B1 --output=avail -- '/remote'")
               channel.emit("data", Buffer.from("Avail\n1000000\n"));
             if (input) mapping = input;
-            if (!dropped && command.startsWith(`ghe-migrator ${lost} `)) {
+            if (
+              !dropped &&
+              command.startsWith(
+                lost === "audit" ? "ghe-migrator audit -s " : `ghe-migrator ${lost} `,
+              )
+            ) {
               dropped = true;
               channel.emit("close");
               return;
             }
+            if (command.startsWith("ghe-migrator audit -m organization,repository,user,team "))
+              channel.emit("data", Buffer.from(mapping.replace("recommended_action", "state")));
             if (command.startsWith("ghe-migrator audit -m repository "))
               channel.emit(
                 "data",
@@ -336,6 +343,7 @@ test.each(["import", "audit", "public source", "missing decision"] as const)(
         `ghe-migrator prepare ${remote}@preparing`,
         `ghe-migrator map -i /dev/stdin -g ${guid}@mapping`,
         `ghe-migrator conflicts -g ${guid}@mapping`,
+        `ghe-migrator audit -m organization,repository,user,team -g ${guid}@mapping`,
         `ghe-migrator import ${remote} -g ${guid} -u 'fixture' -p 'fixture'@importing`,
         ...(lost === "audit" ? [audit] : []),
       ]);
