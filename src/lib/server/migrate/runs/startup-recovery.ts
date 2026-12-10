@@ -174,16 +174,18 @@ function stopInterruptedGroups(db: Database, active: string, now: string): numbe
     .prepare(
       `WITH members AS MATERIALIZED (
         SELECT id, item.batch_id, import_number, state,
+          (SELECT failure_reason FROM ghes_import_jobs WHERE migration_id = migrations.id
+            AND phase = 'restoring_grants' AND item.import_position = 0) AS pending_grants,
           (${UNRESOLVED_REMOTE_WORK_SQL} OR ${CONTRADICTORY_ROUTE_EVIDENCE_SQL}) AS uncertain
         FROM migrations JOIN migration_batch_items item ON item.migration_id = id
         WHERE item.import_position IS NOT NULL AND id NOT LIKE 'seed-%'
       ), interrupted AS (
-        SELECT batch_id, import_number, MAX(uncertain OR state = 'reconciliation_required') AS needs_review
+        SELECT batch_id, import_number, MAX(pending_grants) AS grant_reason, MAX(uncertain OR state = 'reconciliation_required') AS needs_review
         FROM members GROUP BY batch_id, import_number HAVING MAX(state != 'queued') AND MAX(${active})
       )
       UPDATE migrations SET
         state = CASE WHEN needs_review THEN 'reconciliation_required' ELSE 'failed' END,
-        failure_reason = CASE WHEN needs_review
+        failure_reason = CASE WHEN grant_reason IS NOT NULL THEN grant_reason WHEN needs_review
           THEN 'Server restarted with an unresolved shared import. An administrator must check the import before continuing.'
           ELSE 'Server restarted during shared import before any remote write' END,
         completed_at = ?
@@ -224,7 +226,8 @@ function stopUnrecoverableRuns(db: Database, now: string): number {
            END,
            failure_reason = CASE
              WHEN ${UNRESOLVED_REMOTE_WORK_SQL}
-               THEN 'Server restarted with an unresolved remote migration outcome'
+               THEN COALESCE((SELECT failure_reason FROM ghes_import_jobs WHERE migration_id = migrations.id
+                 AND phase = 'restoring_grants'), 'Server restarted with an unresolved remote migration outcome')
              ELSE 'Server restarted during migration'
            END,
            completed_at = $now

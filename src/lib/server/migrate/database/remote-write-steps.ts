@@ -28,6 +28,7 @@ const appliance = {
   importing: "review",
   auditing: "guid",
   unlocking: "guid",
+  restoring_grants: "review",
   succeeded: "guid",
   failed: "review",
   cancelled: "review",

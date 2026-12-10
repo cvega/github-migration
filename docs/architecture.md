@@ -117,7 +117,7 @@ target identities of each repository. It does not start a second scheduler.
 ### GHES imports
 
 <!-- BEGIN GENERATED: ghes-import-phases -->
-**GHES import phases:** `pending`, `exporting`, `archive_ready`, `archive_review`, `transferring`, `preparing`, `mapping`, `mapping_review`, `importing`, `auditing`, `unlocking`, `succeeded`, `failed`, `cancelled`, `reconciliation_required`.
+**GHES import phases:** `pending`, `exporting`, `archive_ready`, `archive_review`, `transferring`, `preparing`, `mapping`, `mapping_review`, `importing`, `auditing`, `unlocking`, `restoring_grants`, `succeeded`, `failed`, `cancelled`, `reconciliation_required`.
 <!-- END GENERATED: ghes-import-phases -->
 
 The dashboard transfers the archive over host-key-pinned SSH and prepares it

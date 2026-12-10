@@ -29,7 +29,7 @@ import {
 import { insertSavedMigration } from "../database/saved-destination.fixture";
 import type { ExporterWorker } from "../exporters/worker";
 import { parseIdentityCsv } from "../identity-input";
-import { confirmRestart, continueArchiveReview, restart as restartGroup } from "../manager";
+import { cancel, confirmRestart, continueArchiveReview, restart as restartGroup } from "../manager";
 
 import { activeMigrationRuns } from "../runs/active";
 import { createMigrationRunFinisher } from "../runs/finish";
@@ -1775,7 +1775,7 @@ async function sharedExecutorFixture(edition = EDITIONS[0]!) {
     });
     const files: Record<string, string> = {
       "repositories_1.json": JSON.stringify(names.map(repo)),
-      "organizations_1.json": JSON.stringify([{ url: owner }]),
+      "organizations_1.json": JSON.stringify([{ url: owner, login: "exported-source" }]),
     };
     if (team) files["teams_1.json"] = JSON.stringify([team]);
     for (const name of names)
@@ -1819,6 +1819,219 @@ async function sharedExecutorFixture(edition = EDITIONS[0]!) {
   };
 }
 
+async function groupedReadersFixture(scenario: string) {
+  const edition = EDITIONS[2]!;
+  const h = await sharedExecutorFixture(edition);
+  const db = getDb();
+  const api = edition.apiUrl;
+  const owner = `${new URL(api).origin}/projects/group`;
+  const team = `${new URL(api).origin}/admin/groups/view?name=readers#group`;
+  const sourceIdentity = mappingKey(api, "readers");
+  const creating = scenario === "create" || scenario === "restore created";
+  const targetTeam = creating ? "readers" : "existing-readers";
+  const decision = creating ? "create" : "map";
+  await h.archive(["first", "second"], {
+    url: team,
+    organization: owner,
+    name: "readers",
+    members: [],
+    permissions: ["two outstanding", "second outstanding"].includes(scenario)
+      ? []
+      : [{ repository: `${owner}/repos/first`, access: "pull" }],
+  });
+  const hash = new Bun.CryptoHasher("sha256")
+    .update(await Bun.file(h.path).arrayBuffer())
+    .digest("hex");
+  h.worker.inspect = async (jobId) => ({
+    jobId,
+    state: "succeeded",
+    archive: { path: h.path, sha256: scenario === "checksum" ? "a".repeat(64) : hash },
+  });
+  saveApprovedMapping({
+    targetApiUrl: h.record.targetApiUrl,
+    targetOrg: "target",
+    sourceKind: sourceKind(edition, "team"),
+    sourceIdentity,
+    targetLogin: targetTeam,
+    decision,
+  });
+  const completed = new Date(Date.parse(h.record.startedAt) - 3600_000).toISOString();
+  if (scenario === "other profile")
+    db.run(
+      `UPDATE migrations SET request_options = json_set(request_options,'$.profileRunId','other') WHERE batch_id='shared'`,
+    );
+  const exact = { kind: "exact", records: [{ sourceIdentity, permission: "pull" }] };
+  const second =
+    scenario === "partial"
+      ? { kind: "at-least" }
+      : scenario === "unavailable"
+        ? { kind: "unavailable", reason: "forbidden" }
+        : exact;
+  seedBitbucketGrantProfile(api, "group", scenario === "expired" ? "2020-01-02" : completed, {
+    first: exact,
+    second,
+  });
+  if (scenario === "superseded")
+    db.run(
+      `INSERT INTO profile_runs(id,source_provider, source_api_url,org,state,started_at,completed_at)
+        VALUES ('new','bitbucket-server',?,'group','completed',?,?)`,
+      [api, h.record.startedAt, h.record.startedAt],
+    );
+  return { h, db, api, owner, team, targetTeam, creating, decision, hash };
+}
+
+test.each([
+  "restore",
+  "restore created",
+  "lost response",
+  "wrong readback",
+  "unlock failed",
+  "abort after unlock",
+  "two outstanding",
+  "second outstanding",
+])("grouped Bitbucket readers after unlock: %s", async (scenario) => {
+  const { h, db, owner, team, targetTeam, creating } = await groupedReadersFixture(scenario);
+  try {
+    const records = h.ssh.mappingRecords;
+    h.ssh.mappingRecords = async (...args) => {
+      const result = await records(...args);
+      return { ...result, stdout: result.stdout + `team,${team},,exported\n` };
+    };
+    if (creating) {
+      h.source.createSshClient = () => h.ssh;
+      let mapped = false;
+      let imported = false;
+      h.ssh.map = async () => {
+        mapped = true;
+        return EMPTY;
+      };
+      h.ssh.import = async () => {
+        imported = true;
+        return EMPTY;
+      };
+      h.ssh.mappingRecords = async (...args) => {
+        const rows = await records(...args);
+        const org = imported ? "target" : "exported-source";
+        const target = mapped ? `https://ghes.example/orgs/${org}/teams/readers` : "";
+        return {
+          ...rows,
+          stdout:
+            rows.stdout.replace("recommended_action", "state") +
+            `organization,${owner},https://ghes.example/target,map\nteam,${team},${target},${imported ? "imported" : mapped ? "import" : "exported"}\n`,
+        };
+      };
+      h.source.readCreatedTeam = async (_, org, slug) => ({
+        org,
+        slug,
+        members: [],
+        repositories: ["target/first/pull"],
+      });
+    }
+    h.source.targetTeamExists = async () => !creating;
+    const calls: string[] = [];
+    h.ssh.unlock = async () => {
+      calls.push("unlock");
+      if (scenario === "unlock failed") throw new Error("lost response");
+      if (scenario === "abort after unlock") expect(cancel("second")).toBe(true);
+      return EMPTY;
+    };
+    h.source.grantFetch = async (url, init) => {
+      calls.push(init.method!);
+      expect(init.redirect).toBe("error");
+      const repo =
+        scenario === "two outstanding" || (scenario === "second outstanding" && calls.length < 4)
+          ? "first"
+          : "second";
+      expect(String(url)).toBe(
+        `https://ghes.example/api/v3/orgs/target/teams/${targetTeam}/repos/target/${repo}`,
+      );
+      if (init.method === "PUT") {
+        expect(JSON.parse(String(init.body))).toEqual({ permission: "pull" });
+        if (
+          scenario === "lost response" ||
+          scenario === "two outstanding" ||
+          (scenario === "second outstanding" && repo === "second")
+        )
+          throw new Error("private provider detail");
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({
+        full_name: `target/${repo}`,
+        role_name: scenario === "wrong readback" ? "write" : "read",
+        permissions: {
+          admin: false,
+          maintain: false,
+          push: scenario === "wrong readback",
+          triage: false,
+          pull: true,
+        },
+      });
+    };
+    const result = await h.run();
+    const attempts =
+      scenario === "unlock failed" || scenario === "abort after unlock"
+        ? []
+        : scenario === "lost response" || scenario === "two outstanding"
+          ? ["PUT"]
+          : scenario === "second outstanding"
+            ? ["PUT", "GET", "PUT"]
+            : ["PUT", "GET"];
+    expect(calls).toEqual(["unlock", ...attempts]);
+    expect(result.state).toBe(
+      scenario.startsWith("restore") ? "succeeded" : "reconciliation_required",
+    );
+    if (!scenario.startsWith("restore") && scenario !== "unlock failed") {
+      expect(result.failureReason).toBe(
+        scenario === "two outstanding"
+          ? "2 team grants from the source weren't applied on ghes.example: existing-readers on group/first (pull), existing-readers on group/second (pull). Add them on GHES, then mark this resolved."
+          : "1 team grants from the source weren't applied on ghes.example: existing-readers on group/second (pull). Add them on GHES, then mark this resolved.",
+      );
+      recoverInterruptedMigrations(db);
+      for (const id of ["first", "second"]) {
+        expect(getMigration(id)?.failureReason).toBe(result.failureReason);
+      }
+      expect(requiresManualImportReview("first")).toBe(true);
+      await expect(h.run()).rejects.toThrow();
+      expect(calls).toEqual(["unlock", ...attempts]);
+    }
+  } finally {
+    h.finish();
+  }
+});
+
+test.each([
+  "$.archiveSha256",
+  "$.grants[0].targetOrg",
+  "$.grants[0].migrationId",
+  "$.grants[0].targetTeam",
+])("changed Bitbucket grant binding %s stops before unlock", async (field) => {
+  const { h, db, team } = await groupedReadersFixture("merge");
+  let unlocked = false;
+  try {
+    const records = h.ssh.mappingRecords;
+    h.ssh.mappingRecords = async (...args) => {
+      const rows = await records(...args);
+      return { ...rows, stdout: rows.stdout + `team,${team},,exported\n` };
+    };
+    h.ssh.auditFailures = async () => {
+      db.run(
+        "UPDATE ghes_import_jobs SET missing_team_grants=json_set(missing_team_grants,?,'other')",
+        [field],
+      );
+      return EMPTY;
+    };
+    h.ssh.unlock = async () => {
+      unlocked = true;
+      return EMPTY;
+    };
+    expect((await h.run()).state).toBe("reconciliation_required");
+    expect(getGhesImportJobByMigrationId("first")?.phase).toBe("auditing");
+    expect(unlocked).toBe(false);
+  } finally {
+    h.finish();
+  }
+});
+
 test.each([
   "merge",
   "create",
@@ -1829,60 +2042,9 @@ test.each([
   "other profile",
   "checksum",
 ])("grouped Bitbucket readers plan at the upload boundary: %s", async (scenario) => {
-  const edition = EDITIONS[2]!;
-  const h = await sharedExecutorFixture(edition);
-  const db = getDb();
-  const api = edition.apiUrl;
-  const owner = `${new URL(api).origin}/projects/group`;
-  const team = `${new URL(api).origin}/admin/groups/view?name=readers#group`;
-  const sourceIdentity = mappingKey(api, "readers");
-  const targetTeam = scenario === "create" ? "readers" : "existing-readers";
-  const decision = scenario === "create" ? "create" : "map";
+  const { h, db, api, owner, team, targetTeam, decision, hash } =
+    await groupedReadersFixture(scenario);
   try {
-    await h.archive(["first", "second"], {
-      url: team,
-      organization: owner,
-      name: "readers",
-      permissions: [{ repository: `${owner}/repos/first`, access: "pull" }],
-    });
-    const hash = new Bun.CryptoHasher("sha256")
-      .update(await Bun.file(h.path).arrayBuffer())
-      .digest("hex");
-    h.worker.inspect = async (jobId) => ({
-      jobId,
-      state: "succeeded",
-      archive: { path: h.path, sha256: scenario === "checksum" ? "a".repeat(64) : hash },
-    });
-    saveApprovedMapping({
-      targetApiUrl: h.record.targetApiUrl,
-      targetOrg: "target",
-      sourceKind: sourceKind(edition, "team"),
-      sourceIdentity,
-      targetLogin: targetTeam,
-      decision,
-    });
-    const completed = new Date(Date.parse(h.record.startedAt) - 3600_000).toISOString();
-    if (scenario === "other profile")
-      db.run(
-        `UPDATE migrations SET request_options = json_set(request_options,'$.profileRunId','other') WHERE batch_id='shared'`,
-      );
-    const exact = { kind: "exact", records: [{ sourceIdentity, permission: "pull" }] };
-    const second =
-      scenario === "partial"
-        ? { kind: "at-least" }
-        : scenario === "unavailable"
-          ? { kind: "unavailable", reason: "forbidden" }
-          : exact;
-    seedBitbucketGrantProfile(api, "group", scenario === "expired" ? "2020-01-02" : completed, {
-      first: exact,
-      second,
-    });
-    if (scenario === "superseded")
-      db.run(
-        `INSERT INTO profile_runs(id,source_provider, source_api_url,org,state,started_at,completed_at)
-        VALUES ('new','bitbucket-server',?,'group','completed',?,?)`,
-        [api, h.record.startedAt, h.record.startedAt],
-      );
     let uploaded = false;
     let plan: unknown;
     let uploadChecksum: string | undefined;
