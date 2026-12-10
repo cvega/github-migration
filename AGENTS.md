@@ -181,9 +181,11 @@ Claude Code project read rules reduce accidental access to local secrets. Keep
 credentials out of agent-visible command output and artifacts. Shell and subprocess
 filesystem isolation depends on the runtime sandbox.
 
-- Orca setup installs frozen dependencies and runs SvelteKit sync before task
-  delivery. If setup was skipped, run `bun install --frozen-lockfile` and
-  `bunx --bun svelte-kit sync`. Use your assigned `E2E_PORT` for Playwright.
+- The repository setup in `orca.yaml` installs frozen dependencies and runs
+  SvelteKit sync. If setup was skipped or Orca uses a different setup script, run
+  `bun install --frozen-lockfile` when dependencies are missing and
+  `bunx --bun svelte-kit sync` when generated types are missing. Use your assigned
+  `E2E_PORT` for Playwright.
 - Before submitting, run the shared local/CI gate manifest with `bun run verify`.
   A change is docs-only when every changed file is `*.md` or under `docs/`; for
   those, run `bun run verify docs format`.
