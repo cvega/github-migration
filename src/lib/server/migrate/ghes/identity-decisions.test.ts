@@ -1168,12 +1168,17 @@ async function addTeamManifest(
   name: string,
   repo = edition.repository,
   includeMember = true,
+  scenario = "",
 ) {
   const files = Object.fromEntries(
     await new Bun.Archive(Bun.gunzipSync(await Bun.file(path).bytes())).files(),
   );
+  const orgFile = Object.keys(files).find((key) => key.startsWith("organizations_"))!;
+  const [{ url: owner }] = JSON.parse(await files[orgFile]!.text());
+  const organization = { url: owner, login: "exported-source" };
   const team = {
     url: edition.team,
+    organization: scenario === "missing archived owner" ? undefined : owner,
     name,
     members: includeMember ? [{ user: edition.user, role: "member" }] : [],
     permissions: [{ repository: repo, access: "push" }],
@@ -1183,11 +1188,17 @@ async function addTeamManifest(
     Bun.gzipSync(
       await new Bun.Archive({
         ...files,
-        "teams_1.json": JSON.stringify([team]),
+        [orgFile]: JSON.stringify(
+          scenario === "duplicate archived owner" ? [organization, organization] : [organization],
+        ),
+        "teams_1.json": JSON.stringify(
+          scenario === "duplicate archived team" ? [team, team] : [team],
+        ),
         "users_1.json": JSON.stringify(includeMember ? [{ url: edition.user }] : []),
       }).bytes(),
     ),
   );
+  return owner as string;
 }
 
 describe("GHES team decisions at import", () => {
@@ -1248,12 +1259,19 @@ describe("GHES team decisions at import", () => {
           expect(args[0]).toBe(GUID);
           const result = await original(...args);
           if (!maps.length) result.stdout += `user,${edition.user},,exported\n`;
-          else
+          else {
+            const imported = h.calls.some((c) => c.startsWith("ssh.import"));
             result.stdout =
-              result.stdout.replace(
-                `team,${edition.team},,exported`,
-                `team,${edition.team},https://ghes.example/orgs/target/teams/${slug},${h.calls.some((c) => c.startsWith("ssh.import")) ? "imported" : "import"}`,
-              ) + `user,${edition.user},${TARGET.user},map\n`;
+              result.stdout
+                .replace(
+                  `organization,${edition.organization},,exported`,
+                  `organization,${edition.organization},https://ghes.example/target,map`,
+                )
+                .replace(
+                  `team,${edition.team},,exported`,
+                  `team,${edition.team},https://ghes.example/orgs/${imported ? "target" : "exported-source"}/teams/${slug},${imported ? "imported" : "import"}`,
+                ) + `user,${edition.user},${TARGET.user},map\n`;
+          }
           return result;
         };
         h.source.readCreatedTeam = async () => ({
@@ -2145,8 +2163,9 @@ test.each(
   approve(h, edition, "team", NAME.team, scenario === "merge" ? "map" : "create");
   h.source.targetTeamExists = async () => false;
   h.source.createSshClient = () => h.ssh;
+  let teamOwner = "";
   if (scenario === "suffixed")
-    await addTeamManifest(
+    teamOwner = await addTeamManifest(
       group?.path ?? join(scratch, h.record.id + ".tar.gz"),
       edition,
       NAME.team,
@@ -2184,13 +2203,18 @@ test.each(
       if (grouped) rows.stdout += `team,${edition.team},,exported\n`;
       if (scenario !== "suffixed") rows.stdout += `team,${second},,exported\n`;
     }
-    if (mapped && !imported)
+    if (mapped && !imported) {
+      if (scenario === "suffixed")
+        rows.stdout =
+          rows.stdout.replace(/^organization,.*\n/gm, "") +
+          `organization,${teamOwner},https://ghes.example/target,map\n`;
       rows.stdout = rows.stdout
         .replaceAll(
           /(team,[^,]+),,exported/g,
-          `$1,${TARGET.team},${scenario === "merge" ? "merge" : "import"}`,
+          `$1,${scenario === "merge" ? TARGET.team : TARGET.team.replace("/target/", "/exported-source/")},${scenario === "merge" ? "merge" : "import"}`,
         )
         .replace("recommended_action", "state");
+    }
     return rows;
   };
   const result = await h.run().finally(() => group?.finish());
@@ -2265,7 +2289,16 @@ test.each(
     [true, false].flatMap((grouped) =>
       [
         "matching readback",
-        "source-owner",
+        "wrong pending owner",
+        "wrong pending slug",
+        "wrong mapped org",
+        "wrong source org",
+        "wrong org state",
+        "duplicate org row",
+        "missing org row",
+        "missing archived owner",
+        "duplicate archived owner",
+        "duplicate archived team",
         "wrong-archive-slug",
         "member",
         "access",
@@ -2284,11 +2317,13 @@ test.each(
       ? new URL(edition.apiUrl).origin +
         (edition.provider === "gitlab" ? "/group/second" : "/projects/group/repos/second")
       : edition.repository;
-    await addTeamManifest(
+    const owner = await addTeamManifest(
       group?.path ?? join(scratch, "create.tar.gz"),
       edition,
       scenario === "wrong-archive-slug" ? "other" : NAME.team,
       repo,
+      true,
+      scenario,
     );
     const original = h.ssh.mappingRecords;
     let mapped = false,
@@ -2313,14 +2348,20 @@ test.each(
       const prefix =
         rows.stdout
           .split("\n")
-          .filter((row) => row && !/^(team|user),/.test(row))
+          .filter((row) => row && !/^(organization|team|user),/.test(row))
           .join("\n")
           .replace("recommended_action", "state") + "\n";
-      const url =
-        scenario === "source-owner" ? TARGET.team.replace("/target/", "/source/") : TARGET.team;
+      const orgRow = `organization,${mapped && scenario === "wrong source org" ? owner + "-other" : owner},https://ghes.example/${scenario === "wrong mapped org" ? "other" : "target"},${scenario === "wrong org state" ? "import" : "map"}\n`;
+      let url = TARGET.team;
+      if (!imported && scenario !== "wrong pending owner")
+        url = url.replace("/target/", "/exported-source/");
+      if (scenario === "wrong pending slug") url += "-1";
       return {
         stdout:
           prefix +
+          (scenario === "missing org row"
+            ? ""
+            : orgRow.repeat(scenario === "duplicate org row" ? 2 : 1)) +
           `user,${edition.user},${mapped ? "https://ghes.example/mapped-member,map" : ",exported"}\nteam,${edition.team},${mapped ? url : ""},${imported ? "imported" : mapped ? "import" : "exported"}\n`,
         stderr: "",
       };
@@ -2347,9 +2388,15 @@ test.each(
       };
     };
     const result = await h.run().finally(() => group?.finish());
-    expect(imported).toBe(!["source-owner", "wrong-archive-slug"].includes(scenario));
+    expect(imported).toBe(["matching readback", "member", "access", "unknown"].includes(scenario));
     expect(read).toBe(imported);
     expect(unlocked).toBe(scenario === "matching readback");
+    if (!grouped && scenario === "duplicate archived owner") {
+      expect(mapped).toBe(false);
+      expect(result.failureReason).toContain("wasn't uploaded");
+      expect(sourceUnlocks).toEqual([h.record.id]);
+      return;
+    }
     if (!grouped) expect(sourceUnlocks).toEqual(unlocked ? [h.record.id] : []);
     if (unlocked) expect(result.state).toBe("succeeded");
     else if (imported) expect(result.state).toBe("reconciliation_required");

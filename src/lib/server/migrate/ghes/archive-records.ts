@@ -87,6 +87,12 @@ function manifestUrl(row: unknown) {
   return row && typeof row === "object" && "url" in row ? row.url : null;
 }
 
+export function recordOrganizationLogin(logins: Map<unknown, string | null>, record: unknown) {
+  const url = manifestUrl(record);
+  const login = record && typeof record === "object" && "login" in record ? record.login : null;
+  logins.set(url, !logins.has(url) && typeof login === "string" ? login : null);
+}
+
 function repositoryRecords(records: unknown[]) {
   if (!records.length) throw new Error("Empty repository manifest");
   return records.map((item) => {
@@ -111,7 +117,8 @@ export async function inspectRepositoryArchive(
   signal?: AbortSignal,
   visitIdentity?: (kind: "user" | "team", url: unknown, record: unknown) => void,
 ) {
-  const organizations: unknown[] = [];
+  const organizationLogins = new Map<unknown, string | null>();
+  let organizationCount = 0;
   const repositories: { owner: unknown; url: unknown; name: unknown }[] = [];
   let allPrivate = true;
   await readManifests(
@@ -128,7 +135,8 @@ export async function inspectRepositoryArchive(
         return;
       }
       if (name === "organizations") {
-        for (const row of records) organizations.push(manifestUrl(row));
+        organizationCount += records.length;
+        for (const row of records) recordOrganizationLogin(organizationLogins, row);
         return;
       }
       const rows = repositoryRecords(records);
@@ -142,11 +150,11 @@ export async function inspectRepositoryArchive(
     throw new UnreadableArchive("Local archive could not be read");
   });
   if (!repositories.length) throw new Error("Missing repository manifest");
-  const [organization] = organizations;
+  const [organization] = organizationLogins.keys();
   const [repo] = repositories;
   const repository = repo?.url;
   const owned =
-    organizations.length === 1 &&
+    organizationCount === 1 &&
     repositories.length === 1 &&
     typeof organization === "string" &&
     URL.canParse(organization) &&
@@ -155,7 +163,8 @@ export async function inspectRepositoryArchive(
     URL.canParse(repository);
   return {
     allPrivate,
-    noOrganization: organizations.length === 0,
+    noOrganization: organizationCount === 0,
+    organizationLogins,
     ownership: owned ? { organization, repository, name: repo.name } : null,
   };
 }

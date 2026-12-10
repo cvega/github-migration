@@ -430,7 +430,11 @@ export function unconfirmedMappings(
   const identity = (row: MappingRow) => row.model_name === "user" || row.model_name === "team";
   for (const mapping of applied)
     for (const row of parseRows(mapping).filter(identity)) expected.set(key(row), row);
-  for (const row of creates) expected.set(key(row), row);
+  const owners = new Set<string>();
+  for (const row of creates) {
+    expected.set(key(row), row);
+    if (row.model_name === "organization") owners.add(row.source_url);
+  }
   const failures = new Set<string>();
   for (const kind of ["user", "team"] as const) {
     for (const url of archived[kind]) {
@@ -445,7 +449,9 @@ export function unconfirmedMappings(
   const rows = parseRows(csv);
   if (!rows.some((row) => row.model_name === "repository"))
     failures.add("repository audit missing");
-  for (const row of rows.filter(identity)) {
+  for (const row of rows.filter(
+    (row) => identity(row) || (row.model_name === "organization" && owners.has(row.source_url)),
+  )) {
     const binding = expected.get(key(row));
     if (
       !binding ||
