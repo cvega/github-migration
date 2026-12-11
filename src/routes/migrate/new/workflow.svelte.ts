@@ -1,5 +1,6 @@
 import { describeRequestFailure, readApiErrorReason } from "$lib/api-error";
 import { createMigrationForm } from "$lib/migrate/migration-form.svelte";
+import { MAX_PROFILE_PLAN_REPOS } from "$lib/profile/migration-plan";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import {
   getSourceProviderAdapter,
@@ -163,7 +164,8 @@ export class NewMigrationController {
 
   /** The selected source's adapter, or null before a source platform is chosen. */
   get sourceAdapter(): SourceProviderAdapter | null {
-    return this.sourceProvider ? getSourceProviderAdapter(this.sourceProvider) : null;
+    const provider = this.assignedPath?.sourceProvider ?? this.sourceProvider;
+    return provider ? getSourceProviderAdapter(provider) : null;
   }
 
   /** Presentation of the selected source; GitHub's wording until a source is chosen. */
@@ -461,7 +463,7 @@ export class NewMigrationController {
     return buildMigrationReviewModel({
       mode: this.mode,
       sourceRepository: this.effectiveSourceRepo,
-      targetOrganization: this.targetOrg,
+      targetOrganization: this.assignedPath?.targetOrg ?? this.targetOrg,
       targetRepository: this.derivedTargetRepo,
       repositories: this.validRepos,
       activeMigrations: this.activeMigrations,
@@ -478,8 +480,49 @@ export class NewMigrationController {
     return validateMigrationStep(step, this.validationState);
   }
 
+  private assignedSelectionIssue(): string | undefined {
+    if (!this.pickedRepos.length) return "Select at least one repository.";
+    if (this.pickedRepos.length > MAX_PROFILE_PLAN_REPOS)
+      return `Select up to ${MAX_PROFILE_PLAN_REPOS} repositories per batch.`;
+    const names = this.pickedRepos.map((path) => path.split("/").at(-1)!.toLowerCase());
+    if (new Set(names).size !== names.length)
+      return "Choose repositories with distinct destination names. Names differing only by case share a destination name.";
+    if (!this.assignedBody) return "Select repositories from the same assigned path.";
+  }
+
+  private get assignedBody() {
+    const selected = new Set(this.pickedRepos);
+    const projects = [];
+    for (const project of this.assignedProjects ?? []) {
+      const grant = project.assignment;
+      if (!grant?.canMigrate || grant.route !== this.assignedRoute) continue;
+      const repos = project.repositories
+        .filter((repo) => selected.delete(repo.path))
+        .map((repo) => repo.path.slice(project.namespace.length + 1));
+      if (repos.length) projects.push({ grantId: grant.grantId, repos });
+    }
+    if (selected.size || !projects.length) return null;
+    return {
+      projects,
+      groupRepositories: !!this.assignedPath?.groupedImports && this.groupRepositories,
+    };
+  }
+
+  private advanceAssigned(): boolean {
+    const message = this.assignedSelectionIssue();
+    this.issues = message ? [{ step: "repositories", field: "repositoryInput", message }] : [];
+    if (message) {
+      this.configurationStep = "repositories";
+      return false;
+    }
+    if (this.configurationStep === "repositories") this.configurationStep = "destination";
+    else this.stage = "review";
+    return true;
+  }
+
   goForward(): boolean {
     if (this.stage === "review") return false;
+    if (this.assignedProjects) return this.advanceAssigned();
     const step: MigrationFormStep = this.stage === "route" ? "route" : this.configurationStep;
     this.issues = this.validateStep(step);
     if (this.issues.length > 0) return false;
@@ -490,6 +533,11 @@ export class NewMigrationController {
   goBack(): boolean {
     if (this.stage === "route") return false;
     this.issues = [];
+    if (this.assignedProjects) {
+      if (this.stage === "review") this.stage = "configure";
+      else this.configurationStep = "repositories";
+      return true;
+    }
     this.setWorkflowPosition(previousWorkflowPosition(this.workflowPosition));
     return true;
   }
@@ -608,6 +656,10 @@ export class NewMigrationController {
   }
 
   get batchPreviewRequest(): string | null {
+    if (this.assignedProjects) {
+      const body = this.assignedBody;
+      return body ? JSON.stringify(body) : null;
+    }
     if (
       this.mode === "single" &&
       this.sourceProvider &&
@@ -639,6 +691,23 @@ export class NewMigrationController {
     });
   }
 
+  async launchAssigned(previewed: string): Promise<void> {
+    if (
+      !this.assignedProjects ||
+      this.stage !== "review" ||
+      this.submitting ||
+      previewed !== this.batchPreviewRequest
+    )
+      return;
+    const body = this.assignedBody;
+    if (body)
+      await this.submitPlan({
+        endpoint: "/api/migrate/batches",
+        body,
+        destination: (id) => `/migrate/batches/${id}`,
+      });
+  }
+
   private async submitMigration(): Promise<void> {
     this.error = "";
     const sourceProvider = this.sourceProvider;
@@ -650,9 +719,14 @@ export class NewMigrationController {
       this.error = "No valid repositories to migrate. Each line should be in org/repo format.";
       return;
     }
+    await this.submitPlan(this.submissionPlan(sourceProvider));
+  }
+
+  private async submitPlan(plan: SubmissionPlan) {
+    this.error = "";
     this.submitting = true;
     try {
-      await this.launch(this.submissionPlan(sourceProvider));
+      await this.launch(plan);
     } catch (error) {
       this.error = describeRequestFailure(error, "Migration request failed");
     } finally {

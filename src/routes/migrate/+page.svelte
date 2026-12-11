@@ -196,7 +196,7 @@
 		</div>
 		<div class="flex flex-wrap items-center gap-x-4 gap-y-2 sm:justify-end">
 			{#if data.scoped}
-				<a href="/profile" class="rounded-md border border-gray-600 px-3 py-1.5 text-sm font-medium text-gray-200 hover:bg-gray-800">New migration</a>
+				<a href="/migrate/new" class="rounded-md border border-gray-600 px-3 py-1.5 text-sm font-medium text-gray-200 hover:bg-gray-800">New migration</a>
 			{:else}
 				<MigrationRouteStatus {routes} />
 			{/if}
@@ -452,7 +452,7 @@
 				<Octicon name="arrow-switch" size={24} class="h-12 w-12 text-gray-500" />
 				<p class="mt-4 text-gray-400">No migrations yet</p>
 				<a
-					href={data.scoped ? "/profile" : "/migrate/new"}
+					href="/migrate/new"
 					class="mt-4 flex items-center gap-1.5 rounded-md bg-green-600 px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-green-500"
 				>
 					<Octicon name="rocket" size={16} />Start your first migration

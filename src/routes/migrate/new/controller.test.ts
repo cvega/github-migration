@@ -842,3 +842,50 @@ test("assigned operators begin at Repositories with their project picker", () =>
   expect(controller.mode).toBe("batch");
   expect(controller.choosingProjects).toBe(true);
 });
+
+test("assigned selection goes directly to Target and previews the exact grants used at launch", async () => {
+  const assignedProjects = ["one", "two"].map((namespace) => ({
+    namespace,
+    assignment: {
+      route: "route",
+      grantId: namespace,
+      canMigrate: true,
+      groupedImports: true,
+      targetOrg: "eng",
+    },
+    repositories: [{ path: `${namespace}/${namespace}` }],
+  }));
+  const { controller, calls, navigations } = controllerFixture({ assignedProjects }, () =>
+    Response.json({ id: "created" }),
+  );
+  controller.assignedRoute = "route";
+  controller.pickedRepos = ["one/one", "two/two"];
+  expect(controller.goForward()).toBe(true);
+  expect(controller.configurationStep).toBe("destination");
+  expect(controller.goForward()).toBe(true);
+  expect(controller.stage).toBe("review");
+  const preview = controller.batchPreviewRequest!;
+  expect(JSON.parse(preview)).toEqual({
+    projects: [
+      { grantId: "one", repos: ["one"] },
+      { grantId: "two", repos: ["two"] },
+    ],
+    groupRepositories: true,
+  });
+  controller.groupRepositories = false;
+  await controller.launchAssigned(preview);
+  expect(calls).toHaveLength(0);
+  controller.groupRepositories = true;
+  await controller.launchAssigned(preview);
+  expect(calls[0]?.init.body).toBe(preview);
+  expect(navigations).toEqual(["/migrate/batches/created"]);
+  controller.goBack();
+  expect(controller.configurationStep).toBe("destination");
+  controller.goBack();
+  controller.pickedRepos = ["one/name", "two/NAME"];
+  expect(controller.goForward()).toBe(false);
+  expect(controller.issues[0]?.message).toMatch(/destination name/);
+  controller.pickedRepos = Array.from({ length: 501 }, (_, i) => `one/repo-${i}`);
+  expect(controller.goForward()).toBe(false);
+  expect(controller.issues[0]?.message).toMatch(/500/);
+});

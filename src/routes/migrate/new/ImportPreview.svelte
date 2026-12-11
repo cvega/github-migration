@@ -19,7 +19,7 @@
 	}
 
 	function projects(repositories: BatchImportPreview["imports"][number]["repositories"]) {
-		const provider = controller.sourceProvider || "github";
+		const provider = controller.assignedPath?.sourceProvider ?? (controller.sourceProvider || "github");
 		return [...new Set(repositories.map(({ sourceRepo }) =>
 			getSourceProjectIdentity(provider, sourceRepo).namespace,
 		))].join(", ");
@@ -94,7 +94,7 @@
 												<li class="grid gap-1 px-3 py-2 [overflow-wrap:anywhere] sm:grid-cols-[minmax(0,1fr)_5rem_minmax(0,1fr)] sm:gap-3">
 													<span class="font-mono">{repository.sourceRepo}</span>
 													<span class="text-gray-400">{formatSize(repository.sizeBytes)}</span>
-													<span class="font-mono text-blue-400">{controller.targetOrg}/{repository.targetRepo}</span>
+													<span class="font-mono text-blue-400">{controller.assignedPath?.targetOrg ?? controller.targetOrg}/{repository.targetRepo}</span>
 												</li>
 											{/each}
 										</ul>

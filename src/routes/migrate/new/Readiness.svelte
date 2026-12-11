@@ -20,9 +20,10 @@
 	const request = $derived(controller.batchPreviewRequest);
 	const preview = $derived(result?.body === request ? result.data ?? null : null);
 	const left = $derived(preview?.decisions?.left);
+	const visibility = $derived(controller.assignedPath?.visibility ?? controller.form.state.targetRepoVisibility);
 	let refresh = $state(0);
 	const blocked = $derived(preview?.decisions?.message);
-	const ready = $derived(!request || (!!preview && !blocked));
+	const ready = $derived((!request && !controller.assignedProjects) || (!!preview && !blocked));
 	const previewError = $derived(result?.body === request ? result.error ?? "" : "");
 	const previewPending = $derived(!!request && !preview && !previewError);
 
@@ -65,7 +66,11 @@
 				{#if left}
 					<h3 class="font-semibold text-gray-100">{left.heading}</h3>
 					<p class="mt-1 text-sm text-gray-400">
-						{#if left.mode === "unset"}Choose how {left.host} maps people who left. It's chosen once for this target.
+						{#if controller.assignedProjects}
+              {#if left.mode === "suspended"}An administrator needs to create the required suspended accounts before launch.
+              {:else if left.mode === "unset"}An administrator needs to configure the destination’s mapping policy before launch.
+              {:else}The destination’s configured mapping policy applies to this migration.{/if}
+						{:else if left.mode === "unset"}Choose how {left.host} maps people who left. It's chosen once for this target.
 						{:else if left.mode === "suspended"}{left.existing} already have one. Create the rest on {left.host}, suspended, then check again. The list has each person's name, source username and email, and the GHES login to create (the same as the source username).
 						{:else}This target's setting. Override anyone in Mappings before launching; after migration it can't be changed.{/if}
 					</p>
@@ -80,7 +85,7 @@
 				{#if !preview.decisions.complete}<p class="text-sm text-gray-400">Profile coverage is incomplete. The export will be checked before upload.</p>{/if}
 			</div>
 		</div>
-		{#if blocked || left}
+		{#if !controller.assignedProjects && (blocked || left)}
 			<div class="flex flex-wrap gap-2 text-sm font-semibold">
 				{#if left?.mode === "unset"}<a class="policy-action" href="/setup#targets">Choose in Setup</a>{/if}
 				{#if left?.csv}
@@ -142,8 +147,8 @@
 						</span>
 						<div class="min-w-0">
 							<p class="text-xs font-medium uppercase text-gray-500">Source</p>
-							<p class="mt-0.5 truncate text-base font-semibold text-gray-100">
-								{controller.sourcePlatformLabel}
+							<p class="mt-0.5 text-base font-semibold text-gray-100 {controller.assignedProjects ? "wrap-anywhere" : "truncate"}">
+								{controller.assignedPath?.source ?? controller.sourcePlatformLabel}
 							</p>
 						</div>
 					</div>
@@ -162,19 +167,20 @@
 						</span>
 						<div class="min-w-0 sm:text-right">
 							<p class="text-xs font-medium uppercase text-gray-500">Target</p>
-							<p class="mt-0.5 truncate text-base font-semibold text-gray-100">
-								{controller.selectedTargetProfile
+							<p class="mt-0.5 text-base font-semibold text-gray-100 {controller.assignedProjects ? "wrap-anywhere" : "truncate"}">
+								{controller.assignedPath ? controller.assignedPath.destination : controller.selectedTargetProfile
 									? controller.targetDisplayName(controller.selectedTargetProfile)
 									: "GitHub"}
 							</p>
 						</div>
 					</div>
 				</div>
-				{#if controller.form.state.targetRepoVisibility}<p class="mt-4 text-sm text-gray-400">Visibility: <span class="text-gray-100">{visibilityLabel(controller.form.state.targetRepoVisibility)}</span></p>{/if}
+				{#if visibility}<p class="mt-4 text-sm text-gray-400">Visibility: <span class="text-gray-100">{visibilityLabel(visibility)}</span></p>{/if}
 			</section>
 
-			{#if request && controller.mode === "batch" && !blocked}
+			{#if request && controller.mode === "batch" && !blocked && (!controller.assignedProjects || controller.assignedPath?.groupedImports)}
 				<ImportPreview {controller} {preview} {previewError} {previewPending} />
+			{:else if controller.assignedProjects && previewPending}<p role="status">Checking assigned repositories…</p>
 			{:else if previewError}<p role="alert">{previewError}</p>
 			{/if}
 
@@ -231,7 +237,7 @@
 			<p class="mt-1 text-xs text-gray-500">Execution behavior and current availability.</p>
 
 			<div class="mt-5 border-t border-gray-700 pt-5">
-				{#if capabilities.migrationMode}
+				{#if capabilities.migrationMode && !controller.assignedProjects}
 					<SourceHandling {controller} compact />
 				{:else}
 					<div class="mt-3 flex items-start gap-3">
@@ -250,7 +256,7 @@
 				{/if}
 			</div>
 
-			<div class="mt-5 border-t border-gray-700 pt-5">
+			{#if !controller.assignedProjects}<div class="mt-5 border-t border-gray-700 pt-5">
 				<p class="text-xs font-semibold uppercase text-gray-500">Capacity</p>
 				<div class="mt-3 flex items-start gap-3">
 					<span
@@ -262,7 +268,7 @@
 					</span>
 					<p class="pt-1 text-sm leading-5 text-gray-300">{controller.reviewModel.queueMessage}</p>
 				</div>
-			</div>
+			</div>{/if}
 		</aside>
 	</div>
 
@@ -277,10 +283,11 @@
 			<Octicon name="chevron-left" size={16} />
 			Back
 		</button>
-		{#if !blocked && !left}
+		{#if !blocked && (!left || controller.assignedProjects)}
 		<button
-			type="submit"
-			disabled={controller.submitting || !controller.readyForSubmission || !ready}
+			type={controller.assignedProjects ? "button" : "submit"}
+			onclick={() => { if (controller.assignedProjects && ready && request) void controller.launchAssigned(request); }}
+			disabled={controller.submitting || (!controller.assignedProjects && !controller.readyForSubmission) || !ready}
 			class="inline-flex h-10 items-center justify-center gap-2 rounded-md px-5 text-sm font-semibold text-white shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 {controller
 				.form.state.migrationMode === 'production'
 				? 'bg-amber-600 hover:bg-amber-500'

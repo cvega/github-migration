@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { assignGrant } from "$lib/server/application/self-service/grants";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import { saveTargetVisibility } from "$lib/server/core/target-visibility";
+import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { settleProfileInventoryRun } from "$lib/server/profile/database/inventories";
 import { completeProfileRun, createProfileRun } from "$lib/server/profile/database/runs";
 import { profileStore } from "$lib/server/profile/database/schema";
@@ -141,7 +143,14 @@ test("operator page projects only direct repositories from the caller's current 
     const projects = async (id: string) =>
       (await loadWizardProjects({ locals: { user: { id, role: "operator" } } } as never))
         ?.assignedProjects;
+    saveTargetVisibility(requireMigrationTargetProfile("ghec"), ["internal"], "internal");
     const alice = await projects("alice");
+    expect(alice?.[0]?.assignment).toMatchObject({
+      targetOrg: "engineering",
+      sourceProvider: "gitlab",
+      visibility: "internal",
+      groupedImports: false,
+    });
     expect(alice).toHaveLength(3);
     expect(alice?.[0]?.assignment?.source).toBe("GitLab Self-Managed · gitlab.example");
     expect(alice?.[0]?.assignment?.destination).toBe("github.com / engineering");

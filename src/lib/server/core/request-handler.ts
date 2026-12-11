@@ -33,6 +33,7 @@ const operatorReads = new Set([
   "/",
   "/profile",
   "/profile/[id]",
+  "/migrate/new",
   "/migrate",
   "/migrate/[id]",
   "/migrate/batches/[id]",

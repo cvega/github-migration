@@ -50,7 +50,7 @@
 		icon: UsedIconName;
 	}[];
 
-	const steps = $derived(controller.assignedProjects ? allSteps.filter(step => step.id !== "source-access") : allSteps);
+	const steps = $derived(controller.assignedProjects ? allSteps.filter(step => step.id === "repositories" || step.id === "destination") : allSteps);
 	const activeIndex = $derived(
 		steps.findIndex((step) => step.id === controller.configurationStep),
 	);
@@ -98,7 +98,7 @@
 					style:width={`${(activePosition / totalPositions) * 100}%`}
 				></div>
 			</div>
-			<ol class="step-list mt-4 grid gap-1 lg:block {controller.assignedProjects ? 'grid-cols-4' : 'grid-cols-5'}">
+			<ol class="step-list mt-4 grid gap-1 lg:block {controller.assignedProjects ? 'grid-cols-3' : 'grid-cols-5'}">
 				<li>
 					<button
 						type="button"
@@ -150,8 +150,8 @@
 					><Octicon name={activeStep.icon} size={16} /></span
 				>
 				<div>
-					<h2 class="text-base font-semibold text-gray-50">{activeStep.title}</h2>
-					<p class="mt-1 text-sm text-gray-400">{controller.assignedProjects ? "Choose repositories from projects assigned to you." : activeStep.id === "repositories" && controller.choosingProjects
+					<h2 class="text-base font-semibold text-gray-50">{controller.assignedProjects && activeStep.id === "destination" ? "Review the assigned target" : activeStep.title}</h2>
+					<p class="mt-1 text-sm text-gray-400">{controller.assignedProjects ? (activeStep.id === "repositories" ? "Choose up to 500 repositories with distinct destination names." : "Review the destination set by your assignment.") : activeStep.id === "repositories" && controller.choosingProjects
 						? "Pick whole projects, or open a project to pick some of its repositories."
 						: activeStep.description}</p>
 				</div>
@@ -160,6 +160,11 @@
 			<div class="px-5 py-6 lg:px-7">
 				{#if controller.configurationStep === "repositories"}<Repo {controller} />
 				{:else if controller.configurationStep === "source-access"}<SourceAccess {controller} />
+				{:else if controller.assignedPath}
+					<dl class="space-y-4 text-sm">
+						<div><dt class="text-gray-400">Assigned destination</dt><dd class="mt-1 wrap-anywhere font-mono">{controller.assignedPath.destination}</dd></div>
+						<div><dt class="text-gray-400">Target visibility</dt><dd class="mt-1 capitalize">{controller.assignedPath.visibility}</dd></div>
+					</dl>
 				{:else if controller.configurationStep === "destination"}<Destination {controller} />
 				{:else}<Options {controller} />{/if}
 				{#if activeIssues.length > 0}
@@ -182,13 +187,13 @@
 			>
 				<button
 					type="button"
-					onclick={() => controller.assignedProjects ? location.assign("/migrate") : controller.goBack()}
+					onclick={() => controller.assignedProjects && controller.configurationStep === "repositories" ? location.assign("/migrate") : controller.goBack()}
 					class="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-gray-600 px-4 text-sm font-medium text-gray-300 transition-colors hover:bg-gray-800 hover:text-gray-50"
 					><Octicon name="chevron-left" size={16} />Back</button
 				>
 				<button
 					type="button"
-					disabled={!!controller.assignedProjects} onclick={continueWorkflow}
+					onclick={continueWorkflow}
 					class="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-green-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-green-500 disabled:opacity-50"
 					>{continueLabel}<Octicon name="arrow-right" size={16} /></button
 				>

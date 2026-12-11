@@ -1,3 +1,6 @@
+import type { Visibility } from "$lib/repository-visibility";
+import type { SourceProvider } from "$lib/source-provider";
+
 export interface BatchProjectRepository {
   path: string;
   sizeKb: number | null;
@@ -11,6 +14,10 @@ export interface BatchProject {
     source: string;
     groups: boolean;
     destination: string;
+    targetOrg: string;
+    sourceProvider: SourceProvider;
+    visibility: Visibility;
+    groupedImports: boolean;
     canMigrate: boolean;
   };
   namespace: string;

@@ -61,7 +61,7 @@ const routes: Record<string, Record<string, Access>> = {
     "actions.approveSuggestions": "admin",
   },
   "migrate/+page.server.ts": { load: "operator" },
-  "migrate/new/+page.server.ts": { load: "admin" },
+  "migrate/new/+page.server.ts": { load: "operator" },
   "migrate/[id]/+page.server.ts": {
     load: "operator",
     "actions.continueImport": "operator",
