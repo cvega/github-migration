@@ -4,7 +4,7 @@ import { findRepositoriesAwaitingAnalysis } from "./database/repository-analysis
 import type { ProfileRun } from "./types";
 
 export function profileSelectionError(
-  run: ProfileRun,
+  run: Pick<ProfileRun, "id" | "sourceProvider">,
   paths: readonly string[],
   inventory = { findMissingProfileProjectPaths, findRepositoriesAwaitingAnalysis },
 ): string | null {

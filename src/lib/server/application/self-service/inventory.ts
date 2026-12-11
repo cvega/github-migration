@@ -1,4 +1,5 @@
-import { getDb } from "$lib/server/core/db";
+import { z } from "zod";
+import { getDb, queryOne } from "$lib/server/core/db";
 import { getSourceProviderAdapter, type SourceProvider } from "$lib/source-provider";
 
 interface SourceScope {
@@ -14,17 +15,23 @@ interface Repository {
 
 const pageSize = 25;
 
+const snapshotRow = z.object({ id: z.string(), completedAt: z.string() });
+
 // Only the latest completed snapshot can authorize a submission. In particular,
 // never search historical runs for a repository removed from today's inventory.
-function currentRun(scope: SourceScope) {
-  return getDb()
-    .query<{ id: string; completedAt: string }, [SourceProvider, string, string]>(
+export function currentRun(scope: SourceScope) {
+  return queryOne(
+    getDb().prepare(
       `SELECT id, completed_at AS completedAt FROM profile_runs
        WHERE source_provider = ? AND source_api_url = ? AND org = ?
          AND state = 'completed' AND completed_at IS NOT NULL
        ORDER BY completed_at DESC, started_at DESC, id DESC LIMIT 1`,
-    )
-    .get(scope.sourceProvider, scope.sourceApiUrl, scope.namespace);
+    ),
+    snapshotRow,
+    scope.sourceProvider,
+    scope.sourceApiUrl,
+    scope.namespace,
+  );
 }
 
 /** GitHub readiness profiles list repositories; other sources list inventoried projects. */

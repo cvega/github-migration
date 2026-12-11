@@ -17,8 +17,9 @@ import {
   restart,
   setOwnedDispatchPolicy,
 } from "$lib/server/migrate/manager";
+import { profileSelectionError } from "$lib/server/profile/selection";
 import { type Grant, grantsForSource, listGrants } from "./grants";
-import { lookupCurrentRepository } from "./inventory";
+import { currentRun, lookupCurrentRepository } from "./inventory";
 
 const denied = () => new Error("Operator migration is not available");
 
@@ -91,21 +92,66 @@ export const ownBatchSelection = z.strictObject({
   groupRepositories: z.boolean().optional(),
 });
 
+type ProjectSelection = z.infer<typeof ownBatchSelection>;
+
+function sameBatchRoute(first: Grant, next: Grant) {
+  return (
+    first.sourceProvider === next.sourceProvider &&
+    first.sourceApiUrl === next.sourceApiUrl &&
+    first.targetProfileId === next.targetProfileId &&
+    first.targetOrg === next.targetOrg
+  );
+}
+
+function projectRequests(grant: Grant, repos: string[]) {
+  const snapshot = currentRun(grant);
+  if (!snapshot) throw denied();
+  const requests = repos.map((repo) => ({ ...requestFor(grant, repo), profileRunId: snapshot.id }));
+  if (
+    profileSelectionError(
+      { id: snapshot.id, sourceProvider: grant.sourceProvider },
+      requests.map((request) => request.sourceRepo),
+    )
+  )
+    throw denied();
+  return requests;
+}
+
+export function resolveAssignedRepositories(userId: string, projects: ProjectSelection[]) {
+  const selections = z
+    .array(ownBatchSelection)
+    .min(1)
+    .max(MAX_PROFILE_PLAN_REPOS)
+    .safeParse(projects);
+  if (
+    !selections.success ||
+    selections.data.reduce((n, group) => n + group.repos.length, 0) > MAX_PROFILE_PLAN_REPOS
+  )
+    throw denied();
+  const grants = new Map(listGrants(userId).map((g) => [g.id, g]));
+  let first: Grant | undefined;
+  const targets = new Set<string>();
+  return selections.data.flatMap(({ grantId, repos }) => {
+    const grant = grants.get(grantId);
+    if (!grant?.canMigrate || (first && !sameBatchRoute(first, grant))) throw denied();
+    first ??= grant;
+    for (const repo of repos) {
+      if (targets.has(repo.toLowerCase())) throw denied();
+      targets.add(repo.toLowerCase());
+    }
+    return projectRequests(grant, repos);
+  });
+}
+
 export function submitOwnBatch(
   userId: string,
-  selection: z.infer<typeof ownBatchSelection>,
+  selection: ProjectSelection,
   policyPeople?: CreateMigrationRequest["policyPeople"],
 ) {
-  if (!ownBatchSelection.safeParse(selection).success) throw denied();
-  const grant = listGrants(userId).find((g) => g.id === selection.grantId);
-  if (!grant?.canMigrate) throw denied();
-  const targets = new Set<string>();
-  const requests = selection.repos.map((repo) => {
-    // Match exactly; do not normalize user input into an authorized name.
-    if (targets.has(repo.toLowerCase())) throw denied();
-    targets.add(repo.toLowerCase());
-    return { ...requestFor(grant, repo), policyPeople };
-  });
+  const requests = resolveAssignedRepositories(userId, [selection]).map((request) => ({
+    ...request,
+    policyPeople,
+  }));
   const batch = enqueueOwnedBatch(userId, requests);
   recordAuditEvent({
     actorUserId: userId,
