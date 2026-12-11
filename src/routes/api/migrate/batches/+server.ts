@@ -7,7 +7,7 @@ import type { RequestHandler } from "./$types";
 export { __setBatchRouteDependenciesForTests } from "$lib/server/application/migrations/batches";
 
 export const POST: RequestHandler = async ({ locals, request }) => {
-  requireAdminIfAuthEnabled(locals);
+  if (locals?.user?.role !== "operator") requireAdminIfAuthEnabled(locals);
   const body = await parseJsonBody(request);
   if ("error" in body) return json({ error: body.error }, { status: body.status });
   const { data, init } = await submitBatch(locals, body.data);

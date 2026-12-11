@@ -19,7 +19,7 @@ import { getProfileRun } from "$lib/server/profile/database/runs";
 import { profileSelectionError } from "$lib/server/profile/selection";
 import { supportsGroupedImports } from "$lib/source-provider";
 import { type OperationResult, operationResult } from "../operation-result";
-import { assignedPreview } from "./assigned-preview";
+import { assignedLaunch, assignedPreview } from "./assigned-batch";
 import { profileDecisions } from "./profile-decisions";
 
 const defaults = {
@@ -114,6 +114,8 @@ export async function previewBatch(input: Record<string, unknown>) {
 }
 
 export async function submitBatch(locals: App.Locals, input: Record<string, unknown>) {
+  if (locals?.user?.role === "operator")
+    return assignedLaunch(locals.user.id, input, dependencies.targetAdministrationError);
   const prepared = await prepareBatch(input);
   if ("failure" in prepared) return prepared.failure;
   const { body } = prepared;

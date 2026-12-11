@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { profileDecisions } from "$lib/server/application/migrations/profile-decisions";
 import { assignGrant, listGrants } from "$lib/server/application/self-service/grants";
+import { configureOperatorJobPolicy } from "$lib/server/application/self-service/jobs";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { savePeopleWhoLeftPolicy } from "$lib/server/core/people-who-left";
 import * as targetOrganizations from "$lib/server/core/target-organizations";
+import { saveTargetVisibility } from "$lib/server/core/target-visibility";
 import * as targets from "$lib/server/core/targets";
 import { saveApprovedMapping } from "$lib/server/migrate/database/identity-mappings.fixture";
 import { getMigration } from "$lib/server/migrate/database/migrations";
@@ -465,14 +467,19 @@ test("assigned preview rejects forged scopes, view-only assignments and foreign 
   const projects = assignedProjects();
   for (const body of [
     { projects, targetOrg: "other" },
+    { projects, policyPeople: [["shared", "ghost"]] },
+    { projects, targetRepoVisibility: "public" },
+    { projects: [{ ...projects[0], repos: projects[1]?.repos }] },
     { projects: [{ ...projects[0], profileRunId: "1" }] },
     { projects: [{ grantId: "another-user", repos: ["one"] }] },
     request,
   ]) {
     expect((await preview(event(body, "operator"))).status).toBe(403);
+    expect((await start(event(body, "operator"))).status).toBe(403);
   }
   getDb().run("UPDATE self_service_grants SET can_migrate=0 WHERE id=?", [projects[0]!.grantId]);
   expect((await preview(event({ projects }, "operator"))).status).toBe(403);
+  expect((await start(event({ projects }, "operator"))).status).toBe(403);
   expect(targetCheck).not.toHaveBeenCalled();
 });
 
@@ -513,6 +520,11 @@ test("assigned readiness keeps lower-bound people independent of team coverage a
     "INSERT INTO profile_source_inventory_projects SELECT run_id,1,json_set(identities,'$.people.records[0].sourceIdentity',?), 'extra','acme/a/private','{}' FROM profile_source_inventory_projects WHERE run_id='1'",
     [mappingKey(request.sourceApiUrl, "extra")],
   );
+  const refused = await start(event({ projects, groupRepositories: false }, "operator"));
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toEqual({
+    error: "1 person and 0 teams in this batch need a decision",
+  });
   const response = await preview(event({ projects, groupRepositories: false }, "operator"));
   expect(await response.json()).toEqual({
     repositoryCount: 2,
@@ -538,6 +550,9 @@ test("assigned preview refuses a replaced completed profile after target verific
 test("target check diagnostics stay private in an assigned preview", async () => {
   const projects = assignedProjects();
   targetCheck.mockResolvedValue("synthetic-private-host");
+  const refused = await start(event({ projects }, "operator"));
+  expect(refused.status).toBe(403);
+  expect(await refused.text()).not.toContain("synthetic-private-host");
   const response = await preview(event({ projects }, "operator"));
   expect(response.status).toBe(403);
   expect(await response.text()).not.toContain("synthetic-private-host");
@@ -549,9 +564,9 @@ test("assigned preview rejects a mixed destination before checking target access
   const grant = listGrants("operator").find((g) => g.id === projects[1]?.grantId)!;
   assignGrant("admin", "operator", { ...grant, targetOrg: "other" });
   const other = listGrants("operator").find((g) => g.targetOrg === "other")!;
-  const response = await preview(
-    event({ projects: [projects[0], { grantId: other.id, repos: ["one"] }] }, "operator"),
-  );
+  const crossed = { projects: [projects[0], { grantId: other.id, repos: ["one"] }] };
+  expect((await start(event(crossed, "operator"))).status).toBe(403);
+  const response = await preview(event(crossed, "operator"));
   expect(response.status).toBe(403);
   expect(targetCheck).not.toHaveBeenCalled();
 });
@@ -594,4 +609,89 @@ test("preview requires a session in authenticated mode", async () => {
   await expect(preview(requestEvent)).rejects.toMatchObject({
     status: 401,
   });
+});
+
+test("assigned launch independently admits one owned shared import with run-bound policy", async () => {
+  using _lookup = emptyDirectory();
+  configureOperatorJobPolicy();
+  const projects = assignedProjects();
+  savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
+  saveTargetVisibility(
+    targets.requireMigrationTargetProfile("enterprise"),
+    ["internal"],
+    "internal",
+  );
+  evidence("new-parent", "acme/a/one", "active");
+  getDb().run("UPDATE profile_runs SET org='acme' WHERE id='new-parent'");
+  const executor = getRegisteredMigrationExecutor({ ...request, targetPlatform: "ghes" });
+  using run = spyOn(executor, "run").mockImplementation(async ({ id }) => ({
+    ...getMigration(id!)!,
+    state: "succeeded",
+  }));
+  const response = await start(event({ projects }, "operator"));
+  expect(response.status).toBe(201);
+  const { id: batchId } = await response.json();
+  const jobIds = getDb()
+    .query<{ id: string }, [string]>("SELECT id FROM migrations WHERE batch_id=? ORDER BY rowid")
+    .all(batchId)
+    .map((row) => row.id);
+  expect(jobIds).toHaveLength(2);
+  for (const [i, id] of jobIds.entries()) {
+    const job = getMigration(id)!;
+    expect(job).toMatchObject({ batchId, ownerUserId: "operator", targetOrg: "dest" });
+    expect(JSON.parse(job.requestOptions!)).toMatchObject({
+      profileRunId: String(i),
+      targetRepoVisibility: "internal",
+      policyPeople: [[mappingKey(request.sourceApiUrl, "shared"), "ghost"]],
+    });
+  }
+  await Bun.sleep(0);
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+test.each(["policy", "inventory", "grant"])(
+  "assigned launch refuses %s drift during lookup without writing jobs",
+  async (stage) => {
+    const projects = assignedProjects();
+    const target = targets.requireMigrationTargetProfile("enterprise");
+    savePeopleWhoLeftPolicy(target, "suspended");
+    using lookup = spyOn(targets, "getMigrationTargetClient").mockReturnValue({
+      users: {
+        list: async () => {
+          if (stage === "policy") savePeopleWhoLeftPolicy(target, "ghost");
+          if (stage === "inventory")
+            getDb().run("DELETE FROM profile_source_inventory_projects WHERE run_id='1'");
+          if (stage === "grant")
+            getDb().run("UPDATE self_service_grants SET can_migrate=0 WHERE id=?", [
+              projects[1]!.grantId,
+            ]);
+          return { data: [], headers: {} };
+        },
+      },
+    } as unknown as ReturnType<typeof targets.getMigrationTargetClient>);
+    expect((await start(event({ projects }, "operator"))).status).toBe(403);
+    expect(lookup).toHaveBeenCalled();
+    expect(getDb().query("SELECT count(*) AS n FROM migrations").get()).toEqual({ n: 0 });
+    expect(getDb().query("SELECT count(*) AS n FROM migration_batch_items").get()).toEqual({
+      n: 0,
+    });
+  },
+);
+
+test("assigned launch rolls back all members and its audit if the final member cannot be admitted", async () => {
+  const projects = assignedProjects();
+  using _lookup = emptyDirectory();
+  configureOperatorJobPolicy();
+  savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
+  const db = getDb();
+  db.run(`CREATE TEMP TRIGGER refuse_member BEFORE INSERT ON migrations WHEN new.source_repo='one'
+    BEGIN SELECT RAISE(ABORT, 'member refused'); END`);
+  expect((await start(event({ projects }, "operator"))).status).toBe(403);
+  expect(db.query("SELECT count(*) AS n FROM migrations").get()).toEqual({ n: 0 });
+  expect(db.query("SELECT count(*) AS n FROM migration_batch_items").get()).toEqual({ n: 0 });
+  expect(
+    db
+      .query("SELECT count(*) AS n FROM audit_events WHERE action='operator.batch.submitted'")
+      .get(),
+  ).toEqual({ n: 0 });
 });

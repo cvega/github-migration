@@ -313,23 +313,31 @@ export function enqueueOwnedBatch(
   ownerUserId: string,
   requests: (CreateMigrationRequest & { targetRepo: string })[],
   groupRepositories = false,
+  admission?: {
+    admit(batchId: string): void;
+    readSize: NonNullable<Parameters<typeof planGhesImports>[1]>;
+  },
 ) {
   requireAdmission();
   const first = requests[0];
   if (!ownerUserId || !first) throw new Error("Empty operator batch");
   const batchId = Bun.randomUUIDv7();
   const { target, sourceApiUrl } = requireStartRoute(first);
-  const plan =
-    groupRepositories &&
-    planGhesImports({
-      sourceProvider: first.sourceProvider ?? "github",
-      sourceApiUrl,
-      targetPlatform: target.platform,
-      targetOrg: first.targetOrg,
-      items: requests,
-    });
-  const queued = getDb()
+  const { queued, shared } = getDb()
     .transaction(() => {
+      admission?.admit(batchId);
+      const plan =
+        groupRepositories &&
+        planGhesImports(
+          {
+            sourceProvider: first.sourceProvider ?? "github",
+            sourceApiUrl,
+            targetPlatform: target.platform,
+            targetOrg: first.targetOrg,
+            items: requests,
+          },
+          admission?.readSize,
+        );
       const jobs = requests.map((input) => enqueueOwnedMember(ownerUserId, input, batchId, !!plan));
       if (plan) {
         const byPath = new Map(
@@ -346,10 +354,10 @@ export function enqueueOwnedBatch(
         });
         saveGroupedImportPlan(batchId, ids);
       }
-      return jobs;
+      return { queued: jobs, shared: !!plan };
     })
     .immediate();
-  if (!plan)
+  if (!shared)
     for (const { migration, request } of queued) activeMigrationRuns.enqueue(migration.id, request);
   drainQueue();
   return { batchId, jobIds: queued.map(({ migration }) => migration.id) };
