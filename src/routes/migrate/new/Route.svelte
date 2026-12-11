@@ -81,7 +81,7 @@
 				</div>
 			{:else}
 				<div
-					class="divide-y divide-gray-700 overflow-hidden rounded-md border border-gray-700 bg-gray-950 lg:h-21"
+					class="divide-y divide-gray-700 overflow-hidden rounded-md border border-gray-700 bg-gray-950"
 				>
 					{#each controller.targetProfiles as profile (profile.id)}
 						{@const readiness = controller.targetRouteReadiness(profile)}
@@ -90,7 +90,7 @@
 							aria-pressed={controller.targetProfileId === profile.id}
 							disabled={readiness !== null}
 							onclick={() => controller.selectTargetProfile(profile.id)}
-							class="relative flex min-h-[67px] w-full items-center gap-2.5 px-3 py-3 text-left outline-none transition-colors focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-400 disabled:cursor-not-allowed disabled:opacity-55 lg:h-full lg:min-h-0 {controller
+							class="relative flex min-h-[67px] w-full items-center gap-2.5 px-3 py-3 text-left outline-none transition-colors focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-400 disabled:cursor-not-allowed disabled:opacity-55 {controller
 								.targetProfileId === profile.id
 								? 'bg-blue-500/10 shadow-[inset_0_-2px_0_var(--fgColor-accent)]'
 								: 'hover:bg-gray-900'}"

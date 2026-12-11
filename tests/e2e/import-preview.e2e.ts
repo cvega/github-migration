@@ -30,7 +30,13 @@ async function openWorkflow(page: Page, provider = "bitbucket-server") {
 		anchor.remove();
 	});
 	await page.getByText(provider === "gitlab" ? "GitLab" : "Bitbucket Server", { exact: true }).click();
-	await page.getByRole("button", { name: /GitHub Enterprise Server/ }).click();
+	const ghesTarget = page.getByRole("button", { name: /GitHub Enterprise Server/ });
+	// At desktop width both targets must fit without scrolling the picker.
+	if ((page.viewportSize()?.width ?? 0) >= 1120) {
+		await expect(ghesTarget).toBeInViewport({ ratio: 1 });
+	}
+	await page.screenshot({ path: test.info().outputPath("route-targets.png"), fullPage: true });
+	await ghesTarget.click();
 	await page.getByRole("button", { name: "Continue", exact: true }).click();
 	await page.getByRole("button", { name: "Batch", exact: true }).click();
 	await page.getByRole("button", { name: "Paste a list" }).click();
