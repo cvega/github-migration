@@ -68,6 +68,7 @@ const routes: Record<string, Record<string, Access>> = {
     "actions.continueImport": "operator",
     "actions.refreshCounts": "admin",
   },
+  "migrate/batches/[id]/dry-run/+page.server.ts": { load: "operator" },
   "migrate/batches/[id]/+page.server.ts": {
     load: "operator",
     "actions.continueOwnedImport": "operator",

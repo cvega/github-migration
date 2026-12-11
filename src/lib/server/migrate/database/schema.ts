@@ -16,6 +16,12 @@ import { recoverInterruptedMigrations } from "../runs/startup-recovery";
 
 export const MIGRATE_DURABLE_TABLES = [
   {
+    name: "dry_run_results",
+    purpose: "Completed API-only batch readiness checks",
+    notes:
+      "Owner-scoped selections, admitted route and repository observations for reload and rerun",
+  },
+  {
     name: "migrations",
     purpose:
       "One row per repository migration, including the admitted membership digest for owned shared imports",
@@ -53,6 +59,10 @@ export const MIGRATE_DURABLE_TABLES = [
 ] as const satisfies readonly DurableTableContract[];
 
 const MIGRATE_DDL = `
+  CREATE TABLE IF NOT EXISTS dry_run_results (
+    id TEXT PRIMARY KEY, owner TEXT, selection TEXT NOT NULL, route TEXT NOT NULL, observations TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS migrations (
     id TEXT PRIMARY KEY,
     batch_id TEXT,
@@ -229,7 +239,7 @@ export function pruneTerminalMigrationHistory(
 /** Migrate domain store descriptor — see `$lib/server/schemas`. */
 export const migrateStore: DomainStore = {
   domain: "migrate",
-  version: 33,
+  version: 34,
   tables: MIGRATE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(MIGRATE_DDL)).immediate();

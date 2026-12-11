@@ -10,6 +10,7 @@ import { admittedVisibility, VisibilityError } from "$lib/server/core/target-vis
 import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { normalizedBatchRequests } from "$lib/server/migrate/batch-requests";
 import { listBatchItemsPaginated } from "$lib/server/migrate/database/batches";
+import { saveDryRun, savedDryRun } from "$lib/server/migrate/database/dry-run-results";
 import { MAX_BYTES, planGhesImports } from "$lib/server/migrate/ghes/import-plan";
 import { startBatch } from "$lib/server/migrate/manager";
 import { resolveEffectiveSourceApiUrl } from "$lib/server/migrate/ports/source-runtime";
@@ -158,36 +159,108 @@ export function listBatches(queryParams: URLSearchParams) {
   return listBatchItemsPaginated(parsePaginationParams(queryParams));
 }
 
-export async function dryRunBatch(input: Record<string, unknown>, operator?: string) {
+function dryRunScope(input: Record<string, unknown>, operator?: string) {
+  if (operator !== undefined) return assignedDryRunScope(operator, input);
+  const parsed = parseBatch(input);
+  if ("failure" in parsed) return parsed;
+  const { body } = parsed;
+  const {
+    sourceProvider,
+    targetProfileId,
+    targetOrg,
+    groupRepositories,
+    profileRunId,
+    targetRepoVisibility,
+  } = body;
+  const selection = {
+    sourceProvider,
+    targetProfileId,
+    targetOrg,
+    groupRepositories,
+    profileRunId,
+    targetRepoVisibility,
+    sourceApiUrl: resolveEffectiveSourceApiUrl(body),
+    items: normalizedBatchRequests(body).map(({ sourceRepo, targetRepo }) => ({
+      sourceRepo,
+      targetRepo,
+    })),
+  };
+  return { body, runs: body.profileRunId, binding: JSON.stringify(body), selection };
+}
+
+function resultRoute(body: BatchMigrationRequest) {
+  const target = requireMigrationTargetProfile(body.targetProfileId);
+  if (targetListError(target, body.targetOrg)) throw new Error("Target unavailable");
+  return JSON.stringify([
+    body.sourceProvider,
+    resolveEffectiveSourceApiUrl(body),
+    target.platform,
+    target.apiUrl,
+    target.id,
+    body.targetOrg,
+  ]);
+}
+
+function storedSelection(id: string, locals: App.Locals) {
+  const saved = savedDryRun(id, locals?.user?.id ?? null);
+  const scope = dryRunScope(
+    saved.selection,
+    locals?.user?.role === "operator" ? locals.user.id : undefined,
+  );
+  if ("failure" in scope || saved.route !== resultRoute(scope.body))
+    throw new Error("Selection changed");
+  const items = normalizedBatchRequests(scope.body);
+  if (
+    items.length !== saved.repositories.length ||
+    items.some(
+      ({ sourceRepo, targetRepo }, i) =>
+        sourceRepo !== saved.repositories[i]?.sourceRepo ||
+        targetRepo !== saved.repositories[i]?.targetRepo,
+    )
+  )
+    throw new Error("Selection changed");
+  return { scope, repositories: saved.repositories };
+}
+
+export function loadDryRun(id: string, locals: App.Locals) {
+  const { repositories } = storedSelection(id, locals);
+  return { id, repositories };
+}
+
+export async function dryRunBatch(input: Record<string, unknown>, locals: App.Locals) {
   const denied = () =>
     operationResult({ error: "Dry run unavailable for this selection." }, { status: 403 });
   try {
-    const resolve = () => {
-      if (operator !== undefined) return assignedDryRunScope(operator, input);
-      const parsed = parseBatch(input);
-      if ("failure" in parsed) return parsed;
-      const { body } = parsed;
-      return { body, runs: body.profileRunId, binding: JSON.stringify(body) };
-    };
+    const resultId = input.resultId;
+    if ("resultId" in input && (typeof resultId !== "string" || Object.keys(input).length !== 1))
+      return denied();
+    const operator = locals?.user?.role === "operator" ? locals.user.id : undefined;
+    const resolve = () =>
+      typeof resultId === "string"
+        ? storedSelection(resultId, locals).scope
+        : dryRunScope(input, operator);
     const scope = resolve();
     if ("failure" in scope) return scope.failure;
-    const { body, runs, binding } = scope;
+    const { body, runs, binding, selection } = scope;
     const target = requireMigrationTargetProfile(body.targetProfileId);
     const api = resolveEffectiveSourceApiUrl(body);
+    const route = resultRoute(body);
     const revalidate = () => {
       const current = resolve();
       if (
         "failure" in current ||
         current.binding !== binding ||
-        targetListError(requireMigrationTargetProfile(body.targetProfileId), body.targetOrg) ||
-        requireMigrationTargetProfile(body.targetProfileId).apiUrl !== target.apiUrl ||
-        resolveEffectiveSourceApiUrl(body) !== api
+        resultRoute(current.body) !== route
       )
         throw new Error("Dry run selection changed");
     };
     if (await dependencies.targetAdministrationError(body)) return denied();
     revalidate();
-    return await repositoryReadiness(body, target, api, runs, revalidate);
+    const result = await repositoryReadiness(body, target, api, runs, revalidate);
+    revalidate();
+    if (!("repositories" in result.data)) return result;
+    const id = saveDryRun(locals?.user?.id ?? null, selection, route, result.data.repositories);
+    return operationResult({ id, repositories: result.data.repositories });
   } catch {
     return denied();
   }
