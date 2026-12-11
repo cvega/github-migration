@@ -18,7 +18,7 @@
 	import ImportCard from "./ImportCard.svelte";
 
 	let { data, form }: { form?: ActionData; data: PageData & { imports?: readonly BatchImport[] } } = $props();
-	const imports = $derived(data.scoped ? undefined : data.imports);
+	const imports = $derived(data.imports);
 	const controller = new BatchDetailController({
 		getData: () => data,
 		getSearchParams: () => page.url.searchParams,
@@ -27,6 +27,7 @@
 		watchScopedPage: pollScopedPage,
 	});
 	const batch = $derived(controller.batch);
+	const showQueuePaused = $derived(controller.queueBlocked && !imports && !data.mappingReviews?.length && (!data.scoped || !batch.groupRepositories));
 	const groupedMembers = $derived(new Set([...(imports ?? []), ...(data.mappingReviews ?? [])].flatMap((entry) => entry.repositories.map((row) => row.migrationId))));
 	const migrationsResult = $derived(controller.migrations);
 	const restartableCount = $derived(controller.restartableCount);
@@ -45,9 +46,11 @@
 			<div class="flex flex-wrap items-center gap-3">
 				<Octicon name="stack" size={16} class="text-gray-400" />
 				<h1 class="text-2xl font-bold text-gray-50">Batch Migration</h1>
-				{#if controller.queueBlocked && !imports && !data.mappingReviews?.length}
+				{#if showQueuePaused}
 					<span class="text-xs font-medium text-yellow-400">Queue paused</span>
-				{:else if data.mappingReviews?.length}
+				{:else if data.scoped && imports?.some((entry) => entry.status === "Needs an administrator")}
+					<span class="text-xs font-medium text-red-400">Needs an administrator</span>
+				{:else if data.mappingReviews?.length || (data.scoped && batch.reconciliationRequiredCount > 0)}
 					<span class="text-xs font-medium text-orange-400">Needs review</span>
 				{:else if controller.isActive}
 					<span class="inline-flex items-center gap-1.5 text-xs font-medium text-green-400">
@@ -68,7 +71,7 @@
 					<Octicon name="repo" size={12} />
 					<strong class="font-semibold tabular-nums text-gray-200">{batch.totalCount}</strong>
 					{batch.totalCount === 1 ? "repository" : "repositories"}
-					{#if imports} in {imports.length} {imports.length === 1 ? "import" : "imports"}{/if}
+					{#if imports && (!data.scoped || groupedMembers.size === batch.totalCount)} in {imports.length} {imports.length === 1 ? "import" : "imports"}{/if}
 				</span>
 				<span class="inline-flex items-center gap-1.5" title="{sourcePlatform.displayName} to {targetPlatform.displayName}">
 					<Octicon name={sourcePlatform.icon} size={12} />{sourcePlatform.label}
@@ -90,11 +93,11 @@
 			<h2 id="batch-progress-title" class="text-sm font-semibold text-gray-200">Batch progress</h2>
 			<strong class="text-sm tabular-nums text-gray-100">{controller.percentComplete}%</strong>
 		</div>
-		{#if controller.queueBlocked && !imports && !data.mappingReviews?.length}
+		{#if showQueuePaused}
 			<p class="mt-2 text-sm text-yellow-400">
 				Queued repositories in this batch are waiting.
 				{#if batch.reconciliationRequiredCount > 0}Review the migrations marked for reconciliation and confirm they are safe to restart.{/if}
-				Restart failed migrations to resume the queue.
+				Restart failed migrations to resume this batch.
 			</p>
 		{/if}
 		<div
@@ -148,7 +151,7 @@
 			<section aria-labelledby="batch-imports-title" class="space-y-2">
 				<h2 id="batch-imports-title" class="mb-3 text-lg font-semibold text-gray-100">Imports</h2>
 				{#each imports as entry (entry.number)}
-					<ImportCard {entry} />
+					<ImportCard {entry} scoped={data.scoped} />
 				{/each}
 			</section>
 		{/key}

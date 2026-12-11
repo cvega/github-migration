@@ -9,7 +9,8 @@ import {
   getRestartableBatchCount,
 } from "$lib/server/migrate/database/batches";
 import { getBatchPaginated } from "$lib/server/migrate/manager";
-import { isSourceProvider } from "$lib/source-provider";
+import { sourceEditionLabel } from "$lib/source/editions";
+import { getSourceProviderAdapter, isSourceProvider } from "$lib/source-provider";
 
 import { groupedImportCards } from "./grouped-import-cards";
 import { mappingReviewCards } from "./grouped-review";
@@ -19,10 +20,24 @@ export function batchDetail(id: string, queryParams: URLSearchParams, locals: Ap
   if (locals?.user?.role === "operator") {
     const result = visibleBatch(locals.user.id, id, paging);
     if (!result) error(404, "Batch not found");
+    const imports = groupedImportCards(id, [], locals.user.id);
     return {
+      ...(imports.length ? { imports } : {}),
       scoped: true,
-      batch: result.summary,
-      migrations: result.migrations,
+      scopedSourcePlatform: getSourceProviderAdapter(result.summary.sourceProvider).sourcePlatform(
+        result.summary.sourceApiUrl,
+      ),
+      batch: { ...result.summary, sourceApiUrl: "" },
+      migrations: {
+        ...result.migrations,
+        data: result.migrations.data.map((row) => ({
+          ...row,
+          sourceLabel: sourceEditionLabel(row.sourceProvider, row.sourceApiUrl).label,
+          sourceApiUrl: "",
+          targetApiUrl: "",
+          targetProfileId: "",
+        })),
+      },
       restartableCount: 0,
       sourceProvider: null,
     };

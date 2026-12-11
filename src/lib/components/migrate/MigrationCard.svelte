@@ -17,7 +17,7 @@
 		now,
 		grouped = false,
 	}: {
-		migration: Migration;
+		migration: Migration & { sourceLabel?: string };
 		live?: { snapshot: Snapshot; sourceCounts: Counts | null };
 		now?: number;
 		grouped?: boolean;
@@ -119,9 +119,9 @@
 						{/if}
 						<span
 							class="inline-flex items-center gap-1.5"
-							title="{source.label} → {targetPlatform.displayName}"
+							title="{migration.sourceLabel ?? source.label} → {targetPlatform.displayName}"
 						>
-							<Octicon name={platform.icon} size={16} />{source.label}
+							<Octicon name={platform.icon} size={16} />{migration.sourceLabel ?? source.label}
 							<span class="text-gray-600">→</span>
 							<Octicon name={targetPlatform.icon} size={16} />{targetPlatform.label}
 						</span>

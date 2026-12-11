@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { batchDetail } from "$lib/server/application/migrations/batch-detail";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { saveTargetVisibility } from "$lib/server/core/target-visibility";
@@ -814,4 +815,67 @@ test("a revoked claimed import retains its appliance checkpoint and stops every 
   expect(
     db.query("SELECT phase,ghes_import_id FROM ghes_import_jobs WHERE id='job'").get(),
   ).toEqual({ phase: "importing", ghes_import_id: "guid" });
+});
+
+test("owned import results require the complete admitted group and current assignments", async () => {
+  const { batch } = submitOwnedImport("gitlab");
+  await Bun.sleep(0);
+  const db = getDb();
+  const page = (id = "alice") =>
+    batchDetail(batch.batchId, new URLSearchParams("limit=1"), {
+      authEnabled: true,
+      user: { id, role: "operator" },
+    } as App.Locals);
+  db.run("UPDATE migrations SET state='failed', failure_reason='private-diagnostic'");
+  const card = page().imports?.[0];
+  expect(card?.repositories.map((r) => r.source)).toEqual(["SRC/repo", "SRC/next"]);
+  expect(card?.status).toBe("Failed");
+  expect(card?.actions).toBeUndefined();
+  expect(JSON.stringify(page())).not.toContain("private-diagnostic");
+  expect(JSON.stringify(page())).not.toContain("ghes.example");
+  expect(JSON.stringify(page())).not.toContain("gitlab.example");
+  expect(page("bob").imports).toBeUndefined();
+  db.run(
+    "INSERT INTO ghes_import_jobs(id,migration_id,phase,ghes_import_id,archive_path,failure_reason,created_at,updated_at) VALUES ('job',?,'mapping_review','private-guid','private-path','private-diagnostic','now','now')",
+    [batch.jobIds[0]!],
+  );
+  db.run("UPDATE migrations SET state='reconciliation_required'");
+  expect(page().imports?.[0]).toMatchObject({
+    status: "Needs review",
+    steps: { Map: "Needs review" },
+  });
+  expect(JSON.stringify(page())).not.toContain("private-");
+  db.run("UPDATE ghes_import_jobs SET phase='importing'");
+  expect(page().imports?.[0]?.status).toBe("Needs an administrator");
+  db.run("UPDATE migrations SET state='running'");
+  expect(page().imports?.[0]?.steps.Import).toBe("Running");
+  db.run("UPDATE migrations SET state='failed'");
+  db.run("UPDATE ghes_import_jobs SET phase='transferring', ghes_import_id=NULL");
+  expect(page().imports?.[0]?.status).toBe("Needs an administrator");
+  expect(JSON.stringify(page())).not.toContain("private-");
+  db.run("UPDATE ghes_import_jobs SET phase='failed', ghes_import_id=NULL");
+  db.run("UPDATE migration_batch_items SET archive_missing=0");
+  db.run(
+    "UPDATE migration_batch_items SET archive_missing=1,archive_problem='private-detail' WHERE source_repo='next'",
+  );
+  expect(page().imports?.[0]).toMatchObject({
+    status: "Failed",
+    steps: { Check: "Failed" },
+    repositories: [{ status: "In export" }, { status: "Missing from export" }],
+  });
+  expect(JSON.stringify(page())).not.toContain("private-");
+  db.run("UPDATE migrations SET owner_user_id='bob' WHERE source_repo='next'");
+  expect(page().imports).toBeUndefined();
+  db.run(
+    "UPDATE migrations SET owner_user_id='alice', source_org='hidden-project' WHERE source_repo='next'",
+  );
+  expect(page().batch.totalCount).toBe(1);
+  expect(page().imports).toBeUndefined();
+  expect(JSON.stringify(page())).not.toContain("hidden-project");
+  db.run("UPDATE migrations SET source_org='SRC'");
+  db.run("UPDATE self_service_grants SET can_migrate=0 WHERE user_id='alice'");
+  expect(page().imports).toBeUndefined();
+  db.run("UPDATE self_service_grants SET can_migrate=1 WHERE user_id='alice'");
+  db.run("DELETE FROM migration_batch_items WHERE source_repo='next'");
+  expect(page().imports).toBeUndefined();
 });
