@@ -2,20 +2,18 @@
 	import Octicon from "$lib/components/Octicon.svelte";
 	import { formatRepoSize } from "$lib/format";
 	import type { BatchProject, BatchProjectRepository } from "$lib/migrate/batch-projects";
+	import type { ProjectPickerState } from "./workflow.svelte";
 
-	let { projects, groups, selected, onselect }: {
+	let { projects, groups, selected, picker, onselect }: {
 		projects: BatchProject[];
 		groups: boolean;
 		selected: string[];
+		picker: ProjectPickerState;
 		onselect: (paths: string[]) => void;
 	} = $props();
 
-	let query = $state("");
-	let repoQuery = $state("");
-	let open = $state("");
-	let visible = $state(5);
 	const noun = $derived(groups ? "groups" : "projects");
-	const matches = $derived(projects.filter(({ namespace }) => includes(namespace, query)));
+	const matches = $derived(projects.filter(({ namespace }) => includes(namespace, picker.query)));
 	const chosen = $derived(new Set(selected));
 	const summaries = $derived(projects.map(project => ({
 		project,
@@ -44,9 +42,9 @@
 	}
 
 	function toggleProject(namespace: string) {
-		open = open === namespace ? "" : namespace;
-		repoQuery = "";
-		visible = 5;
+		picker.open = picker.open === namespace ? "" : namespace;
+		picker.repoQuery = "";
+		picker.visible = 5;
 	}
 
 	function preventSubmit(event: KeyboardEvent) {
@@ -59,7 +57,7 @@
 		<section class="rounded-lg border border-gray-700 bg-gray-900">
 			<div class="flex flex-wrap items-center gap-3 px-4 py-2.5">
 				<h3 class="text-sm font-semibold">Your {noun}</h3>
-				<input type="search" aria-label={`Search ${noun}`} placeholder={`Search ${noun}`} bind:value={query}
+				<input type="search" aria-label={`Search ${noun}`} placeholder={`Search ${noun}`} bind:value={picker.query}
 					onkeydown={preventSubmit} data-migration-field="repositoryInput" class="min-h-10 min-w-0 flex-1 rounded-md border border-gray-700 bg-gray-950 px-3 text-sm focus-visible:border-blue-500" />
 			</div>
 			{#each matches as project (project.namespace)}
@@ -71,13 +69,13 @@
 						indeterminate={count > 0 && count < repos.length}
 						onchange={(event) => select(repos, event.currentTarget.checked)} class="size-4 shrink-0 accent-blue-600" />
 					{#if repos.length}
-						<button type="button" aria-expanded={open === project.namespace} onclick={() => toggleProject(project.namespace)}
+						<button type="button" aria-expanded={picker.open === project.namespace} onclick={() => toggleProject(project.namespace)}
 							class="flex min-h-8 min-w-0 flex-1 items-center justify-between gap-2 rounded text-left hover:text-blue-300">
 							<span class="min-w-0">
 								<span class="block wrap-anywhere font-mono text-sm font-semibold">{project.namespace}</span>
 								<span class="block text-[13px] text-gray-400">{count > 0 && count < repos.length ? `${count} of ` : ""}{repos.length} repositories, {size(repos)}</span>
 							</span>
-							<Octicon name={open === project.namespace ? "chevron-down" : "chevron-right"} size={16} class="shrink-0 text-gray-400" />
+							<Octicon name={picker.open === project.namespace ? "chevron-down" : "chevron-right"} size={16} class="shrink-0 text-gray-400" />
 						</button>
 					{:else}
 						<div class="min-w-0 text-gray-400">
@@ -86,18 +84,18 @@
 						</div>
 					{/if}
 				</div>
-				{#if open === project.namespace && repos.length}
-					{@const filtered = repos.filter(repo => includes(repo.path.split("/").at(-1) ?? "", repoQuery))}
+				{#if picker.open === project.namespace && repos.length}
+					{@const filtered = repos.filter(repo => includes(repo.path.split("/").at(-1) ?? "", picker.repoQuery))}
 					<div class="bg-gray-950/60">
 						<div class="flex flex-wrap gap-2 border-t border-gray-700 px-4 py-2">
-							<input type="search" aria-label="Search repositories" placeholder="Filter by name" bind:value={() => repoQuery, (value) => { repoQuery = value; visible = 5; }}
+							<input type="search" aria-label="Search repositories" placeholder="Filter by name" bind:value={() => picker.repoQuery, (value) => { picker.repoQuery = value; picker.visible = 5; }}
 								onkeydown={preventSubmit} class="min-h-10 min-w-28 grow basis-36 rounded-md border border-gray-700 bg-gray-950 px-3 text-sm focus-visible:border-blue-500" />
 							{#each [true, false] as checked (checked)}
 								<button type="button" onclick={() => select(filtered, checked)} disabled={!filtered.length}
 									class="min-h-10 rounded-md border border-gray-700 bg-gray-800 px-2 text-[13px] hover:bg-gray-700 disabled:opacity-50">{checked ? "Select" : "Clear"} {filtered.length} matching</button>
 							{/each}
 						</div>
-						{#each filtered.slice(0, visible) as repo (repo.path)}
+						{#each filtered.slice(0, picker.visible) as repo (repo.path)}
 							<label class="flex min-h-10 cursor-pointer items-center gap-3 border-t border-gray-700 px-4 py-2">
 								<input type="checkbox" class="size-4 shrink-0 accent-blue-600" checked={chosen.has(repo.path)} onchange={(event) => select([repo], event.currentTarget.checked)} />
 								<span class="min-w-0 flex-1 wrap-anywhere font-mono text-sm">{repo.path.split("/").at(-1)}</span>
@@ -106,10 +104,10 @@
 						{:else}
 							<p class="border-t border-gray-700 px-4 py-2 text-sm text-gray-400">No matching repositories.</p>
 						{/each}
-						{#if filtered.length > visible}
+						{#if filtered.length > picker.visible}
 							<div class="flex flex-wrap items-center gap-x-3 border-t border-gray-700 px-4 py-2 text-[13px] text-gray-400">
-								<span>Showing {visible} of {filtered.length} matching.</span>
-								<button type="button" class="min-h-8 text-blue-400 hover:underline" onclick={() => (visible += 25)}>Show more</button>
+								<span>Showing {picker.visible} of {filtered.length} matching.</span>
+								<button type="button" class="min-h-8 text-blue-400 hover:underline" onclick={() => (picker.visible += 25)}>Show more</button>
 							</div>
 						{/if}
 					</div>
