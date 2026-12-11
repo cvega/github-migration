@@ -32,6 +32,8 @@ import {
   bindOwnedImport,
   groupedArchiveFailures,
   groupedImportMembers,
+  hasAdmittedImportMembership,
+  hasCheckedImportExport,
   hasFreshExportCheckpoint,
   isGroupedImportMember,
   localReviewDecisions,
@@ -128,7 +130,16 @@ const finisher = createMigrationRunFinisher(drainQueue);
 // treat an unset policy (including during recovery) as administrator access.
 type OwnedDispatchPolicy = (migration: Migration) => CreateMigrationRequest;
 let ownedDispatchPolicy: OwnedDispatchPolicy | undefined;
-export function setOwnedDispatchPolicy(policy: OwnedDispatchPolicy): void {
+type OwnedRestartPolicy = {
+  allowsImport: (members: Migration[], owner?: string) => boolean;
+  allowsMember: (member: Migration) => boolean;
+};
+let ownedRestartPolicy: OwnedRestartPolicy | undefined;
+export function setOwnedDispatchPolicy(
+  policy: OwnedDispatchPolicy,
+  restartPolicy: OwnedRestartPolicy,
+): void {
+  ownedRestartPolicy = restartPolicy;
   ownedDispatchPolicy = policy;
 }
 
@@ -536,9 +547,7 @@ function groupedRestartRequest(
     throw new MigrationRestartConflict("The whole import must be stopped before restarting");
   if (
     hasContradictoryRouteEvidence(id) ||
-    (hasUnresolvedRemoteWork(id) &&
-      !markCheckedExportForRestart(id) &&
-      !hasFreshExportCheckpoint(id))
+    (hasUnresolvedRemoteWork(id) && !hasCheckedImportExport(id) && !hasFreshExportCheckpoint(id))
   )
     throw new MigrationRestartConflict("The shared import has an unresolved checkpoint");
   const request = restartRequest(member, options);
@@ -581,46 +590,56 @@ function resetGroupedMember({
   return event;
 }
 
+function restartMembers(id: string, requestedOwner?: string) {
+  const ids = groupedImportMembers(id);
+  if (!ids.includes(id)) throw new MigrationRestartConflict("Repository excluded from this import");
+  const members = ids.map(getMigration);
+  if (!members.every((m): m is Migration => m !== null) || !hasAdmittedImportMembership(members))
+    throw new MigrationRestartConflict("Shared import unavailable");
+  const hasOwner = members.some((m) => m.ownerUserId !== undefined);
+  const policy = hasOwner ? ownedRestartPolicy : undefined;
+  if ((hasOwner || requestedOwner !== undefined) && !policy?.allowsImport(members, requestedOwner))
+    throw new MigrationRestartConflict("Shared import unavailable");
+  return { ids, members, policy };
+}
+
+function missingRestartMembers(id: string, members: Migration[]) {
+  const ids = members.map((m) => m.id);
+  if (!hasCheckedImportExport(ids[0]!) || members.some((m) => m.state !== "failed"))
+    throw new MigrationRestartConflict("The shared import has an unresolved checkpoint");
+  const missing = new Set(
+    groupedArchiveFailures(id)
+      .filter((r) => r.missing)
+      .map((r) => r.id),
+  );
+  const retained = ids.filter((member) => !missing.has(member));
+  if (!retained.length || retained.length === ids.length)
+    throw new MigrationRestartConflict(
+      "Choose a shared import with both missing and remaining repositories",
+    );
+  return missing;
+}
+
 export function restartGroup(
   id: string,
   options: RestartMigrationRequest,
   withoutMissing: boolean,
-  owned?: {
-    allowsImport: (members: Migration[]) => boolean;
-    allowsMember: (member: Migration) => boolean;
-  },
+  requestedOwner?: string,
 ) {
   requireAdmission();
   const db = getDb();
   const events = db
     .transaction(() => {
-      const ids = groupedImportMembers(id);
-      if (!ids.includes(id))
-        throw new MigrationRestartConflict("Repository excluded from this import");
-      const members = ids.map(getMigration);
-      if (
-        !members.every((m): m is Migration => m !== null) ||
-        (owned && (withoutMissing || !owned.allowsImport(members)))
-      )
-        throw new MigrationRestartConflict("Shared import unavailable");
-      const missing = new Set(
-        withoutMissing
-          ? groupedArchiveFailures(id)
-              .filter((r) => r.missing)
-              .map((r) => r.id)
-          : [],
-      );
-      const retained = ids.filter((member) => !missing.has(member));
-      if (!retained.length || (withoutMissing && retained.length === ids.length))
-        throw new MigrationRestartConflict(
-          "Choose a shared import with both missing and remaining repositories",
-        );
+      const { ids, members, policy } = restartMembers(id, requestedOwner);
+      const missing = withoutMissing ? missingRestartMembers(id, members) : new Set<string>();
       const attempts = members.map((member) =>
-        groupedRestartRequest(member, options, owned?.allowsMember ?? authorizeGroupedMember),
+        groupedRestartRequest(member, options, policy?.allowsMember ?? authorizeGroupedMember),
       );
       const updatePosition = db.query(
         "UPDATE migration_batch_items SET import_position = ? WHERE migration_id = ?",
       );
+      // Keep the completed export with its original leader, including when that leader is excluded.
+      if (hasCheckedImportExport(ids[0]!)) markCheckedExportForRestart(ids[0]!);
       for (const member of ids) if (missing.has(member)) updatePosition.run(null, member);
       const restarted: MigrationEvent[] = [];
       for (const attempt of attempts) {
@@ -629,9 +648,11 @@ export function restartGroup(
         restarted.push(resetGroupedMember(attempt));
       }
       // Request options participate in the admitted digest. Publish the new binding with the reset.
-      if (owned)
+      if (policy)
         bindOwnedImport(
-          attempts.map(({ member, saved }) => ({ ...member, requestOptions: saved })),
+          attempts
+            .filter(({ member }) => !missing.has(member.id))
+            .map(({ member, saved }) => ({ ...member, requestOptions: saved })),
         );
       return restarted;
     })

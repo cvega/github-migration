@@ -744,16 +744,20 @@ test("colleagues see known executor steps, phase changes and restarts in fixed w
   ]);
 });
 
-function submitOwnedImport(provider: SourceProvider) {
+function submitOwnedImport(provider: SourceProvider, additionalRepos = ["next"]) {
   const { selection, run } = fixture(provider, "enterprise");
-  getDb().run(`INSERT INTO profile_source_inventory_projects(run_id,position,source_id,path,payload)
-      VALUES ('profile',1,'2','SRC/next','{}')`);
+  for (const [i, repo] of additionalRepos.entries())
+    getDb().run(
+      `INSERT INTO profile_source_inventory_projects(run_id,position,source_id,path,payload)
+      VALUES ('profile',?,?,?,'{}')`,
+      [i + 1, String(i + 2), `SRC/${repo}`],
+    );
   getDb().run("UPDATE profile_source_inventory_projects SET payload = ?", [
     JSON.stringify({ repositorySizeBytes: { kind: "exact", value: 1024 } }),
   ]);
   const batch = submitOwnBatch("alice", {
     ...selection,
-    repos: ["repo", "next"],
+    repos: ["repo", ...additionalRepos],
     groupRepositories: true,
   });
   return { batch, run };
@@ -988,10 +992,10 @@ test("owner cancellation of an executing import preserves an unknown appliance o
   ).toEqual({ phase: "importing", ghes_import_id: "guid" });
 });
 
-function operatorRestart(id: string, owner = "alice", body = {}) {
+function operatorRestart(id: string, owner = "alice", body = {}, role = "operator") {
   return restartRoute({
     params: { id },
-    locals: { user: { id: owner, role: "operator" } },
+    locals: { user: { id: owner, role } },
     request: new Request("http://localhost", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -1095,7 +1099,7 @@ test("checked restart preserves the export checkpoint and all admitted members",
   } as App.Locals).imports![0]!;
   expect(card.actions?.canRestart).toBe(true);
   for (const body of [
-    { withoutMissing: true },
+    { withoutMissing: true, members: jobIds },
     { targetOrg: "other" },
     { ownerUserId: "alice", members: jobIds },
   ])
@@ -1109,3 +1113,74 @@ test("checked restart preserves the export checkpoint and all admitted members",
       .get(jobIds[0]!),
   ).toEqual({ fresh_export_job_id: "export" });
 });
+
+test.each(["admin", "operator"])(
+  "%s excludes only the checked missing leader and dispatches the retained import",
+  async (role) => {
+    const { batch, run } = submitOwnedImport("gitlab", ["next", "last"]);
+    await Bun.sleep(0);
+    const [missing, retained] = batch.jobIds;
+    const remaining = batch.jobIds.slice(1);
+    const db = getDb();
+    db.run(
+      `INSERT INTO ghes_import_jobs(id,migration_id,phase,archive_path,created_at,updated_at)
+    VALUES ('export',?,'failed','local','now','now')`,
+      [missing!],
+    );
+    const request = () =>
+      operatorRestart(
+        retained!,
+        role === "admin" ? "admin" : "alice",
+        { withoutMissing: true, targetRepoVisibility: "internal" },
+        role,
+      );
+    const snapshot = () =>
+      ["migrations", "migration_batch_items", "events", "ghes_import_jobs"].map((table) =>
+        db.query(`SELECT * FROM ${table}`).all(),
+      );
+    async function expectDenied() {
+      const before = snapshot();
+      expect((await request()).ok).toBe(false);
+      expect(snapshot()).toEqual(before);
+    }
+    for (const flag of [0, 1]) {
+      db.run("UPDATE migration_batch_items SET archive_missing=?", [flag]);
+      await expectDenied();
+    }
+    db.run("UPDATE migration_batch_items SET archive_missing=(import_position=0)");
+    db.run("UPDATE migrations SET owner_user_id='bob' WHERE id=?", [missing!]);
+    await expectDenied();
+    db.run("UPDATE migrations SET owner_user_id='alice' WHERE id=?", [missing!]);
+    db.run("UPDATE ghes_import_jobs SET ghes_import_id='guid'");
+    await expectDenied();
+    db.run("UPDATE ghes_import_jobs SET ghes_import_id=NULL");
+    db.run("DELETE FROM profile_source_inventory_projects WHERE path='SRC/repo'");
+    await expectDenied();
+    db.run(
+      "INSERT INTO profile_source_inventory_projects(run_id,position,source_id,path,payload) VALUES ('profile',0,'1','SRC/repo','{}')",
+    );
+    db.run(`INSERT INTO migrations(id,source_api_url,source_org,source_repo,target_org,target_repo,target_platform,state,started_at)
+      VALUES ('blocker','https://gitlab.example','SRC','busy','dest','busy','ghes','running','now')`);
+    expect((await request()).status).toBe(200);
+    expect(remaining.map((id) => getMigration(id)?.state)).toEqual(["queued", "queued"]);
+    db.run("DELETE FROM migrations WHERE id='blocker'");
+    recoverOrphans();
+    await Bun.sleep(0);
+    expect(run.mock.calls[1]?.[0].claims?.map((c) => c.id)).toEqual(remaining);
+    expect(getMigration(missing!)?.state).toBe("failed");
+    expect(JSON.parse(getMigration(retained!)!.requestOptions!)).toMatchObject({
+      targetRepoVisibility: "internal",
+      profileRunId: "profile",
+    });
+    expect(
+      db
+        .query("SELECT fresh_export_job_id FROM migration_batch_items WHERE migration_id=?")
+        .get(missing!),
+    ).toEqual({ fresh_export_job_id: "export" });
+    expect(
+      batchDetail(batch.batchId, new URLSearchParams(), {
+        user: { id: "alice", role: "operator" },
+      } as App.Locals).imports?.[0]?.repositories.map((r) => r.migrationId),
+    ).toEqual(remaining);
+  },
+);

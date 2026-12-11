@@ -9,20 +9,28 @@ import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
 import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
 import { VisibilityError } from "$lib/server/core/target-visibility";
+import { isGroupedImportMember } from "$lib/server/migrate/database/grouped-imports";
 import { getMigration } from "$lib/server/migrate/database/migrations";
 import { MigrationRestartConflict, restart } from "$lib/server/migrate/manager";
 import { restartMigrationSchema, validateBody } from "$lib/server/migrate/schemas";
 import { restartValidationInput } from "$lib/server/migrate/validate";
 import { operationResult } from "../operation-result";
 
+const ownedRestartSchema = restartMigrationSchema
+  .pick({ targetRepoVisibility: true })
+  .extend({ withoutMissing: z.boolean().optional() })
+  .strict();
+
 export async function restartMigration(locals: App.Locals, id: string, request: Request) {
   if (locals?.user?.role === "operator")
     return restartAssignedMigration(locals.user.id, id, request);
   requireAdminIfAuthEnabled(locals);
   const existing = getMigration(id);
-  const parsed = await parseValidatedBody(request, (data) =>
-    validateBody(restartMigrationSchema.extend({ withoutMissing: z.boolean().optional() }), data),
-  );
+  const schema =
+    existing?.ownerUserId && isGroupedImportMember(id)
+      ? ownedRestartSchema
+      : restartMigrationSchema.extend({ withoutMissing: z.boolean().optional() });
+  const parsed = await parseValidatedBody(request, (data) => validateBody(schema, data));
   if ("failure" in parsed) return parsed.failure;
   if (!existing) return operationResult({ error: "Migration not found" }, { status: 404 });
   const { withoutMissing, ...options } = parsed.body;
@@ -55,17 +63,14 @@ export async function restartMigration(locals: App.Locals, id: string, request: 
 async function restartAssignedMigration(userId: string, id: string, request: Request) {
   const parsed = await parseJsonBody(request);
   if ("error" in parsed) return operationResult({ error: parsed.error }, { status: parsed.status });
-  const options = restartMigrationSchema
-    .pick({ targetRepoVisibility: true })
-    .strict()
-    .safeParse(parsed.data);
+  const options = ownedRestartSchema.safeParse(parsed.data);
   if (!options.success)
     return operationResult(
       { error: "Operator restarts use only the assigned route" },
       { status: 400 },
     );
   try {
-    restartOwnJob(userId, id, options.data.targetRepoVisibility);
+    restartOwnJob(userId, id, options.data.targetRepoVisibility, options.data.withoutMissing);
     return operationResult({ status: "restarted" });
   } catch (error) {
     if (error instanceof VisibilityError)

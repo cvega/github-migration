@@ -32,7 +32,7 @@
 			const response = cancel ? await fetch(url, { method: "DELETE" }) : await fetch(`${url}/restart`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify(scoped ? {} : { withoutMissing: omit }),
+				body: JSON.stringify(scoped && !omit ? {} : { withoutMissing: omit }),
 			});
 			if (!response.ok) return readApiErrorReason(response);
 			confirmation.close();
@@ -45,7 +45,7 @@
 <div class="flex flex-wrap items-center gap-2">
 	{#if entry.actions?.canRestart}
 		<CompactButton aria-haspopup="dialog" onclick={() => open("restart")}>Restart import</CompactButton>
-		{#if !scoped && missing.length && missing.length < count}
+		{#if entry.status === "Failed" && missing.length && missing.length < count}
 			<button type="button" class="compact-neutral-action max-w-full !h-auto min-h-8 !whitespace-normal text-left [overflow-wrap:anywhere]" aria-haspopup="dialog" onclick={() => open("withoutMissing")}>{withoutMissingLabel}</button>
 		{/if}
 	{/if}
