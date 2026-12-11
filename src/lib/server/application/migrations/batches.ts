@@ -15,10 +15,12 @@ import { MAX_BYTES, planGhesImports } from "$lib/server/migrate/ghes/import-plan
 import { startBatch } from "$lib/server/migrate/manager";
 import { resolveEffectiveSourceApiUrl } from "$lib/server/migrate/ports/source-runtime";
 import { batchMigrationSchema, validateBody } from "$lib/server/migrate/schemas";
+import { profiledExportBytes } from "$lib/server/profile/database/inventories";
 import { findMissingProfileProjectPaths } from "$lib/server/profile/database/repos";
 import { findRepositoriesAwaitingAnalysis } from "$lib/server/profile/database/repository-analysis-runs";
 import { getProfileRun } from "$lib/server/profile/database/runs";
 import { profileSelectionError } from "$lib/server/profile/selection";
+import { sourceEditionLabel } from "$lib/source/editions";
 import { supportsGroupedImports } from "$lib/source-provider";
 import { type OperationResult, operationResult } from "../operation-result";
 import { assignedDryRunScope, assignedLaunch, assignedPreview } from "./assigned-batch";
@@ -223,8 +225,36 @@ function storedSelection(id: string, locals: App.Locals) {
 }
 
 export function loadDryRun(id: string, locals: App.Locals) {
-  const { repositories } = storedSelection(id, locals);
-  return { id, repositories };
+  const { scope, repositories } = storedSelection(id, locals);
+  const { body, selection, runs } = scope;
+  const { targetOrg } = body;
+  const sourceProvider = body.sourceProvider ?? "github";
+  const sourceApiUrl = resolveEffectiveSourceApiUrl(body);
+  const source = sourceEditionLabel(sourceProvider, sourceApiUrl).label;
+  let imports: string[][] | null = null;
+  if (selection.groupRepositories === false) {
+    imports = repositories.map(({ targetRepo }) => [targetRepo]);
+  } else {
+    try {
+      const plan = planGhesImports(
+        {
+          sourceProvider,
+          sourceApiUrl,
+          targetPlatform: "ghes",
+          targetOrg,
+          items: repositories,
+        },
+        (provider, api, path) =>
+          profiledExportBytes(provider, api, path, runs instanceof Map ? runs.get(path) : runs),
+      );
+      imports =
+        plan?.imports.map((group) => group.repositories.map((row) => row.targetRepo!)) ?? null;
+    } catch (error) {
+      // An unknown size prevents grouping, but the saved API checks are still useful.
+      if (!isKnownFailure(error) || error.code !== "export-preflight") throw error;
+    }
+  }
+  return { id, repositories, source, targetOrg, imports };
 }
 
 export async function dryRunBatch(input: Record<string, unknown>, locals: App.Locals) {
