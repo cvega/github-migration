@@ -13,11 +13,11 @@
 		<fieldset class="min-w-0">
 			<legend class="float-left mr-2 text-[13px] leading-9 font-medium text-gray-400">Migration type</legend>
 			<div class="inline-flex rounded-md border border-gray-700 bg-gray-900 p-0.5">
-				<button type="button" aria-pressed={controller.mode === "single"} onclick={() => (controller.mode = "single")} class="min-h-8 whitespace-nowrap rounded px-2.5 text-[13px] text-gray-400 hover:text-gray-200 aria-pressed:bg-gray-700 aria-pressed:font-semibold aria-pressed:text-gray-50">Single repository</button>
+				<button type="button" disabled={!!controller.assignedProjects} aria-pressed={controller.mode === "single"} onclick={() => (controller.mode = "single")} class="min-h-8 whitespace-nowrap rounded px-2.5 text-[13px] text-gray-400 hover:text-gray-200 aria-pressed:bg-gray-700 aria-pressed:font-semibold aria-pressed:text-gray-50">Single repository</button>
 				<button type="button" aria-pressed={controller.mode === "batch"} onclick={() => (controller.mode = "batch")} class="min-h-8 whitespace-nowrap rounded px-2.5 text-[13px] text-gray-400 hover:text-gray-200 aria-pressed:bg-gray-700 aria-pressed:font-semibold aria-pressed:text-gray-50">Batch</button>
 			</div>
 		</fieldset>
-		{#if controller.mode === "batch" && !controller.batchProjectsUnavailable}
+		{#if controller.mode === "batch" && !controller.batchProjectsUnavailable && !controller.assignedProjects}
 			<button type="button" onclick={() => {
 				controller.batchInput = controller.choosingProjects ? "pastedList" : "projects";
 				controller.issues = [];
@@ -45,8 +45,9 @@
 	{/if}
 
 	{#if controller.choosingProjects}
-		<ProjectPicker picker={controller.projectPicker} projects={controller.batchProjects} groups={controller.sourceAdapter?.presentation.namespaceUnit === "group"} selected={controller.pickedRepos} onselect={(paths) => {
+		<ProjectPicker picker={controller.projectPicker} projects={controller.batchProjects} groups={controller.assignedProjects?.length ? controller.assignedProjects.every(p => p.assignment?.groups) : controller.sourceAdapter?.presentation.namespaceUnit === "group"} assigned={!!controller.assignedProjects} activeRoute={controller.assignedRoute} selected={controller.pickedRepos} onselect={(paths, route) => {
 			controller.pickedRepos = paths;
+			controller.assignedRoute = paths.length ? route : undefined;
 			if (paths.length) controller.issues = [];
 		}} />
 	{:else if controller.mode === "batch"}

@@ -834,3 +834,11 @@ describe("new migration controller: repository file input", () => {
     }
   });
 });
+
+test("assigned operators begin at Repositories with their project picker", () => {
+  const { controller } = controllerFixture({ assignedProjects: [] });
+  expect(controller.stage).toBe("configure");
+  expect(controller.configurationStep).toBe("repositories");
+  expect(controller.mode).toBe("batch");
+  expect(controller.choosingProjects).toBe(true);
+});

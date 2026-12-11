@@ -38,16 +38,16 @@
 		</span>
 		<div class="min-w-0">
 			<div class="flex flex-wrap items-center gap-2">
-				<h1 class="text-xl font-semibold text-gray-50">{title}</h1>
+				<h1 class="text-xl font-semibold text-gray-50">{controller.assignedProjects ? "New migration" : title}</h1>
 				<span class="rounded-full bg-blue-500/15 px-2.5 py-1 text-xs font-medium text-blue-400"
 					>{stageLabel}</span
 				>
 			</div>
-			<p class="mt-1 max-w-2xl text-sm text-gray-400">{description}</p>
+			<p class="mt-1 max-w-2xl text-sm text-gray-400">{controller.assignedProjects ? (controller.assignedPath ? `${controller.assignedPath.source} → ${controller.assignedPath.destination}` : "Select an assigned path") : description}</p>
 		</div>
 	</div>
 	<div class="flex shrink-0 items-center gap-2 text-xs text-gray-500">
 		<Octicon name="pulse" size={16} />
-		{controller.activeMigrations} of {controller.maxConcurrent} active
+		{controller.activeMigrations}{#if !controller.assignedProjects} of {controller.maxConcurrent}{/if} active
 	</div>
 </header>

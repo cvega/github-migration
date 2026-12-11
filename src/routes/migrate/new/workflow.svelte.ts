@@ -107,6 +107,7 @@ export class NewMigrationController {
   stage = $state<MigrationWorkflowStage>("route");
   configurationStep = $state<MigrationConfigurationStep>("repositories");
   issues = $state<MigrationFormIssue[]>([]);
+  assignedRoute = $state<string>();
   groupRepositories = $state(true);
   mode = $state<"single" | "batch">("single");
   sourceProvider = $state<SourceProvider | "">("");
@@ -134,6 +135,10 @@ export class NewMigrationController {
   constructor(private readonly options: NewMigrationControllerOptions) {
     this.#fetch = options.fetch ?? fetch;
     this.form = createMigrationForm();
+    if (this.assignedProjects) {
+      this.stage = "configure";
+      this.mode = "batch";
+    }
   }
 
   private get data(): Partial<PageData> {
@@ -247,7 +252,18 @@ export class NewMigrationController {
     return this.sourceOrgs.length === 1;
   }
 
+  get assignedProjects() {
+    return this.data.assignedProjects;
+  }
+
+  get assignedPath() {
+    return this.assignedProjects?.find(
+      (project) => project.assignment?.route === this.assignedRoute,
+    )?.assignment;
+  }
+
   get batchProjects() {
+    if (this.assignedProjects) return this.assignedProjects;
     if (!this.sourceProvider || this.sourceApiUrl !== this.defaultSourceApiUrl) return [];
     return this.data.batchProjects?.[this.sourceProvider] ?? [];
   }
@@ -257,6 +273,7 @@ export class NewMigrationController {
   }
 
   get choosingProjects(): boolean {
+    if (this.assignedProjects) return true;
     if (this.mode !== "batch" || this.batchProjectsUnavailable) return false;
     return this.batchInput
       ? this.batchInput === "projects"
@@ -563,6 +580,7 @@ export class NewMigrationController {
 
   async handleSubmit(event: Event): Promise<void> {
     event.preventDefault();
+    if (this.assignedProjects) return;
     if (this.form.state.migrationMode === "production") {
       this.productionConfirmationOpen = true;
       return;

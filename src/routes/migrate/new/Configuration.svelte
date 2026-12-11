@@ -13,7 +13,7 @@
 
 	let { controller }: { controller: NewMigrationController } = $props();
 
-	const steps = [
+	const allSteps = [
 		{
 			id: "repositories",
 			label: "Repositories",
@@ -50,12 +50,13 @@
 		icon: UsedIconName;
 	}[];
 
+	const steps = $derived(controller.assignedProjects ? allSteps.filter(step => step.id !== "source-access") : allSteps);
 	const activeIndex = $derived(
 		steps.findIndex((step) => step.id === controller.configurationStep),
 	);
 	const activeStep = $derived(steps[activeIndex] ?? steps[0]);
 	const activePosition = $derived(activeIndex + 2);
-	const totalPositions = steps.length + 1;
+	const totalPositions = $derived(steps.length + 1);
 	const activeIssues = $derived(
 		controller.issues.filter((issue) => issue.step === controller.configurationStep),
 	);
@@ -97,17 +98,17 @@
 					style:width={`${(activePosition / totalPositions) * 100}%`}
 				></div>
 			</div>
-			<ol class="step-list mt-4 grid grid-cols-5 gap-1 lg:block">
+			<ol class="step-list mt-4 grid gap-1 lg:block {controller.assignedProjects ? 'grid-cols-4' : 'grid-cols-5'}">
 				<li>
 					<button
 						type="button"
-						onclick={() => controller.goToRoute()}
+						disabled={!!controller.assignedProjects} onclick={() => controller.goToRoute()}
 						class="flex w-full items-center justify-center gap-2 rounded-md py-2 text-sm text-green-400 lg:justify-start lg:px-2 lg:text-left lg:hover:bg-gray-800"
 					>
 						<span
 							class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-green-500/15"
 							><Octicon name="check" size={12} /></span
-						><span class="hidden lg:block">Path</span>
+						><span class="hidden lg:block">{controller.assignedProjects ? "Assigned path" : "Path"}</span>
 					</button>
 				</li>
 				{#each steps as step, index (step.id)}
@@ -115,7 +116,7 @@
 						<button
 							type="button"
 							aria-current={controller.configurationStep === step.id ? "step" : undefined}
-							onclick={() => controller.goToConfigurationStep(step.id)}
+							disabled={!!controller.assignedProjects} onclick={() => controller.goToConfigurationStep(step.id)}
 							class="flex w-full items-center justify-center gap-2 rounded-md py-2 text-sm transition-colors lg:justify-start lg:px-2 lg:text-left {controller
 								.configurationStep === step.id
 								? 'font-semibold text-gray-50 lg:bg-blue-500/10 lg:shadow-[inset_2px_0_0_var(--fgColor-accent)]'
@@ -150,7 +151,7 @@
 				>
 				<div>
 					<h2 class="text-base font-semibold text-gray-50">{activeStep.title}</h2>
-					<p class="mt-1 text-sm text-gray-400">{activeStep.id === "repositories" && controller.choosingProjects
+					<p class="mt-1 text-sm text-gray-400">{controller.assignedProjects ? "Choose repositories from projects assigned to you." : activeStep.id === "repositories" && controller.choosingProjects
 						? "Pick whole projects, or open a project to pick some of its repositories."
 						: activeStep.description}</p>
 				</div>
@@ -181,14 +182,14 @@
 			>
 				<button
 					type="button"
-					onclick={() => controller.goBack()}
+					onclick={() => controller.assignedProjects ? location.assign("/migrate") : controller.goBack()}
 					class="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-gray-600 px-4 text-sm font-medium text-gray-300 transition-colors hover:bg-gray-800 hover:text-gray-50"
 					><Octicon name="chevron-left" size={16} />Back</button
 				>
 				<button
 					type="button"
-					onclick={continueWorkflow}
-					class="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-green-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-green-500"
+					disabled={!!controller.assignedProjects} onclick={continueWorkflow}
+					class="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-green-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-green-500 disabled:opacity-50"
 					>{continueLabel}<Octicon name="arrow-right" size={16} /></button
 				>
 			</footer>
