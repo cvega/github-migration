@@ -197,6 +197,15 @@ const CHECKED_EXPORT = `FROM migration_batch_items item JOIN ghes_import_jobs jo
   AND m.github_migration_id IS NULL AND m.source_export_id IS NULL
   AND (m.pipeline_step IS NULL OR m.pipeline_step IN ('preflight','source_export','source_export_ready'))`;
 
+export function hasCheckedImportExport(leader: string): boolean {
+  return !!getDb()
+    .query(`SELECT 1 ${CHECKED_EXPORT} AND item.archive_missing IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM migration_batch_items sibling WHERE sibling.batch_id=item.batch_id
+    AND sibling.import_number=item.import_number AND sibling.import_position IS NOT NULL
+    AND sibling.archive_missing IS NULL)`)
+    .get(leader);
+}
+
 export function hasFreshExportCheckpoint(id: string): boolean {
   return !!getDb()
     .query(

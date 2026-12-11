@@ -830,7 +830,7 @@ test("owned import results require the complete admitted group and current assig
   const card = page().imports?.[0];
   expect(card?.repositories.map((r) => r.source)).toEqual(["SRC/repo", "SRC/next"]);
   expect(card?.status).toBe("Failed");
-  expect(card?.actions).toBeUndefined();
+  expect(card?.actions?.canRestart).toBe(true);
   expect(JSON.stringify(page())).not.toContain("private-diagnostic");
   expect(JSON.stringify(page())).not.toContain("ghes.example");
   expect(JSON.stringify(page())).not.toContain("gitlab.example");
@@ -906,11 +906,11 @@ test("scoped card exposes whole-import cancel and DELETE cancels both members on
   });
   expect((await operatorCancel(jobIds[0]!)).status).toBe(200);
   expect(jobIds.map((id) => getMigration(id)?.state)).toEqual(["cancelled", "cancelled"]);
-  expect(detail().imports?.[0]?.actions).toBeUndefined();
+  expect(detail().imports?.[0]?.actions?.canRestart).toBe(true);
   expect((await operatorCancel(jobIds[0]!)).status).toBe(404);
 });
 
-test.each([
+const importDenials = [
   ["other caller", "", "bob"],
   ["revoked grant", "UPDATE self_service_grants SET can_migrate=0 WHERE user_id='alice'", "alice"],
   [
@@ -943,18 +943,23 @@ test.each([
     "alice",
   ],
   ["stopped member", "UPDATE migrations SET state='failed' WHERE source_repo='next'", "alice"],
-])("whole-import DELETE denies %s without changing any member", async (_, sql, user) => {
-  const { jobIds } = queuedOwnedImport();
-  if (sql) getDb().run(sql);
-  const states = () => jobIds.map((id) => getMigration(id)?.state);
-  const before = states();
-  for (const id of jobIds) {
-    const response = await operatorCancel(id, user);
-    expect(response.status).toBe(404);
-    expect(await response.json()).toEqual({ error: "Migration is unavailable for cancellation" });
-  }
-  expect(states()).toEqual(before);
-});
+] as const;
+
+test.each(importDenials)(
+  "whole-import DELETE denies %s without changing any member",
+  async (_, sql, user) => {
+    const { jobIds } = queuedOwnedImport();
+    if (sql) getDb().run(sql);
+    const states = () => jobIds.map((id) => getMigration(id)?.state);
+    const before = states();
+    for (const id of jobIds) {
+      const response = await operatorCancel(id, user);
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: "Migration is unavailable for cancellation" });
+    }
+    expect(states()).toEqual(before);
+  },
+);
 
 test("owner cancellation of an executing import preserves an unknown appliance outcome", async () => {
   const { batch, run } = submitOwnedImport("gitlab");
@@ -981,4 +986,126 @@ test("owner cancellation of an executing import preserves an unknown appliance o
       .query("SELECT phase,ghes_import_id FROM ghes_import_jobs WHERE migration_id=?")
       .get(leader),
   ).toEqual({ phase: "importing", ghes_import_id: "guid" });
+});
+
+function operatorRestart(id: string, owner = "alice", body = {}) {
+  return restartRoute({
+    params: { id },
+    locals: { user: { id: owner, role: "operator" } },
+    request: new Request("http://localhost", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  } as never);
+}
+
+test("whole-import POST binds changed visibility before dispatching all members again", async () => {
+  const { batch, run } = submitOwnedImport("gitlab");
+  await Bun.sleep(0);
+  const response = await operatorRestart(batch.jobIds[1]!, "alice", {
+    targetRepoVisibility: "internal",
+  });
+  expect(response.status).toBe(200);
+  await Bun.sleep(0);
+  expect(run).toHaveBeenCalledTimes(2);
+  expect(run.mock.calls[1]![0].claims?.map((c) => c.id)).toEqual(batch.jobIds);
+  for (const id of batch.jobIds)
+    expect(JSON.parse(getMigration(id)!.requestOptions!)).toMatchObject({
+      targetRepoVisibility: "internal",
+      profileRunId: "profile",
+    });
+});
+
+test.each([
+  ...importDenials.filter(([label]) => label !== "stopped member"),
+  [
+    "mixed stopped states",
+    "UPDATE migrations SET state='cancelled' WHERE source_repo='next'",
+    "alice",
+  ],
+  [
+    "changed options",
+    "UPDATE migrations SET request_options='{}' WHERE source_repo='next'",
+    "alice",
+  ],
+  [
+    "lost remote response",
+    "UPDATE migrations SET pipeline_step='archive_upload' WHERE source_repo='repo'",
+    "alice",
+  ],
+  [
+    "held member",
+    "UPDATE migrations SET state='reconciliation_required' WHERE source_repo='repo'",
+    "alice",
+  ],
+  [
+    "locked import",
+    `INSERT INTO ghes_import_jobs(id,migration_id,phase,ghes_import_id,created_at,updated_at)
+    SELECT 'held',id,'failed','guid','now','now' FROM migrations WHERE source_repo='repo'`,
+    "alice",
+  ],
+  [
+    "incomplete archive check",
+    `INSERT INTO ghes_import_jobs(id,migration_id,phase,archive_path,created_at,updated_at)
+    SELECT 'held',id,'failed','archive','now','now' FROM migrations WHERE source_repo='repo';
+    UPDATE migration_batch_items SET archive_missing=1 WHERE source_repo='repo'`,
+    "alice",
+  ],
+])(
+  "whole-import POST denies %s without changing membership, checkpoints or events",
+  async (_, sql, owner) => {
+    const { batchId, jobIds } = queuedOwnedImport();
+    const db = getDb();
+    db.run("UPDATE migrations SET state='failed' WHERE batch_id=?", [batchId]);
+    if (sql) db.exec(sql);
+    const snapshot = () =>
+      ["migrations", "migration_batch_items", "ghes_import_jobs", "events"].map((table) =>
+        db.query(`SELECT * FROM ${table}`).all(),
+      );
+    const before = snapshot();
+    expect(
+      batchDetail(batchId, new URLSearchParams(), {
+        user: { id: owner, role: "operator" },
+      } as App.Locals).imports?.some((card) => card.actions?.canRestart),
+    ).toBeFalsy();
+    for (const id of jobIds) {
+      const response = await operatorRestart(id, owner);
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: "Migration is unavailable for restart" });
+    }
+    expect(snapshot()).toEqual(before);
+  },
+);
+
+test("checked restart preserves the export checkpoint and all admitted members", async () => {
+  const { batchId, jobIds } = queuedOwnedImport();
+  const db = getDb();
+  db.run("UPDATE migrations SET state='failed' WHERE batch_id=?", [batchId]);
+  db.run(
+    `INSERT INTO ghes_import_jobs(id,migration_id,phase,archive_path,created_at,updated_at)
+    VALUES ('export',?,'failed','archive','now','now')`,
+    [jobIds[0]!],
+  );
+  db.run("UPDATE migration_batch_items SET archive_missing=(source_repo='next') WHERE batch_id=?", [
+    batchId,
+  ]);
+  const card = batchDetail(batchId, new URLSearchParams(), {
+    user: { id: "alice", role: "operator" },
+  } as App.Locals).imports![0]!;
+  expect(card.actions?.canRestart).toBe(true);
+  for (const body of [
+    { withoutMissing: true },
+    { targetOrg: "other" },
+    { ownerUserId: "alice", members: jobIds },
+  ])
+    expect((await operatorRestart(jobIds[0]!, "alice", body)).status).toBe(400);
+  expect((await operatorRestart(jobIds[0]!)).status).toBe(200);
+  expect((await operatorRestart(jobIds[0]!)).status).toBe(404);
+  expect(jobIds.map((id) => getMigration(id)?.state)).toEqual(["queued", "queued"]);
+  expect(
+    db
+      .query("SELECT fresh_export_job_id FROM migration_batch_items WHERE migration_id=?")
+      .get(jobIds[0]!),
+  ).toEqual({ fresh_export_job_id: "export" });
 });

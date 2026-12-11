@@ -148,7 +148,7 @@
 				{:else if entry.failures?.some((failure) => failure.kind === "mapping")}
 					<CompactButton href="/mannequins">Open Mappings</CompactButton>
 				{/if}
-				{#if showActions}<ImportActions {entry} />{/if}
+				{#if showActions}<ImportActions {entry} {scoped} />{/if}
 			</div>
 		{/if}
 	</div>

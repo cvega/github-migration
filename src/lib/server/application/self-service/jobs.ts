@@ -9,20 +9,27 @@ import { getDb } from "$lib/server/core/db";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import {
   hasAdmittedImportMembership,
+  hasCheckedImportExport,
+  hasFreshExportCheckpoint,
   isGroupedImportMember,
 } from "$lib/server/migrate/database/grouped-imports";
 import {
   getOwnedMigration,
   hasContradictoryRouteEvidence,
   hasSavedRemoteWork,
+  hasUnresolvedRemoteWork,
   requiresManualImportReview,
 } from "$lib/server/migrate/database/migrations";
 import {
   cancel,
   enqueueOwnedBatch,
   restart,
+  restartGroup,
   setOwnedDispatchPolicy,
 } from "$lib/server/migrate/manager";
+import { activeMigrationRuns } from "$lib/server/migrate/runs/active";
+import { resolveSavedDestination } from "$lib/server/migrate/saved-destination";
+import { restartValidationInput } from "$lib/server/migrate/validate";
 import { profileSelectionError } from "$lib/server/profile/selection";
 import { type Grant, grantsForSource, listGrants } from "./grants";
 import { currentRun, lookupCurrentRepository } from "./inventory";
@@ -189,7 +196,7 @@ export function ownsImport(owner: string, batchId: string, members: Migration[])
   );
 }
 
-export function hasConsistentImportCancelState(members: Migration[]): boolean {
+export function hasConsistentImportState(members: Migration[]): boolean {
   return members.every(
     (m, index) =>
       m.state === members[0]?.state &&
@@ -209,7 +216,7 @@ function mayCancelMembers(owner: string, members: Migration[], grouped: boolean)
     !!first.batchId &&
     !hasOtherBatchOwner(owner, first.batchId) &&
     ownsImport(owner, first.batchId, members) &&
-    hasConsistentImportCancelState(members)
+    hasConsistentImportState(members)
   );
 }
 
@@ -224,9 +231,50 @@ export function cancelOwnJob(userId: string, id: string): boolean {
   return true;
 }
 
+function admitsRestartMember(member: Migration) {
+  return (
+    resolveSavedDestination(member).cause === null &&
+    checkMigrationAdmission(restartValidationInput(member, {})).admitted
+  );
+}
+
+export function canRestartOwnedImport(members: Migration[]) {
+  const leader = members[0];
+  return (
+    !!leader &&
+    !activeMigrationRuns.retiring &&
+    (leader.state === "failed" || leader.state === "cancelled") &&
+    hasConsistentImportState(members) &&
+    (!hasUnresolvedRemoteWork(leader.id) ||
+      hasFreshExportCheckpoint(leader.id) ||
+      hasCheckedImportExport(leader.id)) &&
+    members.every(
+      (m) =>
+        !activeMigrationRuns.hasClaim(m.id) &&
+        admitsRestartMember(m) &&
+        (m === leader || !hasUnresolvedRemoteWork(m.id)),
+    )
+  );
+}
+
 export function restartOwnJob(userId: string, id: string, targetRepoVisibility?: Visibility) {
-  if (!ownJobActions(userId, id).canRestart) throw denied();
-  restart(id, { targetRepoVisibility });
+  if (isGroupedImportMember(id)) {
+    restartGroup(id, { targetRepoVisibility }, false, {
+      allowsImport(members) {
+        const batchId = members[0]?.batchId;
+        return (
+          !!batchId &&
+          !hasOtherBatchOwner(userId, batchId) &&
+          ownsImport(userId, batchId, members) &&
+          canRestartOwnedImport(members)
+        );
+      },
+      allowsMember: admitsRestartMember,
+    });
+  } else {
+    if (!ownJobActions(userId, id).canRestart) throw denied();
+    restart(id, { targetRepoVisibility });
+  }
   recordAuditEvent({
     actorUserId: userId,
     action: "operator.migration.restarted",

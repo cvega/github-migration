@@ -1,22 +1,9 @@
-import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { fileURLToPath } from "node:url";
+import { seedOperators } from "./fixtures/seed-operators";
 import { Database } from "bun:sqlite";
 import { expect, type Locator, test } from "@playwright/test";
 
 // The scenarios seed the same disposable SQLite database.
 test.describe.configure({ mode: "default" });
-
-function seedOperators(ownedImport = false) {
-  const suffix = randomBytes(4).toString("hex").toUpperCase();
-  const password = randomBytes(16).toString("hex");
-  const fixture = fileURLToPath(new URL("./fixtures/portal-users.ts", import.meta.url));
-  execFileSync("bun", [fixture, suffix, ...(ownedImport ? ["owned-import"] : [])], { env: {
-    ...process.env, GHES_TARGET_ID: "enterprise", GHES_TARGET_URL: "https://ghes.example/api/v3", GHES_TARGET_ORGS: "", BITBUCKET_SOURCE_URL: "https://bitbucket.invalid",
-    BITBUCKET_SOURCE_PROJECTS: "", GHEC_TARGET_ORGS: "test-target-org", PORTAL_TEST_PASSWORD: password,
-  } });
-  return {suffix,password};
-}
 
 async function chooseSource(access: Locator, namespace: string) {
   const choices = access.getByRole("navigation", { name: "Choose a source" });
@@ -265,7 +252,7 @@ test("explains an empty compatible target while another target has destinations"
 });
 
 test("assigned owner cancels both repositories from the import card", async ({ browser }, info) => {
-  const { suffix, password } = seedOperators(true);
+  const { suffix, password } = seedOperators("owned-import");
   const context = await browser.newContext({ storageState: undefined });
   try {
     const page = await context.newPage();
