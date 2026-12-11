@@ -20,6 +20,7 @@ import {
 import { GET as logRoute } from "../../../../routes/api/migrate/[id]/events/+server";
 import { POST as restartRoute } from "../../../../routes/api/migrate/[id]/restart/+server";
 import { POST as adminProfileBatch } from "../../../../routes/api/migrate/batches/+server";
+import { POST as previewBatch } from "../../../../routes/api/migrate/batches/preview/+server";
 import { POST as operatorProfileBatch } from "../../../../routes/api/profile/[id]/+server";
 import {
   actions as detailActions,
@@ -153,7 +154,7 @@ function fixture(
   };
 }
 
-test("resolves a whole selection across current assigned projects before enqueue", () => {
+test("resolves a whole selection across current assigned projects before enqueue", async () => {
   process.env.GITHUB_CLOUD_SOURCE_ORGS = "SRC,SECOND";
   const { selection, grant, run } = fixture();
   assignGrant("admin", "alice", { ...grant, namespace: "SECOND" });
@@ -212,6 +213,15 @@ test("resolves a whole selection across current assigned projects before enqueue
   const mixed = { grantId: gitlabId, repos: ["gl-service"] };
   expect(resolveAssignedRepositories("alice", [mixed])).toHaveLength(1);
   expect(() => resolveAssignedRepositories("alice", [selection, mixed])).toThrow();
+  const response = await previewBatch({
+    locals: { authEnabled: true, user: { id: "alice", role: "operator" } },
+    request: new Request("http://localhost/api/migrate/batches/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ projects: [selection, mixed] }),
+    }),
+  } as never);
+  expect(response.status).toBe(403);
   db.run("UPDATE profile_runs SET completed_at=NULL WHERE id='second'");
   expect(resolve).toThrow();
   db.run("UPDATE profile_runs SET completed_at='2026-01-02' WHERE id='second'");

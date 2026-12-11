@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { profileDecisions } from "$lib/server/application/migrations/profile-decisions";
+import { assignGrant, listGrants } from "$lib/server/application/self-service/grants";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { savePeopleWhoLeftPolicy } from "$lib/server/core/people-who-left";
@@ -66,7 +67,7 @@ afterEach(() => {
 
 function event(body: unknown, role = "admin") {
   return {
-    locals: { authEnabled: true, user: { role } },
+    locals: { authEnabled: true, user: { role, id: role === "operator" ? role : undefined } },
     request: new Request("http://localhost/api/migrate/batches/preview", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -136,8 +137,7 @@ test.each([
   },
 );
 
-test("preview rejects operators and requires administration of the target organization", async () => {
-  await expect(preview(event(request, "operator"))).rejects.toMatchObject({ status: 403 });
+test("admin preview requires administration of the target organization", async () => {
   expect(targetCheck).not.toHaveBeenCalled();
   targetCheck.mockResolvedValue("Cannot verify target administration");
   const response = await preview(event(request));
@@ -397,4 +397,201 @@ test("an absent path binding cannot borrow evidence from a completed run", async
   expect(result?.coverage).toEqual({ people: "unavailable", teams: "at-least" });
   expect(result?.decisions.message).toBeNull();
   expect(lookup).not.toHaveBeenCalled();
+});
+
+function assignedProjects() {
+  const db = getDb();
+  for (const role of ["admin", "operator"])
+    db.run(
+      "INSERT INTO app_users(id,username,password_hash,role,created_at,updated_at) VALUES (?,?,'unused',?,'now','now')",
+      [role, role, role],
+    );
+  return request.repos.slice(0, 2).map((path, i) => {
+    const namespace = path.slice(0, path.lastIndexOf("/"));
+    evidence(String(i), path, "left");
+    db.run("UPDATE profile_source_inventory_projects SET payload=? WHERE run_id=?", [
+      JSON.stringify({ repositorySizeBytes: { kind: "exact", value: i + 1 } }),
+      String(i),
+    ]);
+    assignGrant("admin", "operator", {
+      sourceProvider: "gitlab",
+      sourceApiUrl: request.sourceApiUrl,
+      namespace,
+      targetOrg: "dest",
+      targetProfileId: "enterprise",
+      canMigrate: true,
+    });
+    return {
+      grantId: listGrants("operator").find((g) => g.namespace === namespace)!.id,
+      repos: [path.split("/").at(-1)!],
+    };
+  });
+}
+
+test("assigned preview binds group sizes and people to the selected snapshots without writes", async () => {
+  using _lookup = emptyDirectory();
+  const projects = assignedProjects();
+  savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
+  evidence("new-parent", "acme/a/one", "active");
+  getDb().run("UPDATE profile_runs SET org='acme' WHERE id='new-parent'");
+  const changes = () => getDb().query("SELECT total_changes() AS changes").get();
+  const before = changes();
+  const response = await preview(event({ projects }, "operator"));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({
+    repositoryCount: 2,
+    imports: [
+      {
+        sizeBytes: 3,
+        oversized: false,
+        repositories: [
+          { sourceRepo: "acme/a/one", targetRepo: "one", sizeBytes: 2 },
+          { sourceRepo: "acme/z/two", targetRepo: "two", sizeBytes: 1 },
+        ],
+      },
+    ],
+    decisions: {
+      complete: true,
+      message: null,
+      manual: null,
+      coverage: { people: "exact", teams: "exact" },
+      left: { mode: "ghost", heading: "1 person who left will be mapped to ghost" },
+    },
+  });
+  expect(changes()).toEqual(before);
+});
+
+test("assigned preview rejects forged scopes, view-only assignments and foreign grants before lookup", async () => {
+  const projects = assignedProjects();
+  for (const body of [
+    { projects, targetOrg: "other" },
+    { projects: [{ ...projects[0], profileRunId: "1" }] },
+    { projects: [{ grantId: "another-user", repos: ["one"] }] },
+    request,
+  ]) {
+    expect((await preview(event(body, "operator"))).status).toBe(403);
+  }
+  getDb().run("UPDATE self_service_grants SET can_migrate=0 WHERE id=?", [projects[0]!.grantId]);
+  expect((await preview(event({ projects }, "operator"))).status).toBe(403);
+  expect(targetCheck).not.toHaveBeenCalled();
+});
+
+test.each(["target", "directory"])(
+  "assigned preview denies revocation during %s lookup",
+  async (stage) => {
+    const projects = assignedProjects();
+    const revoke = () =>
+      getDb().run("DELETE FROM self_service_grants WHERE id=?", [projects[0]!.grantId]);
+    if (stage === "target")
+      targetCheck.mockImplementation(async () => {
+        revoke();
+        return null;
+      });
+    using lookup = spyOn(targets, "getMigrationTargetClient").mockReturnValue({
+      users: {
+        list: async () => {
+          if (stage === "directory") revoke();
+          return { data: [], headers: {} };
+        },
+      },
+    } as unknown as ReturnType<typeof targets.getMigrationTargetClient>);
+    const response = await preview(event({ projects }, "operator"));
+    expect(response.status).toBe(403);
+    if (stage === "target") expect(lookup).not.toHaveBeenCalled();
+  },
+);
+
+test("assigned readiness keeps lower-bound people independent of team coverage and excludes other repositories", async () => {
+  using _lookup = emptyDirectory();
+  const projects = assignedProjects();
+  savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
+  const db = getDb();
+  db.run(
+    "UPDATE profile_source_inventory_projects SET identities=json_set(identities,'$.people.kind','at-least') WHERE run_id='1'",
+  );
+  db.run(
+    "INSERT INTO profile_source_inventory_projects SELECT run_id,1,json_set(identities,'$.people.records[0].sourceIdentity',?), 'extra','acme/a/private','{}' FROM profile_source_inventory_projects WHERE run_id='1'",
+    [mappingKey(request.sourceApiUrl, "extra")],
+  );
+  const response = await preview(event({ projects, groupRepositories: false }, "operator"));
+  expect(await response.json()).toEqual({
+    repositoryCount: 2,
+    imports: [],
+    decisions: {
+      complete: false,
+      message: "1 person and 0 teams in this batch need a decision",
+      coverage: { people: "at-least", teams: "exact" },
+    },
+  });
+});
+
+test("assigned preview refuses a replaced completed profile after target verification", async () => {
+  const projects = assignedProjects();
+  targetCheck.mockImplementation(async () => {
+    evidence("replacement", request.repos[0], "unknown");
+    return null;
+  });
+  const response = await preview(event({ projects }, "operator"));
+  expect(response.status).toBe(403);
+});
+
+test("target check diagnostics stay private in an assigned preview", async () => {
+  const projects = assignedProjects();
+  targetCheck.mockResolvedValue("synthetic-private-host");
+  const response = await preview(event({ projects }, "operator"));
+  expect(response.status).toBe(403);
+  expect(await response.text()).not.toContain("synthetic-private-host");
+});
+
+test("assigned preview rejects a mixed destination before checking target access", async () => {
+  process.env.GHES_TARGET_ORGS = "dest,other";
+  const projects = assignedProjects();
+  const grant = listGrants("operator").find((g) => g.id === projects[1]?.grantId)!;
+  assignGrant("admin", "operator", { ...grant, targetOrg: "other" });
+  const other = listGrants("operator").find((g) => g.targetOrg === "other")!;
+  const response = await preview(
+    event({ projects: [projects[0], { grantId: other.id, repos: ["one"] }] }, "operator"),
+  );
+  expect(response.status).toBe(403);
+  expect(targetCheck).not.toHaveBeenCalled();
+});
+
+test("assigned preview projects the suspended account count without its directory or CSV", async () => {
+  using _lookup = emptyDirectory();
+  const projects = assignedProjects();
+  savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "suspended");
+  const response = await preview(event({ projects }, "operator"));
+  expect(await response.json()).toEqual({
+    repositoryCount: 2,
+    imports: [],
+    decisions: {
+      complete: true,
+      coverage: { people: "exact", teams: "exact" },
+      manual: null,
+      message: "1 person who left needs a suspended account on GHES",
+      left: { mode: "suspended", heading: "1 person who left needs a suspended account on GHES" },
+    },
+  });
+});
+
+test("a grouped assigned selection requires a size from each bound snapshot", async () => {
+  using _lookup = emptyDirectory();
+  const projects = assignedProjects();
+  savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
+  getDb().run("UPDATE profile_source_inventory_projects SET payload='{}' WHERE run_id='1'");
+  const response = await preview(event({ projects }, "operator"));
+  expect(response.status).toBe(400);
+  expect(await response.json()).toEqual({
+    error: "A selected repository has no profiled export size.",
+  });
+});
+
+test("preview requires a session in authenticated mode", async () => {
+  const requestEvent = {
+    ...(event(request) as Parameters<typeof preview>[0]),
+    locals: { authEnabled: true },
+  };
+  await expect(preview(requestEvent)).rejects.toMatchObject({
+    status: 401,
+  });
 });

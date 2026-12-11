@@ -33,12 +33,17 @@ import { saveTargetNameExceptions } from "./target-names";
 const inventoryCountRow = z
   .object({ project_count: z.string(), identity_counts: z.string().nullable() })
   .describe("profile inventory project count");
-export function profiledExportBytes(provider: SourceProvider, apiUrl: string, path: string) {
+export function profiledExportBytes(
+  provider: SourceProvider,
+  apiUrl: string,
+  path: string,
+  runId?: string,
+) {
   const row = queryOne(
     getDb().query(`SELECT CASE WHEN json_extract(i.payload, '$.repositorySizeBytes.kind') = 'exact'
     THEN json_extract(i.payload, '$.repositorySizeBytes.value') END AS bytes
     FROM profile_source_inventory_projects i JOIN profile_runs r ON r.id = i.run_id
-    WHERE r.state = 'completed' AND r.source_provider = ? AND r.source_api_url = ? AND i.path = ?
+    WHERE r.state = 'completed' AND r.source_provider = ? AND r.source_api_url = ? AND i.path = ? AND (? IS NULL OR r.id = ?)
     ORDER BY r.completed_at DESC, r.id DESC LIMIT 1`),
     z
       .object({ bytes: z.number().int().nonnegative().nullable() })
@@ -46,6 +51,8 @@ export function profiledExportBytes(provider: SourceProvider, apiUrl: string, pa
     provider,
     apiUrl,
     path,
+    runId ?? null,
+    runId ?? null,
   );
   return row?.bytes ?? null;
 }
