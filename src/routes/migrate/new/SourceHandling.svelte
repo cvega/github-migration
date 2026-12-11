@@ -4,7 +4,7 @@
 
 	let { controller, compact = false }: { controller: NewMigrationController; compact?: boolean } = $props();
 	const choices = [
-		{ value: "dry-run", label: "Keep source unlocked", detail: "Do not lock or archive the source." },
+		{ value: "unlocked", label: "Keep source unlocked", detail: "Do not lock or archive the source." },
 		{ value: "production", label: "Lock and archive source", detail: "Lock during migration. Archive after success." },
 	] as const;
 </script>

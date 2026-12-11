@@ -19,7 +19,7 @@ export const MIGRATE_DURABLE_TABLES = [
     name: "dry_run_results",
     purpose: "Completed API-only batch readiness checks",
     notes:
-      "Owner-scoped selections, admitted route and repository observations for reload and rerun",
+      "Owner-scoped selections with admitted nonsecret launch options, route and repository observations for reload and rerun",
   },
   {
     name: "migrations",
@@ -239,7 +239,7 @@ export function pruneTerminalMigrationHistory(
 /** Migrate domain store descriptor — see `$lib/server/schemas`. */
 export const migrateStore: DomainStore = {
   domain: "migrate",
-  version: 34,
+  version: 35,
   tables: MIGRATE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(MIGRATE_DDL)).immediate();

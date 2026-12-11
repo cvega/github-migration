@@ -9,6 +9,7 @@ import { savePeopleWhoLeftPolicy } from "$lib/server/core/people-who-left";
 import * as targetOrganizations from "$lib/server/core/target-organizations";
 import { saveTargetVisibility } from "$lib/server/core/target-visibility";
 import * as targets from "$lib/server/core/targets";
+import { savedDryRun } from "$lib/server/migrate/database/dry-run-results";
 import { saveApprovedMapping } from "$lib/server/migrate/database/identity-mappings.fixture";
 import { getMigration } from "$lib/server/migrate/database/migrations";
 import { migrateStore } from "$lib/server/migrate/database/schema";
@@ -703,6 +704,11 @@ test.each(["admin", "operator"])(
   "dry run returns scoped independent checks for %s",
   async (role) => {
     const projects = assignedProjects();
+    using enqueue = spyOn(activeMigrationRuns, "enqueue");
+    using execute = spyOn(
+      getRegisteredMigrationExecutor({ ...request, targetPlatform: "ghes" }),
+      "run",
+    );
     using _lookup = emptyDirectory();
     using _read = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
     using _name = spyOn(probes, "probeGhesName")
@@ -730,6 +736,12 @@ test.each(["admin", "operator"])(
       },
     ]);
     expect(JSON.stringify(result)).not.toContain("shared");
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+    expect(getDb().query("SELECT count(*) AS n FROM migrations").get()).toEqual({ n: 0 });
+    expect(getDb().query("SELECT count(*) AS n FROM migration_batch_items").get()).toEqual({
+      n: 0,
+    });
     getDb().run(
       "UPDATE profile_source_inventory_projects SET identities=json_set(identities,'$.teams.kind','at-least'),payload=json_set(payload,'$.visibility','public')",
     );
@@ -953,7 +965,8 @@ test("administrator result reload and rerun use only the admitted selection", as
     )
   ).json();
   const row = getDb().query("SELECT * FROM dry_run_results WHERE id=?").get(id);
-  expect(JSON.stringify(row)).not.toMatch(/private-marker|lockSource|synthetic-admin/);
+  expect(savedDryRun(id, "admin").selection).toMatchObject({ lockSource: false });
+  expect(JSON.stringify(row)).not.toMatch(/private-marker|synthetic-admin/);
   const { load } = await import("../../../../migrate/batches/[id]/dry-run/+page.server");
   const read = () =>
     load({
@@ -996,8 +1009,15 @@ test("admin standalone result launch rolls back a later member before dispatch",
     "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility','private')",
   );
   savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
+  const options = {
+    lockSource: false,
+    archiveSource: false,
+    skipReleases: true,
+    noSslVerify: false,
+    directPassthrough: false,
+  };
   const { id, repositories, selectionKey } = await (
-    await dryRun(event({ ...request, groupRepositories: false }))
+    await dryRun(event({ ...request, ...options, groupRepositories: false }))
   ).json();
   expect(repositories.map((row: { status: string }) => row.status)).toEqual(["ready", "ready"]);
   using enqueue = spyOn(activeMigrationRuns, "enqueue");
@@ -1022,6 +1042,7 @@ test("admin standalone result launch rolls back a later member before dispatch",
   expect((await launch()).status).toBe(201);
   await Bun.sleep(0);
   expect(run).toHaveBeenCalledTimes(2);
+  for (const [call] of run.mock.calls) expect(call).toMatchObject(options);
 });
 
 test.each(["admin", "operator"])(

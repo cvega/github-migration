@@ -878,6 +878,9 @@ test("assigned selection goes directly to Target and previews the exact grants u
     ],
     groupRepositories: true,
   });
+  await controller.dryRun();
+  expect(calls.shift()).toMatchObject({ init: { body: preview } });
+  expect(navigations.pop()).toBe("/migrate/batches/created/dry-run");
   controller.groupRepositories = false;
   await controller.launchAssigned(preview);
   expect(calls).toHaveLength(0);

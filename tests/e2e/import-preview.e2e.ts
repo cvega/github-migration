@@ -1,3 +1,4 @@
+import { checkWizardDryRun } from "./fixtures/wizard-dry-run";
 import { expect, type Page, test } from "@playwright/test";
 import { parse, stringify } from "devalue";
 import type { BatchImportPreview } from "../../src/lib/migrate/batch-import-preview";
@@ -73,7 +74,7 @@ for (const width of [1440, 390]) {
 			for (const step of ["source access", "target", "options", "readiness"]) {
 				await page.getByRole("button", { name: `Continue to ${step}` }).click();
 			}
-			const launch = page.getByRole("button", { name: "Start batch migration" });
+			const launch = page.getByRole("button", { name: "Start migration" });
 			if (refuse) {
 				await expect(page.getByRole("alert")).toContainText("Export size is unknown");
 				await expect(launch).toBeDisabled();
@@ -87,7 +88,7 @@ for (const width of [1440, 390]) {
 			await expect(page.getByText(`${count} repositories in ${count / 50} ${count === 50 ? "import" : "imports"}`)).toBeVisible();
 			await expect(table.getByRole("columnheader", { name: "From" })).toBeVisible();
 			await expect(table.getByText("PLATFORM-0")).toBeVisible();
-			await expect(page.getByRole("button", { name: "Dry run" })).toHaveCount(0);
+			await expect(page.getByRole("button", { name: "Dry run" })).toBeEnabled();
 			const first = table.getByRole("button", { name: "Import 1", exact: true });
 			await expect(first).toHaveAttribute("aria-expanded", "false");
 			await first.press("Enter");
@@ -106,6 +107,7 @@ for (const width of [1440, 390]) {
 			await launch.click();
 			await expect(page.getByRole("alert")).toContainText("Fixture stopped launch");
 			expect(launched).toBe(false);
+			await checkWizardDryRun(page, { repos, groupRepositories: false });
 		});
 	}
 }

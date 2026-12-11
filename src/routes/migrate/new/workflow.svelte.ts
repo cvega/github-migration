@@ -627,7 +627,7 @@ export class NewMigrationController {
 
   async handleSubmit(event: Event): Promise<void> {
     event.preventDefault();
-    if (this.assignedProjects) return;
+    if (this.assignedProjects || this.submitting) return;
     if (this.form.state.migrationMode === "production") {
       this.productionConfirmationOpen = true;
       return;
@@ -668,8 +668,13 @@ export class NewMigrationController {
       const { sourceRepo, ...body } = this.submissionPlan(this.sourceProvider).body;
       return JSON.stringify({ ...body, repos: [sourceRepo], groupRepositories: false });
     }
+    const body = this.adminBatchBody;
+    return body ? JSON.stringify(body) : null;
+  }
+
+  private get adminBatchBody() {
     return this.canGroupBatch && this.sourceProvider
-      ? JSON.stringify(this.submissionPlan(this.sourceProvider).body)
+      ? this.submissionPlan(this.sourceProvider).body
       : null;
   }
 
@@ -688,6 +693,28 @@ export class NewMigrationController {
       targetRepo: this.derivedTargetRepo,
       repositories: this.validRepos,
     });
+  }
+
+  get supportsDryRun(): boolean {
+    return this.assignedProjects ? !!this.assignedPath?.groupedImports : this.canGroupBatch;
+  }
+
+  checking = $state(false);
+
+  async dryRun(): Promise<void> {
+    if (this.stage !== "review" || !this.supportsDryRun || this.submitting) return;
+    const body = this.assignedProjects ? this.assignedBody : this.adminBatchBody;
+    if (!body) return;
+    this.checking = true;
+    try {
+      await this.submitPlan({
+        endpoint: "/api/migrate/batches/dry-run",
+        body,
+        destination: (id) => `/migrate/batches/${encodeURIComponent(id)}/dry-run`,
+      });
+    } finally {
+      this.checking = false;
+    }
   }
 
   async launchAssigned(previewed: string): Promise<void> {
