@@ -1,8 +1,11 @@
 import type { BatchProject, BatchProjectRepository } from "$lib/migrate/batch-projects";
+import { listGrants } from "$lib/server/application/self-service/grants";
+import { currentRun } from "$lib/server/application/self-service/inventory";
 import { validateCredentialScope } from "$lib/server/core/credential-scope";
 import { getProfileInventory } from "$lib/server/profile/database/inventories";
-import { getRunRepoProfiles } from "$lib/server/profile/database/repos";
+import { iterateRunRepoProfiles } from "$lib/server/profile/database/repos";
 import { getProfileRun, latestSourceReports } from "$lib/server/profile/database/runs";
+import { sourceEditionLabel } from "$lib/source/editions";
 import {
   getSourceProviderAdapter,
   isNamespaceInScope,
@@ -10,18 +13,24 @@ import {
   type SourceProvider,
 } from "$lib/source-provider";
 
-function profileRepositories(id: string, sourceProvider: SourceProvider): BatchProjectRepository[] {
+function profileRepositories(
+  id: string,
+  sourceProvider: SourceProvider,
+  namespace?: string,
+): BatchProjectRepository[] {
   if (getSourceProviderAdapter(sourceProvider).profileKind === "github-readiness") {
-    return getRunRepoProfiles(id).map(({ nameWithOwner, signals }) => ({
+    return Array.from(iterateRunRepoProfiles(id, namespace), ({ nameWithOwner, signals }) => ({
       path: nameWithOwner,
       sizeKb: signals.diskUsageKb,
     }));
   }
-  return (getProfileInventory(id)?.projects ?? []).map(({ path, repositorySizeBytes: size }) => ({
-    path,
-    sizeKb: size.kind === "unavailable" ? null : size.value / 1024,
-    lowerBound: size.kind === "at-least",
-  }));
+  return (getProfileInventory(id, namespace)?.projects ?? []).map(
+    ({ path, repositorySizeBytes: size }) => ({
+      path,
+      sizeKb: size.kind === "unavailable" ? null : size.value / 1024,
+      lowerBound: size.kind === "at-least",
+    }),
+  );
 }
 
 type SourceConnection = { apiUrl: string; namespaces: string[] };
@@ -79,4 +88,36 @@ function projectsForSource(
     }
   }
   return [...projects.values()].sort((a, b) => a.namespace.localeCompare(b.namespace));
+}
+
+export function loadAssignedProjects(userId: string): BatchProject[] {
+  const routes = new Map<string, string>();
+  return listGrants(userId).map((grant) => {
+    const {
+      id: grantId,
+      sourceProvider,
+      sourceApiUrl,
+      namespace,
+      targetProfileId,
+      targetOrg,
+      canMigrate,
+    } = grant;
+    const routeKey = JSON.stringify([sourceProvider, sourceApiUrl, targetProfileId, targetOrg]);
+    const route = routes.get(routeKey) ?? grantId;
+    routes.set(routeKey, route);
+    const snapshot = currentRun(grant);
+    return {
+      assignment: {
+        grantId,
+        route,
+        source: `${sourceEditionLabel(sourceProvider, sourceApiUrl)} · ${new URL(sourceApiUrl).host}`,
+        groups: getSourceProviderAdapter(sourceProvider).presentation.namespaceUnit === "group",
+        destination: `${targetProfileId} / ${targetOrg}`,
+        canMigrate,
+      },
+      namespace,
+      profiledAt: snapshot?.completedAt ?? null,
+      repositories: snapshot ? profileRepositories(snapshot.id, sourceProvider, namespace) : [],
+    };
+  });
 }

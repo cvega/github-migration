@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { closeStore, initStore } from "$lib/server/core/db";
+import { assignGrant } from "$lib/server/application/self-service/grants";
+import { authStore } from "$lib/server/core/auth/schema";
+import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { settleProfileInventoryRun } from "$lib/server/profile/database/inventories";
 import { completeProfileRun, createProfileRun } from "$lib/server/profile/database/runs";
 import { profileStore } from "$lib/server/profile/database/schema";
@@ -10,7 +12,7 @@ const apiUrl = "https://gitlab.example/api/v4";
 let savedGroups: string | undefined;
 let savedOrgs: string | undefined;
 beforeEach(() => {
-  initStore(":memory:", [profileStore]);
+  initStore(":memory:", [authStore, profileStore]);
   savedGroups = process.env.GITLAB_SOURCE_GROUPS;
   savedOrgs = process.env.GITHUB_SOURCE_ORGS;
   process.env.GITLAB_SOURCE_GROUPS = "platform,unprofiled";
@@ -103,4 +105,55 @@ test("uses the latest scoped profiles and keeps full subgroup paths", () => {
     { namespace: "engineering", profiledAt: new Date(6).toISOString(), repositories: [] },
   ]);
   expect(catalog["bitbucket-server"]).toEqual([]);
+});
+
+test("operator page projects only direct repositories from the caller's current exact assignments", async () => {
+  const { loadWizardProjects } = await import(
+    "../../../../routes/migrate/new/page-projects.server"
+  );
+  const settings = { GITLAB_SOURCE_URL: apiUrl, GHEC_TARGET_ORGS: "engineering,other" };
+  const original = Object.keys(settings).map((key) => [key, process.env[key]] as const);
+  const grant = {
+    namespace: "platform",
+    targetProfileId: "ghec",
+    targetOrg: "engineering",
+    sourceProvider: "gitlab" as const,
+    sourceApiUrl: apiUrl,
+    canMigrate: true,
+  };
+  try {
+    Object.assign(process.env, settings);
+    for (const id of ["admin", "alice", "bob"]) {
+      getDb().run(
+        "INSERT INTO app_users(id,username,password_hash,role,created_at,updated_at) VALUES (?,?, 'unused',?,'now','now')",
+        [id, id, id === "admin" ? "admin" : "operator"],
+      );
+    }
+    assignGrant("admin", "alice", grant);
+    assignGrant("admin", "alice", { ...grant, namespace: "unprofiled", canMigrate: false });
+    assignGrant("admin", "alice", { ...grant, targetOrg: "other" });
+    snapshot("platform", 1, ["platform/removed"]);
+    snapshot("platform", 2, ["platform/current", "platform/subgroup/private"]);
+    const projects = async (id: string) =>
+      (await loadWizardProjects({ locals: { user: { id, role: "operator" } } } as never))
+        ?.assignedProjects;
+    const alice = await projects("alice");
+    expect(alice).toHaveLength(3);
+    expect(alice?.[0]?.repositories).toEqual([
+      { path: "platform/current", sizeKb: 1, lowerBound: true },
+    ]);
+    expect(alice?.[2]).toMatchObject({
+      profiledAt: null,
+      repositories: [],
+      assignment: { route: alice?.[0]?.assignment?.route, canMigrate: false },
+    });
+    expect(alice?.[1]?.assignment?.route).not.toBe(alice?.[0]?.assignment?.route);
+    expect(JSON.stringify(alice)).not.toContain(apiUrl);
+    expect(await projects("bob")).toEqual([]);
+  } finally {
+    for (const [key, value] of original) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });
