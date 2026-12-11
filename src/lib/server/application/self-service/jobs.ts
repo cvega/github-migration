@@ -43,7 +43,7 @@ export function ownedExecutionGrant(userId: string, job: Migration): Grant | nul
     : null;
 }
 
-function requestFor(grant: Grant, repo: string): CreateMigrationRequest {
+function requestFor(grant: Grant, repo: string) {
   return {
     sourceProvider: grant.sourceProvider,
     sourceApiUrl: grant.sourceApiUrl,
@@ -152,7 +152,7 @@ export function submitOwnBatch(
     ...request,
     policyPeople,
   }));
-  const batch = enqueueOwnedBatch(userId, requests);
+  const batch = enqueueOwnedBatch(userId, requests, selection.groupRepositories);
   recordAuditEvent({
     actorUserId: userId,
     action: "operator.batch.submitted",

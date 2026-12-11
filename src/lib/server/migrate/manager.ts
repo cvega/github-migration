@@ -29,6 +29,7 @@ import {
 import { CONTRADICTORY_ROUTE_EVIDENCE_REASON } from "./database/columns";
 import { insertEvent } from "./database/events";
 import {
+  bindOwnedImport,
   groupedArchiveFailures,
   groupedImportMembers,
   hasFreshExportCheckpoint,
@@ -91,7 +92,7 @@ import {
 
 export function drainQueue(): void {
   if (activeMigrationRuns.retiring) return;
-  launchGroupedImport(drainQueue);
+  launchGroupedImport(drainQueue, ownedRequest);
   drainMigrationQueue(launchPipeline);
 }
 
@@ -272,32 +273,74 @@ function newMigration(request: CreateMigrationRequest, batchId?: string): Migrat
   });
 }
 
+function enqueueOwnedMember(
+  ownerUserId: string,
+  input: CreateMigrationRequest,
+  batchId: string,
+  shared: boolean,
+) {
+  const migration = newMigration(input, batchId);
+  migration.ownerUserId = ownerUserId;
+  const request = ownedRequest(migration);
+  request.policyPeople = input.policyPeople;
+  if (shared) request.profileRunId = input.profileRunId;
+  request.targetRepoVisibility = admittedVisibility(
+    request.targetProfileId,
+    input.targetRepoVisibility,
+  );
+  migration.state = "queued";
+  migration.authMode = determineAuthModeFromRequest(request);
+  migration.requestOptions = serializeRequestOptions(request);
+  insertMigration(migration, shared);
+  recordGhesQueueHold(migration);
+  return { migration, request };
+}
+
 /** Commit the complete batch and its ownership before making any item runnable. */
-export function enqueueOwnedBatch(ownerUserId: string, requests: CreateMigrationRequest[]) {
+export function enqueueOwnedBatch(
+  ownerUserId: string,
+  requests: (CreateMigrationRequest & { targetRepo: string })[],
+  groupRepositories = false,
+) {
   requireAdmission();
-  if (!ownerUserId || !requests.length) throw new Error("Empty operator batch");
+  const first = requests[0];
+  if (!ownerUserId || !first) throw new Error("Empty operator batch");
   const batchId = Bun.randomUUIDv7();
-  const queued = getDb().transaction(() =>
-    requests.map((input) => {
-      const migration = newMigration(input, batchId);
-      migration.ownerUserId = ownerUserId;
-      const request = ownedRequest(migration);
-      request.policyPeople = input.policyPeople;
-      request.targetRepoVisibility = admittedVisibility(
-        request.targetProfileId,
-        input.targetRepoVisibility,
-      );
-      migration.state = "queued";
-      migration.authMode = determineAuthModeFromRequest(request);
-      migration.requestOptions = serializeRequestOptions(request);
-      insertMigration(migration, false);
-      recordGhesQueueHold(migration);
-      return { id: migration.id, request };
-    }),
-  )();
-  for (const { id, request } of queued) activeMigrationRuns.enqueue(id, request);
+  const { target, sourceApiUrl } = requireStartRoute(first);
+  const plan =
+    groupRepositories &&
+    planGhesImports({
+      sourceProvider: first.sourceProvider ?? "github",
+      sourceApiUrl,
+      targetPlatform: target.platform,
+      targetOrg: first.targetOrg,
+      items: requests,
+    });
+  const queued = getDb()
+    .transaction(() => {
+      const jobs = requests.map((input) => enqueueOwnedMember(ownerUserId, input, batchId, !!plan));
+      if (plan) {
+        const byPath = new Map(
+          jobs.map(({ migration, request }) => [request.sourceRepo, migration]),
+        );
+        const ids = plan.imports.map(({ repositories }) => {
+          const members = repositories.map(({ sourceRepo, sizeBytes }) => {
+            const member = byPath.get(sourceRepo)!;
+            updateMigrationSourceSize(member.id, Math.ceil(sizeBytes / 1024));
+            return member;
+          });
+          bindOwnedImport(members);
+          return members.map(({ id }) => id);
+        });
+        saveGroupedImportPlan(batchId, ids);
+      }
+      return jobs;
+    })
+    .immediate();
+  if (!plan)
+    for (const { migration, request } of queued) activeMigrationRuns.enqueue(migration.id, request);
   drainQueue();
-  return { batchId, jobIds: queued.map(({ id }) => id) };
+  return { batchId, jobIds: queued.map(({ migration }) => migration.id) };
 }
 
 function admittedMigration(input: CreateMigrationRequest, batchId?: string) {

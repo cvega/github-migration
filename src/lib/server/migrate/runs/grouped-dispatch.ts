@@ -1,7 +1,8 @@
-import type { Migration, MigrationEvent } from "$lib/migrate/types";
+import type { CreateMigrationRequest, Migration, MigrationEvent } from "$lib/migrate/types";
 import { isTerminalMigrationState } from "$lib/migration-state";
 import { getDb } from "$lib/server/core/db";
 import { insertEvent } from "../database/events";
+import { groupedImportMembers, hasAdmittedImportMembership } from "../database/grouped-imports";
 import { getMigration, hasSavedRemoteWork, updateMigrationState } from "../database/migrations";
 import { requestForMigration } from "../validate";
 import { activeMigrationRuns, type Claims } from "./active";
@@ -14,15 +15,26 @@ import {
 } from "./events";
 import { authorizeGroupedMember, claimNextGroupedImport } from "./queue";
 
-function runGroup(claims: Claims) {
+type OwnedPolicy = (member: Migration) => CreateMigrationRequest;
+
+function runGroup(claims: Claims, authorizeOwned?: OwnedPolicy) {
+  const ids = groupedImportMembers(claims[0]!.id);
+  const members = claims.map(({ id }) => getMigration(id)!);
+  if (
+    ids.length !== claims.length ||
+    members.some((member, i) => member.id !== ids[i]) ||
+    !hasAdmittedImportMembership(members)
+  )
+    throw new Error("Shared import membership changed");
   const guarded = claims.map(({ id }, index) => {
-    const member = getMigration(id)!;
+    const member = members[index]!;
     const decision = guardDispatch(member, "group");
     if (
       decision.refusal !== null ||
       (index > 0 && hasSavedRemoteWork(id)) ||
-      member.ownerUserId !== undefined ||
-      !authorizeGroupedMember(member)
+      (member.ownerUserId !== undefined
+        ? !authorizeOwned?.(member)
+        : !authorizeGroupedMember(member))
     )
       throw new Error("Shared import authorization or destination changed");
     return decision;
@@ -31,6 +43,8 @@ function runGroup(claims: Claims) {
   if (
     guarded.some(
       ({ migration: m }) =>
+        m.batchId !== migration.batchId ||
+        m.ownerUserId !== migration.ownerUserId ||
         m.sourceApiUrl !== migration.sourceApiUrl ||
         m.sourceProvider !== migration.sourceProvider ||
         m.targetProfileId !== migration.targetProfileId ||
@@ -99,11 +113,11 @@ function settleGroup(claims: Claims, result?: Migration) {
   }
 }
 
-export function launchGroupedImport(drain: () => void) {
+export function launchGroupedImport(drain: () => void, authorizeOwned?: OwnedPolicy) {
   const claims = claimNextGroupedImport();
   if (!claims) return;
   const promise = Promise.resolve()
-    .then(() => runGroup(claims))
+    .then(() => runGroup(claims, authorizeOwned))
     .then(
       (result) => settleGroup(claims, result),
       () => settleGroup(claims),

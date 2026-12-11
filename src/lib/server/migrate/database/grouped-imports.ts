@@ -44,10 +44,49 @@ export function saveGroupedImportPlan(batchId: string, groups: readonly (readonl
   }).immediate();
 }
 
+// Bind each owned job to its ordered import independently of the mutable queue index.
+// A deleted index row must never turn an owned shared import into a standalone run.
+function ownedImportDigest(members: Migration[]) {
+  const identities = members.map((m) => [
+    m.id,
+    m.batchId,
+    m.ownerUserId,
+    m.sourceProvider,
+    m.sourceApiUrl,
+    m.sourceOrg,
+    m.sourceRepo,
+    m.targetProfileId,
+    m.targetPlatform,
+    m.targetApiUrl,
+    m.targetOrg,
+    m.targetRepo,
+    m.requestOptions,
+  ]);
+  return new Bun.CryptoHasher("sha256").update(JSON.stringify(identities)).digest("hex");
+}
+
+export function bindOwnedImport(members: Migration[]) {
+  const digest = ownedImportDigest(members);
+  const set = getDb().query("UPDATE migrations SET owned_import_digest = ? WHERE id = ?");
+  for (const member of members) set.run(digest, member.id);
+}
+
+export function hasAdmittedImportMembership(members: Migration[]) {
+  const digest = members[0]?.ownerUserId ? ownedImportDigest(members) : null;
+  const matches = getDb().query(
+    `SELECT 1 FROM migrations m JOIN migration_batch_items item
+       ON item.migration_id = m.id AND item.batch_id = m.batch_id
+       AND m.source_org = item.source_org AND m.source_repo = item.source_repo AND m.target_repo = item.target_repo
+       WHERE m.id = ? AND m.owned_import_digest IS ?`,
+  );
+  return members.every((member) => matches.get(member.id, digest));
+}
+
 export function isGroupedImportMember(id: string): boolean {
   return !!getDb()
     .query(
-      "SELECT 1 FROM migration_batch_items WHERE migration_id = ? AND import_number IS NOT NULL",
+      `SELECT 1 FROM migration_batch_items WHERE migration_id = ?1 AND import_number IS NOT NULL
+       UNION ALL SELECT 1 FROM migrations WHERE id = ?1 AND owned_import_digest IS NOT NULL`,
     )
     .get(id);
 }

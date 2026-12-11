@@ -17,7 +17,8 @@ import { recoverInterruptedMigrations } from "../runs/startup-recovery";
 export const MIGRATE_DURABLE_TABLES = [
   {
     name: "migrations",
-    purpose: "One row per repository migration",
+    purpose:
+      "One row per repository migration, including the admitted membership digest for owned shared imports",
     notes:
       "Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, configured target auth mode, request options, counts, and timestamps",
   },
@@ -80,7 +81,8 @@ const MIGRATE_DDL = `
     request_options TEXT,
     source_size_kb INTEGER,
     -- Keep ownership when an operator is removed. NULL denotes unrestricted work.
-    owner_user_id TEXT
+    owner_user_id TEXT,
+    owned_import_digest TEXT
   );
 
   CREATE TABLE IF NOT EXISTS events (
@@ -227,7 +229,7 @@ export function pruneTerminalMigrationHistory(
 /** Migrate domain store descriptor — see `$lib/server/schemas`. */
 export const migrateStore: DomainStore = {
   domain: "migrate",
-  version: 32,
+  version: 33,
   tables: MIGRATE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(MIGRATE_DDL)).immediate();

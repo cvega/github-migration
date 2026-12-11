@@ -1,6 +1,7 @@
 import type { CreateMigrationRequest, Migration } from "$lib/migrate/types";
 import { getDb } from "$lib/server/core/db";
 import { getMigrationExecutor } from "$lib/source-provider";
+import { isGroupedImportMember } from "../database/grouped-imports";
 import {
   getQueuedEnvMigrations,
   getRecoverableMigrations,
@@ -77,6 +78,8 @@ function resumeMigration(migration: Migration, dependencies: MigrationRecoveryDe
 }
 
 function restoreQueuedMigration(migration: Migration, dependencies: MigrationRecoveryDependencies) {
+  // The shared queue restores owned imports as a unit and checks every member before running.
+  if (migration.ownerUserId && isGroupedImportMember(migration.id)) return;
   if (!dependencies.hasExecutor(migration)) {
     updateMigrationState(migration.id, undispatchedState(migration.id), {
       failureReason: `${migration.sourceProvider} migration execution is not supported`,

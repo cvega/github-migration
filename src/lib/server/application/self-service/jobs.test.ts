@@ -45,6 +45,8 @@ const config = {
   GHEC_TARGET_URL: "https://api.github.com",
   GHEC_TARGET_ORGS: "dest,other",
   GHEC_TARGET_TOKEN: "target",
+  GITLAB_SOURCE_USERNAME: "git",
+  GITLAB_EXPORTER_IMAGE: "test",
   GITLAB_SOURCE_GROUPS: "SRC",
   GITLAB_SOURCE_URL: "https://gitlab.example",
   GITLAB_SOURCE_TOKEN: "gitlab",
@@ -303,7 +305,7 @@ test.each(["admin", "operator"] as const)(
       request: new Request("https://fixture.invalid", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...body, groupRepositories: scoped }),
+        body: JSON.stringify({ ...body, groupRepositories: false }),
       }),
     } as never);
     const result = await response.json();
@@ -739,4 +741,77 @@ test("colleagues see known executor steps, phase changes and restarts in fixed w
     { eventType: "phase_change", phase: "EXPORTING", payload: { from: "QUEUED", to: "EXPORTING" } },
     { eventType: "banner", phase: null, payload: { message: "Migration update" } },
   ]);
+});
+
+function submitOwnedImport(provider: SourceProvider) {
+  const { selection, run } = fixture(provider, "enterprise");
+  getDb().run(`INSERT INTO profile_source_inventory_projects(run_id,position,source_id,path,payload)
+      VALUES ('profile',1,'2','SRC/next','{}')`);
+  getDb().run("UPDATE profile_source_inventory_projects SET payload = ?", [
+    JSON.stringify({ repositorySizeBytes: { kind: "exact", value: 1024 } }),
+  ]);
+  const batch = submitOwnBatch("alice", {
+    ...selection,
+    repos: ["repo", "next"],
+    groupRepositories: true,
+  });
+  return { batch, run };
+}
+
+test.each(["bitbucket-server", "gitlab"] as const)(
+  "packs two assigned %s repositories into one owned GHES import",
+  async (provider) => {
+    const { batch, run } = submitOwnedImport(provider);
+    await Bun.sleep(0);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]![0].claims?.map((c) => c.id)).toEqual(batch.jobIds);
+    expect(batch.jobIds.map((id) => getMigration(id)?.ownerUserId)).toEqual(["alice", "alice"]);
+  },
+);
+
+test.each([
+  ["revoked", "UPDATE self_service_grants SET can_migrate=0 WHERE user_id='alice'"],
+  [
+    "second repository removed from the profile",
+    "DELETE FROM profile_source_inventory_projects WHERE path='SRC/next'",
+  ],
+  ["mixed owner", "UPDATE migrations SET owner_user_id='bob' WHERE source_repo='next'"],
+  [
+    "forged repository",
+    "UPDATE migrations SET source_repo='repo',target_repo='repo' WHERE source_repo='next'",
+  ],
+  ["partial membership", "DELETE FROM migration_batch_items WHERE source_repo='next'"],
+  ["forged batch", "UPDATE migration_batch_items SET batch_id='other'"],
+])("recovery refuses an owned import with %s", async (_, change) => {
+  const db = getDb();
+  db.run(`INSERT INTO migrations(id,source_api_url,source_org,source_repo,target_org,target_repo,target_platform,state,started_at)
+    VALUES ('blocker','https://gitlab.example','SRC','busy','dest','busy','ghes','running','now')`);
+  const { batch, run } = submitOwnedImport("bitbucket-server");
+  expect(batch.jobIds.map((id) => getMigration(id)?.state)).toEqual(["queued", "queued"]);
+  db.run(change!);
+  db.run("DELETE FROM migrations WHERE id='blocker'");
+  recoverOrphans();
+  await Bun.sleep(0);
+  expect(run).not.toHaveBeenCalled();
+  expect(batch.jobIds.map((id) => getMigration(id)?.state)).toEqual(["failed", "failed"]);
+});
+
+test("a revoked claimed import retains its appliance checkpoint and stops every member for review", async () => {
+  const { batch, run } = submitOwnedImport("bitbucket-server");
+  const db = getDb();
+  db.run("DELETE FROM self_service_grants WHERE user_id='alice'");
+  db.run(
+    `INSERT INTO ghes_import_jobs(id,migration_id,phase,ghes_import_id,created_at,updated_at)
+    VALUES ('job',?,'importing','guid','now','now')`,
+    [batch.jobIds[0]!],
+  );
+  await Bun.sleep(0);
+  expect(run).not.toHaveBeenCalled();
+  expect(batch.jobIds.map((id) => getMigration(id)?.state)).toEqual([
+    "reconciliation_required",
+    "reconciliation_required",
+  ]);
+  expect(
+    db.query("SELECT phase,ghes_import_id FROM ghes_import_jobs WHERE id='job'").get(),
+  ).toEqual({ phase: "importing", ghes_import_id: "guid" });
 });
