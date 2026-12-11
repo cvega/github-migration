@@ -55,11 +55,9 @@ function baseData(overrides: Data = {}): Data {
     maxConcurrent: 4,
     gitlabSourceApiUrl: "https://gitlab.example/api/v4",
     gitlabSourceAuthReady: true,
-    gitlabMigrationReady: true,
     gitlabNamespaces: ["group/sub"],
     bitbucketSourceApiUrl: "https://bitbucket.example",
     bitbucketSourceAuthReady: true,
-    bitbucketMigrationReady: false,
     bitbucketProjectKeys: ["PROJ"],
     ...overrides,
   };
@@ -191,7 +189,9 @@ describe("new migration controller: route stage", () => {
     expect(controller.targetRouteReadiness(blocked)).toBe("Not supported for GitHub");
     expect(controller.targetReadiness(ghecProfile())).toBeNull();
     expect(controller.targetReadiness(notReadyCloud)).toBe("target credentials required");
-    expect(controller.targetRouteReadiness(notReadyCloud)).toBeNull();
+    expect(controller.targetRouteReadiness(notReadyCloud)).toBe(
+      "Missing GitHub target authentication",
+    );
 
     controller.selectSourceProvider("gitlab");
     expect(controller.targetReadiness(blocked)).toBe("Exporter missing");
@@ -203,6 +203,29 @@ describe("new migration controller: route stage", () => {
     expect(controller.targetRouteReadiness(ready)).toBeNull();
     expect(controller.targetDisplayName(ready)).toBe("GitHub Enterprise Server");
     expect(controller.targetDisplayName(ghecProfile())).toBe("GitHub Enterprise Cloud");
+  });
+
+  test("uses the configured Bitbucket edition when both appear in destination capabilities", () => {
+    const server = ghesProfile([
+      {
+        sourceProvider: "bitbucket-server",
+        sourceEdition: "bitbucket-cloud",
+        status: "blocked",
+        reasons: [{ message: "Cloud credentials missing" }],
+      },
+      {
+        sourceProvider: "bitbucket-server",
+        sourceEdition: "bitbucket-dc",
+        status: "ready",
+        reasons: [],
+      },
+    ]);
+    const { controller } = controllerFixture(baseData({ targetProfiles: [server] }));
+    controller.selectSourceProvider("bitbucket-server");
+    expect(controller.targetRouteReadiness(server)).toBeNull();
+    controller.selectTargetProfile("ghes");
+    expect(controller.readyForSubmission).toBe(true);
+    expect(controller.goForward()).toBe(true);
   });
 
   test("rejects a GHES destination that is not ready for the source", () => {
@@ -374,23 +397,111 @@ describe("new migration controller: configuration stage", () => {
     expect(controller.sourceServerAuthed).toBe(true);
   });
 
-  test("uses server-held source readiness for each target platform", () => {
-    const data = baseData({
-      targetProfiles: [
-        ghecProfile(),
-        ghesProfile([{ sourceProvider: "bitbucket-server", status: "ready", reasons: [] }]),
+  test.each([
+    ["bitbucket-server", "bitbucket-sftp-missing", "Bitbucket migration SFTP is not configured"],
+    [
+      "gitlab",
+      "gitlab-archive-storage-missing",
+      "GitLab migration archive storage is not configured",
+    ],
+  ] as const)(
+    "blocks %s archive prerequisites at Path without blaming source auth",
+    (source, code, message) => {
+      const data = baseData({
+        targetProfiles: [
+          ghecProfile({
+            capabilities: [
+              {
+                sourceProvider: source,
+                sourceEdition: source === "gitlab" ? "gitlab-self-managed" : "bitbucket-dc",
+                status: "blocked",
+                reasons: [{ code, message }],
+              },
+            ],
+          }),
+          ghesProfile([{ sourceProvider: source, status: "ready", reasons: [] }]),
+        ],
+      });
+      const { controller } = controllerFixture(data);
+      controller.selectSourceProvider(source);
+      const cloud = controller.targetProfiles.find((profile) => profile.id === "ghec")!;
+      expect(controller.targetRouteReadiness(cloud)).toBe(message);
+      controller.selectTargetProfile("ghec");
+      expect(controller.goForward()).toBe(false);
+      expect(controller.validateStep("source-access")).toEqual([]);
+      controller.selectTargetProfile("ghes");
+      expect(controller.readyForSubmission).toBe(true);
+      expect(controller.goForward()).toBe(true);
+    },
+  );
+
+  test("clears a GHEC selection when the new source requires archive setup", () => {
+    const cloud = ghecProfile({
+      capabilities: [
+        {
+          sourceProvider: "bitbucket-server",
+          sourceEdition: "bitbucket-cloud",
+          status: "ready",
+          reasons: [],
+        },
+        {
+          sourceProvider: "bitbucket-server",
+          sourceEdition: "bitbucket-dc",
+          status: "blocked",
+          reasons: [
+            {
+              code: "bitbucket-sftp-missing",
+              message: "Bitbucket migration SFTP is not configured",
+            },
+          ],
+        },
       ],
     });
-    const { controller } = controllerFixture(data);
-    controller.selectSourceProvider("bitbucket-server");
+    const { controller } = controllerFixture(baseData({ targetProfiles: [cloud] }));
+    controller.selectSourceProvider("github");
     controller.selectTargetProfile("ghec");
-    expect(controller.sourceServerAuthed).toBe(false);
-    expect(controller.sourceReadyForSubmission).toBe(false);
-    controller.selectTargetProfile("ghes");
-    expect(controller.sourceServerAuthed).toBe(true);
-    expect(controller.targetServerAuthed).toBe(true);
-    expect(controller.targetReadyForSubmission).toBe(true);
-    expect(controller.readyForSubmission).toBe(true);
+    controller.selectSourceProvider("bitbucket-server");
+    expect(controller.targetProfileId).toBe("");
+    expect(controller.targetRouteReadiness(cloud)).toBe(
+      "Bitbucket migration SFTP is not configured",
+    );
+  });
+
+  test("blocks GHEC at Path when configured target authentication is missing", () => {
+    const cloud = ghecProfile({ executionReady: false });
+    const { controller } = controllerFixture(baseData({ targetProfiles: [cloud] }));
+    for (const source of ["github", "bitbucket-server", "gitlab"] as const) {
+      controller.selectSourceProvider(source);
+      expect(controller.targetRouteReadiness(cloud)).toBe("Missing GitHub target authentication");
+      controller.selectTargetProfile("ghec");
+      expect(controller.goForward()).toBe(false);
+      expect(controller.validateStep("source-access")).toEqual([]);
+    }
+  });
+
+  test("still checks for genuinely missing source credentials at Source access", () => {
+    const cloud = ghecProfile({
+      capabilities: [
+        {
+          sourceProvider: "gitlab",
+          sourceEdition: "gitlab-self-managed",
+          status: "blocked",
+          reasons: [
+            { code: "source-auth-missing", message: "Missing GitLab source authentication" },
+          ],
+        },
+      ],
+    });
+    const { controller } = controllerFixture(
+      baseData({ targetProfiles: [cloud], gitlabSourceAuthReady: false }),
+    );
+    controller.selectSourceProvider("gitlab");
+    controller.selectTargetProfile("ghec");
+    expect(controller.targetRouteReadiness(cloud)).toBeNull();
+    expect(controller.goForward()).toBe(true);
+    expect(controller.validateStep("source-access").map((issue) => issue.field)).toEqual([
+      "sourceAuth",
+    ]);
   });
 
   test("reports source server auth before a source is chosen from GitHub's rules", () => {

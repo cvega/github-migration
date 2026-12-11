@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync, rmSync } from "node:fs";
 import type { Progress } from "../../src/lib/migrate/types";
+import { config } from "../../src/lib/server/core/config";
 import { initializeSchema } from "../../src/lib/server/core/db";
 import { buildProfileDetailRollup } from "../../src/lib/server/profile/analysis/rollup";
 import { withIdentityCounts } from "../../src/lib/server/profile/collection/identity-counts";
@@ -12,6 +13,7 @@ import {
 import { saveTargetNameExceptions } from "../../src/lib/server/profile/database/target-names";
 import type { RepoSignals } from "../../src/lib/server/profile/types";
 import { DOMAIN_STORES } from "../../src/lib/server/schemas";
+import { BITBUCKET_CLOUD_API_URL } from "../../src/lib/source/editions";
 import { gitLabMetricFixtures } from "../../src/lib/source/gitlab-metrics/fixtures";
 import { mappingKey } from "../../src/lib/source/mapping-key";
 
@@ -941,32 +943,57 @@ for (const [position, project] of bitbucketProjects.entries()) {
   );
 }
 
-// A picker-sized inventory with no dependencies on the profile detail fixtures.
-const pickerProfile = "seed-e2e-batch-picker";
-db.prepare(
-  `INSERT INTO profile_runs
-     (id, source_provider, source_api_url, org, state, total_repos, profiled_repos, started_at, completed_at)
-   VALUES (?, 'bitbucket-server', ?, 'COMPONENTS', 'completed', 199, 199, ?, ?)`,
-).run(pickerProfile, "https://bitbucket.invalid/rest/api/1.0", startedAt, completedAt);
-db.prepare(`INSERT INTO profile_source_inventories (run_id, project_count, summary, fetched_at)
-  VALUES (?, ?, ?, ?)`).run(
-  pickerProfile,
-  JSON.stringify(exactCount(199)),
-  JSON.stringify({ ...bitbucketSummary, projectCount: exactCount(199), projectsCaptured: 199 }),
-  completedAt,
-);
-for (let index = 0; index < 199; index++) {
-  const name = `service-${String(index).padStart(3, "0")}-with-a-long-repository-name-for-mobile-layout`;
-  const path = `COMPONENTS/${name}`;
-  const sourceId = String(1000 + index);
-  insertInventoryProject.run(
-    pickerProfile,
-    index,
-    sourceId,
-    path,
-    JSON.stringify({ ...bitbucketProjects[0], sourceId, path, name }),
-    null,
-  );
+// The configured-target wizard uses the active Bitbucket Cloud connection.
+if (config.sources.bitbucket.edition() === "cloud") {
+  const componentRepositories = Array.from({ length: 199 }, (_, index) => {
+    const name = `service-${String(index).padStart(3, "0")}-with-a-long-repository-name-for-mobile-layout`;
+    return {
+      ...bitbucketProjects[0],
+      sourceId: String(1000 + index),
+      path: `components/${name}`,
+      name,
+    };
+  });
+  for (const [workspace, projects] of [
+    ["components", componentRepositories],
+    [
+      "platform",
+      bitbucketProjects.map((project) => ({ ...project, path: project.path.toLowerCase() })),
+    ],
+  ] as const) {
+    const id = `seed-e2e-batch-picker-${workspace}`;
+    const count = projects.length;
+    db.run(
+      `INSERT INTO profile_runs
+        (id, source_provider, source_api_url, org, state, total_repos, profiled_repos, started_at, completed_at)
+       VALUES (?, 'bitbucket-server', ?, ?, 'completed', ?, ?, ?, ?)`,
+      [id, BITBUCKET_CLOUD_API_URL, workspace, count, count, startedAt, completedAt],
+    );
+    db.run(
+      `INSERT INTO profile_source_inventories (run_id, project_count, summary, fetched_at)
+       VALUES (?, ?, ?, ?)`,
+      [
+        id,
+        JSON.stringify(exactCount(count)),
+        JSON.stringify({
+          ...bitbucketSummary,
+          projectCount: exactCount(count),
+          projectsCaptured: count,
+        }),
+        completedAt,
+      ],
+    );
+    for (const [position, project] of projects.entries()) {
+      insertInventoryProject.run(
+        id,
+        position,
+        project.sourceId,
+        project.path,
+        JSON.stringify(project),
+        null,
+      );
+    }
+  }
 }
 
 db.run(`

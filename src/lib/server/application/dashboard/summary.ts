@@ -35,13 +35,6 @@ export function dashboardSummary(locals: App.Locals) {
   if (liveRates.target) auth.target.rateLimitLive = liveRates.target;
 
   const setup = getSetupReadiness(true);
-  const capabilityFor = (sourceProvider: string, targetProfileId: string) =>
-    setup.capabilityReport.migrations.find(
-      (capability) =>
-        capability.sourceProvider === sourceProvider &&
-        capability.targetProfileId === targetProfileId,
-    );
-
   return {
     sourceAuth: auth.source,
     targetAuth: auth.target,
@@ -58,11 +51,9 @@ export function dashboardSummary(locals: App.Locals) {
     setupComplete: setup.complete,
     gitlabSourceApiUrl: setup.gitlabSourceApiUrl,
     gitlabSourceAuthReady: setup.gitlabSourceAuthReady,
-    gitlabMigrationReady: capabilityFor("gitlab", "ghec")?.status === "ready",
     gitlabNamespaces: config.sources.gitlab.namespaces(),
     bitbucketSourceApiUrl: setup.bitbucketSourceApiUrl,
     bitbucketSourceAuthReady: setup.bitbucketSourceAuthReady,
-    bitbucketMigrationReady: capabilityFor("bitbucket-server", "ghec")?.status === "ready",
     bitbucketProjectKeys: config.sources.bitbucket.projectKeys(),
   };
 }

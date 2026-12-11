@@ -5,6 +5,7 @@
 
 import { type MigrationTargetProfile, supportsMigrationTarget } from "$lib/migration-target";
 import type { VisibilityPolicy } from "$lib/repository-visibility";
+import { matchSourceEdition, type SourceEdition } from "$lib/source/editions";
 import {
   getMigrationExecutor,
   getSourceProviderAdapter,
@@ -19,8 +20,9 @@ import {
 
 export type CapabilityView = {
   sourceProvider: SourceProvider;
+  sourceEdition?: SourceEdition["id"];
   status: "ready" | "blocked" | "unsupported";
-  reasons: Array<{ message: string }>;
+  reasons: Array<{ code?: string; message: string }>;
 };
 
 export type TargetProfileView = MigrationTargetProfile & {
@@ -33,9 +35,7 @@ export type TargetProfileView = MigrationTargetProfile & {
 export interface ConfiguredSource {
   namespaces: string[];
   apiUrl: string;
-  /** Server credentials are ready for a migration to GHEC or to GHES. */
-  ghecReady: boolean;
-  ghesReady: boolean;
+  authReady: boolean;
 }
 
 /** Server-configured connection of each source, as the page data reports it. */
@@ -46,20 +46,17 @@ export function configuredSources(
     github: {
       namespaces: data.formDefaults?.sourceOrgs ?? [],
       apiUrl: data.formDefaults?.sourceApiUrl ?? "",
-      ghecReady: data.sourceAuth?.mode === "github-app" || !!data.sourceAuth?.hasEnvPat,
-      ghesReady: false,
+      authReady: data.sourceAuth?.mode === "github-app" || !!data.sourceAuth?.hasEnvPat,
     },
     gitlab: {
       namespaces: data.gitlabNamespaces ?? [],
       apiUrl: data.gitlabSourceApiUrl ?? "",
-      ghecReady: data.gitlabMigrationReady ?? false,
-      ghesReady: data.gitlabSourceAuthReady ?? false,
+      authReady: data.gitlabSourceAuthReady ?? false,
     },
     "bitbucket-server": {
       namespaces: data.bitbucketProjectKeys ?? [],
       apiUrl: data.bitbucketSourceApiUrl ?? "",
-      ghecReady: data.bitbucketMigrationReady ?? false,
-      ghesReady: data.bitbucketSourceAuthReady ?? false,
+      authReady: data.bitbucketSourceAuthReady ?? false,
     },
   };
 }
@@ -80,8 +77,15 @@ export function isGhesTarget(profile: Pick<TargetProfileView, "platform"> | unde
 export function capabilityForSource(
   profile: TargetProfileView | undefined,
   source: SourceProvider | "",
+  sourceApiUrl: string,
 ): CapabilityView | undefined {
-  return profile?.capabilities?.find((capability) => capability.sourceProvider === source);
+  if (!source || !profile) return undefined;
+  const edition = matchSourceEdition(source, sourceApiUrl)?.id;
+  const candidates = profile.capabilities.filter((entry) => entry.sourceProvider === source);
+  return (
+    candidates.find((entry) => entry.sourceEdition === edition) ??
+    candidates.find((entry) => entry.sourceEdition === undefined)
+  );
 }
 
 /**
@@ -91,9 +95,10 @@ export function capabilityForSource(
 export function targetReadyForSource(
   profile: TargetProfileView | undefined,
   source: SourceProvider | "",
+  sourceApiUrl: string,
 ): boolean {
   return isGhesTarget(profile)
-    ? capabilityForSource(profile, source)?.status === "ready"
+    ? capabilityForSource(profile, source, sourceApiUrl)?.status === "ready"
     : (profile?.executionReady ?? false);
 }
 
@@ -101,35 +106,45 @@ export function targetReadyForSource(
 export function targetReadiness(
   source: SourceProvider | "",
   profile: TargetProfileView,
+  sourceApiUrl: string,
 ): string | null {
   if (!source) return "source platform required";
   if (!getMigrationExecutor(source, profile.platform)) {
     return `not supported for ${getSourceProviderAdapter(source).displayName}`;
   }
-  if (targetReadyForSource(profile, source)) return null;
+  if (targetReadyForSource(profile, source, sourceApiUrl)) return null;
   return isGhesTarget(profile)
-    ? (capabilityForSource(profile, source)?.reasons[0]?.message ??
+    ? (capabilityForSource(profile, source, sourceApiUrl)?.reasons[0]?.message ??
         "migration configuration required")
     : "target credentials required";
 }
 
-/**
- * Why the route picker cannot offer a destination. GHEC credentials can come
- * with the request, so only a GHES destination's server setup blocks the route.
- */
+/** Why a compatible destination cannot be chosen on Path. */
 export function targetRouteReadiness(
   source: SourceProvider | "",
   profile: TargetProfileView,
+  sourceApiUrl: string,
 ): string | null {
   if (!source) return "Choose a source platform first";
   if (!getMigrationExecutor(source, profile.platform)) {
     return `Not supported for ${getSourceProviderAdapter(source).displayName}`;
   }
-  if (!isGhesTarget(profile)) return null;
-  const capability = capabilityForSource(profile, source);
-  return capability?.status === "ready"
-    ? null
-    : (capability?.reasons[0]?.message ?? "Migration configuration required");
+  const capability = capabilityForSource(profile, source, sourceApiUrl);
+  if (isGhesTarget(profile)) {
+    return capability?.status === "ready"
+      ? null
+      : (capability?.reasons[0]?.message ?? "Migration configuration required");
+  }
+
+  if (!profile.executionReady) {
+    return (
+      capability?.reasons.find((reason) => reason.code === "target-auth-missing")?.message ??
+      "Missing GitHub target authentication"
+    );
+  }
+  return (
+    capability?.reasons.find((reason) => reason.code !== "source-auth-missing")?.message ?? null
+  );
 }
 
 export function validateRouteStep(state: MigrationValidationState): MigrationFormIssue[] {
