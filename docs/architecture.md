@@ -197,7 +197,7 @@ dashboard recovers interrupted work and prunes retained history.
 | `target_people_who_left` | Mapping choice for people who left | Scoped to one GHES target connection and API instance. An absent row means unset. |
 | `target_visibility` | Allowed and preselected repository visibility | Scoped to one target connection and API instance |
 | `target_organizations` | Administrator-listed migration destinations | Organization logins belong to one target connection and API instance; listing grants no access |
-| `migrations` | One row per repository migration | Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, configured target auth mode, request options, counts, and timestamps |
+| `migrations` | One row per repository migration, including the admitted membership digest for owned shared imports | Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, configured target auth mode, request options, counts, and timestamps |
 | `events` | Append-only migration event log | Replayed for SSE catch-up |
 | `ghes_import_jobs` | Durable exporter-to-GHES import state | Stores exporter identity, archive path and hash, missing Bitbucket team grants, ghe-migrator GUID, required team audit, source lock state, phase (including a shared import paused for mapping decisions), and failure reason |
 | `ghes_batch_grouping` | Grouping choice for eligible GHES batches | Saved with the first admitted member and retained until the last member is deleted |
