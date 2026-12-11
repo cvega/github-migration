@@ -111,7 +111,11 @@ test("operator page projects only direct repositories from the caller's current 
   const { loadWizardProjects } = await import(
     "../../../../routes/migrate/new/page-projects.server"
   );
-  const settings = { GITLAB_SOURCE_URL: apiUrl, GHEC_TARGET_ORGS: "engineering,other" };
+  const settings = {
+    GITLAB_SOURCE_URL: apiUrl,
+    GHEC_TARGET_ORGS: "engineering,other",
+    GHEC_TARGET_URL: "https://api.github.com",
+  };
   const original = Object.keys(settings).map((key) => [key, process.env[key]] as const);
   const grant = {
     namespace: "platform",
@@ -139,6 +143,9 @@ test("operator page projects only direct repositories from the caller's current 
         ?.assignedProjects;
     const alice = await projects("alice");
     expect(alice).toHaveLength(3);
+    expect(alice?.[0]?.assignment?.source).toBe("GitLab Self-Managed · gitlab.example");
+    expect(alice?.[0]?.assignment?.destination).toBe("github.com / engineering");
+    expect(alice?.[1]?.assignment?.destination).toBe("github.com / other");
     expect(alice?.[0]?.repositories).toEqual([
       { path: "platform/current", sizeKb: 1, lowerBound: true },
     ]);

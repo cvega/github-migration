@@ -95,7 +95,7 @@
 					{:else}
 						<div class="min-w-0 flex-1 text-gray-400">
 							<span class="block wrap-anywhere font-mono text-sm">{project.namespace}</span>
-							<p class="text-[13px]">{#if reason && project.profiledAt}{repos.length} {repos.length === 1 ? "repository" : "repositories"}, {size(repos)} · {/if}{reason || (project.profiledAt ? "No repositories in the latest profile." : "Not profiled yet. Profile it to choose its repositories.")}</p>
+							<p class="text-[13px]">{#if reason && project.profiledAt}{repos.length} {repos.length === 1 ? "repository" : "repositories"}, {`${size(repos)} · `}{/if}{reason || (project.profiledAt ? "No repositories in the latest profile." : "Not profiled yet. Profile it to choose its repositories.")}</p>
 						</div>
 					{/if}
 					{#if project.assignment}

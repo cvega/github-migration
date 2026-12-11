@@ -2,6 +2,7 @@ import type { BatchProject, BatchProjectRepository } from "$lib/migrate/batch-pr
 import { listGrants } from "$lib/server/application/self-service/grants";
 import { currentRun } from "$lib/server/application/self-service/inventory";
 import { validateCredentialScope } from "$lib/server/core/credential-scope";
+import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import { getProfileInventory } from "$lib/server/profile/database/inventories";
 import { iterateRunRepoProfiles } from "$lib/server/profile/database/repos";
 import { getProfileRun, latestSourceReports } from "$lib/server/profile/database/runs";
@@ -106,13 +107,15 @@ export function loadAssignedProjects(userId: string): BatchProject[] {
     const route = routes.get(routeKey) ?? grantId;
     routes.set(routeKey, route);
     const snapshot = currentRun(grant);
+    // The current grant has already validated the target connection and organization.
+    const target = getMigrationTargetProfile(targetProfileId);
     return {
       assignment: {
         grantId,
         route,
-        source: `${sourceEditionLabel(sourceProvider, sourceApiUrl)} · ${new URL(sourceApiUrl).host}`,
+        source: `${sourceEditionLabel(sourceProvider, sourceApiUrl).label} · ${new URL(sourceApiUrl).host}`,
         groups: getSourceProviderAdapter(sourceProvider).presentation.namespaceUnit === "group",
-        destination: `${targetProfileId} / ${targetOrg}`,
+        destination: target ? `${new URL(target.webUrl).hostname} / ${targetOrg}` : targetOrg,
         canMigrate,
       },
       namespace,

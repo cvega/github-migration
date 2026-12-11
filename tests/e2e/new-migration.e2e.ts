@@ -29,9 +29,9 @@ for (const width of [1440, 390]) {
     await page.route("**/migrate/new/__data.json*", async route => {
       const response = await route.fetch();
       const payload = await response.json();
-      const assignedProjects = ["PLATFORM", "PLATFORM", "READ-ONLY", "UNPROFILED", "INFRA"].map((namespace, i) => ({
+      const assignedProjects = ["PLATFORM", "PLATFORM", "READ-ONLY", "UNPROFILED", "INFRA", "SECOND-SOURCE"].map((namespace, i) => ({
         namespace,
-        assignment: { grantId: String(i), source: "Bitbucket Data Center · bitbucket.test", groups: false, route: i === 1 ? "alternate" : "primary", destination: i === 1 ? "enterprise / operations" : "enterprise / engineering", canMigrate: i !== 2 },
+        assignment: { grantId: String(i), source: i === 5 ? "Bitbucket Data Center · another-bitbucket.test" : "Bitbucket Data Center · bitbucket.test", groups: false, route: i === 1 ? "alternate" : i === 5 ? "other-source" : "primary", destination: i === 1 ? "github.enterprise.test / operations" : "github.enterprise.test / engineering", canMigrate: i !== 2 },
         profiledAt: i === 3 ? null : "2026-12-01",
         repositories: i === 3 ? [] : [{ path: namespace + (i === 4 ? "/automation" : "/shared-infrastructure-for-enterprise-deployments"), sizeKb: 1024 }],
       }));
@@ -49,9 +49,13 @@ for (const width of [1440, 390]) {
     await expect(page.getByRole("heading",{name:"Assigned projects"})).toBeVisible();
     const all = page.getByLabel(/^Select all repositories in PLATFORM to/);
     await expect(page.getByLabel("Select all repositories in READ-ONLY")).toBeDisabled();
+    await expect(page.getByText(/ · View only: you can profile it but not migrate it\./)).toBeVisible();
+    await expect(page.getByText("Bitbucket Data Center · another-bitbucket.test", { exact: true })).toBeVisible();
     await expect(page.getByText(/Not profiled yet/)).toBeVisible();
     await all.first().press("Space");
     await expect(all.nth(1)).toBeDisabled();
+    await expect(page.getByLabel("Select all repositories in SECOND-SOURCE")).toBeDisabled();
+    await expect(page.getByText(/Different source or destination: start a separate migration for it\./)).toHaveCount(2);
     await expect(page.getByLabel("Selected repositories")).toContainText("1 repository");
     await page.getByRole("button",{name:/PLATFORM.*1 repository/}).click();
     await expect(page.getByText("shared-infrastructure-for-enterprise-deployments",{exact:true})).toBeVisible();
@@ -64,7 +68,7 @@ for (const width of [1440, 390]) {
     await expect(all.nth(1)).toBeDisabled();
     await compatible.uncheck();
     await all.nth(1).check();
-    await expect(page.getByLabel("Selected repositories")).toContainText("enterprise / operations");
+    await expect(page.getByLabel("Selected repositories")).toContainText("github.enterprise.test / operations");
     await page.getByRole("searchbox",{name:"Search projects"}).fill("unmatched");
     await expect(page.getByText("No matches.",{exact:true})).toBeVisible();
   });
