@@ -2,6 +2,85 @@
 
 All notable changes to this project are documented in this file.
 Commit conventions follow [Conventional Commits](https://www.conventionalcommits.org).
+## [0.6.0] - 2026-12-11
+
+### ⚠️ Breaking changes
+
+- Migrate store v32 requires a fresh data directory for the new policy decision snapshot in persisted request options.
+- Profile store v8 requires a fresh data directory and fresh profiles. Version 7 could discard an earlier active sighting and retain only a later left sighting, so its stored evidence cannot establish inactivity safely.
+
+
+### ♻️ Refactoring
+
+- **migrate:** Share batch request normalization (#357)
+
+### ⚙️ CI/CD
+
+- Build container images daily (#361)
+
+### 🐛 Bug Fixes
+
+- **ghes:** Handle unverifiable departed team members (#391)
+- **exporters:** Give archive token scans a size-scaled deadline (#384)
+- **exporters:** Keep source tokens out of archives and stored output (#383)
+- **ghes:** Restore recorded Bitbucket team grants after unlock (#382)
+- **ghes:** Record missing Bitbucket team grants before upload (#381)
+- **profile:** Retain Bitbucket DC team repository grants (#380)
+- **ghes:** Create teams by leaving them unmapped (#374)
+- **ghes:** Audit mappings before import (#373)
+- **ghes:** Map people only to existing accounts (#372)
+- **ghes:** Stop on team name collisions in an import (#371)
+- **ghes:** Suspend kept-separate users before unlock (#370)
+- **ghes:** Send explicit decisions for every archived identity (#363)
+- **docker:** Update the analyzer's sqlite pin (#360)
+- **ghes:** Explain why later imports wait (#359)
+- **ghes:** Recover interrupted shared imports atomically (#355)
+- **ghes:** Allow safe restart after confirmed pre-upload failure (#354)
+- **ghes:** Refuse archives without an owning organization (#340)
+- **ghes:** Check appliance capacity before archive upload (#339)
+- **ghes:** Refuse imports that would land more open than chosen (#338)
+- **exporters:** Stage clones on disk and preflight archive capacity (#337)
+
+### 📚 Documentation
+
+- **agents:** Document shared setup and estimate gates (#378)
+- **agents:** Move coordinator and reviewer procedure into skills (#376)
+- **skills:** Unify project skill discovery (#375)
+
+### 🚀 Features
+
+- **mappings:** Group and approve GHES suggestions (#390)
+- **ghes:** Enforce inactive-person mapping policy at readiness and launch
+- **ghes:** Classify selected people before mapping
+- **setup:** Configure people who left per GHES target (#387)
+- **ghes:** Suggest matches across all target accounts (#386)
+- **profile:** Retain source person activity state (#385)
+- **ghes:** Require mapping decisions before GitLab launch (#369)
+- **mappings:** Allow creating teams on GHES (#368)
+- **ghes:** Keep standalone exports awaiting identity decisions (#367)
+- **profile:** Collect exporter commit-comment authors (#366)
+- **ghes:** Keep grouped exports awaiting identity decisions (#365)
+- **profile:** Collect Bitbucket DC identities for GHES mappings (#364)
+- **profile:** Collect GitLab identities for GHES mappings (#362)
+- **migrate:** Preview grouped imports and save the grouping choice (#358)
+- **ghes:** Enable shared import dispatch for administrators (#356)
+- **ghes:** Execute shared imports behind existing dispatch (#353)
+- **migrate:** Show grouped restart and cancel controls (#352)
+- **ghes:** Handle whole-import cancel and restart actions (#351)
+- **ghes:** Persist grouped archive check failures (#350)
+- **ghes:** Continue shared imports after mapping review (#349)
+- **ghes:** Persist mapping review for shared imports (#348)
+- **ghes:** Persist grouped import membership and claims (#347)
+- **migrate:** Render grouped import cards and failure states (#346)
+- **ghes:** Validate grouped archive membership (#345)
+- **exporters:** Stage grouped repository manifests (#344)
+- **migrate:** Let administrators choose batch repositories by project (#342)
+- **ghes:** Persist the batch grouping choice (#343)
+- **ghes:** Pack batch repositories by profiled size (#341)
+
+### 🧹 Chores
+
+- **agents:** Configure project setup and edit hooks (#377)
 ## [0.5.0] - 2026-12-07
 
 ### ⚠️ Breaking changes

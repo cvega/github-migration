@@ -65,4 +65,6 @@ console.log("  1. Review the diff");
 console.log(`  2. Commit:  git commit -am "chore(release): ${nextVersion}"`);
 console.log("  3. Open a PR and merge it");
 console.log(`  4. Tag:     git tag v${nextVersion} && git push origin v${nextVersion}`);
-console.log("     (the tag triggers release.yml: build → scan → draft release → changelog)");
+console.log(
+  "     (the tag builds and scans the image, then drafts the release with its changelog)",
+);
