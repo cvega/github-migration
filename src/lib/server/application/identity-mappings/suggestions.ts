@@ -84,7 +84,7 @@ type Scope = ReturnType<typeof reviewScope>;
 
 async function teamRows({ target, org, source, repos, runId }: Scope) {
   const kind = `ghe-migrator:${source.provider}:team` as const;
-  const { teams: keys, exact } = undecidedTeams(
+  const { teams: keys, status } = undecidedTeams(
     target.apiUrl,
     org,
     source.provider,
@@ -121,7 +121,7 @@ async function teamRows({ target, org, source, repos, runId }: Scope) {
         : "GHES team lookup unavailable",
     });
   }
-  return { rows, complete: exact };
+  return { rows, complete: status === "exact" };
 }
 
 export async function suggestionReview(params: URLSearchParams) {

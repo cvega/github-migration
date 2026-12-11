@@ -3,7 +3,10 @@ import { validateCredentialScope } from "$lib/server/core/credential-scope";
 import { peopleWhoLeftPolicy } from "$lib/server/core/people-who-left";
 import { getMigrationTargetClient, requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
-import { selectedRepositoryIdentities } from "$lib/server/profile/database/inventories";
+import {
+  type ProfileRunSelection,
+  selectedRepositoryIdentities,
+} from "$lib/server/profile/database/inventories";
 import type { SourcePersonState } from "$lib/source/person-state";
 import { type Candidate, userCandidates } from "./profile-draft";
 
@@ -15,12 +18,16 @@ type Person = {
   sourceState: SourcePersonState;
 };
 
-function selectedPeople(source: Source, repositories: ReadonlySet<string>, runId?: string) {
+function selectedPeople(
+  source: Source,
+  repositories: ReadonlySet<string>,
+  runs?: ProfileRunSelection,
+) {
   const rows = selectedRepositoryIdentities(
     source.provider,
     source.apiUrl,
     [...repositories],
-    runId,
+    runs,
   );
   const records = new Map<string, Person>();
   let complete = rows.length === repositories.size;
@@ -72,7 +79,7 @@ export async function classifyGhesPeople(
   org: string,
   source: Source,
   repositories: ReadonlySet<string>,
-  runId?: string,
+  runs?: ProfileRunSelection,
 ) {
   const target = requireMigrationTargetProfile(targetId);
   const scopeError = validateCredentialScope({
@@ -85,7 +92,7 @@ export async function classifyGhesPeople(
   if (target.platform !== "ghes" || scopeError)
     throw new Error("Choose an admitted GHES migration scope.");
   const kind = `ghe-migrator:${source.provider}` as const;
-  const { records, status } = selectedPeople(source, repositories, runId);
+  const { records, status } = selectedPeople(source, repositories, runs);
   const approved = new Map(
     listIdentityMappings(target.apiUrl, org, new URL(source.apiUrl).origin)
       .filter((row) => row.sourceKind === kind && row.status === "approved" && row.targetLogin)

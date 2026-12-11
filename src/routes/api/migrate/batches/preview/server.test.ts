@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { profileDecisions } from "$lib/server/application/migrations/profile-decisions";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import { savePeopleWhoLeftPolicy } from "$lib/server/core/people-who-left";
 import * as targetOrganizations from "$lib/server/core/target-organizations";
+import * as targets from "$lib/server/core/targets";
 import { saveApprovedMapping } from "$lib/server/migrate/database/identity-mappings.fixture";
 import { getMigration } from "$lib/server/migrate/database/migrations";
 import { migrateStore } from "$lib/server/migrate/database/schema";
@@ -302,4 +305,96 @@ test("launch blocks unset policy and readiness lists only missing suspended acco
   expect(administration).toHaveBeenCalled();
   expect(run).toHaveBeenCalled();
   expect(lookup).toHaveBeenCalled();
+});
+
+type Coverage = "exact" | "at-least" | "unavailable";
+
+function evidence(
+  run: string,
+  path: string,
+  state: "active" | "left" | "unknown",
+  people: Coverage = "exact",
+  teams: Coverage = "exact",
+) {
+  createProfileRun({
+    id: run,
+    sourceProvider: "gitlab",
+    sourceApiUrl: request.sourceApiUrl,
+    org: path.slice(0, path.lastIndexOf("/")),
+  });
+  completeProfileRun(run);
+  const db = getDb();
+  db.run(
+    "INSERT INTO profile_source_inventories (run_id,project_count,summary,fetched_at) VALUES (?,'{}','{}','today')",
+    [run],
+  );
+  const unavailable = { kind: "unavailable", reason: "not-reported" };
+  const person = {
+    sourceIdentity: mappingKey(request.sourceApiUrl, "shared"),
+    displayName: "Shared",
+    login: "shared",
+    sourceState: state,
+  };
+  db.run("INSERT INTO profile_source_inventory_projects VALUES (?,0,?,'0',?,'{}')", [
+    run,
+    JSON.stringify({
+      people: people === "unavailable" ? unavailable : { kind: people, records: [person] },
+      teams: teams === "unavailable" ? unavailable : { kind: teams, records: [] },
+    }),
+    path,
+  ]);
+}
+
+function emptyDirectory() {
+  return spyOn(targets, "getMigrationTargetClient").mockReturnValue({
+    users: { list: async () => ({ data: [], headers: {} }) },
+  } as unknown as ReturnType<typeof targets.getMigrationTargetClient>);
+}
+
+const body = { ...request, repos: [request.repos[0], request.repos[1]] };
+const runs = new Map([
+  [request.repos[0], "first"],
+  [request.repos[1], "second"],
+]);
+
+test.each(["active", "unknown"] as const)(
+  "selected %s sighting prevents ghost even when a later profile says left",
+  async (state) => {
+    using _lookup = emptyDirectory();
+    savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
+    evidence("first", body.repos[0]!, "left");
+    evidence("second", body.repos[1]!, state);
+    evidence("zzz-unselected", body.repos[1]!, "left");
+    expect(await profileDecisions(body, runs)).toMatchObject({
+      policyPeople: [],
+      decisions: { complete: true, message: "1 person and 0 teams in this batch need a decision" },
+    });
+  },
+);
+
+test.each([
+  ["at-least", "exact"],
+  ["exact", "at-least"],
+  ["unavailable", "exact"],
+  ["exact", "unavailable"],
+] as const)("bound evidence preserves %s people and %s teams", async (people, teams) => {
+  using _lookup = emptyDirectory();
+  savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
+  evidence("first", body.repos[0]!, "left", people, teams);
+  evidence("second", body.repos[1]!, "left", people, teams);
+  evidence("zzz-unselected", body.repos[0]!, "left");
+  const result = await profileDecisions(body, runs);
+  expect(result?.coverage).toEqual({ people, teams });
+  expect(result?.decisions.complete).toBe(false);
+  expect(result?.policyPeople.length).toBe(people === "exact" ? 1 : 0);
+});
+
+test("an absent path binding cannot borrow evidence from a completed run", async () => {
+  using lookup = emptyDirectory();
+  evidence("first", body.repos[0]!, "left", "unavailable");
+  evidence("second", body.repos[1]!, "left");
+  const result = await profileDecisions(body, new Map([[body.repos[0]!, "first"]]));
+  expect(result?.coverage).toEqual({ people: "unavailable", teams: "at-least" });
+  expect(result?.decisions.message).toBeNull();
+  expect(lookup).not.toHaveBeenCalled();
 });
