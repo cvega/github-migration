@@ -97,6 +97,17 @@ async function fetchJson(request: Request, transport: Transport, signal?: AbortS
   ) as unknown;
 }
 
+export async function cloudBranchesReadable(workspace: string, repo: string, signal: AbortSignal) {
+  if (!BITBUCKET_CLOUD_REPO_SLUG.test(repo)) return false;
+  const scoped = new BitbucketCloudDiscovery(config.sources.bitbucket.cloudCredentials());
+  const request = new Request(
+    `${BITBUCKET_CLOUD_API_URL}/repositories/${workspace}/${repo}/refs/branches?pagelen=1`,
+    { headers: scoped.headers(workspace), redirect: "error" },
+  );
+  const page = await fetchJson(request, sourceFetch(BITBUCKET_CLOUD_API_URL), signal);
+  return z.object({ values: z.array(z.unknown()) }).safeParse(page).success;
+}
+
 const workspacePage = z.object({
   values: z.array(z.object({ workspace: z.object({ slug: z.string() }) })),
   next: z.string().optional(),
