@@ -4,7 +4,10 @@ import { classifyGhesPeople } from "$lib/server/application/identity-mappings/cl
 import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
 import { resolveEffectiveSourceApiUrl } from "$lib/server/migrate/ports/source-runtime";
-import { selectedRepositoryIdentities } from "$lib/server/profile/database/inventories";
+import {
+  type ProfileRunSelection,
+  selectedRepositoryIdentities,
+} from "$lib/server/profile/database/inventories";
 import { mappingSource } from "$lib/source/mapping-key";
 import { groupedImportProvider } from "$lib/source-provider";
 
@@ -52,7 +55,7 @@ export function undecidedTeams(
   provider: "gitlab" | "bitbucket-server",
   api: string,
   paths: Set<string>,
-  runId?: string,
+  runs?: ProfileRunSelection,
 ) {
   const approvedTeams = new Set(
     listIdentityMappings(targetApi, org, new URL(api).origin)
@@ -64,7 +67,7 @@ export function undecidedTeams(
       )
       .map((row) => row.sourceIdentity),
   );
-  const rows = selectedRepositoryIdentities(provider, api, [...paths], runId);
+  const rows = selectedRepositoryIdentities(provider, api, [...paths], runs);
   const teams = new Set(
     rows
       .flatMap((row) =>
@@ -74,10 +77,10 @@ export function undecidedTeams(
       )
       .filter((key) => !approvedTeams.has(key)),
   );
-  return {
-    teams,
-    exact: rows.length === paths.size && rows.every((row) => row?.teams.kind === "exact"),
-  };
+  const exact = rows.length === paths.size && rows.every((row) => row?.teams.kind === "exact");
+  const observed = rows.some((row) => row && row.teams.kind !== "unavailable");
+  const status = exact ? "exact" : observed ? "at-least" : "unavailable";
+  return { teams, status } as const;
 }
 
 function admittedPeople(people: People) {
@@ -92,7 +95,10 @@ function admittedPeople(people: People) {
   return { policyPeople, missing };
 }
 
-export async function profileDecisions(body: BatchMigrationRequest | CreateMigrationRequest) {
+export async function profileDecisions(
+  body: BatchMigrationRequest | CreateMigrationRequest,
+  runs: ProfileRunSelection | undefined = body.profileRunId,
+) {
   if (!body.sourceProvider) return;
   const target = requireMigrationTargetProfile(body.targetProfileId);
   if (target.platform !== "ghes") return;
@@ -107,18 +113,18 @@ export async function profileDecisions(body: BatchMigrationRequest | CreateMigra
     body.targetOrg,
     { provider, apiUrl: api },
     paths,
-    body.profileRunId,
+    runs,
   );
-  const { teams: keys, exact } = undecidedTeams(
+  const { teams: keys, status } = undecidedTeams(
     target.apiUrl,
     body.targetOrg,
     provider,
     api,
     paths,
-    body.profileRunId,
+    runs,
   );
   const teams = keys.size;
-  const complete = classified.status === "exact" && exact;
+  const complete = classified.status === "exact" && status === "exact";
   const { policyPeople, missing } = admittedPeople(classified.people);
   const left = peopleWhoLeft(
     classified.people,
@@ -132,6 +138,7 @@ export async function profileDecisions(body: BatchMigrationRequest | CreateMigra
   const message = left && left.mode !== "ghost" ? left.heading : manual;
   return {
     policyPeople,
+    coverage: { people: classified.status, teams: status },
     decisions: {
       complete,
       message,

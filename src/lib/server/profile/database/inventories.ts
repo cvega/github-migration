@@ -237,26 +237,31 @@ export function profiledTeamGrants(
     : undefined;
 }
 
-/** The selected profile, or the latest completed observation of each selected repository. */
+export type ProfileRunSelection = string | ReadonlyMap<string, string>;
+
+/** A bound path must match its completed run. Only unbound planning uses the latest observation. */
 export function selectedRepositoryIdentities(
   provider: SourceProvider,
   apiUrl: string,
   paths: string[],
-  runId?: string,
+  runs?: ProfileRunSelection,
 ) {
+  const selected = Object.fromEntries(
+    paths.map((path) => [path, typeof runs === "string" ? runs : (runs?.get(path) ?? null)]),
+  );
   return queryAll(
     getDb().query(`SELECT path, identities FROM (
     SELECT i.path, i.identities, row_number() OVER (PARTITION BY i.path ORDER BY r.completed_at DESC, r.id DESC) AS rank
     FROM profile_source_inventory_projects i JOIN profile_runs r ON r.id = i.run_id
+    JOIN json_each(?) selected ON selected.key = i.path
     WHERE r.state = 'completed' AND r.source_provider = ? AND r.source_api_url = ?
-    AND i.path IN (SELECT value FROM json_each(?)) AND (? IS NULL OR r.id = ?)
+    AND (? OR r.id = selected.value)
   ) WHERE rank = 1`),
     identityRow,
+    JSON.stringify(selected),
     provider,
     apiUrl,
-    JSON.stringify(paths),
-    runId ?? null,
-    runId ?? null,
+    runs === undefined ? 1 : 0,
   ).map(({ identities }) =>
     identities === null ? null : repositoryIdentitiesSchema.parse(JSON.parse(identities)),
   );
