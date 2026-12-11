@@ -523,10 +523,13 @@ function requireRestartableMigration(migrationId: string) {
   return { existing, previousState: existing.state } as const;
 }
 
-function groupedRestartRequest(id: string, options: RestartMigrationRequest) {
-  const member = getMigration(id);
+function groupedRestartRequest(
+  member: Migration,
+  options: RestartMigrationRequest,
+  authorize: (m: Migration) => boolean,
+) {
+  const id = member.id;
   if (
-    !member ||
     (member.state !== "failed" && member.state !== "cancelled") ||
     activeMigrationRuns.hasClaim(id)
   )
@@ -541,10 +544,7 @@ function groupedRestartRequest(id: string, options: RestartMigrationRequest) {
   const request = restartRequest(member, options);
   request.targetRepoVisibility = restartVisibility(member, options.targetRepoVisibility);
   const saved = serializeRequestOptions(request);
-  if (
-    !authorizeGroupedMember(member) ||
-    !authorizeGroupedMember({ ...member, requestOptions: saved })
-  )
+  if (!authorize(member) || !authorize({ ...member, requestOptions: saved }))
     throw new MigrationRestartConflict("A shared import member is no longer authorized");
   return {
     member,
@@ -554,7 +554,42 @@ function groupedRestartRequest(id: string, options: RestartMigrationRequest) {
   } as const;
 }
 
-function restartGroup(id: string, options: RestartMigrationRequest, withoutMissing: boolean) {
+function resetGroupedMember({
+  member,
+  previousState,
+  saved,
+  authMode,
+}: ReturnType<typeof groupedRestartRequest>) {
+  getDb()
+    .query(
+      "UPDATE migration_batch_items SET archive_missing = NULL, archive_problem = NULL WHERE migration_id = ?",
+    )
+    .run(member.id);
+  if (!resetMigration(member.id, "queued", authMode, saved))
+    throw new MigrationRestartConflict("A shared import member changed during restart");
+  const event: MigrationEvent = {
+    migrationId: member.id,
+    eventType: "restart",
+    phase: null,
+    payload: {
+      message: "Shared import queued for a fresh export",
+      previousState,
+    },
+    createdAt: new Date().toISOString(),
+  };
+  event.id = insertEvent(event);
+  return event;
+}
+
+export function restartGroup(
+  id: string,
+  options: RestartMigrationRequest,
+  withoutMissing: boolean,
+  owned?: {
+    allowsImport: (members: Migration[]) => boolean;
+    allowsMember: (member: Migration) => boolean;
+  },
+) {
   requireAdmission();
   const db = getDb();
   const events = db
@@ -562,6 +597,12 @@ function restartGroup(id: string, options: RestartMigrationRequest, withoutMissi
       const ids = groupedImportMembers(id);
       if (!ids.includes(id))
         throw new MigrationRestartConflict("Repository excluded from this import");
+      const members = ids.map(getMigration);
+      if (
+        !members.every((m): m is Migration => m !== null) ||
+        (owned && (withoutMissing || !owned.allowsImport(members)))
+      )
+        throw new MigrationRestartConflict("Shared import unavailable");
       const missing = new Set(
         withoutMissing
           ? groupedArchiveFailures(id)
@@ -574,33 +615,24 @@ function restartGroup(id: string, options: RestartMigrationRequest, withoutMissi
         throw new MigrationRestartConflict(
           "Choose a shared import with both missing and remaining repositories",
         );
-      const attempts = ids.map((member) => groupedRestartRequest(member, options));
+      const attempts = members.map((member) =>
+        groupedRestartRequest(member, options, owned?.allowsMember ?? authorizeGroupedMember),
+      );
       const updatePosition = db.query(
         "UPDATE migration_batch_items SET import_position = ? WHERE migration_id = ?",
       );
       for (const member of ids) if (missing.has(member)) updatePosition.run(null, member);
       const restarted: MigrationEvent[] = [];
-      for (const { member, previousState, saved, authMode } of attempts) {
-        if (missing.has(member.id)) continue;
-        updatePosition.run(restarted.length, member.id);
-        db.query(
-          "UPDATE migration_batch_items SET archive_missing = NULL, archive_problem = NULL WHERE migration_id = ?",
-        ).run(member.id);
-        if (!resetMigration(member.id, "queued", authMode, saved))
-          throw new MigrationRestartConflict("A shared import member changed during restart");
-        const event: MigrationEvent = {
-          migrationId: member.id,
-          eventType: "restart",
-          phase: null,
-          payload: {
-            message: "Shared import queued for a fresh export",
-            previousState,
-          },
-          createdAt: new Date().toISOString(),
-        };
-        event.id = insertEvent(event);
-        restarted.push(event);
+      for (const attempt of attempts) {
+        if (missing.has(attempt.member.id)) continue;
+        updatePosition.run(restarted.length, attempt.member.id);
+        restarted.push(resetGroupedMember(attempt));
       }
+      // Request options participate in the admitted digest. Publish the new binding with the reset.
+      if (owned)
+        bindOwnedImport(
+          attempts.map(({ member, saved }) => ({ ...member, requestOptions: saved })),
+        );
       return restarted;
     })
     .immediate();

@@ -7,7 +7,8 @@ import {
 import type { Migration } from "$lib/migrate/types";
 import { isExecutingMigrationState, isRestartableMigrationState } from "$lib/migration-state";
 import {
-  hasConsistentImportCancelState,
+  canRestartOwnedImport,
+  hasConsistentImportState,
   hasOtherBatchOwner,
   ownsImport,
 } from "$lib/server/application/self-service/jobs";
@@ -15,6 +16,7 @@ import { getDb, queryAll } from "$lib/server/core/db";
 import {
   groupedArchiveFailures,
   groupedImportMembers,
+  hasCheckedImportExport,
   hasFreshExportCheckpoint,
   hasGroupedMappingCheckpoint,
 } from "$lib/server/migrate/database/grouped-imports";
@@ -31,16 +33,13 @@ const importHead = z
   .object({
     number: z.number(),
     leader: z.string(),
-    beforeUpload: z.union([z.literal(0), z.literal(1)]).transform(Boolean),
   })
   .describe("batch import head");
 
 function readHeads(batchId: string) {
   return queryAll(
-    getDb().query(`SELECT import_number AS number, migration_id AS leader,
-    (m.github_migration_id IS NULL AND m.source_export_id IS NULL AND
-     (m.pipeline_step IS NULL OR m.pipeline_step IN ('preflight','source_export','source_export_ready'))) AS beforeUpload
-    FROM migration_batch_items JOIN migrations m ON m.id = migration_id
+    getDb().query(`SELECT import_number AS number, migration_id AS leader
+    FROM migration_batch_items
     WHERE migration_batch_items.batch_id = ?1 AND import_position = 0
     ORDER BY import_number`),
     importHead,
@@ -103,18 +102,12 @@ function importCard(
   members: Migration[],
   first: Migration,
 ): BatchImport {
-  const { number, leader, beforeUpload } = head;
+  const { number, leader } = head;
   const job = getGhesImportJobByMigrationId(leader);
   const checks = new Map(groupedArchiveFailures(leader).map((row) => [row.id, row]));
   const status = importStatus(members);
   const stopped = members.every((m) => isRestartableMigrationState(m.state));
-  const checked =
-    stopped &&
-    beforeUpload &&
-    job?.phase === "failed" &&
-    job.ghesImportId === null &&
-    job.archivePath !== null &&
-    members.every((m) => checks.has(m.id));
+  const checked = stopped && hasCheckedImportExport(leader);
   const safe = (id: string) => restartSafe(id, id === leader && checked);
   const canRestart =
     stopped && members.every((m) => !activeMigrationRuns.hasClaim(m.id) && safe(m.id));
@@ -144,7 +137,7 @@ function importCard(
       failureMessage: checked ? (checks.get(m.id)?.problem ?? undefined) : undefined,
     })),
     failureMessage: checked
-      ? (job.failureReason ?? undefined)
+      ? (job?.failureReason ?? undefined)
       : unknown
         ? administratorMessage(job)
         : (first.failureReason ?? undefined),
@@ -195,11 +188,10 @@ function scopedCard(card: BatchImport, leader: string, members: Migration[]): Ba
   const local = phase === "archive_review";
   const status = review ? "Needs review" : card.status;
   const steps = checkpointSteps(card, phase, status);
+  const canCancel = !!card.actions?.canCancel && hasConsistentImportState(members);
+  const canRestart = !!card.actions?.canRestart && canRestartOwnedImport(members);
   return {
-    actions:
-      card.actions?.canCancel && hasConsistentImportCancelState(members)
-        ? { member: leader, canCancel: true, canRestart: false }
-        : undefined,
+    actions: canCancel || canRestart ? { member: leader, canCancel, canRestart } : undefined,
     number: card.number,
     status,
     steps,

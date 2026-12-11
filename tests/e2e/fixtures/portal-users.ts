@@ -22,10 +22,12 @@ const sourceApiUrl = configuredGrantSource(sourceProvider);
 const targetOrg = "test-target-org";
 const timestamp = "2021-03-01T12:00:00.000Z";
 const unavailable = { kind: "unavailable", reason: "not-reported" } as const;
+const stopped = process.argv[3] === "stopped-import";
+const repoName = (tag: string) => stopped ? `private-${tag}-billing-service-enterprise-migration-platform` : `private-${tag}`;
 for (const tag of ["a", "b"]) {
   const username = `portal-${tag}-${suffix}`;
   const namespace = `PORTAL${tag.toUpperCase()}${suffix}`;
-  const repo = `private-${tag}`;
+  const repo = repoName(tag);
   const { user } = await createUser({ username, role: "operator", password });
   assignGrant(admin.id, user.id, {
     sourceProvider, sourceApiUrl, namespace, targetOrg, targetProfileId: "ghec", canMigrate: tag === "a",
@@ -52,7 +54,7 @@ for (const tag of ["a", "b"]) {
   db.query(`INSERT INTO events (migration_id,event_type,phase,payload,created_at)
     VALUES (?, 'step','IMPORTING_GIT','{"message":"private-provider-diagnostic"}',?)`).run(username, timestamp);
 }
-if (process.argv[3] === "owned-import") {
+if (process.argv[3] === "owned-import" || stopped) {
   const owner = findUserByUsername(`portal-a-${suffix}`)!;
   const targetProfile = requireMigrationTargetProfile("enterprise");
   const batchId = `owned-import-${suffix}`;
@@ -62,14 +64,24 @@ if (process.argv[3] === "owned-import") {
       const namespace = `PORTAL${tag.toUpperCase()}${suffix}`;
       assignGrant(admin.id, owner.id, { sourceProvider, sourceApiUrl, namespace, targetOrg, targetProfileId: targetProfile.id, canMigrate: true });
       const migration = newMigrationRecord({ id: `${batchId}-${tag}`, batchId, state: "pending",
-        sourceProvider, sourceApiUrl, sourceRepo: `${namespace}/private-${tag}`, targetOrg, targetProfile });
+        sourceProvider, sourceApiUrl, sourceRepo: `${namespace}/${repoName(tag)}`, targetOrg, targetProfile });
       migration.ownerUserId = owner.id;
       migration.state = "queued";
+      migration.requestOptions = JSON.stringify({targetProfileId: targetProfile.id, targetOrg, targetRepo: migration.targetRepo});
       insertMigration(migration);
       return migration;
     });
     bindOwnedImport(members);
     saveGroupedImportPlan(batchId, [members.map(m => m.id)]);
+    if (stopped) {
+      getDb().query("UPDATE migrations SET state='failed' WHERE batch_id=?").run(batchId);
+      getDb().query(`INSERT INTO ghes_import_jobs(id,migration_id,phase,archive_path,created_at,updated_at)
+        VALUES (?,?,'failed','checked-export','now','now')`).run(`export-${suffix}`, members[0]!.id);
+      getDb().query("UPDATE migration_batch_items SET archive_missing=(import_position=1) WHERE batch_id=?").run(batchId);
+      // Occupy the appliance slot so the browser can verify the queued restart offline.
+      getDb().query(`INSERT INTO migrations(id,source_api_url,source_org,source_repo,target_org,target_repo,target_platform,state,started_at)
+        VALUES (?,'https://bitbucket.invalid','TEST','busy','dest','busy','ghes','running','now')`).run(`busy-${suffix}`);
+    }
   }).immediate();
 }
 closeStore();

@@ -6,7 +6,7 @@
 	import { ConfirmAction } from "$lib/confirm-action.svelte";
 	import type { BatchImport } from "$lib/migrate/batch-imports";
 
-	let { entry }: { entry: BatchImport } = $props();
+	let { entry, scoped }: { entry: BatchImport; scoped: boolean } = $props();
 	type Operation = "restart" | "withoutMissing" | "cancel";
 	let operation = $state<Operation>("restart");
 	const confirmation = new ConfirmAction("Import request failed");
@@ -32,7 +32,7 @@
 			const response = cancel ? await fetch(url, { method: "DELETE" }) : await fetch(`${url}/restart`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ withoutMissing: omit }),
+				body: JSON.stringify(scoped ? {} : { withoutMissing: omit }),
 			});
 			if (!response.ok) return readApiErrorReason(response);
 			confirmation.close();
@@ -45,7 +45,7 @@
 <div class="flex flex-wrap items-center gap-2">
 	{#if entry.actions?.canRestart}
 		<CompactButton aria-haspopup="dialog" onclick={() => open("restart")}>Restart import</CompactButton>
-		{#if missing.length && missing.length < count}
+		{#if !scoped && missing.length && missing.length < count}
 			<button type="button" class="compact-neutral-action max-w-full !h-auto min-h-8 !whitespace-normal text-left [overflow-wrap:anywhere]" aria-haspopup="dialog" onclick={() => open("withoutMissing")}>{withoutMissingLabel}</button>
 		{/if}
 	{/if}
