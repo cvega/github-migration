@@ -199,7 +199,7 @@ const CHECKED_EXPORT = `FROM migration_batch_items item JOIN ghes_import_jobs jo
 
 export function hasCheckedImportExport(leader: string): boolean {
   return !!getDb()
-    .query(`SELECT 1 ${CHECKED_EXPORT} AND item.archive_missing IS NOT NULL
+    .query(`SELECT 1 ${CHECKED_EXPORT} AND item.import_position = 0 AND item.archive_missing IS NOT NULL
     AND NOT EXISTS (SELECT 1 FROM migration_batch_items sibling WHERE sibling.batch_id=item.batch_id
     AND sibling.import_number=item.import_number AND sibling.import_position IS NOT NULL
     AND sibling.archive_missing IS NULL)`)

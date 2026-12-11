@@ -68,13 +68,16 @@ function requestFor(grant: Grant, repo: string) {
 }
 
 export function configureOperatorJobPolicy(): void {
-  setOwnedDispatchPolicy((job) => {
-    const grant = job.ownerUserId ? ownedExecutionGrant(job.ownerUserId, job) : null;
-    if (!grant?.canMigrate) throw denied();
-    const request = requestFor(grant, job.sourceRepo);
-    if (!checkMigrationAdmission(request).admitted) throw denied();
-    return request;
-  });
+  setOwnedDispatchPolicy(
+    (job) => {
+      const grant = job.ownerUserId ? ownedExecutionGrant(job.ownerUserId, job) : null;
+      if (!grant?.canMigrate) throw denied();
+      const request = requestFor(grant, job.sourceRepo);
+      if (!checkMigrationAdmission(request).admitted) throw denied();
+      return request;
+    },
+    { allowsImport: allowsOwnedRestart, allowsMember: admitsRestartMember },
+  );
 }
 
 export function ownJobActions(userId: string, id: string) {
@@ -191,7 +194,7 @@ export function ownsImport(owner: string, batchId: string, members: Migration[])
     !!getDb()
       .query(`SELECT 1 FROM migration_batch_items WHERE batch_id=? AND import_number=(
       SELECT import_number FROM migration_batch_items WHERE migration_id=?)
-      GROUP BY import_number HAVING count(*)=? AND min(import_position)=0 AND max(import_position)=?-1`)
+      AND import_position IS NOT NULL GROUP BY import_number HAVING count(*)=? AND min(import_position)=0 AND max(import_position)=?-1`)
       .get(batchId, leader.id, members.length, members.length)
   );
 }
@@ -257,21 +260,27 @@ export function canRestartOwnedImport(members: Migration[]) {
   );
 }
 
-export function restartOwnJob(userId: string, id: string, targetRepoVisibility?: Visibility) {
+function allowsOwnedRestart(members: Migration[], owner = members[0]?.ownerUserId) {
+  const batchId = members[0]?.batchId;
+  return (
+    !!owner &&
+    !!batchId &&
+    !hasOtherBatchOwner(owner, batchId) &&
+    ownsImport(owner, batchId, members) &&
+    canRestartOwnedImport(members)
+  );
+}
+
+export function restartOwnJob(
+  userId: string,
+  id: string,
+  targetRepoVisibility?: Visibility,
+  withoutMissing = false,
+) {
   if (isGroupedImportMember(id)) {
-    restartGroup(id, { targetRepoVisibility }, false, {
-      allowsImport(members) {
-        const batchId = members[0]?.batchId;
-        return (
-          !!batchId &&
-          !hasOtherBatchOwner(userId, batchId) &&
-          ownsImport(userId, batchId, members) &&
-          canRestartOwnedImport(members)
-        );
-      },
-      allowsMember: admitsRestartMember,
-    });
+    restartGroup(id, { targetRepoVisibility }, withoutMissing, userId);
   } else {
+    if (withoutMissing) throw denied();
     if (!ownJobActions(userId, id).canRestart) throw denied();
     restart(id, { targetRepoVisibility });
   }
