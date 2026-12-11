@@ -12,7 +12,7 @@ Design reference for choosing repositories by project and importing many of them
 
 ## Choosing repositories (batch, Repositories step)
 
-- Two ways in: "Choose from projects" (new, the default when the source has profiles) and "Paste a list" (today's text box and file drop, unchanged).
+- Keep the existing numbered wizard, progress rail, step content and Back/Continue dock. On Repositories, use a compact "Migration type" switch with "Single repository" and "Batch". The batch project picker opens by default when the source has profiles. For administrators, "Paste a list" is a secondary action in the same row. It opens the existing text box and file drop. Operators select from assigned projects.
 - "Your projects" ("Your groups" for GitLab, subgroups by full path): the source projects the operator may migrate, with search. Each shows its repository count and size from its latest profile. A project that hasn't been profiled is listed but can't be picked: "Not profiled yet. Profile it to choose its repositories."
 - Each project has a checkbox for all of it and opens to pick some repositories, for bulk migrations that aren't the whole project. Typing part of a name filters the list, and "Select <k> matching" / "Clear <k> matching" act on everything the filter matches, not only the rows shown. The project shows a partial state ("23 of 94 repositories").
 - "Selected" panel: total repositories, project count and size, and one line per project ("All 120", "93 of 94"). Note: "Lists come from each project's latest profile (<date>). Repositories created since then aren't listed; profile again to include them."
@@ -51,7 +51,7 @@ Failures belong to one import; the other imports in the batch carry on.
 
 ## Dry run (release 2)
 
-- Readiness has two actions: "Dry run" and "Start migration", with the line "A dry run exports and checks everything, without changing GHES or the source." Administrators and assigned users both have it.
+- Readiness has two actions: "Dry run" and "Start migration", with the line "A dry run checks source access, target names, visibility, and mappings. It does not export or start an import." Administrators and assigned users both have it.
 - A dry run checks through the source and GHES APIs, with no export: the source credential can read each repository, no target name is already taken on GHES, visibility from the profile is allowed for the target, and everyone is mapped. It never exports, uploads, imports, locks or archives anything, uses no archive disk, and doesn't use the GHES appliance slot, so it can run while real imports are going.
 - Results show on the batch page with a "Dry run" label: a summary ("141 of 144 repositories are ready", with what's wrong in one line), then the imports with problems first. Each repository row shows Ready or its problem; each import shows Ready, "<k> problems" or "People to map".
 - Actions on the results: "Dry run again", "Migrate the <n> ready" (starts the real migration with only the ready repositories) and "Migrate all <n>" (enabled once nothing has a problem). Starting from a dry run runs the normal migration, including its export and archive check.
@@ -64,11 +64,11 @@ Failures belong to one import; the other imports in the batch carry on.
 
 This is a self-service tool: assigned users run their own migrations, and administrators step in only when the appliance itself needs attention.
 
-- Assigned users get the same New migration flow and the same batch page, limited to their assignments. Today they start only from a profile page; the profile page's Plan panel stays as a quick way to pick from one project and launches through the same grouping.
+- Profile is the landing page for both roles. Administrators profile sources in advance and assign access. Both roles start a migration at Migrations → New migration and use the same numbered wizard and batch page. Remove the profile report's Build migration plan section after the operator launch path is available.
 - Repositories step: "Your projects" lists only the projects assigned to them. Each project shows where the assignment sends it ("to engineering"). One migration goes to one organization: projects assigned to a different organization are shown with "Goes to a different organization: start a separate migration for it." and can't be added. View-only assignments show "View only: you can profile it but not migrate it."
-- Target step: the destination comes from the assignment and is shown, not asked. Visibility follows the target's allowed options, as today.
+- Administrators choose the source and destination on Path and review Source access. Operators open on Repositories, with the assigned path shown on the rail. They continue directly to Target, which shows the destination and organization from the selection. Visibility follows the target's allowed options.
 - Readiness: the same section as administrators, including the import plan and the grouping switch.
-- Batch page, for batches they started: the same import cards and actions as administrators. They can restart an import, restart without missing repositories, cancel, and continue an import once everyone is mapped. Mapping stays with administrators; each person is mapped once and covers every later import.
+- Batch page, for batches they started: the same import cards and actions as administrators. They can restart an import, restart without missing repositories, cancel, and continue an import once everyone is mapped. Operators can resolve identity matches within their assigned migration scope. The administrator's target policy determines ghost or own suspended account. Operators cannot change that policy. A required suspended account that does not exist is an administrator action.
 - Needs an administrator: only when repositories from an import are locked on the appliance (failed after import started) or the outcome on GHES is unknown. The card says "Needs an administrator", explains why, and says nothing is expected of the user. Their other imports carry on.
 - The server allows each action only for the batch's owner, within their current assignments, as it does for single migrations today.
 
