@@ -149,3 +149,56 @@ test.describe("restart visibility", () => {
 		});
 	}
 });
+
+for (const width of [1280, 390]) {
+	test(`batch project selection includes all 200 repositories at ${width}px`, async ({ page }, info) => {
+		await page.setViewportSize({ width, height: 844 });
+		await page.route("**/api/rate-limits", route => route.fulfill({ json: {} }));
+		const hydrated = page.waitForRequest(request => request.url().endsWith("/api/rate-limits"));
+		await page.goto("/migrate/new");
+		await hydrated;
+		await page.getByText("Bitbucket Cloud", { exact: true }).click();
+		await page.getByRole("button", { name: /GitHub Enterprise Cloud/ }).press("Enter");
+		await expect(page.getByText("This route has not been verified end to end.")).toBeVisible();
+		await page.getByRole("button", { name: "Continue", exact: true }).click();
+		await page.getByRole("button", { name: "Batch", exact: true }).click();
+		await expect(page.getByRole("button", { name: "Choose from projects" })).toHaveAttribute("aria-pressed", "true");
+		await page.getByRole("button", { name: "Continue to source access" }).click();
+		await expect(page.getByText("Select at least one repository.")).toBeVisible();
+		const search = page.getByRole("searchbox", { name: "Search projects" });
+		await expect(search).toBeFocused();
+		await search.fill("unknown");
+		await expect(page.getByText("No matches.")).toBeVisible();
+		await search.clear();
+
+		await page.getByRole("button", { name: /^components/ }).press("Enter");
+		const repoSearch = page.getByRole("searchbox", { name: "Search repositories" });
+		await repoSearch.fill("service-");
+		await expect(page.getByText("Showing 5 of 199 matching.")).toBeVisible();
+		await page.getByRole("button", { name: "Select 199 matching" }).press("Space");
+		await expect(page.getByRole("checkbox", { name: "Select all repositories in components" })).toBeChecked();
+		await page.getByRole("button", { name: "Clear 199 matching" }).click();
+		await expect(page.getByRole("checkbox", { name: "Select all repositories in components" })).not.toBeChecked();
+		await page.getByRole("button", { name: "Select 199 matching" }).click();
+		await page.getByRole("button", { name: /^platform/ }).click();
+		await page.getByRole("checkbox", { name: /legacy-web-with-a-long/ }).press("Space");
+		await expect(page.getByRole("checkbox", { name: "Select all repositories in platform" })).toBeChecked({ indeterminate: true });
+		const selected = page.getByRole("complementary", { name: "Selected repositories" });
+		await expect(selected.getByText("200 repositories")).toBeVisible();
+		await expect(selected.getByText(/from 2 projects, ≥/)).toBeVisible();
+		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+		await page.screenshot({ path: info.outputPath("project-picker.png"), fullPage: true });
+
+		await page.getByRole("button", { name: "Paste a list" }).click();
+		const paste = page.getByRole("textbox", { name: /Repository list/ });
+		await paste.fill("platform/payments-api");
+		await expect(page.getByText("1 valid")).toBeVisible();
+		await page.getByRole("button", { name: "Choose from projects" }).click();
+		await page.getByRole("button", { name: "Continue to source access" }).click();
+		await expect(page.getByText("Administrator-managed credentials")).toBeVisible();
+		await page.getByRole("button", { name: "Back", exact: true }).click();
+		await expect(selected.getByText("200 repositories")).toBeVisible();
+		await page.getByRole("button", { name: "Paste a list" }).click();
+		await expect(paste).toHaveValue("platform/payments-api");
+	});
+}

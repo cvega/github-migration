@@ -105,9 +105,9 @@
 									>{controller.targetDisplayName(profile)}</span
 								>
 								<span
-									class="mt-0.5 block truncate text-xs {readiness
-										? 'text-amber-400'
-										: 'text-gray-500'}"
+									class="mt-0.5 block text-xs {readiness
+										? 'break-words text-amber-400'
+										: 'truncate text-gray-500'}"
 								>
 									{readiness ??
 										(profile.organizations.length > 0

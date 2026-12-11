@@ -188,11 +188,19 @@ export class NewMigrationController {
   }
 
   get selectedTargetCapability(): CapabilityView | undefined {
-    return capabilityForSource(this.selectedTargetProfile, this.sourceProvider);
+    return capabilityForSource(
+      this.selectedTargetProfile,
+      this.sourceProvider,
+      this.defaultSourceApiUrl,
+    );
   }
 
   get selectedTargetReady(): boolean {
-    return targetReadyForSource(this.selectedTargetProfile, this.sourceProvider);
+    return targetReadyForSource(
+      this.selectedTargetProfile,
+      this.sourceProvider,
+      this.defaultSourceApiUrl,
+    );
   }
 
   private get selectedTargetIsGhes(): boolean {
@@ -204,11 +212,11 @@ export class NewMigrationController {
   }
 
   targetReadiness(profile: TargetProfileView): string | null {
-    return targetReadiness(this.sourceProvider, profile);
+    return targetReadiness(this.sourceProvider, profile, this.defaultSourceApiUrl);
   }
 
   targetRouteReadiness(profile: TargetProfileView): string | null {
-    return targetRouteReadiness(this.sourceProvider, profile);
+    return targetRouteReadiness(this.sourceProvider, profile, this.defaultSourceApiUrl);
   }
 
   get targetOrgs(): string[] {
@@ -303,7 +311,7 @@ export class NewMigrationController {
   get sourceServerAuthed(): boolean {
     const provider = this.sourceProvider || "github";
     const source = this.configuredSources[provider];
-    return this.selectedTargetIsGhes ? source.ghesReady : source.ghecReady;
+    return source.authReady;
   }
 
   get targetServerAuthed(): boolean {
@@ -407,7 +415,8 @@ export class NewMigrationController {
         !!source &&
         !!configuredTarget &&
         supportsConfiguredSource(source, configuredTarget, this.configuredSources[source]),
-      targetProfileExecutionReady: !isGhesTarget(configuredTarget) || this.selectedTargetReady,
+      targetProfileExecutionReady:
+        !!configuredTarget && this.targetRouteReadiness(configuredTarget) === null,
       hasSourceNamespaces: this.hasSourceOrgs,
       sourceNamespace: this.sourceOrg,
       sourceRepository: this.sourceRepo,
@@ -495,7 +504,10 @@ export class NewMigrationController {
     const compatibleTargets = this.compatibleTargetProfiles(provider);
     if (
       this.targetProfileId &&
-      !compatibleTargets.some((profile) => profile.id === this.targetProfileId)
+      !compatibleTargets.some(
+        (profile) =>
+          profile.id === this.targetProfileId && this.targetRouteReadiness(profile) === null,
+      )
     ) {
       this.targetProfileId = "";
       this.targetOrg = "";
