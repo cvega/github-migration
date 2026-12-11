@@ -25,6 +25,7 @@ import {
   cancelOwnJob,
   configureOperatorJobPolicy,
   ownJobActions,
+  resolveAssignedRepositories,
   restartOwnJob,
   submitOwnBatch,
 } from "./jobs";
@@ -143,6 +144,79 @@ function fixture(
     executor,
   };
 }
+
+test("resolves a whole selection across current assigned projects before enqueue", () => {
+  process.env.GITHUB_CLOUD_SOURCE_ORGS = "SRC,SECOND";
+  const { selection, grant, run } = fixture();
+  assignGrant("admin", "alice", { ...grant, namespace: "SECOND" });
+  const second = listGrants("alice").find((g) => g.namespace === "SECOND")!;
+  const db = getDb();
+  db.run(
+    `INSERT INTO profile_runs(id,source_provider,source_api_url,org,state,started_at,completed_at)
+    VALUES ('second','github',?,'SECOND','completed','2026-01-01','2026-01-02')`,
+    [grant.sourceApiUrl],
+  );
+  db.run(`INSERT INTO profile_repos(run_id,name_with_owner,signals,created_at)
+    SELECT 'second','SECOND/second-service',signals,'now' FROM profile_repos WHERE run_id='profile'`);
+  const groups = [selection, { grantId: second.id, repos: ["second-service"] }];
+  const resolve = () => resolveAssignedRepositories("alice", groups);
+  expect(resolve()).toMatchObject([
+    { profileRunId: "profile", sourceRepo: "SRC/repo", targetOrg: "dest" },
+    { profileRunId: "second", sourceRepo: "SECOND/second-service", targetOrg: "dest" },
+  ]);
+  const repos = Array.from({ length: 500 }, (_, index) => `service-${index}`);
+  const addRepo = db.prepare(`INSERT INTO profile_repos(run_id,name_with_owner,signals,created_at)
+    SELECT 'second',?,signals,'now' FROM profile_repos WHERE run_id='profile'`);
+  for (const repo of repos) addRepo.run(`SECOND/${repo}`);
+  const bulk = { grantId: second.id, repos };
+  expect(resolveAssignedRepositories("alice", [bulk])).toHaveLength(500);
+  expect(() => resolveAssignedRepositories("alice", [selection, bulk])).toThrow();
+  expect(() => resolveAssignedRepositories("bob", groups)).toThrow();
+  for (const repos of [["missing"], ["../second-service"], ["second-service", "second-service"]]) {
+    expect(() =>
+      resolveAssignedRepositories("alice", [selection, { grantId: second.id, repos }]),
+    ).toThrow();
+  }
+  assignGrant("admin", "alice", { ...grant, namespace: "SECOND", targetOrg: "other" });
+  const crossed = listGrants("alice").find((g) => g.targetOrg === "other")!;
+  expect(() =>
+    resolveAssignedRepositories("alice", [
+      selection,
+      { grantId: crossed.id, repos: ["second-service"] },
+    ]),
+  ).toThrow();
+  const gitlabGrant = {
+    ...grant,
+    sourceProvider: "gitlab" as const,
+    sourceApiUrl: resolveEffectiveSourceApiUrl({ sourceProvider: "gitlab" }),
+  };
+  assignGrant("admin", "alice", gitlabGrant);
+  const gitlabId = listGrants("alice").find((g) => g.sourceProvider === "gitlab")!.id;
+  db.run(
+    `INSERT INTO profile_runs(id,source_provider,source_api_url,org,state,started_at,completed_at)
+    VALUES ('gl','gitlab',?,'SRC','completed','2026-01-01','2026-01-02')`,
+    [gitlabGrant.sourceApiUrl],
+  );
+  db.run(`INSERT INTO profile_source_inventories(run_id,project_count,summary,fetched_at)
+    VALUES ('gl','{"kind":"exact","value":1}','{}','now')`);
+  db.run(`INSERT INTO profile_source_inventory_projects(run_id,position,source_id,path,payload)
+    VALUES ('gl',0,'1','SRC/gl-service','{}')`);
+  const mixed = { grantId: gitlabId, repos: ["gl-service"] };
+  expect(resolveAssignedRepositories("alice", [mixed])).toHaveLength(1);
+  expect(() => resolveAssignedRepositories("alice", [selection, mixed])).toThrow();
+  db.run("UPDATE profile_runs SET completed_at=NULL WHERE id='second'");
+  expect(resolve).toThrow();
+  db.run("UPDATE profile_runs SET completed_at='2026-01-02' WHERE id='second'");
+  db.run("UPDATE profile_repos SET warnings=1 WHERE run_id='second'");
+  expect(resolve).toThrow();
+  db.run("UPDATE profile_repos SET warnings=0 WHERE run_id='second'");
+  db.run("UPDATE self_service_grants SET can_migrate=0 WHERE id=?", [second.id]);
+  expect(resolve).toThrow();
+  db.run("DELETE FROM self_service_grants WHERE id=?", [second.id]);
+  expect(resolve).toThrow();
+  expect(db.query("SELECT count(*) AS n FROM migrations").get()).toEqual({ n: 0 });
+  expect(run).not.toHaveBeenCalled();
+});
 
 test("a saved GHEC grant cannot move to a different tenant", () => {
   const { selection, run } = fixture();
