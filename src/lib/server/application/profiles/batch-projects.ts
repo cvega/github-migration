@@ -2,7 +2,8 @@ import type { BatchProject, BatchProjectRepository } from "$lib/migrate/batch-pr
 import { listGrants } from "$lib/server/application/self-service/grants";
 import { currentRun } from "$lib/server/application/self-service/inventory";
 import { validateCredentialScope } from "$lib/server/core/credential-scope";
-import { getMigrationTargetProfile } from "$lib/server/core/targets";
+import { targetVisibility } from "$lib/server/core/target-visibility";
+import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { getProfileInventory } from "$lib/server/profile/database/inventories";
 import { iterateRunRepoProfiles } from "$lib/server/profile/database/repos";
 import { getProfileRun, latestSourceReports } from "$lib/server/profile/database/runs";
@@ -12,6 +13,7 @@ import {
   isNamespaceInScope,
   SOURCE_PROVIDERS,
   type SourceProvider,
+  supportsGroupedImports,
 } from "$lib/source-provider";
 
 function profileRepositories(
@@ -108,14 +110,18 @@ export function loadAssignedProjects(userId: string): BatchProject[] {
     routes.set(routeKey, route);
     const snapshot = currentRun(grant);
     // The current grant has already validated the target connection and organization.
-    const target = getMigrationTargetProfile(targetProfileId);
+    const target = requireMigrationTargetProfile(targetProfileId);
     return {
       assignment: {
         grantId,
         route,
         source: `${sourceEditionLabel(sourceProvider, sourceApiUrl).label} · ${new URL(sourceApiUrl).host}`,
         groups: getSourceProviderAdapter(sourceProvider).presentation.namespaceUnit === "group",
-        destination: target ? `${new URL(target.webUrl).hostname} / ${targetOrg}` : targetOrg,
+        destination: `${new URL(target.webUrl).hostname} / ${targetOrg}`,
+        targetOrg,
+        sourceProvider,
+        groupedImports: supportsGroupedImports(sourceProvider, target.platform, sourceApiUrl),
+        visibility: targetVisibility(target).preselected,
         canMigrate,
       },
       namespace,

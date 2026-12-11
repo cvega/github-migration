@@ -72,6 +72,12 @@ test("admin and operator use the same report and migration pages, with disjoint 
       await expect(page.getByRole("heading", { name: "Migrations", exact: true })).toBeVisible();
       await expect(page.locator("main")).toContainText(`private-${tag}`);
       await expect(page.locator("main")).not.toContainText(`private-${tag === "a" ? "b" : "a"}`);
+      await page.getByRole("link", {name:"New migration",exact:true}).click();
+      await expect(page.getByRole("heading", {name:"Assigned projects"})).toBeVisible();
+      const pick = page.getByLabel(`Select all repositories in ${ownProject}`, {exact:false});
+      if (tag === "a") await expect(pick).toBeEnabled();
+      else await expect(pick).toBeDisabled();
+      await expect(page.locator("main")).not.toContainText(`PORTAL${tag === "a" ? "B" : "A"}${suffix}`);
       expect((await page.goto(`/migrate/${own}`))?.status()).toBe(200);
       for (const path of [`/profile/${other}`, `/migrate/${other}`, `/admin/users`, `/setup`, `/api/migrate/events`])
         expect((await context.request.get(path)).status(), path).toBe(404);

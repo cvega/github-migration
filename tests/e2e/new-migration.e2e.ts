@@ -25,13 +25,13 @@ for (const width of [1440, 390]) {
     const hydrated = page.waitForRequest("**/api/rate-limits");
     await page.goto("/migrate");
     await hydrated;
-    // Exercise the staged page without opening the operator's production route.
+    // Isolate the grouped-import interaction from live provider access.
     await page.route("**/migrate/new/__data.json*", async route => {
       const response = await route.fetch();
       const payload = await response.json();
       const assignedProjects = ["PLATFORM", "PLATFORM", "READ-ONLY", "UNPROFILED", "INFRA", "SECOND-SOURCE"].map((namespace, i) => ({
         namespace,
-        assignment: { grantId: String(i), source: i === 5 ? "Bitbucket Data Center · another-bitbucket.test" : "Bitbucket Data Center · bitbucket.test", groups: false, route: i === 1 ? "alternate" : i === 5 ? "other-source" : "primary", destination: i === 1 ? "github.enterprise.test / operations" : "github.enterprise.test / engineering", canMigrate: i !== 2 },
+        assignment: { grantId: String(i), source: i === 5 ? "Bitbucket Data Center · another-bitbucket.test" : "Bitbucket Data Center · bitbucket.test", groups: false, sourceProvider:"bitbucket-server",targetOrg:i === 1 ? "operations" : "engineering",visibility:"internal",groupedImports:true, route: i === 1 ? "alternate" : i === 5 ? "other-source" : "primary", destination: i === 1 ? "github.enterprise.test / operations" : "github.enterprise.test / engineering", canMigrate: i !== 2 },
         profiledAt: i === 3 ? null : "2026-12-01",
         repositories: i === 3 ? [] : [{ path: namespace + (i === 4 ? "/automation" : "/shared-infrastructure-for-enterprise-deployments"), sizeKb: 1024 }],
       }));
@@ -71,5 +71,39 @@ for (const width of [1440, 390]) {
     await expect(page.getByLabel("Selected repositories")).toContainText("github.enterprise.test / operations");
     await page.getByRole("searchbox",{name:"Search projects"}).fill("unmatched");
     await expect(page.getByText("No matches.",{exact:true})).toBeVisible();
+    await page.getByRole("searchbox",{name:"Search projects"}).fill("");
+    await all.nth(1).uncheck();
+    await all.first().check();
+    await compatible.check();
+    await page.getByRole("button",{name:"Continue to target"}).press("Enter");
+    await expect(page.getByText("internal",{exact:true})).toBeVisible();
+    await page.screenshot({path:info.outputPath("assigned-target.png"),fullPage:true});
+    const projects = [{grantId:"0",repos:["shared-infrastructure-for-enterprise-deployments"]},{grantId:"4",repos:["automation"]}];
+    let denied = true;
+    await page.route("**/api/migrate/batches/preview", async route => {
+      expect(route.request().postDataJSON().projects).toEqual(projects);
+      if (denied) return route.fulfill({status:403,json:{error:"Selection unavailable"}});
+      await route.fulfill({json:{repositoryCount:2, imports:[{sizeBytes:2048,oversized:false,repositories:[{sourceRepo:"INFRA/automation",targetRepo:"automation",sizeBytes:1024},{sourceRepo:"PLATFORM/shared-infrastructure-for-enterprise-deployments",targetRepo:"shared-infrastructure-for-enterprise-deployments",sizeBytes:1024}]}]}});
+    });
+    const review = page.getByRole("button",{name:"Continue to readiness"});
+    await review.click();
+    await expect(page.getByRole("alert")).toContainText("Selection unavailable");
+    const start = page.getByRole("button",{name:"Start batch migration"});
+    await expect(start).toBeDisabled();
+    denied = false;
+    const back = page.getByRole("button",{name:"Back",exact:true});
+    await back.click();
+    await review.click();
+    await expect(start).toBeEnabled();
+    await page.screenshot({path:info.outputPath("assigned-readiness.png"),fullPage:true});
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await page.getByRole("switch").press("Space");
+    await expect(page.getByText("2 repositories in 2 imports")).toBeVisible();
+    await page.route("**/api/migrate/batches", async route => {
+      expect(route.request().postDataJSON()).toEqual({projects,groupRepositories:false});
+      await route.fulfill({json:{id:"seed-ghes-decisions-batch"},status:201});
+    });
+    await start.click();
+    await expect(page).toHaveURL(/migrate\/batches\/seed-ghes-decisions-batch$/);
   });
 }

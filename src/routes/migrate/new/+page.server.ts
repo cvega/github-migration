@@ -3,7 +3,6 @@ import type { PageServerLoad } from "./$types";
 import { loadWizardProjects } from "./page-projects.server";
 
 export const load: PageServerLoad = (event) => {
-  // Open this entry when the assigned wizard can carry the selection through launch.
-  requireAdminIfAuthEnabled(event.locals);
+  if (event.locals.user?.role !== "operator") requireAdminIfAuthEnabled(event.locals);
   return loadWizardProjects(event);
 };
