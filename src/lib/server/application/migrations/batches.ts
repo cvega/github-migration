@@ -19,6 +19,7 @@ import { getProfileRun } from "$lib/server/profile/database/runs";
 import { profileSelectionError } from "$lib/server/profile/selection";
 import { supportsGroupedImports } from "$lib/source-provider";
 import { type OperationResult, operationResult } from "../operation-result";
+import { assignedPreview } from "./assigned-preview";
 import { profileDecisions } from "./profile-decisions";
 
 const defaults = {
@@ -73,6 +74,10 @@ async function prepareBatch(
   const targetError = await dependencies.targetAdministrationError(body);
   if (targetError) return batchRejection(targetError, 403);
   return { body };
+}
+
+export function previewAssignedBatch(userId: string, input: Record<string, unknown>) {
+  return assignedPreview(userId, input, dependencies.targetAdministrationError);
 }
 
 export async function previewBatch(input: Record<string, unknown>) {

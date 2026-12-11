@@ -34,7 +34,7 @@ const routes: Record<string, Record<string, Access>> = {
   "api/migrate/batches/+server.ts": { GET: "admin", POST: "admin" },
   "api/migrate/batches/[id]/+server.ts": { GET: "admin", DELETE: "admin" },
   "api/migrate/batches/[id]/restart/+server.ts": { POST: "admin" },
-  "api/migrate/batches/preview/+server.ts": { POST: "admin" },
+  "api/migrate/batches/preview/+server.ts": { POST: "operator" },
   "api/migrate/events/+server.ts": { GET: "admin" },
   "api/profile/+server.ts": { GET: "admin", POST: "admin" },
   "api/profile/[id]/+server.ts": { GET: "operator", POST: "operator" },
