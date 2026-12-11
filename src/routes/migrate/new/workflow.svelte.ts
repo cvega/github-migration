@@ -110,7 +110,7 @@ export class NewMigrationController {
   issues = $state<MigrationFormIssue[]>([]);
   assignedRoute = $state<string>();
   groupRepositories = $state(true);
-  mode = $state<"single" | "batch">("single");
+  mode = $state<"single" | "batch">("batch");
   sourceProvider = $state<SourceProvider | "">("");
   targetProfileId = $state("");
   sourceOrg = $state("");
@@ -138,7 +138,6 @@ export class NewMigrationController {
     this.form = createMigrationForm();
     if (this.assignedProjects) {
       this.stage = "configure";
-      this.mode = "batch";
     }
   }
 
