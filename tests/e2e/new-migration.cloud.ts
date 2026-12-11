@@ -39,6 +39,7 @@ for (const mode of ["single", "batch"] as const) {
 			await page.getByRole("button", { name: "Batch", exact: true }).click();
 			await page.getByLabel(/Repository list/).fill("api\nweb");
 		} else {
+			await page.getByRole("button", { name: "Single repository" }).click();
 			await page.getByLabel(/Repository name/).fill("api");
 		}
 		await page.getByRole("button", { name: "Continue to source access" }).click();
@@ -193,6 +194,7 @@ test("selects the configured GHES destination and its listed organization", asyn
 	await target.press("Enter");
 	await expect(target).toHaveAttribute("aria-pressed", "true");
 	await page.getByRole("button", { name: "Continue", exact: true }).click();
+	await page.getByRole("button", { name: "Single repository" }).click();
 	await page.getByLabel(/Source repository/).fill("platform/payments-api");
 	await page.getByRole("button", { name: "Continue to source access" }).click();
 	await page.getByRole("button", { name: "Continue to target" }).click();
@@ -211,7 +213,6 @@ for (const width of [1280, 390]) {
 		await page.getByRole("button", { name: /GitHub Enterprise Cloud/ }).press("Enter");
 		await expect(page.getByText("This route has not been verified end to end.")).toBeVisible();
 		await page.getByRole("button", { name: "Continue", exact: true }).click();
-		await page.getByRole("button", { name: "Batch", exact: true }).click();
 		const mode = page.getByRole("group", { name: "Migration type" });
 		await expect(mode.getByRole("button", { name: "Batch", exact: true })).toHaveAttribute("aria-pressed", "true");
 		const pasteAction = page.getByRole("button", { name: "Paste a list" });

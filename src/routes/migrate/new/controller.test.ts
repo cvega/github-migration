@@ -281,6 +281,7 @@ describe("new migration controller: configuration stage", () => {
 
   test("walks forward and back through every configuration step", () => {
     const { controller } = routedController();
+    controller.mode = "single";
     controller.sourceRepoName = "api";
     const visited: string[] = [controller.configurationStep];
     while (controller.goForward())
@@ -308,6 +309,7 @@ describe("new migration controller: configuration stage", () => {
 
   test("jumps to a later step only when the steps before it are valid", () => {
     const { controller } = routedController();
+    controller.mode = "single";
     expect(controller.goToConfigurationStep("destination")).toBe(false);
     expect(controller.configurationStep).toBe("repositories");
     expect(controller.issues.map((issue) => issue.field)).toEqual(["sourceRepository"]);
@@ -325,6 +327,7 @@ describe("new migration controller: configuration stage", () => {
   test("validates single repositories with and without discovered namespaces", () => {
     const { controller } = routedController(baseData({ formDefaults: { sourceOrgs: [] } }));
     expect(controller.hasSourceOrgs).toBe(false);
+    controller.mode = "single";
     controller.sourceRepo = "api";
     expect(controller.validateStep("repositories")[0]?.message).toBe(
       "Enter the repository in owner/repository format.",
@@ -594,6 +597,7 @@ describe("new migration controller: review and submission", () => {
     const fixture = controllerFixture(data, response);
     fixture.controller.selectSourceProvider("github");
     fixture.controller.selectTargetProfile("ghec");
+    fixture.controller.mode = "single";
     fixture.controller.sourceRepoName = "api";
     return fixture;
   }
@@ -653,7 +657,7 @@ describe("new migration controller: review and submission", () => {
     );
     controller.selectSourceProvider("gitlab");
     controller.selectTargetProfile("ghec");
-    controller.mode = "batch";
+    expect(controller.mode).toBe("batch");
     controller.repoInput = "different/pasted";
     expect(controller.choosingProjects).toBe(true);
     expect(controller.validateStep("repositories")[0]?.message).toBe(
@@ -776,6 +780,7 @@ describe("new migration controller: launch failures", () => {
     });
     controller.selectSourceProvider("github");
     controller.selectTargetProfile("ghec");
+    controller.mode = "single";
     controller.sourceRepoName = "api";
     await controller.handleSubmit(submitEvent().event);
     expect(controller.error).toBe("Migration request failed");
@@ -788,6 +793,7 @@ describe("new migration controller: launch failures", () => {
     );
     controller.selectSourceProvider("github");
     controller.selectTargetProfile("ghec");
+    controller.mode = "single";
     controller.sourceRepoName = "api";
     await controller.handleSubmit(submitEvent().event);
     expect(controller.error).toBe("HTTP 502");
