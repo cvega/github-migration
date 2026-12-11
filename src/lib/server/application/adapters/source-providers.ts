@@ -20,11 +20,18 @@ import {
 } from "$lib/server/core/ghes-target";
 import { normalizeGitHubApiUrl } from "$lib/server/core/github";
 import { getBitbucketSftpIssues } from "$lib/server/source/bitbucket/archive";
-import { normalizeBitbucketServerApiUrl } from "$lib/server/source/bitbucket/client";
-import { getActiveBitbucketSourceConfig } from "$lib/server/source/bitbucket/config";
+import {
+  encodeBitbucketSegment,
+  normalizeBitbucketServerApiUrl,
+} from "$lib/server/source/bitbucket/client";
+import { cloudBranchesReadable } from "$lib/server/source/bitbucket/cloud-inventory";
+import {
+  getActiveBitbucketSourceConfig,
+  getBitbucketServerSourceClient,
+} from "$lib/server/source/bitbucket/config";
 import { getGitLabArchiveStorageIssues } from "$lib/server/source/gitlab/archive";
-import { normalizeGitLabApiUrl } from "$lib/server/source/gitlab/client";
-import { getGitLabSourceConfig } from "$lib/server/source/gitlab/config";
+import { encodeGitLabPath, normalizeGitLabApiUrl } from "$lib/server/source/gitlab/client";
+import { getGitLabSourceClient, getGitLabSourceConfig } from "$lib/server/source/gitlab/config";
 import { BITBUCKET_CLOUD_API_URL, matchSourceEdition } from "$lib/source/editions";
 import type { SourceProvider } from "$lib/source-provider";
 
@@ -39,6 +46,12 @@ interface GhecArchiveTransport {
 }
 
 export interface ServerSourceProviderAdapter {
+  branchesReadable?(
+    hosting: Hosting,
+    namespace: string,
+    name: string,
+    signal: AbortSignal,
+  ): Promise<boolean>;
   /** Settings that give the dashboard server credentials for this source. */
   sourceAuthSettings(hosting?: Hosting): ConfigVariable[];
   /** Hosted services have built-in URLs, even when their settings block is empty. */
@@ -76,6 +89,14 @@ const github: ServerSourceProviderAdapter = {
 };
 
 const gitlab: ServerSourceProviderAdapter = {
+  async branchesReadable(hosting, namespace, name, signal) {
+    const { data } = await getGitLabSourceClient(hosting).get<unknown>(
+      `/projects/${encodeGitLabPath(`${namespace}/${name}`)}/repository/branches`,
+      { per_page: 1 },
+      { signal },
+    );
+    return Array.isArray(data);
+  },
   sourceAuthSettings: (hosting) =>
     hosting === "cloud"
       ? ["GITLAB_CLOUD_SOURCE_TOKEN"]
@@ -94,6 +115,17 @@ const gitlab: ServerSourceProviderAdapter = {
 };
 
 const bitbucketServer: ServerSourceProviderAdapter = {
+  async branchesReadable(hosting, namespace, name, signal) {
+    if (hosting === "cloud") return cloudBranchesReadable(namespace, name, signal);
+    const project = encodeBitbucketSegment(namespace, "project");
+    const repo = encodeBitbucketSegment(name, "repository");
+    const page = await getBitbucketServerSourceClient(hosting).get<{ values?: unknown }>(
+      `/projects/${project}/repos/${repo}/branches`,
+      { limit: 1 },
+      { signal },
+    );
+    return Array.isArray(page?.values);
+  },
   sourceAuthSettings(hosting) {
     return (hosting ?? config.sources.bitbucket.edition()) === "cloud"
       ? [
