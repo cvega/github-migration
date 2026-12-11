@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ProfileInventorySummary } from "$lib/profile/types";
+import { VISIBILITIES } from "$lib/repository-visibility";
 import { config } from "$lib/server/core/config";
 import { getDb, queryAll, queryOne, storedNumber } from "$lib/server/core/db";
 import { parseConfiguredSourceInventory as parseSourceNamespaceInventory } from "$lib/server/core/source-url";
@@ -253,25 +254,39 @@ export function selectedRepositoryIdentities(
   paths: string[],
   runs?: ProfileRunSelection,
 ) {
+  return selectedRepositoryProfiles(provider, apiUrl, paths, runs).map((row) => row.identities);
+}
+
+export function selectedRepositoryProfiles(
+  provider: SourceProvider,
+  apiUrl: string,
+  paths: string[],
+  runs?: ProfileRunSelection,
+) {
   const selected = Object.fromEntries(
     paths.map((path) => [path, typeof runs === "string" ? runs : (runs?.get(path) ?? null)]),
   );
   return queryAll(
-    getDb().query(`SELECT path, identities FROM (
-    SELECT i.path, i.identities, row_number() OVER (PARTITION BY i.path ORDER BY r.completed_at DESC, r.id DESC) AS rank
+    getDb().query(`SELECT path, identities, runId, visibility FROM (
+    SELECT i.path, i.identities, i.run_id AS runId, json_extract(i.payload, '$.visibility') AS visibility,
+    row_number() OVER (PARTITION BY i.path ORDER BY r.completed_at DESC, r.id DESC) AS rank
     FROM profile_source_inventory_projects i JOIN profile_runs r ON r.id = i.run_id
     JOIN json_each(?) selected ON selected.key = i.path
     WHERE r.state = 'completed' AND r.source_provider = ? AND r.source_api_url = ?
     AND (? OR r.id = selected.value)
   ) WHERE rank = 1`),
-    identityRow,
+    identityRow
+      .extend({ runId: z.string(), visibility: z.enum(VISIBILITIES).nullable() })
+      .describe("selected repository profile"),
     JSON.stringify(selected),
     provider,
     apiUrl,
     runs === undefined ? 1 : 0,
-  ).map(({ identities }) =>
-    identities === null ? null : repositoryIdentitiesSchema.parse(JSON.parse(identities)),
-  );
+  ).map(({ identities, ...row }) => ({
+    ...row,
+    identities:
+      identities === null ? null : repositoryIdentitiesSchema.parse(JSON.parse(identities)),
+  }));
 }
 
 /** Read private identity observations for server-side mapping. A namespace selects direct repositories only. */

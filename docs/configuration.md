@@ -165,7 +165,7 @@ route uses HTTPS credentials in the exporter and SSH on the GHES side; see
 | `GHES_TARGET_URL` | GHES API URL |
 | `GHES_TARGET_ORGS` | Target organization scope |
 | `GHES_TARGET_USERNAME` | Site-admin login for `ghe-migrator import` (not the SSH account) |
-| `GHES_TARGET_TOKEN` | That site admin's PAT, issued by the appliance; also used for API reads |
+| `GHES_TARGET_TOKEN` | That site admin's PAT, issued by the appliance and used for API reads. To confirm a destination name is available during a dry run, the account must also be an active owner of that organization and its classic PAT must have the `repo` scope. Otherwise a hidden or absent repository gives an unavailable name check. |
 | `GHES_TARGET_SSH_HOST` | Administrative SSH host |
 | `GHES_TARGET_SSH_PORT` | Administrative SSH port. Default `122` |
 | `GHES_TARGET_SSH_USERNAME` | Administrative SSH username. Default `admin` |

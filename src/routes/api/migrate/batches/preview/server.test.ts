@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import * as probes from "$lib/server/application/adapters/repository-probes";
 import { profileDecisions } from "$lib/server/application/migrations/profile-decisions";
 import { assignGrant, listGrants } from "$lib/server/application/self-service/grants";
 import { configureOperatorJobPolicy } from "$lib/server/application/self-service/jobs";
@@ -20,6 +21,7 @@ import { profileStore } from "$lib/server/profile/database/schema";
 import { mappingKey } from "$lib/source/mapping-key";
 import { POST as startSingle } from "../../+server";
 import { __setBatchRouteDependenciesForTests, GET, POST as start } from "../+server";
+import { POST as dryRun } from "../dry-run/+server";
 import { POST as preview } from "./+server";
 
 const request = {
@@ -694,4 +696,173 @@ test("assigned launch rolls back all members and its audit if the final member c
       .query("SELECT count(*) AS n FROM audit_events WHERE action='operator.batch.submitted'")
       .get(),
   ).toEqual({ n: 0 });
+});
+
+test.each(["admin", "operator"])(
+  "dry run returns scoped independent checks for %s",
+  async (role) => {
+    const projects = assignedProjects();
+    using _lookup = emptyDirectory();
+    using _read = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+    using _name = spyOn(probes, "probeGhesName")
+      .mockResolvedValueOnce("available")
+      .mockResolvedValue("unavailable");
+    getDb().run(
+      "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility','private')",
+    );
+    savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
+    const call = () => dryRun(event(role === "admin" ? request : { projects }, role));
+    const response = await call();
+    expect(response.status).toBe(200);
+    const result = await response.json();
+    expect(result.repositories).toMatchObject([
+      {
+        status: "ready",
+        visibility: "allowed",
+        people: { coverage: "exact", missing: 0 },
+        teams: { coverage: "exact", missing: 0 },
+      },
+      {
+        status: "unavailable",
+        targetName: "unavailable",
+        action: expect.stringContaining("organization owner"),
+      },
+    ]);
+    expect(JSON.stringify(result)).not.toContain("shared");
+    getDb().run(
+      "UPDATE profile_source_inventory_projects SET identities=json_set(identities,'$.teams.kind','at-least'),payload=json_set(payload,'$.visibility','public')",
+    );
+    saveTargetVisibility(
+      targets.requireMigrationTargetProfile("enterprise"),
+      ["private"],
+      "private",
+    );
+    expect((await (await call()).json()).repositories[0]).toMatchObject({
+      status: "blocked",
+      visibility: "disallowed",
+      people: { coverage: "exact" },
+      teams: { coverage: "at-least" },
+    });
+  },
+);
+
+test("dry run rechecks the selection before the next probe", async () => {
+  using _lookup = emptyDirectory();
+  const projects = assignedProjects();
+  using _source = spyOn(probes, "probeSourceRepository").mockImplementation(async () => {
+    getDb().run("DELETE FROM self_service_grants WHERE id=?", [projects[0]!.grantId]);
+    return "readable";
+  });
+  using name = spyOn(probes, "probeGhesName");
+  expect((await dryRun(event({ projects }, "operator"))).status).toBe(403);
+  expect(name).not.toHaveBeenCalled();
+});
+
+test("a bound dry run reports unknown visibility and team evidence without borrowing newer data", async () => {
+  evidence("bound", request.repos[0], "active", "exact", "unavailable");
+  evidence("newer", request.repos[0], "left");
+  getDb().run(
+    "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility','private') WHERE run_id='newer'",
+  );
+  using _read = spyOn(probes, "probeSourceRepository").mockResolvedValue("unreadable");
+  using _name = spyOn(probes, "probeGhesName").mockResolvedValue("taken");
+  using _lookup = emptyDirectory();
+  const response = await dryRun(
+    event({ ...request, repos: [request.repos[0]], profileRunId: "bound" }),
+  );
+  expect(await response.json()).toMatchObject({
+    repositories: [
+      {
+        status: "blocked",
+        source: "unreadable",
+        targetName: "taken",
+        visibility: "unavailable",
+        people: { coverage: "exact", missing: 1 },
+        teams: { coverage: "unavailable", missing: null },
+      },
+    ],
+  });
+  expect(
+    (await (await GET({ url: new URL("http://localhost/api/migrate/batches") } as never)).json())
+      .total,
+  ).toBe(0);
+});
+
+test("a directory failure cannot confirm a missing person or return provider diagnostics", async () => {
+  evidence("one", request.repos[0], "left");
+  getDb().run(
+    "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility','private')",
+  );
+  using _read = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+  using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+  using _lookup = spyOn(targets, "getMigrationTargetClient").mockReturnValue({
+    users: {
+      list: async () => {
+        throw new Error("private-directory-marker");
+      },
+    },
+  } as unknown as ReturnType<typeof targets.getMigrationTargetClient>);
+  const response = await dryRun(event({ ...request, repos: [request.repos[0]] }));
+  const dto = await response.json();
+  expect(dto.repositories[0]).toMatchObject({
+    status: "unavailable",
+    people: { lookupUnavailable: true, missing: 0 },
+  });
+  expect(JSON.stringify(dto)).not.toMatch(/private-directory-marker|shared/i);
+});
+
+test("revocation during directory pagination prevents further private lookups", async () => {
+  const projects = assignedProjects();
+  using _source = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+  using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+  const getByUsername = mock();
+  using _lookup = spyOn(targets, "getMigrationTargetClient").mockReturnValue({
+    users: {
+      list: async () => {
+        getDb().run("DELETE FROM self_service_grants WHERE id=?", [projects[0]!.grantId]);
+        return { data: [{ login: "shared", type: "User" }], headers: {} };
+      },
+      getByUsername,
+    },
+  } as unknown as ReturnType<typeof targets.getMigrationTargetClient>);
+  const response = await dryRun(event({ projects }, "operator"));
+  expect(response.status).toBe(403);
+  expect(getByUsername).not.toHaveBeenCalled();
+});
+
+test("a view-only grant and raw administrator input cannot authorize an operator dry run", async () => {
+  const projects = assignedProjects();
+  getDb().run("UPDATE self_service_grants SET can_migrate=0 WHERE id=?", [projects[0]!.grantId]);
+  expect((await dryRun(event({ projects }, "operator"))).status).toBe(403);
+  expect((await dryRun(event(request, "operator"))).status).toBe(403);
+  expect(targetCheck).not.toHaveBeenCalled();
+});
+
+test("dry run discards mapping decisions changed during the directory read", async () => {
+  const projects = assignedProjects();
+  const sourceIdentity = mappingKey(request.sourceApiUrl, "approved");
+  getDb().run(
+    "UPDATE profile_source_inventory_projects SET identities=json_set(identities,'$.people.records[0].sourceIdentity',?) WHERE run_id='0'",
+    [sourceIdentity],
+  );
+  saveApprovedMapping({
+    targetApiUrl: "https://ghes.example.com/api/v3",
+    targetOrg: "dest",
+    sourceKind: "ghe-migrator:gitlab",
+    sourceIdentity,
+    targetLogin: "approved",
+  });
+  using _read = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+  using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+  using _lookup = spyOn(targets, "getMigrationTargetClient").mockReturnValue({
+    users: {
+      list: async () => {
+        getDb().run("DELETE FROM migration_identity_mappings WHERE source_identity=?", [
+          sourceIdentity,
+        ]);
+        return { data: [], headers: {} };
+      },
+    },
+  } as unknown as ReturnType<typeof targets.getMigrationTargetClient>);
+  expect((await dryRun(event({ projects }, "operator"))).status).toBe(403);
 });

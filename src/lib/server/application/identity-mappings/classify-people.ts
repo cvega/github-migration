@@ -80,6 +80,7 @@ export async function classifyGhesPeople(
   source: Source,
   repositories: ReadonlySet<string>,
   runs?: ProfileRunSelection,
+  revalidate?: () => void,
 ) {
   const target = requireMigrationTargetProfile(targetId);
   const scopeError = validateCredentialScope({
@@ -104,7 +105,7 @@ export async function classifyGhesPeople(
   let matches: Awaited<ReturnType<typeof userCandidates>> | undefined;
   try {
     if (wanted.length)
-      matches = await userCandidates(target, getMigrationTargetClient(target), wanted);
+      matches = await userCandidates(target, getMigrationTargetClient(target), wanted, revalidate);
   } catch {
     // Only a completed directory traversal can establish absence.
   }

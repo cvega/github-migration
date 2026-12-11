@@ -32,6 +32,7 @@ cancel and restart also require ownership and current migration permission.
 | `GET` | `/api/migrate/events` | Stream events across all migrations |
 | `POST` | `/api/migrate/batches` | Create a migration batch (201). Operators submit the same scoped selection as preview. Launch independently verifies assignments and readiness, groups eligible repositories by default, and returns the owned batch ID in `id`. |
 | `POST` | `/api/migrate/batches/preview` | Preview batch readiness and eligible GHES import groups. Operators submit scoped `projects` entries with `grantId` and `repos`, plus optional batch-level `groupRepositories`. Each selected repository must share the assigned source instance and destination and have current migration permission. |
+| `POST` | `/api/migrate/batches/dry-run` | Check a GHES selection using the same role-specific request as preview. Each repository reports source access, destination name, allowed profile visibility, separate people and team coverage and observed mapping misses. A confirmed problem is blocked. Incomplete evidence makes readiness unavailable. |
 | `GET` | `/api/migrate/batches` | List migration batches |
 | `GET` | `/api/migrate/batches/:id` | Read a batch summary and paginated members |
 | `DELETE` | `/api/migrate/batches/:id` | Request cancellation for active batch members |

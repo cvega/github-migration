@@ -37,6 +37,7 @@ export async function probeGhesName(
   owner: string,
   repo: string,
   signal = AbortSignal.timeout(12000),
+  revalidate?: () => void,
 ): Promise<"available" | "taken" | "unavailable"> {
   if (!/^[a-zA-Z0-9._-]{1,100}$/.test(repo) || repo === "." || repo === "..") return "unavailable";
   const request = { signal, redirect: "manual" as const, retries: 0 };
@@ -48,6 +49,7 @@ export async function probeGhesName(
   } catch (error) {
     if (statusOf(error) !== 404) return "unavailable";
   }
+  revalidate?.();
   // GHES hides private repositories behind a 404. Confirm visibility of every repo in this org.
   try {
     const { data, headers } = await client.orgs.getMembershipForAuthenticatedUser({
