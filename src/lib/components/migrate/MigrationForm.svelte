@@ -107,14 +107,14 @@
 						<div class="flex gap-1 rounded-md bg-gray-800 p-0.5">
 							<button
 								type="button"
-								aria-pressed={form.state.migrationMode === "dry-run"}
+								aria-pressed={form.state.migrationMode === "unlocked"}
 								class="flex-1 rounded px-3 py-1.5 text-xs font-medium transition-colors {form.state
-									.migrationMode === 'dry-run'
+									.migrationMode === 'unlocked'
 									? 'bg-gray-700 text-gray-50'
 									: 'text-gray-400 hover:text-gray-200'}"
-								onclick={() => (form.state.migrationMode = "dry-run")}
+								onclick={() => (form.state.migrationMode = "unlocked")}
 							>
-								Dry Run
+								Keep source unlocked
 							</button>
 							<button
 								type="button"

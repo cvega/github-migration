@@ -272,35 +272,49 @@
 		</aside>
 	</div>
 
+	{#if controller.supportsDryRun}
+		<p class="border-t border-gray-700 px-5 py-3 text-sm text-gray-400 lg:px-7">A dry run checks source access, target names, visibility, and mappings. It does not export or start an import.</p>
+	{/if}
 	<footer
 		class="flex flex-col-reverse gap-3 border-t border-gray-700 bg-gray-900/45 px-5 py-4 sm:flex-row sm:items-center sm:justify-between lg:px-7"
 	>
 		<button
 			type="button"
+			disabled={controller.submitting}
 			onclick={() => controller.goBack()}
 			class="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-gray-600 px-4 text-sm font-medium text-gray-300 transition-colors hover:bg-gray-800 hover:text-gray-50"
 		>
 			<Octicon name="chevron-left" size={16} />
 			Back
 		</button>
-		{#if !blocked && (!left || controller.assignedProjects)}
-		<button
-			type={controller.assignedProjects ? "button" : "submit"}
-			onclick={() => { if (controller.assignedProjects && ready && request) void controller.launchAssigned(request); }}
-			disabled={controller.submitting || (!controller.assignedProjects && !controller.readyForSubmission) || !ready}
-			class="inline-flex h-10 items-center justify-center gap-2 rounded-md px-5 text-sm font-semibold text-white shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 {controller
-				.form.state.migrationMode === 'production'
-				? 'bg-amber-600 hover:bg-amber-500'
-				: 'bg-green-600 hover:bg-green-500'}"
-		>
-			{#if controller.submitting}
-				Starting...
-			{:else}
-				<Octicon name="rocket" size={16} />
-				{preview?.decisions ? "Start migration" : controller.reviewModel.launchLabel}
+		<div class="flex flex-col gap-2 sm:flex-row">
+			{#if controller.supportsDryRun}
+				<button
+					type="button"
+					class="policy-action text-sm font-semibold disabled:opacity-50"
+					disabled={controller.submitting || !request}
+					onclick={() => controller.dryRun()}
+				>{controller.checking ? "Checking…" : "Dry run"}</button>
 			{/if}
-		</button>
-		{/if}
+			{#if !blocked && (!left || controller.assignedProjects)}
+				<button
+					type={controller.assignedProjects ? "button" : "submit"}
+					onclick={() => { if (controller.assignedProjects && ready && request) void controller.launchAssigned(request); }}
+					disabled={controller.submitting || (!controller.assignedProjects && !controller.readyForSubmission) || !ready}
+					class="inline-flex h-10 items-center justify-center gap-2 rounded-md px-5 text-sm font-semibold text-white shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 {controller
+						.form.state.migrationMode === 'production'
+						? 'bg-amber-600 hover:bg-amber-500'
+						: 'bg-green-600 hover:bg-green-500'}"
+				>
+					{#if controller.submitting && !controller.checking}
+						Starting...
+					{:else}
+						<Octicon name="rocket" size={16} />
+						{controller.supportsDryRun || preview?.decisions ? "Start migration" : controller.reviewModel.launchLabel}
+					{/if}
+				</button>
+			{/if}
+		</div>
 	</footer>
 </section>
 

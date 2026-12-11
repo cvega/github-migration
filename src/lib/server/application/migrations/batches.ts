@@ -216,6 +216,11 @@ function dryRunScope(input: Record<string, unknown>, operator?: string) {
     groupRepositories,
     profileRunId,
     targetRepoVisibility,
+    lockSource: body.lockSource,
+    archiveSource: body.archiveSource,
+    skipReleases: body.skipReleases,
+    noSslVerify: body.noSslVerify,
+    directPassthrough: body.directPassthrough,
     sourceApiUrl: resolveEffectiveSourceApiUrl(body),
     items: normalizedBatchRequests(body).map(({ sourceRepo, targetRepo }) => ({
       sourceRepo,

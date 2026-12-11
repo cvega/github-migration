@@ -25,7 +25,7 @@ describe("migration form state", () => {
     expect(form.state).toEqual({
       useSavedOptions: true,
       skipReleases: false,
-      migrationMode: "dry-run",
+      migrationMode: "unlocked",
       directPassthrough: false,
       noSslVerify: false,
       targetRepoVisibility: undefined,

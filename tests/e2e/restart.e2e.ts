@@ -64,7 +64,7 @@ test("confirms ambiguous remote state before offering restart options", async ({
 	}
 	await saved.focus();
 	await page.keyboard.press("Space");
-	await expect(restart.getByRole("button", { name: "Dry Run" })).toHaveAttribute(
+	await expect(restart.getByRole("button", { name: "Keep source unlocked" })).toHaveAttribute(
 		"aria-pressed",
 		"true",
 	);

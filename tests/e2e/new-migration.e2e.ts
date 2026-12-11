@@ -1,3 +1,4 @@
+import { checkWizardDryRun } from "./fixtures/wizard-dry-run";
 import { expect, test } from "@playwright/test";
 
 for (const width of [1280, 390]) {
@@ -88,7 +89,7 @@ for (const width of [1440, 390]) {
     const review = page.getByRole("button",{name:"Continue to readiness"});
     await review.click();
     await expect(page.getByRole("alert")).toContainText("Selection unavailable");
-    const start = page.getByRole("button",{name:"Start batch migration"});
+    const start = page.getByRole("button",{name:"Start migration"});
     await expect(start).toBeDisabled();
     denied = false;
     const back = page.getByRole("button",{name:"Back",exact:true});
@@ -103,6 +104,10 @@ for (const width of [1440, 390]) {
       expect(route.request().postDataJSON()).toEqual({projects,groupRepositories:false});
       await route.fulfill({json:{id:"seed-ghes-decisions-batch"},status:201});
     });
+    if (width === 390) {
+      await checkWizardDryRun(page, { projects, groupRepositories: false });
+      return;
+    }
     await start.click();
     await expect(page).toHaveURL(/migrate\/batches\/seed-ghes-decisions-batch$/);
   });

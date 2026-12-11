@@ -69,7 +69,7 @@ interface SubmissionPlanOptions {
 }
 
 export interface SubmissionPlan {
-  endpoint: "/api/migrate" | "/api/migrate/batches";
+  endpoint: "/api/migrate" | "/api/migrate/batches" | "/api/migrate/batches/dry-run";
   body: Record<string, unknown>;
   destination(id: string): string;
 }
