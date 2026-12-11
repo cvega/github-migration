@@ -6,12 +6,15 @@ import {
 } from "$lib/migrate/batch-imports";
 import type { Migration } from "$lib/migrate/types";
 import { isExecutingMigrationState, isRestartableMigrationState } from "$lib/migration-state";
-import { ownedExecutionGrant } from "$lib/server/application/self-service/jobs";
+import {
+  hasConsistentImportCancelState,
+  hasOtherBatchOwner,
+  ownsImport,
+} from "$lib/server/application/self-service/jobs";
 import { getDb, queryAll } from "$lib/server/core/db";
 import {
   groupedArchiveFailures,
   groupedImportMembers,
-  hasAdmittedImportMembership,
   hasFreshExportCheckpoint,
   hasGroupedMappingCheckpoint,
 } from "$lib/server/migrate/database/grouped-imports";
@@ -32,19 +35,16 @@ const importHead = z
   })
   .describe("batch import head");
 
-function readHeads(batchId: string, owner?: string) {
+function readHeads(batchId: string) {
   return queryAll(
     getDb().query(`SELECT import_number AS number, migration_id AS leader,
     (m.github_migration_id IS NULL AND m.source_export_id IS NULL AND
      (m.pipeline_step IS NULL OR m.pipeline_step IN ('preflight','source_export','source_export_ready'))) AS beforeUpload
     FROM migration_batch_items JOIN migrations m ON m.id = migration_id
     WHERE migration_batch_items.batch_id = ?1 AND import_position = 0
-      AND (?2 IS NULL OR NOT EXISTS (
-        SELECT 1 FROM migrations WHERE batch_id = ?1 AND owner_user_id IS NOT ?2
-      )) ORDER BY import_number`),
+    ORDER BY import_number`),
     importHead,
     batchId,
-    owner ?? null,
   );
 }
 
@@ -196,6 +196,10 @@ function scopedCard(card: BatchImport, leader: string, members: Migration[]): Ba
   const status = review ? "Needs review" : card.status;
   const steps = checkpointSteps(card, phase, status);
   return {
+    actions:
+      card.actions?.canCancel && hasConsistentImportCancelState(members)
+        ? { member: leader, canCancel: true, canRestart: false }
+        : undefined,
     number: card.number,
     status,
     steps,
@@ -226,20 +230,14 @@ export function groupedImportCards(
   owner?: string,
 ): BatchImport[] {
   const reviewNumbers = new Set(reviews.map((entry) => entry.number));
-  const cards = readHeads(batchId, owner)
+  if (owner !== undefined && hasOtherBatchOwner(owner, batchId)) return [];
+  const cards = readHeads(batchId)
     .filter(({ number }) => !reviewNumbers.has(number))
     .flatMap((head) => {
       const members = groupedImportMembers(head.leader).map(getMigration);
       const first = members[0];
       if (!first || !members.every((m): m is Migration => m !== null)) return [];
-      if (
-        owner !== undefined &&
-        (!members.every(
-          (m) => m.batchId === batchId && ownedExecutionGrant(owner, m)?.canMigrate,
-        ) ||
-          !hasAdmittedImportMembership(members))
-      )
-        return [];
+      if (owner !== undefined && !ownsImport(owner, batchId, members)) return [];
       const card = importCard(head, members, first);
       return owner === undefined ? card : scopedCard(card, head.leader, members);
     });

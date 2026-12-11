@@ -395,11 +395,13 @@ export function start(
   return migration;
 }
 
-export function cancel(migrationId: string): boolean {
-  return cancelMembers(migrationId) > 0;
+type CancelPolicy = (members: Migration[], grouped: boolean) => boolean;
+
+export function cancel(migrationId: string, authorize?: CancelPolicy): boolean {
+  return cancelMembers(migrationId, authorize) > 0;
 }
 
-function cancelMembers(id: string): number {
+function cancelMembers(id: string, authorize?: CancelPolicy): number {
   const db = getDb();
   const cancelled = db
     .transaction(() => {
@@ -407,9 +409,10 @@ function cancelMembers(id: string): number {
       const ids = grouped ? groupedImportMembers(id) : [id];
       if (!ids.includes(id)) return [];
       const members = ids.map(getMigration);
+      if (!members.every((member): member is Migration => member !== null)) return [];
+      if (authorize && !authorize(members, grouped)) return [];
       for (const member of members) {
         if (
-          !member ||
           !supportsMigrationTarget(
             member.sourceProvider,
             member.targetPlatform,
@@ -427,8 +430,8 @@ function cancelMembers(id: string): number {
           return [];
       }
       return members.map((member) => {
-        const migrationId = member!.id;
-        const queued = member!.state === "queued";
+        const migrationId = member.id;
+        const queued = member.state === "queued";
         const claim = queued ? claimQueuedMigrationCancellation : claimMigrationCancellation;
         if (!claim(migrationId)) throw new Error("Migration cancellation claim changed");
         const event = insertLifecycleStep(

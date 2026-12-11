@@ -7,12 +7,12 @@ import { expect, type Locator, test } from "@playwright/test";
 // The scenarios seed the same disposable SQLite database.
 test.describe.configure({ mode: "default" });
 
-function seedOperators() {
+function seedOperators(ownedImport = false) {
   const suffix = randomBytes(4).toString("hex").toUpperCase();
   const password = randomBytes(16).toString("hex");
   const fixture = fileURLToPath(new URL("./fixtures/portal-users.ts", import.meta.url));
-  execFileSync("bun", [fixture, suffix], { env: {
-    ...process.env, BITBUCKET_SOURCE_URL: "https://bitbucket.invalid",
+  execFileSync("bun", [fixture, suffix, ...(ownedImport ? ["owned-import"] : [])], { env: {
+    ...process.env, GHES_TARGET_ID: "enterprise", GHES_TARGET_URL: "https://ghes.example/api/v3", GHES_TARGET_ORGS: "", BITBUCKET_SOURCE_URL: "https://bitbucket.invalid",
     BITBUCKET_SOURCE_PROJECTS: "", GHEC_TARGET_ORGS: "test-target-org", PORTAL_TEST_PASSWORD: password,
   } });
   return {suffix,password};
@@ -262,4 +262,46 @@ test("explains an empty compatible target while another target has destinations"
         .run("enterprise", "https://ghes.example/api/v3", "bitbucket-migration-test");
     } finally { db.close(); }
   }
+});
+
+test("assigned owner cancels both repositories from the import card", async ({ browser }, info) => {
+  const { suffix, password } = seedOperators(true);
+  const context = await browser.newContext({ storageState: undefined });
+  try {
+    const page = await context.newPage();
+    await page.goto("/login");
+    await page.getByLabel("Username").fill(`portal-a-${suffix}`);
+    await page.getByLabel("Password").fill(password);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.getByRole("heading", { name: "Profile, map, and migrate" })).toBeVisible();
+    const batchId = `owned-import-${suffix}`;
+    await page.getByRole("navigation", {name:"Primary"}).getByRole("link",{name:/^Migrations/}).click();
+    await page.locator(`a[href="/migrate/batches/${batchId}"]`).click();
+    const card = page.getByRole("article", { name: "Import 1", exact: true });
+    // Wait for the scoped page to refresh its grants after hydration.
+    await page.waitForResponse(response => response.url().includes(`/batches/${batchId}/__data.json`));
+    await card.getByRole("button", { name: /Import 1 Waiting/ }).click();
+    const action = card.getByRole("button", { name: "Cancel import" });
+    const dialog = page.getByRole("dialog");
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await action.focus();
+      await action.scrollIntoViewIfNeeded();
+      await card.screenshot({path:info.outputPath(`owned-card-${width}.png`)});
+      await page.keyboard.press("Enter");
+      await expect(dialog).toContainText("This cancels the whole import (2 repositories).");
+      await expect(dialog.getByRole("button", { name: "Cancel import" })).toBeDisabled();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await page.screenshot({path:info.outputPath(`owned-cancel-${width}.png`)});
+      if (width === 1440) await page.keyboard.press("Escape");
+    }
+    await dialog.getByRole("textbox").fill("cancel");
+    await dialog.getByRole("button", {name:"Cancel import"}).click();
+    await expect(card).toContainText("Cancelled");
+    await expect(action).toHaveCount(0);
+    for (const tag of ["a", "b"]) {
+      const response = await context.request.get(`/api/migrate/${batchId}-${tag}`);
+      expect((await response.json()).state).toBe("cancelled");
+    }
+  } finally { await context.close(); }
 });
