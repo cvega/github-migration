@@ -21,7 +21,7 @@ for (const width of [1280, 390]) {
 		await page.route("**/dry-run/__data.json*", async (route) => {
 			const url = route.request().url();
 			const id = url.includes("/second/") ? "second" : "first";
-			const data = { id, source: "Bitbucket Data Center", targetOrg: "engineering", imports: [[names[0]], [names[1]], names.slice(2)],
+			const data = { id, selectionKey: id, source: "Bitbucket Data Center", targetOrg: "engineering", imports: [[names[0]], [names[1]], names.slice(2)],
 				repositories: id === "first" ? repositories : repositories.map(row => ({ ...row, ...ready })),
 			};
 			const response = await route.fetch();
@@ -42,6 +42,15 @@ for (const width of [1280, 390]) {
 		await expect(page.getByText(/Target name check unavailable.*Team inventory incomplete/)).toBeVisible();
 		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 		if (process.env.IMPORTS_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.IMPORTS_SCREENSHOT_DIR}/dry-run-${width}.png`, fullPage: true });
+		const subset = page.getByRole("button", { name: "Migrate the 2 ready" });
+		await expect(page.getByRole("button", { name: "Migrate all 4" })).toBeDisabled();
+		await page.route("**/api/migrate/batches", async route => {
+			expect(route.request().postDataJSON()).toEqual({ resultId: "first", migrate: "ready", selectionKey: "first" });
+			await route.fulfill({ status: 409 });
+		});
+		await subset.focus();
+		await page.keyboard.press("Enter");
+		await expect(page.getByRole("alert")).toContainText("Could not start");
 		const expand = page.getByRole("button", { name: "Show all" });
 		await expand.focus();
 		await page.keyboard.press("Enter");
@@ -57,5 +66,11 @@ for (const width of [1280, 390]) {
 		await rerun.click();
 		await expect(page).toHaveURL(/\/second\/dry-run$/);
 		await expect(page.getByText("4 of 4 repositories are ready")).toBeVisible();
+		await page.route("**/api/migrate/batches", async route => {
+			expect(route.request().postDataJSON()).toEqual({ resultId: "second", migrate: "all", selectionKey: "second" });
+			await route.fulfill({ json: { id: "started" } });
+		});
+		await page.getByRole("button", { name: "Migrate all 4" }).click();
+		await expect(page).toHaveURL(/\/batches\/started$/);
 	});
 }

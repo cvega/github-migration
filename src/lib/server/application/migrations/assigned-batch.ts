@@ -119,6 +119,7 @@ export async function assignedLaunch(
   userId: string,
   input: Record<string, unknown>,
   checkTarget: typeof targetAdministrationError,
+  validateResult?: () => void,
 ) {
   const denied = () =>
     operationResult({ error: "Migration unavailable for this selection." }, { status: 403 });
@@ -146,6 +147,7 @@ export async function assignedLaunch(
     const batch = enqueueOwnedBatch(userId, requests, groupRepositories !== false, {
       readSize: scope.readSize,
       admit(batchId) {
+        validateResult?.();
         revalidate();
         recordAuditEvent({
           actorUserId: userId,
@@ -168,5 +170,10 @@ export async function assignedLaunch(
 
 export function assignedDryRunScope(userId: string, input: Record<string, unknown>) {
   const selection = assignedSelection.parse(input);
-  return { ...assignedScope(userId, selection.projects), selection };
+  const scope = assignedScope(userId, selection.projects);
+  return {
+    ...scope,
+    body: { ...scope.body, groupRepositories: selection.groupRepositories },
+    selection,
+  };
 }

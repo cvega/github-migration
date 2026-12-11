@@ -805,30 +805,42 @@ export function confirmRestart(migrationId: string, confirmation: string): Migra
   return getMigration(migrationId) as Migration;
 }
 
-function admitSharedBatch(
+function admitGhesBatch(
   batchId: string,
-  groups: NonNullable<ReturnType<typeof planGhesImports>>["imports"],
-  options: CreateMigrationRequest,
+  plan: ReturnType<typeof planGhesImports>,
+  items: ReturnType<typeof normalizedBatchRequests>,
   actor?: string | null,
+  validate?: (batchId: string) => void,
 ) {
-  getDb()
+  const standalone = getDb()
     .transaction(() => {
-      const plan = groups.map((group) =>
+      validate?.(batchId);
+      const insertQueued = (input: CreateMigrationRequest) => {
+        const job = admittedMigration(input, batchId);
+        const { migration } = job;
+        migration.state = "queued";
+        if (plan && !authorizeGroupedMember(migration))
+          throw new TypeError("Shared import member is no longer authorized");
+        insertMigration(migration, !!plan);
+        recordGhesQueueHold(migration);
+        if (input.noSslVerify) auditSourceTlsOverride(migration, "start", "admitted", actor);
+        return job;
+      };
+      if (!plan) return items.map(insertQueued);
+      const groups = plan.imports.map((group) =>
         group.repositories.map(({ sourceRepo, targetRepo, sizeBytes }) => {
-          const { migration } = admittedMigration({ ...options, sourceRepo, targetRepo }, batchId);
-          migration.state = "queued";
-          if (!authorizeGroupedMember(migration))
-            throw new TypeError("Shared import member is no longer authorized");
-          insertMigration(migration, true);
+          const { migration } = insertQueued({ ...items[0]!, sourceRepo, targetRepo });
           updateMigrationSourceSize(migration.id, Math.ceil(sizeBytes / 1024));
-          recordGhesQueueHold(migration);
-          if (options.noSslVerify) auditSourceTlsOverride(migration, "start", "admitted", actor);
           return migration.id;
         }),
       );
-      saveGroupedImportPlan(batchId, plan);
+      saveGroupedImportPlan(batchId, groups);
+      return [];
     })
     .immediate();
+  // A standalone member can claim capacity only after every member has committed.
+  for (const { migration, request } of standalone)
+    activeMigrationRuns.enqueue(migration.id, request);
   drainQueue();
 }
 
@@ -836,6 +848,10 @@ export function startBatch(
   request: BatchMigrationRequest,
   requestedBatchId?: string,
   actorUserId?: string | null,
+  resultAdmission?: {
+    validate(batchId: string): void;
+    readSize: NonNullable<Parameters<typeof planGhesImports>[1]>;
+  },
 ): BatchSummary {
   requireAdmission();
   if (!request.targetProfileId?.trim()) throw new TypeError("Choose a destination for this batch.");
@@ -853,14 +869,18 @@ export function startBatch(
   const plan =
     request.groupRepositories !== false &&
     items.length &&
-    planGhesImports({
-      ...request,
-      sourceProvider: request.sourceProvider ?? "github",
-      sourceApiUrl,
-      targetPlatform: target.platform,
-      items,
-    });
-  if (plan) admitSharedBatch(batchId, plan.imports, items[0]!, actorUserId);
+    planGhesImports(
+      {
+        ...request,
+        sourceProvider: request.sourceProvider ?? "github",
+        sourceApiUrl,
+        targetPlatform: target.platform,
+        items,
+      },
+      resultAdmission?.readSize,
+    );
+  if (plan || resultAdmission)
+    admitGhesBatch(batchId, plan || null, items, actorUserId, resultAdmission?.validate);
   else for (const item of items) start(item, batchId, actorUserId, request.groupRepositories);
   const summary = getBatchSummary(batchId);
   if (!summary) throw new Error("Batch contains no migrations");

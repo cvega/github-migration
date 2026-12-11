@@ -15,6 +15,7 @@ import { migrateStore } from "$lib/server/migrate/database/schema";
 import { getRegisteredMigrationExecutor } from "$lib/server/migrate/executors/registry";
 import { missingArchiveDecisions } from "$lib/server/migrate/ghes/archive-identities";
 import * as sourceRuntime from "$lib/server/migrate/ports/source-runtime";
+import { activeMigrationRuns } from "$lib/server/migrate/runs/active";
 import { setGroupedMemberPolicy } from "$lib/server/migrate/runs/queue";
 import { completeProfileRun, createProfileRun } from "$lib/server/profile/database/runs";
 import { profileStore } from "$lib/server/profile/database/schema";
@@ -885,7 +886,8 @@ test.each(["unavailable", "at-least", "unknown", "active"] as const)(
     using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
     savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
     const call = async (repos: readonly string[]) =>
-      (await (await dryRun(event({ ...request, repos }))).json()).repositories;
+      (await (await dryRun(event({ ...request, groupRepositories: false, repos }))).json())
+        .repositories;
     const [alone] = await call([request.repos[0]]);
     expect(alone).toMatchObject({
       sourceRepo: "acme/z/two",
@@ -983,3 +985,137 @@ test("a saved ungrouped selection shows one import per repository", async () => 
     await load({ params: { id }, locals: { user: { role: "operator", id: "operator" } } } as never),
   ).toMatchObject({ imports: repositories.map((row: { targetRepo: string }) => [row.targetRepo]) });
 });
+
+test("admin standalone result launch rolls back a later member before dispatch", async () => {
+  assignedProjects();
+  using _lookup = emptyDirectory();
+  using _source = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+  using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+  const db = getDb();
+  db.run(
+    "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility','private')",
+  );
+  savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
+  const { id, repositories, selectionKey } = await (
+    await dryRun(event({ ...request, groupRepositories: false }))
+  ).json();
+  expect(repositories.map((row: { status: string }) => row.status)).toEqual(["ready", "ready"]);
+  using enqueue = spyOn(activeMigrationRuns, "enqueue");
+  const executor = getRegisteredMigrationExecutor({ ...request, targetPlatform: "ghes" });
+  using run = spyOn(executor, "run").mockImplementation(async ({ id }) => ({
+    ...getMigration(id!)!,
+    state: "succeeded",
+  }));
+  db.run(`CREATE TEMP TRIGGER refuse_member BEFORE INSERT ON migrations WHEN new.source_repo='one'
+    BEGIN SELECT RAISE(ABORT, 'member refused'); END`);
+  const launch = () => start(event({ resultId: id, selectionKey, migrate: "all" }));
+  expect((await launch()).ok).toBe(false);
+  await Bun.sleep(0);
+  expect(enqueue).not.toHaveBeenCalled();
+  expect(run).not.toHaveBeenCalled();
+  expect(db.query("SELECT count(*) AS n FROM migrations").get()).toEqual({ n: 0 });
+  expect(db.query("SELECT count(*) AS n FROM migration_batch_items").get()).toEqual({ n: 0 });
+  expect(
+    db.query("SELECT count(*) AS n FROM audit_events WHERE action='batch.started'").get(),
+  ).toEqual({ n: 0 });
+  db.run("DROP TRIGGER refuse_member");
+  expect((await launch()).status).toBe(201);
+  await Bun.sleep(0);
+  expect(run).toHaveBeenCalledTimes(2);
+});
+
+test.each(["admin", "operator"])(
+  "result launch admits only the server-checked ready repositories for %s",
+  async (role) => {
+    const projects = assignedProjects();
+    configureOperatorJobPolicy();
+    using _lookup = emptyDirectory();
+    using source = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+    using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+    const db = getDb();
+    db.run(
+      "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility','private')",
+    );
+    db.run(
+      "UPDATE profile_source_inventory_projects SET payload=json_remove(payload,'$.repositorySizeBytes') WHERE run_id='1'",
+    );
+    savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
+    const input = role === "admin" ? request : { projects };
+    const { id, repositories, selectionKey } = await (
+      await dryRun(event(input, role, role))
+    ).json();
+    expect(repositories.map((row: { status: string }) => row.status)).toEqual([
+      "ready",
+      "unavailable",
+    ]);
+    const standalone = await (
+      await dryRun(event({ ...input, groupRepositories: false }, role, role))
+    ).json();
+    expect(standalone.repositories.map((row: { status: string }) => row.status)).toEqual([
+      "ready",
+      "ready",
+    ]);
+    const action = { resultId: id, selectionKey, migrate: "ready" };
+    const launch = () => start(event(action, role, role));
+    expect((await start(event({ ...action, items: request.repos }, role, role))).status).toBe(403);
+    expect((await start(event({ ...action, migrate: "all" }, role, role))).status).toBe(403);
+    expect((await start(event(action, role, "other"))).status).toBe(403);
+    db.run(
+      "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.repositorySizeBytes',json(?)) WHERE run_id='1'",
+      [JSON.stringify({ kind: "exact", value: 1024 })],
+    );
+    expect((await launch()).status).toBe(403);
+    db.run(
+      "UPDATE profile_source_inventory_projects SET payload=json_remove(payload,'$.repositorySizeBytes') WHERE run_id='1'",
+    );
+    source.mockResolvedValueOnce("unreadable");
+    expect((await launch()).status).toBe(409);
+    expect(db.query("SELECT count(*) AS n FROM migrations").get()).toEqual({ n: 0 });
+    const executor = getRegisteredMigrationExecutor({ ...request, targetPlatform: "ghes" });
+    using run = spyOn(executor, "run").mockImplementation(async ({ id }) => ({
+      ...getMigration(id!)!,
+      state: "succeeded",
+    }));
+    const previous = setGroupedMemberPolicy(() => true);
+    try {
+      expect((await launch()).status).toBe(201);
+      expect(db.query("SELECT source_repo,owner_user_id FROM migrations").all()).toEqual([
+        { source_repo: "two", owner_user_id: role === "operator" ? "operator" : null },
+      ]);
+      await Bun.sleep(0);
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+      setGroupedMemberPolicy(previous);
+    }
+  },
+);
+
+test.each(["admin", "operator"])(
+  "result admission rejects changed inventory after probing for %s",
+  async (role) => {
+    const projects = assignedProjects();
+    using _lookup = emptyDirectory();
+    using _source = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+    using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+    const db = getDb();
+    db.run(
+      "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility','private')",
+    );
+    savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
+    const { id, selectionKey } = await (
+      await dryRun(event(role === "admin" ? request : { projects }, role, role))
+    ).json();
+    targetCheck.mockResolvedValueOnce(null).mockImplementationOnce(async () => {
+      db.run(
+        "UPDATE profile_source_inventory_projects SET payload=json_remove(payload,'$.visibility') WHERE run_id='1'",
+      );
+      return null;
+    });
+    const submitted = await start(
+      event({ resultId: id, selectionKey, migrate: "all" }, role, role),
+    );
+    expect(submitted.ok).toBe(false);
+    expect(db.query("SELECT count(*) AS n FROM migrations").get()).toEqual({ n: 0 });
+    expect(db.query("SELECT count(*) AS n FROM migration_batch_items").get()).toEqual({ n: 0 });
+  },
+);

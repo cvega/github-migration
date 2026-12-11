@@ -267,8 +267,9 @@ export function selectedRepositoryProfiles(
     paths.map((path) => [path, typeof runs === "string" ? runs : (runs?.get(path) ?? null)]),
   );
   return queryAll(
-    getDb().query(`SELECT path, identities, runId, visibility FROM (
+    getDb().query(`SELECT path, identities, runId, visibility, exportBytes FROM (
     SELECT i.path, i.identities, i.run_id AS runId, json_extract(i.payload, '$.visibility') AS visibility,
+    CASE WHEN json_extract(i.payload, '$.repositorySizeBytes.kind') = 'exact' THEN json_extract(i.payload, '$.repositorySizeBytes.value') END AS exportBytes,
     row_number() OVER (PARTITION BY i.path ORDER BY r.completed_at DESC, r.id DESC) AS rank
     FROM profile_source_inventory_projects i JOIN profile_runs r ON r.id = i.run_id
     JOIN json_each(?) selected ON selected.key = i.path
@@ -276,7 +277,11 @@ export function selectedRepositoryProfiles(
     AND (? OR r.id = selected.value)
   ) WHERE rank = 1`),
     identityRow
-      .extend({ runId: z.string(), visibility: z.enum(VISIBILITIES).nullable() })
+      .extend({
+        runId: z.string(),
+        visibility: z.enum(VISIBILITIES).nullable(),
+        exportBytes: z.number().int().nonnegative().nullable(),
+      })
       .describe("selected repository profile"),
     JSON.stringify(selected),
     provider,

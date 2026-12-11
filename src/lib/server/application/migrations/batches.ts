@@ -3,19 +3,28 @@ import { type BatchMigrationRequest, parsePaginationParams } from "$lib/migrate/
 import { validateAuthAvailable } from "$lib/server/application/migration-policy";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { isKnownFailure } from "$lib/server/core/known-failure";
+import { peopleWhoLeftPolicy } from "$lib/server/core/people-who-left";
 import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
 import { targetListError } from "$lib/server/core/target-list";
 import { targetAdministrationError } from "$lib/server/core/target-organizations";
-import { admittedVisibility, VisibilityError } from "$lib/server/core/target-visibility";
+import {
+  admittedVisibility,
+  targetVisibility,
+  VisibilityError,
+} from "$lib/server/core/target-visibility";
 import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { normalizedBatchRequests } from "$lib/server/migrate/batch-requests";
 import { listBatchItemsPaginated } from "$lib/server/migrate/database/batches";
 import { saveDryRun, savedDryRun } from "$lib/server/migrate/database/dry-run-results";
+import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
 import { MAX_BYTES, planGhesImports } from "$lib/server/migrate/ghes/import-plan";
 import { startBatch } from "$lib/server/migrate/manager";
 import { resolveEffectiveSourceApiUrl } from "$lib/server/migrate/ports/source-runtime";
 import { batchMigrationSchema, validateBody } from "$lib/server/migrate/schemas";
-import { profiledExportBytes } from "$lib/server/profile/database/inventories";
+import {
+  profiledExportBytes,
+  selectedRepositoryProfiles,
+} from "$lib/server/profile/database/inventories";
 import { findMissingProfileProjectPaths } from "$lib/server/profile/database/repos";
 import { findRepositoriesAwaitingAnalysis } from "$lib/server/profile/database/repository-analysis-runs";
 import { getProfileRun } from "$lib/server/profile/database/runs";
@@ -126,8 +135,25 @@ export async function previewBatch(input: Record<string, unknown>) {
 }
 
 export async function submitBatch(locals: App.Locals, input: Record<string, unknown>) {
+  if ("resultId" in input || "migrate" in input) return launchDryRun(input, locals);
+  return admitBatch(locals, input);
+}
+
+async function admitBatch(
+  locals: App.Locals,
+  input: Record<string, unknown>,
+  resultAdmission?: {
+    validate(): void;
+    readSize: NonNullable<Parameters<typeof planGhesImports>[1]>;
+  },
+) {
   if (locals?.user?.role === "operator")
-    return assignedLaunch(locals.user.id, input, dependencies.targetAdministrationError);
+    return assignedLaunch(
+      locals.user.id,
+      input,
+      dependencies.targetAdministrationError,
+      resultAdmission?.validate,
+    );
   const prepared = await prepareBatch(input);
   if ("failure" in prepared) return prepared.failure;
   const { body } = prepared;
@@ -135,16 +161,25 @@ export async function submitBatch(locals: App.Locals, input: Record<string, unkn
     const policy = await profileDecisions(body);
     const blocked = policy?.decisions.message;
     if (blocked) return operationResult({ error: blocked }, { status: 409 });
+    const audit = (id: string) =>
+      recordOperatorAuditEvent(locals, {
+        action: "batch.started",
+        resourceType: "batch",
+        resourceId: id,
+      });
     const batch = startBatch(
       { ...body, policyPeople: policy?.policyPeople },
       undefined,
       locals?.user?.id ?? null,
+      resultAdmission && {
+        ...resultAdmission,
+        validate: (id) => {
+          resultAdmission.validate();
+          audit(id);
+        },
+      },
     );
-    recordOperatorAuditEvent(locals, {
-      action: "batch.started",
-      resourceType: "batch",
-      resourceId: batch.id,
-    });
+    if (!resultAdmission) audit(batch.id);
     return operationResult(batch, { status: 201 });
   } catch (error) {
     const reason = batchAdmissionError(error);
@@ -224,8 +259,132 @@ function storedSelection(id: string, locals: App.Locals) {
   return { scope, repositories: saved.repositories };
 }
 
+type StoredScope = ReturnType<typeof storedSelection>["scope"];
+
+function boundSize(runs: StoredScope["runs"]): NonNullable<Parameters<typeof planGhesImports>[1]> {
+  return (provider, api, path) =>
+    profiledExportBytes(provider, api, path, runs instanceof Map ? runs.get(path) : runs);
+}
+
+// API observations belong to the saved check. Grouping uses the current bound size,
+// just like the planner. Bind the button to the displayed subset if those sizes change.
+function sizedResult<T extends ReturnType<typeof savedDryRun>["repositories"][number]>(
+  scope: StoredScope,
+  rows: T[],
+) {
+  const { body, runs } = scope;
+  const api = resolveEffectiveSourceApiUrl(body);
+  const readSize = boundSize(runs);
+  const repositories = rows.map((row) => {
+    const exportSizeUnknown =
+      body.groupRepositories !== false &&
+      readSize(body.sourceProvider ?? "github", api, row.sourceRepo) === null;
+    return {
+      ...row,
+      exportSizeUnknown,
+      status: exportSizeUnknown && row.status === "ready" ? ("unavailable" as const) : row.status,
+    };
+  });
+  const ready = repositories.filter((row) => row.status === "ready").map((row) => row.targetRepo);
+  return { repositories, selectionKey: Bun.SHA256.hash(JSON.stringify(ready), "hex") };
+}
+
+function readySelection(scope: StoredScope, ready: Set<string>) {
+  const { selection } = scope;
+  if ("projects" in selection) {
+    const projects = selection.projects
+      .map((project) => ({
+        ...project,
+        repos: project.repos.filter((repo) => ready.has(repo)),
+      }))
+      .filter((project) => project.repos.length);
+    return { ...selection, projects };
+  }
+  return { ...selection, items: selection.items.filter((item) => ready.has(item.targetRepo)) };
+}
+
+function launchEvidence(scope: StoredScope) {
+  const { body, runs } = scope;
+  const api = resolveEffectiveSourceApiUrl(body);
+  const target = requireMigrationTargetProfile(body.targetProfileId);
+  const profiles = selectedRepositoryProfiles(
+    body.sourceProvider ?? "github",
+    api,
+    normalizedBatchRequests(body).map((item) => item.sourceRepo),
+    runs,
+  );
+  return JSON.stringify([
+    scope.binding,
+    profiles,
+    targetVisibility(target),
+    peopleWhoLeftPolicy(target),
+    listIdentityMappings(target.apiUrl, body.targetOrg, new URL(api).origin),
+  ]);
+}
+
+async function launchDryRun(input: Record<string, unknown>, locals: App.Locals) {
+  const denied = () =>
+    operationResult(
+      { error: "Migration unavailable for this dry run. Check access and run the checks again." },
+      { status: 403 },
+    );
+  const { resultId, migrate } = input;
+  if (
+    typeof resultId !== "string" ||
+    (migrate !== "ready" && migrate !== "all") ||
+    Object.keys(input).length !== 3
+  )
+    return denied();
+  try {
+    const resolve = () => storedSelection(resultId, locals);
+    const { scope, repositories: saved } = resolve();
+    const { repositories, selectionKey } = sizedResult(scope, saved);
+    if (input.selectionKey !== selectionKey) return denied();
+    const ready = new Set(
+      repositories.filter((r) => r.status === "ready").map((r) => r.targetRepo),
+    );
+    if (!ready.size || (migrate === "all" && ready.size !== repositories.length)) return denied();
+    const selection = readySelection(scope, ready);
+    const binding = launchEvidence(scope);
+    const validate = () => {
+      if (launchEvidence(resolve().scope) !== binding) throw new Error("Dry run selection changed");
+    };
+    const operator = locals?.user?.role === "operator" ? locals.user.id : undefined;
+    const subset = dryRunScope(selection, operator);
+    if ("failure" in subset || (await dependencies.targetAdministrationError(subset.body)))
+      return denied();
+    validate();
+    const { body, runs } = subset;
+    const checks = await repositoryReadiness(
+      body,
+      requireMigrationTargetProfile(body.targetProfileId),
+      resolveEffectiveSourceApiUrl(body),
+      runs,
+      () => {
+        if (resolve().scope.binding !== scope.binding) throw new Error("Dry run selection changed");
+      },
+    );
+    validate();
+    if (
+      !("repositories" in checks.data) ||
+      checks.data.repositories.some((r) => r.status !== "ready")
+    )
+      return operationResult(
+        { error: "Readiness changed. Run the dry run again." },
+        { status: 409 },
+      );
+    return await admitBatch(locals, selection, {
+      validate,
+      readSize: boundSize(runs),
+    });
+  } catch {
+    return denied();
+  }
+}
+
 export function loadDryRun(id: string, locals: App.Locals) {
-  const { scope, repositories } = storedSelection(id, locals);
+  const { scope, repositories: saved } = storedSelection(id, locals);
+  const { repositories, selectionKey } = sizedResult(scope, saved);
   const { body, selection, runs } = scope;
   const { targetOrg } = body;
   const sourceProvider = body.sourceProvider ?? "github";
@@ -234,27 +393,21 @@ export function loadDryRun(id: string, locals: App.Locals) {
   let imports: string[][] | null = null;
   if (selection.groupRepositories === false) {
     imports = repositories.map(({ targetRepo }) => [targetRepo]);
-  } else {
-    try {
-      const plan = planGhesImports(
-        {
-          sourceProvider,
-          sourceApiUrl,
-          targetPlatform: "ghes",
-          targetOrg,
-          items: repositories,
-        },
-        (provider, api, path) =>
-          profiledExportBytes(provider, api, path, runs instanceof Map ? runs.get(path) : runs),
-      );
-      imports =
-        plan?.imports.map((group) => group.repositories.map((row) => row.targetRepo!)) ?? null;
-    } catch (error) {
-      // An unknown size prevents grouping, but the saved API checks are still useful.
-      if (!isKnownFailure(error) || error.code !== "export-preflight") throw error;
-    }
+  } else if (!repositories.some((row) => row.exportSizeUnknown)) {
+    const plan = planGhesImports(
+      {
+        sourceProvider,
+        sourceApiUrl,
+        targetPlatform: "ghes",
+        targetOrg,
+        items: repositories,
+      },
+      boundSize(runs),
+    );
+    imports =
+      plan?.imports.map((group) => group.repositories.map((row) => row.targetRepo!)) ?? null;
   }
-  return { id, repositories, source, targetOrg, imports };
+  return { id, repositories, selectionKey, source, targetOrg, imports };
 }
 
 export async function dryRunBatch(input: Record<string, unknown>, locals: App.Locals) {
@@ -290,7 +443,7 @@ export async function dryRunBatch(input: Record<string, unknown>, locals: App.Lo
     revalidate();
     if (!("repositories" in result.data)) return result;
     const id = saveDryRun(locals?.user?.id ?? null, selection, route, result.data.repositories);
-    return operationResult({ id, repositories: result.data.repositories });
+    return operationResult({ id, ...sizedResult(scope, result.data.repositories) });
   } catch {
     return denied();
   }

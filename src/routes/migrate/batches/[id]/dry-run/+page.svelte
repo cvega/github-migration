@@ -10,6 +10,7 @@
 	const total = $derived(data.repositories.length);
 	const ready = $derived(data.repositories.filter((row) => row.status === "ready").length);
 	const attention = $derived([
+		data.repositories.some((row) => row.exportSizeUnknown) && "profiled export sizes",
 		data.repositories.some((r) => r.source !== "readable") && "source access",
 		data.repositories.some((r) => r.targetName !== "available") && "target names",
 		data.repositories.some((r) => r.visibility !== "allowed") && "visibility",
@@ -17,27 +18,27 @@
 		data.repositories.some((r) => r.teams.missing || r.teams.coverage !== "exact") && "team mappings",
 	].filter(Boolean).join(", "));
 	let expanded = $state<Record<number, boolean>>({});
-	let pending = $state(false);
+	let pending = $state<"rerun" | "ready" | "all" | null>(null);
 	let failure = $state("");
 
-	async function rerun() {
+	async function submit(action: "rerun" | "ready" | "all") {
 		if (pending) return;
-		pending = true;
+		pending = action;
 		failure = "";
 		try {
-			const response = await fetch("/api/migrate/batches/dry-run", {
+			const response = await fetch(action === "rerun" ? "/api/migrate/batches/dry-run" : "/api/migrate/batches", {
 				method: "POST", headers: { "content-type": "application/json" },
-				body: JSON.stringify({ resultId: data.id }),
+				body: JSON.stringify({ resultId: data.id, ...(action !== "rerun" && { migrate: action, selectionKey: data.selectionKey }) }),
 			});
 			if (!response.ok) throw new Error();
 			const result = await response.json();
 			if (typeof result.id !== "string" || !result.id) throw new Error();
-			await goto(`/migrate/batches/${encodeURIComponent(result.id)}/dry-run`);
+			await goto(`/migrate/batches/${encodeURIComponent(result.id)}${action === "rerun" ? "/dry-run" : ""}`);
 			expanded = {};
 		} catch {
-			failure = "Could not repeat the dry run. Check your access and try again.";
+			failure = action !== "rerun" ? "Could not start this migration. Run the dry run again to check readiness and access." : "Could not repeat the dry run. Check your access and try again.";
 		} finally {
-			pending = false;
+			pending = null;
 		}
 	}
 </script>
@@ -58,7 +59,11 @@
 				<h2 class="text-lg font-semibold">{ready} of {total} {total === 1 ? "repository is" : "repositories are"} ready</h2>
 				<p class="text-sm text-gray-400">{attention ? `Check ${attention}.` : "All checks passed."}</p>
 			</div>
-			<CompactButton onclick={rerun} disabled={pending}><Octicon name="sync" size={16} class="mr-1" />{pending ? "Checking…" : "Dry run again"}</CompactButton>
+			<div class="flex flex-wrap gap-2 [&_button:disabled]:cursor-default [&_button:disabled]:opacity-50">
+				<CompactButton onclick={() => submit("rerun")} disabled={!!pending}><Octicon name="sync" size={16} class="mr-1" />{pending === "rerun" ? "Checking…" : "Dry run again"}</CompactButton>
+				<CompactButton disabled={!!pending || ready === 0} onclick={() => submit("ready")}>{pending === "ready" ? "Starting…" : `Migrate the ${ready} ready`}</CompactButton>
+				<CompactButton disabled={!!pending || ready !== total} onclick={() => submit("all")}>{pending === "all" ? "Starting…" : `Migrate all ${total}`}</CompactButton>
+			</div>
 			{#if failure}<p role="alert" class="w-full text-sm text-red-400">{failure}</p>{/if}
 		</div>
 		<p class="mt-2 text-sm text-gray-400">A dry run doesn’t export, so a problem that only shows while exporting or importing still shows in the real run, which checks the archive before upload.</p>
