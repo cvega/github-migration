@@ -167,6 +167,6 @@ export async function assignedLaunch(
 }
 
 export function assignedDryRunScope(userId: string, input: Record<string, unknown>) {
-  const { projects } = assignedSelection.parse(input);
-  return assignedScope(userId, projects);
+  const selection = assignedSelection.parse(input);
+  return { ...assignedScope(userId, selection.projects), selection };
 }

@@ -69,9 +69,9 @@ afterEach(() => {
   closeStore();
 });
 
-function event(body: unknown, role = "admin") {
+function event(body: unknown, role = "admin", id = role === "operator" ? role : undefined) {
   return {
-    locals: { authEnabled: true, user: { role, id: role === "operator" ? role : undefined } },
+    locals: { authEnabled: true, user: { role, id } },
     request: new Request("http://localhost/api/migrate/batches/preview", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -901,3 +901,69 @@ test.each(["unavailable", "at-least", "unknown", "active"] as const)(
     );
   },
 );
+
+test("saved dry runs bind ownership and current grants on read and rerun", async () => {
+  const projects = assignedProjects();
+  using _lookup = emptyDirectory();
+  using source = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+  using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+  const result = await (await dryRun(event({ projects }, "operator"))).json();
+  expect(result.id).toEqual(expect.any(String));
+  const { load } = await import("../../../../migrate/batches/[id]/dry-run/+page.server");
+  const read = (id: string) =>
+    load({ params: { id: result.id }, locals: { user: { role: "operator", id } } } as never);
+  expect(await read("operator")).toMatchObject({
+    id: result.id,
+    repositories: result.repositories,
+  });
+  expect(() => read("another")).toThrow();
+  const rerun = () => dryRun(event({ resultId: result.id }, "operator"));
+  const repeated = await (await rerun()).json();
+  expect(repeated.id).toEqual(expect.any(String));
+  expect(repeated.id).not.toBe(result.id);
+  expect((await dryRun(event({ resultId: result.id }, "operator", "another"))).status).toBe(403);
+  source.mockImplementationOnce(async () => {
+    getDb().run("UPDATE dry_run_results SET owner=? WHERE id=?", ["another", repeated.id]);
+    return "readable";
+  });
+  expect((await dryRun(event({ resultId: repeated.id }, "operator"))).status).toBe(403);
+  expect((await dryRun(event({ resultId: result.id }, "admin"))).status).toBe(403);
+  source.mockImplementationOnce(async () => {
+    getDb().run("UPDATE self_service_grants SET can_migrate=0");
+    return "readable";
+  });
+  expect((await rerun()).status).toBe(403);
+  expect(() => read("operator")).toThrow();
+  expect((await rerun()).status).toBe(403);
+  expect(getDb().query("SELECT count(*) AS n FROM dry_run_results").get()).toEqual({ n: 2 });
+  expect(getDb().query("SELECT count(*) AS n FROM migrations").get()).toEqual({ n: 0 });
+});
+
+test("administrator result reload and rerun use only the admitted selection", async () => {
+  using _lookup = emptyDirectory();
+  using source = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+  using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+  const { id } = await (
+    await dryRun(
+      event({ ...request, extra: "private-marker", lockSource: false }, "admin", "admin"),
+    )
+  ).json();
+  const row = getDb().query("SELECT * FROM dry_run_results WHERE id=?").get(id);
+  expect(JSON.stringify(row)).not.toMatch(/private-marker|lockSource|synthetic-admin/);
+  const { load } = await import("../../../../migrate/batches/[id]/dry-run/+page.server");
+  const read = () =>
+    load({
+      params: { id },
+      locals: { authEnabled: true, user: { id: "admin", role: "admin" } },
+    } as never);
+  expect(await read()).toMatchObject({ id });
+  expect(
+    (await dryRun(event({ resultId: id, repos: ["other/repo"] }, "admin", "admin"))).status,
+  ).toBe(403);
+  expect((await dryRun(event({ resultId: id }, "admin", "admin"))).status).toBe(200);
+  source.mockClear();
+  getDb().run("UPDATE dry_run_results SET observations='[{}]' WHERE id=?", [id]);
+  expect(() => read()).toThrow();
+  expect((await dryRun(event({ resultId: id }, "admin", "admin"))).status).toBe(403);
+  expect(source).not.toHaveBeenCalled();
+});
