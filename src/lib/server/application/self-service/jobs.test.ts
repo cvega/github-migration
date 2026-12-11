@@ -879,3 +879,106 @@ test("owned import results require the complete admitted group and current assig
   db.run("DELETE FROM migration_batch_items WHERE source_repo='next'");
   expect(page().imports).toBeUndefined();
 });
+
+function queuedOwnedImport() {
+  getDb().run(`INSERT INTO migrations(id,source_api_url,source_org,source_repo,target_org,target_repo,target_platform,state,started_at)
+    VALUES ('blocker','https://gitlab.example','SRC','busy','dest','busy','ghes','running','now')`);
+  return submitOwnedImport("gitlab").batch;
+}
+
+function operatorCancel(id: string, owner = "alice") {
+  return cancelRoute({
+    params: { id },
+    locals: { user: { id: owner, role: "operator" } },
+  } as never);
+}
+
+test("scoped card exposes whole-import cancel and DELETE cancels both members once", async () => {
+  const { batchId, jobIds } = queuedOwnedImport();
+  const detail = () =>
+    batchDetail(batchId, new URLSearchParams(), {
+      user: { id: "alice", role: "operator" },
+    } as App.Locals);
+  expect(detail().imports?.[0]?.actions).toEqual({
+    member: jobIds[0]!,
+    canCancel: true,
+    canRestart: false,
+  });
+  expect((await operatorCancel(jobIds[0]!)).status).toBe(200);
+  expect(jobIds.map((id) => getMigration(id)?.state)).toEqual(["cancelled", "cancelled"]);
+  expect(detail().imports?.[0]?.actions).toBeUndefined();
+  expect((await operatorCancel(jobIds[0]!)).status).toBe(404);
+});
+
+test.each([
+  ["other caller", "", "bob"],
+  ["revoked grant", "UPDATE self_service_grants SET can_migrate=0 WHERE user_id='alice'", "alice"],
+  [
+    "partial inventory",
+    "DELETE FROM profile_source_inventory_projects WHERE path='SRC/next'",
+    "alice",
+  ],
+  ["mixed owners", "UPDATE migrations SET owner_user_id='bob' WHERE source_repo='next'", "alice"],
+  ["forged route", "UPDATE migrations SET target_org='other' WHERE source_repo='next'", "alice"],
+  ["missing index", "DELETE FROM migration_batch_items WHERE source_repo='repo'", "alice"],
+  [
+    "forged order",
+    "UPDATE migration_batch_items SET import_position=5 WHERE source_repo='repo'",
+    "alice",
+  ],
+  [
+    "position gap",
+    "UPDATE migration_batch_items SET import_position=5 WHERE source_repo='next'",
+    "alice",
+  ],
+  [
+    "mixed batch",
+    "UPDATE migrations SET batch_id=(SELECT batch_id FROM migrations WHERE source_repo='next') WHERE id='blocker'",
+    "alice",
+  ],
+  [
+    "nonleader appliance checkpoint",
+    `INSERT INTO ghes_import_jobs(id,migration_id,phase,ghes_import_id,created_at,updated_at)
+    SELECT 'unexpected',id,'importing','guid','now','now' FROM migrations WHERE source_repo='next'`,
+    "alice",
+  ],
+  ["stopped member", "UPDATE migrations SET state='failed' WHERE source_repo='next'", "alice"],
+])("whole-import DELETE denies %s without changing any member", async (_, sql, user) => {
+  const { jobIds } = queuedOwnedImport();
+  if (sql) getDb().run(sql);
+  const states = () => jobIds.map((id) => getMigration(id)?.state);
+  const before = states();
+  for (const id of jobIds) {
+    const response = await operatorCancel(id, user);
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "Migration is unavailable for cancellation" });
+  }
+  expect(states()).toEqual(before);
+});
+
+test("owner cancellation of an executing import preserves an unknown appliance outcome", async () => {
+  const { batch, run } = submitOwnedImport("gitlab");
+  const leader = batch.jobIds[0]!;
+  const stopped = Promise.withResolvers<never>();
+  run.mockImplementationOnce(async () => stopped.promise);
+  await Bun.sleep(0);
+  expect(run).toHaveBeenCalledTimes(1);
+  getDb().run(
+    `INSERT INTO ghes_import_jobs(id,migration_id,phase,ghes_import_id,created_at,updated_at)
+    VALUES ('active',?,'importing','guid','now','now')`,
+    [leader],
+  );
+  expect((await operatorCancel(batch.jobIds[1]!)).status).toBe(200);
+  expect(batch.jobIds.map((id) => getMigration(id)?.state)).toEqual(["cancelling", "cancelling"]);
+  stopped.reject(new Error("Remote response lost"));
+  await Bun.sleep(0);
+  expect(batch.jobIds.map((id) => getMigration(id)?.state)).toEqual([
+    "reconciliation_required",
+    "reconciliation_required",
+  ]);
+  expect(
+    getDb()
+      .query("SELECT phase,ghes_import_id FROM ghes_import_jobs WHERE migration_id=?")
+      .get(leader),
+  ).toEqual({ phase: "importing", ghes_import_id: "guid" });
+});

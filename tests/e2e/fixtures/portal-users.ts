@@ -6,6 +6,11 @@ import { settleProfileInventoryRun } from "../../../src/lib/server/profile/datab
 import { createProfileRun } from "../../../src/lib/server/profile/database/runs";
 import { assignGrant, configuredGrantSource } from "../../../src/lib/server/application/self-service/grants";
 
+import { bindOwnedImport, saveGroupedImportPlan } from "../../../src/lib/server/migrate/database/grouped-imports";
+import { insertMigration } from "../../../src/lib/server/migrate/database/migrations";
+import { newMigrationRecord } from "../../../src/lib/server/migrate/migration-record";
+import { requireMigrationTargetProfile } from "../../../src/lib/server/core/targets";
+
 const suffix = process.argv[2];
 const password = process.env.PORTAL_TEST_PASSWORD;
 if (!suffix || !password) throw new Error("Missing test identity");
@@ -46,5 +51,25 @@ for (const tag of ["a", "b"]) {
     .run(username, admin.id, sourceProvider, sourceApiUrl, namespace, repo, targetOrg, repo, timestamp, timestamp);
   db.query(`INSERT INTO events (migration_id,event_type,phase,payload,created_at)
     VALUES (?, 'step','IMPORTING_GIT','{"message":"private-provider-diagnostic"}',?)`).run(username, timestamp);
+}
+if (process.argv[3] === "owned-import") {
+  const owner = findUserByUsername(`portal-a-${suffix}`)!;
+  const targetProfile = requireMigrationTargetProfile("enterprise");
+  const batchId = `owned-import-${suffix}`;
+  const targetOrg = "bitbucket-migration-test";
+  getDb().transaction(() => {
+    const members = ["a", "b"].map(tag => {
+      const namespace = `PORTAL${tag.toUpperCase()}${suffix}`;
+      assignGrant(admin.id, owner.id, { sourceProvider, sourceApiUrl, namespace, targetOrg, targetProfileId: targetProfile.id, canMigrate: true });
+      const migration = newMigrationRecord({ id: `${batchId}-${tag}`, batchId, state: "pending",
+        sourceProvider, sourceApiUrl, sourceRepo: `${namespace}/private-${tag}`, targetOrg, targetProfile });
+      migration.ownerUserId = owner.id;
+      migration.state = "queued";
+      insertMigration(migration);
+      return migration;
+    });
+    bindOwnedImport(members);
+    saveGroupedImportPlan(batchId, [members.map(m => m.id)]);
+  }).immediate();
 }
 closeStore();

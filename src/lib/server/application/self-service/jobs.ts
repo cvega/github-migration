@@ -5,10 +5,16 @@ import { MAX_PROFILE_PLAN_REPOS } from "$lib/profile/migration-plan";
 import type { Visibility } from "$lib/repository-visibility";
 import { checkMigrationAdmission } from "$lib/server/application/migration-policy";
 import { recordAuditEvent } from "$lib/server/core/auth/audit";
+import { getDb } from "$lib/server/core/db";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
-import { isGroupedImportMember } from "$lib/server/migrate/database/grouped-imports";
+import {
+  hasAdmittedImportMembership,
+  isGroupedImportMember,
+} from "$lib/server/migrate/database/grouped-imports";
 import {
   getOwnedMigration,
+  hasContradictoryRouteEvidence,
+  hasSavedRemoteWork,
   requiresManualImportReview,
 } from "$lib/server/migrate/database/migrations";
 import {
@@ -162,8 +168,53 @@ export function submitOwnBatch(
   return batch;
 }
 
+export function hasOtherBatchOwner(owner: string, batchId: string): boolean {
+  return !!getDb()
+    .query("SELECT 1 FROM migrations WHERE batch_id=? AND owner_user_id IS NOT ? LIMIT 1")
+    .get(batchId, owner);
+}
+
+export function ownsImport(owner: string, batchId: string, members: Migration[]): boolean {
+  const leader = members[0];
+  // A scoped import has every admitted slot, including position zero for its card.
+  return (
+    !!leader &&
+    members.every((m) => m.batchId === batchId && ownedExecutionGrant(owner, m)?.canMigrate) &&
+    hasAdmittedImportMembership(members) &&
+    !!getDb()
+      .query(`SELECT 1 FROM migration_batch_items WHERE batch_id=? AND import_number=(
+      SELECT import_number FROM migration_batch_items WHERE migration_id=?)
+      GROUP BY import_number HAVING count(*)=? AND min(import_position)=0 AND max(import_position)=?-1`)
+      .get(batchId, leader.id, members.length, members.length)
+  );
+}
+
+export function hasConsistentImportCancelState(members: Migration[]): boolean {
+  return members.every(
+    (m, index) =>
+      m.state === members[0]?.state &&
+      !hasContradictoryRouteEvidence(m.id) &&
+      (index === 0 || !hasSavedRemoteWork(m.id)),
+  );
+}
+
+function mayCancelMembers(owner: string, members: Migration[], grouped: boolean) {
+  const first = members[0];
+  if (!first) return false;
+  if (!grouped)
+    return (
+      !!ownedExecutionGrant(owner, first)?.canMigrate && isCancellableMigrationState(first.state)
+    );
+  return (
+    !!first.batchId &&
+    !hasOtherBatchOwner(owner, first.batchId) &&
+    ownsImport(owner, first.batchId, members) &&
+    hasConsistentImportCancelState(members)
+  );
+}
+
 export function cancelOwnJob(userId: string, id: string): boolean {
-  if (!ownJobActions(userId, id).canCancel || !cancel(id)) return false;
+  if (!cancel(id, (members, grouped) => mayCancelMembers(userId, members, grouped))) return false;
   recordAuditEvent({
     actorUserId: userId,
     action: "operator.migration.cancelled",
