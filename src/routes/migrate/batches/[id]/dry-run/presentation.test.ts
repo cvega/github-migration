@@ -7,6 +7,7 @@ test("unplanned repositories retain every known problem and incomplete observati
     repositories: [
       {
         sourceRepo: "platform/tools",
+        exportSizeUnknown: true,
         targetRepo: "tools",
         source: "unreadable",
         targetName: "taken",
@@ -26,5 +27,6 @@ test("unplanned repositories retain every known problem and incomplete observati
     "Team inventory unavailable",
     "At least 1 person to map",
     "People inventory incomplete",
+    "Profiled export size unavailable",
   ]);
 });

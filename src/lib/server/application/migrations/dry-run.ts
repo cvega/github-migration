@@ -38,7 +38,9 @@ function peopleCheck(profile: Profile | undefined, decisions: Map<string, People
 
 type Probe = Awaited<ReturnType<typeof probeRepositories>>[number];
 
-function status(check: Probe & ReturnType<typeof profileChecks>) {
+function status(
+  check: Probe & ReturnType<typeof profileChecks>,
+): "ready" | "unavailable" | "blocked" {
   if (
     check.source === "unreadable" ||
     check.targetName === "taken" ||

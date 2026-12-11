@@ -25,6 +25,7 @@ function repositoryResult(row: Repository) {
   if (row.visibility === "unavailable") reasons.push("Source visibility unavailable");
   if (row.people.lookupUnavailable) reasons.push("People lookup unavailable");
   reasons.push(...mappingReasons("teams", row.teams), ...mappingReasons("people", row.people));
+  if (row.exportSizeUnknown) reasons.push("Profiled export size unavailable");
   return { ...row, reasons };
 }
 
