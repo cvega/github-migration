@@ -322,6 +322,85 @@ describe("profile mapping drafts", () => {
     displayName: login,
     email: `${login}@example.com`,
   });
+  test("bulk approval rechecks the reviewed ghost decision before saving", async () => {
+    const repo = "platform/allowed/a";
+    seedProfile(
+      [repo],
+      [
+        {
+          people: {
+            kind: "exact",
+            records: [
+              { ...person("former"), sourceState: "left" },
+              { ...person("unknown"), sourceState: "unknown" },
+            ],
+          },
+          teams: {
+            kind: "exact",
+            records: ["Platform", "Ops", "Private"].map((name) => ({
+              sourceIdentity: mappingKey(api, name),
+              displayName: name,
+            })),
+          },
+        },
+      ],
+    );
+    const target = targets.requireMigrationTargetProfile("ghes");
+    savePeopleWhoLeftPolicy(target, "ghost");
+    const url = new URL(
+      "http://localhost/mannequins?target=ghes&org=server-org&provider=gitlab&sourceOrigin=https://gitlab.example",
+    );
+    url.searchParams.append("repo", repo);
+    const locals = { authEnabled: false };
+    const client = spyOn(targets, "getMigrationTargetClient").mockImplementation(
+      () =>
+        ({
+          users: { list: async () => ({ data: [], headers: {} }) },
+          teams: {
+            getByName: async ({ team_slug }: { team_slug: string }) => {
+              if (team_slug === "ops") return { data: { slug: "ops" } };
+              throw Object.assign(new Error(), { status: team_slug === "private" ? 503 : 404 });
+            },
+          },
+        }) as never,
+    );
+    try {
+      const review = (await load({ url, locals } as never)).review;
+      expect(review?.rows.map((r) => [r.group, r.targetLogin])).toEqual([
+        ["Left the company", "ghost"],
+        ["Needs your choice", null],
+        ["Teams", "platform"],
+        ["Teams", "ops"],
+        ["Teams", null],
+      ]);
+      const post = (intent: string) => {
+        const body = new FormData();
+        body.set("intent", intent);
+        return actions.approveSuggestions!({
+          url,
+          locals,
+          request: new Request(url, { method: "POST", body }),
+        } as never);
+      };
+      url.searchParams.append("repo", "other/repo");
+      await expect(post(review!.intent)).rejects.toThrow();
+      url.searchParams.set("repo", repo);
+      savePeopleWhoLeftPolicy(target, "suspended");
+      expect(await post(review!.intent)).toMatchObject({ status: 409 });
+      expect(decisions("server-org", kind)).toEqual({});
+      savePeopleWhoLeftPolicy(target, "ghost");
+      expect(await post(review!.intent)).toEqual({ success: "Approved 3 suggestions." });
+      expect(decisions("server-org", kind)).toEqual({
+        [person("former").sourceIdentity]: ["ghost", "map", "approved"],
+      });
+      expect(decisions("server-org", kind + ":team")).toEqual({
+        [mappingKey(api, "Platform")]: ["platform", "create", "approved"],
+        [mappingKey(api, "Ops")]: ["ops", "map", "approved"],
+      });
+    } finally {
+      client.mockRestore();
+    }
+  });
   test.each(["active", "left"] as const)(
     "classifies only selected people and preserves contradictory %s evidence",
     async (first) => {

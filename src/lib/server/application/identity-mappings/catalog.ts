@@ -13,9 +13,12 @@ import {
 } from "$lib/server/migrate/database/identity-mappings";
 import { savedReclaimStatuses } from "$lib/server/migrate/database/reclaim-observations";
 import { isIdentitySourceKind } from "$lib/server/migrate/identity-input";
+import { latestSourceReports } from "$lib/server/profile/database/runs";
 import { BITBUCKET_CLOUD_API_URL, sourceEditionLabel } from "$lib/source/editions";
 import { mappingParts, mappingSource } from "$lib/source/mapping-key";
+import { groupedImportProvider } from "$lib/source-provider";
 import { configuredMappingSources, ghesSources } from "./mapping-sources";
+import { authorizedRepositories } from "./profile-draft";
 
 function selectedOrganization(url: URL, organizations: string[]): string | null {
   const requested = url.searchParams.get("org");
@@ -139,6 +142,16 @@ function listedMappings(
   return { identityMappings, pendingElsewhere };
 }
 
+function reviewReports(target: TargetProfile, organization: string | null) {
+  if (target.platform !== "ghes" || !organization) return [];
+  const sources = ghesSources().filter((s) => groupedImportProvider(s.provider, "ghes", s.apiUrl));
+  return latestSourceReports(null).filter(
+    (r) =>
+      sources.some((s) => s.provider === r.sourceProvider && s.apiUrl === r.sourceApiUrl) &&
+      authorizedRepositories(r, target, organization, false)?.length,
+  );
+}
+
 export async function identityMappingSummary(url: URL) {
   const targets = getListedTargets();
   const cloud = getListedTarget("ghec");
@@ -164,8 +177,8 @@ export async function identityMappingSummary(url: URL) {
     target: target.id,
     organization,
   });
-
   return {
+    reports: reviewReports(target, organization),
     reclaimStatuses:
       target.platform === "ghec"
         ? Object.fromEntries(

@@ -46,7 +46,7 @@ function peopleWhoLeft(people: People, source: string, host: string) {
     };
 }
 
-function teamDecisions(
+export function undecidedTeams(
   targetApi: string,
   org: string,
   provider: "gitlab" | "bitbucket-server",
@@ -73,7 +73,7 @@ function teamDecisions(
           : (row?.teams.records.map((t) => t.sourceIdentity) ?? []),
       )
       .filter((key) => !approvedTeams.has(key)),
-  ).size;
+  );
   return {
     teams,
     exact: rows.length === paths.size && rows.every((row) => row?.teams.kind === "exact"),
@@ -109,7 +109,7 @@ export async function profileDecisions(body: BatchMigrationRequest | CreateMigra
     paths,
     body.profileRunId,
   );
-  const { teams, exact } = teamDecisions(
+  const { teams: keys, exact } = undecidedTeams(
     target.apiUrl,
     body.targetOrg,
     provider,
@@ -117,6 +117,7 @@ export async function profileDecisions(body: BatchMigrationRequest | CreateMigra
     paths,
     body.profileRunId,
   );
+  const teams = keys.size;
   const complete = classified.status === "exact" && exact;
   const { policyPeople, missing } = admittedPeople(classified.people);
   const left = peopleWhoLeft(
