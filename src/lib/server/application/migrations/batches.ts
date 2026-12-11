@@ -4,6 +4,7 @@ import { validateAuthAvailable } from "$lib/server/application/migration-policy"
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { isKnownFailure } from "$lib/server/core/known-failure";
 import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
+import { targetListError } from "$lib/server/core/target-list";
 import { targetAdministrationError } from "$lib/server/core/target-organizations";
 import { admittedVisibility, VisibilityError } from "$lib/server/core/target-visibility";
 import { requireMigrationTargetProfile } from "$lib/server/core/targets";
@@ -19,7 +20,8 @@ import { getProfileRun } from "$lib/server/profile/database/runs";
 import { profileSelectionError } from "$lib/server/profile/selection";
 import { supportsGroupedImports } from "$lib/source-provider";
 import { type OperationResult, operationResult } from "../operation-result";
-import { assignedLaunch, assignedPreview } from "./assigned-batch";
+import { assignedDryRunScope, assignedLaunch, assignedPreview } from "./assigned-batch";
+import { repositoryReadiness } from "./dry-run";
 import { profileDecisions } from "./profile-decisions";
 
 const defaults = {
@@ -51,9 +53,9 @@ function batchRejection(error: string, status = 400) {
   return { failure: operationResult({ error }, { status }) };
 }
 
-async function prepareBatch(
+function parseBatch(
   input: Record<string, unknown>,
-): Promise<{ body: BatchMigrationRequest } | { failure: OperationResult<{ error: string }> }> {
+): { body: BatchMigrationRequest } | { failure: OperationResult<{ error: string }> } {
   const validated = validateBody(batchMigrationSchema, input);
   if (!validated.ok) return batchRejection(validated.error);
   let body = validated.value;
@@ -71,6 +73,13 @@ async function prepareBatch(
   }
   const authError = validateAuthAvailable(body);
   if (authError) return batchRejection(authError);
+  return { body };
+}
+
+async function prepareBatch(input: Record<string, unknown>) {
+  const parsed = parseBatch(input);
+  if ("failure" in parsed) return parsed;
+  const { body } = parsed;
   const targetError = await dependencies.targetAdministrationError(body);
   if (targetError) return batchRejection(targetError, 403);
   return { body };
@@ -147,4 +156,39 @@ export async function submitBatch(locals: App.Locals, input: Record<string, unkn
 
 export function listBatches(queryParams: URLSearchParams) {
   return listBatchItemsPaginated(parsePaginationParams(queryParams));
+}
+
+export async function dryRunBatch(input: Record<string, unknown>, operator?: string) {
+  const denied = () =>
+    operationResult({ error: "Dry run unavailable for this selection." }, { status: 403 });
+  try {
+    const resolve = () => {
+      if (operator !== undefined) return assignedDryRunScope(operator, input);
+      const parsed = parseBatch(input);
+      if ("failure" in parsed) return parsed;
+      const { body } = parsed;
+      return { body, runs: body.profileRunId, binding: JSON.stringify(body) };
+    };
+    const scope = resolve();
+    if ("failure" in scope) return scope.failure;
+    const { body, runs, binding } = scope;
+    const target = requireMigrationTargetProfile(body.targetProfileId);
+    const api = resolveEffectiveSourceApiUrl(body);
+    const revalidate = () => {
+      const current = resolve();
+      if (
+        "failure" in current ||
+        current.binding !== binding ||
+        targetListError(requireMigrationTargetProfile(body.targetProfileId), body.targetOrg) ||
+        requireMigrationTargetProfile(body.targetProfileId).apiUrl !== target.apiUrl ||
+        resolveEffectiveSourceApiUrl(body) !== api
+      )
+        throw new Error("Dry run selection changed");
+    };
+    if (await dependencies.targetAdministrationError(body)) return denied();
+    revalidate();
+    return await repositoryReadiness(body, target, api, runs, revalidate);
+  } catch {
+    return denied();
+  }
 }

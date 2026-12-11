@@ -219,16 +219,23 @@ function nextUsersCursor(header: string, endpoint: URL, since: number) {
   return cursor;
 }
 
-export async function userCandidates(target: Target, client: GitHubClient, logins: string[]) {
+export async function userCandidates(
+  target: Target,
+  client: GitHubClient,
+  logins: string[],
+  revalidate?: () => void,
+) {
   const wanted = new Set(logins.map((login) => login.toLowerCase()));
   const candidates = new Map<string, Candidate | null>();
   const endpoint = new URL(`${target.apiUrl.replace(/\/$/, "")}/users`);
   let since: number | undefined;
   while (wanted.size) {
+    revalidate?.();
     const page = await client.users.list({ per_page: 100, ...(since ? { since } : {}) });
     for (const user of page.data) {
       const key = user.login.toLowerCase();
       if (!wanted.delete(key)) continue;
+      revalidate?.();
       candidates.set(key, user.type === "User" ? await confirmedUser(client, user.login) : null);
     }
     since = nextUsersCursor(page.headers.link ?? "", endpoint, since ?? 0);

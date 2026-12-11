@@ -21,7 +21,8 @@ type Person = {
 function selectedPeople(
   source: Source,
   repositories: ReadonlySet<string>,
-  runs?: ProfileRunSelection,
+  runs: ProfileRunSelection | undefined,
+  readiness: boolean,
 ) {
   const rows = selectedRepositoryIdentities(
     source.provider,
@@ -40,8 +41,8 @@ function selectedPeople(
     for (const person of people.records) {
       const previous = records.get(person.sourceIdentity);
       // A stored unknown may already represent contradictory explicit sightings.
-      const state =
-        previous && previous.sourceState !== person.sourceState ? "unknown" : person.sourceState;
+      const sighting = readiness && people.kind !== "exact" ? "unknown" : person.sourceState;
+      const state = previous && previous.sourceState !== sighting ? "unknown" : sighting;
       records.set(person.sourceIdentity, {
         email: person.email,
         login: person.login,
@@ -59,8 +60,16 @@ function classifyUnmapped(
   sourceState: SourcePersonState,
   candidate: Candidate | null | undefined,
   policy: ReturnType<typeof peopleWhoLeftPolicy>,
+  readiness: boolean,
 ) {
   if (!login || isReservedGhesLogin(login)) return { result: "needs-choice" } as const;
+  if (
+    readiness &&
+    sourceState === "unknown" &&
+    ((policy === "ghost" && candidate === undefined) ||
+      (policy === "suspended" && candidate?.suspended))
+  )
+    return { result: "unavailable" } as const;
   if (candidate === null) return { result: "unavailable" } as const;
   if (candidate)
     return {
@@ -73,13 +82,11 @@ function classifyUnmapped(
   return { result: policy === "suspended" ? "needs-suspended-account" : "choose-policy" } as const;
 }
 
-/** Classify the caller's admitted batch without saving decisions or starting work. */
-export async function classifyGhesPeople(
+function admittedTarget(
   targetId: string,
   org: string,
   source: Source,
   repositories: ReadonlySet<string>,
-  runs?: ProfileRunSelection,
 ) {
   const target = requireMigrationTargetProfile(targetId);
   const scopeError = validateCredentialScope({
@@ -91,8 +98,21 @@ export async function classifyGhesPeople(
   });
   if (target.platform !== "ghes" || scopeError)
     throw new Error("Choose an admitted GHES migration scope.");
+  return target;
+}
+
+/** Classify the caller's admitted batch without saving decisions or starting work. */
+export async function classifyGhesPeople(
+  targetId: string,
+  org: string,
+  source: Source,
+  repositories: ReadonlySet<string>,
+  runs?: ProfileRunSelection,
+  readiness?: { revalidate: () => void },
+) {
+  const target = admittedTarget(targetId, org, source, repositories);
   const kind = `ghe-migrator:${source.provider}` as const;
-  const { records, status } = selectedPeople(source, repositories, runs);
+  const { records, status } = selectedPeople(source, repositories, runs, !!readiness);
   const approved = new Map(
     listIdentityMappings(target.apiUrl, org, new URL(source.apiUrl).origin)
       .filter((row) => row.sourceKind === kind && row.status === "approved" && row.targetLogin)
@@ -103,8 +123,10 @@ export async function classifyGhesPeople(
   );
   let matches: Awaited<ReturnType<typeof userCandidates>> | undefined;
   try {
-    if (wanted.length)
-      matches = await userCandidates(target, getMigrationTargetClient(target), wanted);
+    if (wanted.length) {
+      const client = getMigrationTargetClient(target);
+      matches = await userCandidates(target, client, wanted, readiness?.revalidate);
+    }
   } catch {
     // Only a completed directory traversal can establish absence.
   }
@@ -113,9 +135,11 @@ export async function classifyGhesPeople(
     const login = record.login;
     const targetLogin = approved.get(sourceIdentity);
     const match = matches && login ? matches.get(login.toLowerCase()) : null;
+    // Launch requires complete batch coverage. Dry runs use the sightings of this identity.
+    const state = readiness || status === "exact" ? record.sourceState : "unknown";
     const decision = targetLogin
       ? { result: "approved" as const, targetLogin }
-      : classifyUnmapped(login, status === "exact" ? record.sourceState : "unknown", match, policy);
+      : classifyUnmapped(login, state, match, policy, !!readiness);
     return {
       sourceIdentity,
       login,
@@ -123,8 +147,7 @@ export async function classifyGhesPeople(
       email: record.email,
       policySuspended:
         policy === "suspended" &&
-        status === "exact" &&
-        record.sourceState === "left" &&
+        state === "left" &&
         decision.result === "same-login" &&
         decision.suspended,
       ...decision,

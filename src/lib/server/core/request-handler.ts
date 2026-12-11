@@ -45,6 +45,7 @@ const operatorWrites = new Set([
   "POST /api/profile/[id]",
   "POST /api/migrate/batches",
   "POST /api/migrate/batches/preview",
+  "POST /api/migrate/batches/dry-run",
   "DELETE /api/migrate/[id]",
   "POST /api/migrate/[id]/restart",
 ]);

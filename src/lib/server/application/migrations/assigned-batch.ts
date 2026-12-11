@@ -165,3 +165,8 @@ export async function assignedLaunch(
     return denied();
   }
 }
+
+export function assignedDryRunScope(userId: string, input: Record<string, unknown>) {
+  const { projects } = assignedSelection.parse(input);
+  return assignedScope(userId, projects);
+}
