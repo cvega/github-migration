@@ -20,7 +20,6 @@ import {
   getMigration,
   hasContradictoryRouteEvidence,
   hasUnresolvedRemoteWork,
-  requiresManualImportReview,
 } from "$lib/server/migrate/database/migrations";
 import type { GhesImportJobPhase } from "$lib/server/migrate/ghes/job";
 import { activeMigrationRuns } from "$lib/server/migrate/runs/active";
@@ -194,18 +193,7 @@ function scopedCard(card: BatchImport, leader: string, members: Migration[]): Ba
     hasGroupedMappingCheckpoint(leader);
   const phase = getGhesImportJobByMigrationId(leader)?.phase;
   const local = phase === "archive_review";
-  // Failed or cancelled before the import started can keep a job for cleanup.
-  // A retained job alone does not mean the appliance outcome is unknown.
-  const state = importStatus(members);
-  const status = review
-    ? "Needs review"
-    : state === "Needs review" ||
-        (card.status === "Needs an administrator" &&
-          members.some(
-            (m) => requiresManualImportReview(m.id) || hasContradictoryRouteEvidence(m.id),
-          ))
-      ? "Needs an administrator"
-      : state;
+  const status = review ? "Needs review" : card.status;
   const steps = checkpointSteps(card, phase, status);
   return {
     number: card.number,

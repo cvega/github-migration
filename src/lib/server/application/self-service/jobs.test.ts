@@ -850,6 +850,9 @@ test("owned import results require the complete admitted group and current assig
   db.run("UPDATE migrations SET state='running'");
   expect(page().imports?.[0]?.steps.Import).toBe("Running");
   db.run("UPDATE migrations SET state='failed'");
+  db.run("UPDATE ghes_import_jobs SET phase='transferring', ghes_import_id=NULL");
+  expect(page().imports?.[0]?.status).toBe("Needs an administrator");
+  expect(JSON.stringify(page())).not.toContain("private-");
   db.run("UPDATE ghes_import_jobs SET phase='failed', ghes_import_id=NULL");
   db.run("UPDATE migration_batch_items SET archive_missing=0");
   db.run(

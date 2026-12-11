@@ -55,7 +55,7 @@ const review = {
 const running = makeImport(3, "Running", { ...uploaded, Map: "Complete", Import: "Running" }, "Importing");
 const waiting = { ...makeImport(4, "Waiting", pending, "Waiting"), waitsFor: 3 };
 
-async function showImports(page: Page, imports: BatchImport[], reviewOnly = false, scoped = false) {
+async function showImports(page: Page, imports: BatchImport[], reviewOnly = false, scoped = false, batch: Partial<BatchSummary> = {}) {
 	const hydrated = page.waitForRequest("**/api/rate-limits");
 	await page.goto("/migrate");
 	await hydrated;
@@ -66,12 +66,14 @@ async function showImports(page: Page, imports: BatchImport[], reviewOnly = fals
 		const data: { scoped: boolean; batch: BatchSummary; imports?: BatchImport[]; mappingReviews?: BatchImport[] } = parse(JSON.stringify(node.data));
 		data.scoped = scoped;
 		if (reviewOnly) data.mappingReviews = imports;
-		else data.imports = imports;
+		else if (imports.length) data.imports = imports;
+		else delete data.imports;
 		data.batch.totalCount = imports.length * 50 + (reviewOnly ? 1 : 0);
 		data.batch.failedCount = scoped ? 0 : reviewOnly ? 1 : 50;
 		data.batch.runningCount = imports.length === 4 ? 50 : 0;
 		data.batch.pendingCount = imports.length === 4 ? 50 : 0;
 		data.batch.reconciliationRequiredCount = scoped ? data.batch.totalCount : reviewOnly || imports.length === 4 ? 50 : 0;
+		Object.assign(data.batch, batch);
 		node.data = JSON.parse(stringify(data));
 		await route.fulfill({ response, json: payload });
 	});
@@ -83,14 +85,15 @@ async function showImports(page: Page, imports: BatchImport[], reviewOnly = fals
 		anchor.click();
 		anchor.remove();
 	}, batchPath);
-	await expect(page.getByRole("heading", { name: reviewOnly ? "Imports needing mapping review" : "Imports", exact: true })).toBeVisible();
+	await expect(page.getByRole("heading", { name: reviewOnly ? "Imports needing mapping review" : imports.length ? "Imports" : "Repository migrations", exact: true })).toBeVisible();
 }
 
 async function verifyLayout(page: Page, width: number, name: string) {
 	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 	if (process.env.IMPORTS_SCREENSHOT_DIR) {
 		const path = `${process.env.IMPORTS_SCREENSHOT_DIR}/${name}-${width}.png`;
-		if (name === "owned-results") await page.getByRole("main").screenshot({ path });
+		if (name === "standalone-queue") await page.getByRole("region", { name: "Batch progress" }).screenshot({ path });
+		else if (name === "owned-results") await page.getByRole("main").screenshot({ path });
 		else await page.screenshot({ path, fullPage: true });
 	}
 }
@@ -104,7 +107,7 @@ for (const width of [390, 1440]) {
 		const card = page.getByRole("article", { name: "Import 2", exact: true });
 		await expect(card.getByText(entry.failureMessage)).toBeVisible();
 		await expect(page.getByText(unknown.failureMessage)).toBeVisible();
-		await expect(page.getByRole("heading", { name: "Batch Migration" }).locator("..")).toContainText("Needs review");
+		await expect(page.getByRole("heading", { name: "Batch Migration" }).locator("..")).toContainText("Needs an administrator");
 		await expect(page.getByRole("button", { name: /Continue import|Cancel import|Restart import/ })).toHaveCount(0);
 		await expect(page.getByRole("link", { name: "Open Mappings" })).toHaveCount(0);
 		const toggle = card.getByRole("button", { name: /^Import 2 Needs review/ });
@@ -202,6 +205,33 @@ for (const width of [390, 1440]) {
 		await expect(active).toContainText("No repositories match this filter.");
 	});
 }
+
+test("shows the paused queue and restart guidance on a standalone operator batch", async ({ page }) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	await showImports(page, [], false, true, {
+		groupRepositories: false, sourceProvider: "bitbucket-server", targetPlatform: "ghes",
+		mixedRoute: false, totalCount: 2, queuedCount: 1, failedCount: 1,
+	});
+	await expect(page.getByText("Queue paused", { exact: true })).toBeVisible();
+	await expect(page.getByText(/Restart failed migrations to resume this batch\./)).toBeVisible();
+	await expect(page.getByRole("button", { name: /Restart|Cancel all/ })).toHaveCount(0);
+	await verifyLayout(page, 390, "standalone-queue");
+});
+
+test("keeps queue guidance out of a scoped shared-import fallback", async ({ page }) => {
+	await showImports(page, [], false, true, {
+		groupRepositories: true, sourceProvider: "bitbucket-server", targetPlatform: "ghes",
+		mixedRoute: false, totalCount: 2, queuedCount: 1, failedCount: 1,
+	});
+	await expect(page.getByText("Queue paused", { exact: true })).toHaveCount(0);
+	await expect(page.getByText(/Restart failed migrations to resume/)).toHaveCount(0);
+});
+
+test("retains the administrator import count alongside excluded repositories", async ({ page }) => {
+	await showImports(page, [running], false, false, { totalCount: 51 });
+	await expect(page.getByText("51 repositories in 1 import")).toBeVisible();
+	await expect(page.getByRole("heading", { name: "Repository migrations" })).toBeVisible();
+});
 
 test("keeps completed imports collapsed", async ({ page }) => {
 	const complete = makeImport(2, "Succeeded", { ...uploaded, Map: "Complete", Import: "Complete", Unlock: "Complete" }, "Succeeded");
