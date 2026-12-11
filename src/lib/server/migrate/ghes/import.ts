@@ -735,6 +735,18 @@ function statusOf(error: unknown): unknown {
   return error instanceof Error && "status" in error ? error.status : undefined;
 }
 
+function confirmsSuspension(
+  data: { login: string; type: string; suspended_at?: unknown },
+  login: string,
+) {
+  return (
+    data.login.toLowerCase() === login.toLowerCase() &&
+    data.type === "User" &&
+    typeof data.suspended_at === "string" &&
+    data.suspended_at.length > 0
+  );
+}
+
 /** GHES user lookups for decision targets, with one site-administrator client per run. */
 function targetLookups(run: StartedImport) {
   let client: ReturnType<typeof createSingleClient> | undefined;
@@ -744,15 +756,17 @@ function targetLookups(run: StartedImport) {
       run.config.profile.apiUrl,
     ));
   return {
+    async isSuspended(login: string) {
+      const { data } = await github().users.getByUsername({
+        username: login,
+        request: { signal: run.signal, retries: 0 },
+      });
+      return confirmsSuspension(data, login);
+    },
     async verifyUser(login: string, requireSuspended?: boolean): Promise<void> {
       if (run.source.verifyTargetUser) return run.source.verifyTargetUser(run.config, login);
       const { data } = await github().users.getByUsername({ username: login });
-      if (
-        requireSuspended &&
-        (data.login.toLowerCase() !== login.toLowerCase() ||
-          data.type !== "User" ||
-          !("suspended_at" in data && typeof data.suspended_at === "string" && data.suspended_at))
-      )
+      if (requireSuspended && !confirmsSuspension(data, login))
         throw new PreImportReview(
           "GHES no longer confirms the suspended account selected at launch. Check the account or approve a different mapping before continuing.",
         );
@@ -1502,6 +1516,7 @@ async function verifyImportedIdentities(run: StartedImport, appliance: Appliance
 }
 
 async function confirmCreatedTeams(run: StartedImport) {
+  const { isSuspended } = targetLookups(run);
   const read = run.source.readCreatedTeam ?? readCreatedTeam;
   const org = run.migration.targetOrg;
   for (const [source, binding] of run.teamBindings) {
@@ -1509,14 +1524,21 @@ async function confirmCreatedTeams(run: StartedImport) {
     const actual = await read(run.config, org, binding.target, run.signal);
     if (
       !run.approvedUsers ||
-      !matchesExportedTeam(
+      !(await matchesExportedTeam(
         run.exportedTeams.get(source),
         org,
         binding.target,
         run.approvedUsers,
         run.archiveRows ?? [],
         actual,
-      )
+        isSuspended,
+        (login) =>
+          announce(
+            run,
+            "auditing",
+            `Team membership not confirmed for ${login} in ${actual.name} (left the company; GHES does not show suspended members).`,
+          ),
+      ))
     )
       return false;
   }

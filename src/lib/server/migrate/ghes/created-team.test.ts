@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { GhesTargetConnectionConfig } from "$lib/server/core/ghes-target";
-import { readCreatedTeam } from "./created-team";
+import { matchesExportedTeam, readCreatedTeam } from "./created-team";
 
 test.each(["complete", "conflict", "missing permission"])(
   "created team REST evidence: %s",
@@ -14,7 +14,11 @@ test.each(["complete", "conflict", "missing permission"])(
         const url = new URL(request instanceof Request ? request.url : request.toString());
         const root = "/api/v3/orgs/target/teams/dev";
         if (url.pathname === root)
-          return Response.json({ slug: "dev", organization: { login: "target" } });
+          return Response.json({
+            name: "Developers",
+            slug: "dev",
+            organization: { login: "target" },
+          });
         if (url.pathname === root + "/members") {
           if (scenario === "conflict") return Response.json({}, { status: 409 });
           if (url.searchParams.get("role") === "maintainer") return Response.json([]);
@@ -40,11 +44,52 @@ test.each(["complete", "conflict", "missing permission"])(
 
     if (scenario === "complete")
       expect(await read).toEqual({
+        name: "Developers",
         org: "target",
         slug: "dev",
         members: ["member/first", "member/second"],
         repositories: ["target/project/push"],
       });
     else await expect(read).rejects.toThrow();
+  },
+);
+
+test.each([
+  { target: "Former-User", members: ["member/active"], matches: true },
+  { target: "Former-User", members: ["member/active", "member/extra"], matches: false },
+  { target: "Former-User", members: ["member/active", "maintainer/former-user"], matches: false },
+  { target: "ghost", members: ["member/active"], matches: true },
+])(
+  "checks absent or mismatched mapped $target against $members",
+  async ({ target, members, matches }) => {
+    const exported = {
+      name: "Developers",
+      members: ["active", "departed"].map((user) => ({ user, role: "member" })),
+      permissions: [],
+    };
+    const skipped: string[] = [];
+    const result = await matchesExportedTeam(
+      exported,
+      "target",
+      "dev",
+      {
+        get: (user) => ({ target: user === "departed" ? target : "active", decision: "map" }),
+      },
+      [],
+      {
+        org: "target",
+        slug: "dev",
+        name: "Developers",
+        members: [...members],
+        repositories: [],
+      },
+      async (login) => {
+        expect(login).toBe("Former-User");
+        return true;
+      },
+      (login) => skipped.push(login),
+    );
+    expect(result).toBe(matches);
+    if (matches) expect(skipped).toEqual([target]);
   },
 );

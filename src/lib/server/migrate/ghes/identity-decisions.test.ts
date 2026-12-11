@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { describeLogEvent } from "$lib/migrate/event-summary";
 import { exportedTeamSlug } from "$lib/migrate/ghes-decisions";
 import type { Migration, MigrationEvent } from "$lib/migrate/types";
 import { closeStore, getDb } from "$lib/server/core/db";
@@ -33,6 +34,7 @@ import { parseIdentityCsv } from "../identity-input";
 import { cancel, confirmRestart, continueArchiveReview, restart as restartGroup } from "../manager";
 
 import { activeMigrationRuns } from "../runs/active";
+import { emitGroupedStep } from "../runs/events";
 import { createMigrationRunFinisher } from "../runs/finish";
 import {
   claimNextGroupedImport,
@@ -1277,6 +1279,7 @@ describe("GHES team decisions at import", () => {
         h.source.readCreatedTeam = async () => ({
           org: "target",
           slug,
+          name: slug,
           members: ["member/jsmith"],
           repositories: ["target/project/push"],
         });
@@ -1813,7 +1816,8 @@ async function sharedExecutorFixture(edition = EDITIONS[0]!) {
     archive,
     audit,
     finish,
-    run: () => runGroupedGhesImport(claims, base, h.source, insertEvent),
+    run: () =>
+      runGroupedGhesImport(claims, base, h.source, (event) => emitGroupedStep(claims, event)),
     reclaim: () => {
       claims = claimNextGroupedImport()!;
     },
@@ -1924,6 +1928,7 @@ test.each([
       h.source.readCreatedTeam = async (_, org, slug) => ({
         org,
         slug,
+        name: "Target Team",
         members: [],
         repositories: ["target/first/pull"],
       });
@@ -2561,6 +2566,8 @@ test.each(
     [true, false].flatMap((grouped) =>
       [
         "matching readback",
+        "absent suspended",
+        "lookup failed",
         "wrong pending owner",
         "wrong pending slug",
         "wrong mapped org",
@@ -2646,6 +2653,21 @@ test.each(
       unlocked = true;
       return EMPTY;
     };
+    using lookup = spyOn(github, "createSingleClient").mockReturnValue({
+      users: {
+        getByUsername: async ({ username }: { username: string }) => {
+          expect(imported).toBe(true);
+          if (scenario === "lookup failed") throw new Error("read failed");
+          return {
+            data: {
+              login: username,
+              type: "User",
+              suspended_at: scenario === "absent suspended" ? "2026-01-01" : null,
+            },
+          };
+        },
+      },
+    } as unknown as ReturnType<typeof github.createSingleClient>);
     h.source.readCreatedTeam = async (_, org, slug) => {
       expect(imported).toBe(true);
       read = true;
@@ -2653,16 +2675,35 @@ test.each(
       return {
         org,
         slug,
-        members: scenario === "member" ? [] : ["member/mapped-member"],
+        name: "Target Team",
+        members: ["member", "absent suspended", "lookup failed"].includes(scenario)
+          ? []
+          : ["member/mapped-member"],
         repositories: [
           `target/${grouped ? "second" : "project"}/${scenario === "access" ? "admin" : "push"}`,
         ],
       };
     };
     const result = await h.run().finally(() => group?.finish());
-    expect(imported).toBe(["matching readback", "member", "access", "unknown"].includes(scenario));
+    expect(imported).toBe(
+      [
+        "matching readback",
+        "member",
+        "access",
+        "unknown",
+        "absent suspended",
+        "lookup failed",
+      ].includes(scenario),
+    );
     expect(read).toBe(imported);
-    expect(unlocked).toBe(scenario === "matching readback");
+    expect(unlocked).toBe(["matching readback", "absent suspended"].includes(scenario));
+    if (scenario === "absent suspended") {
+      expect(lookup).toHaveBeenCalled();
+      for (const id of grouped ? ["first", "second"] : [h.record.id])
+        expect(getEvents(id).map(describeLogEvent)).toContain(
+          "Team membership not confirmed for mapped-member in Target Team (left the company; GHES does not show suspended members).",
+        );
+    }
     if (!grouped && scenario === "duplicate archived owner") {
       expect(mapped).toBe(false);
       expect(result.failureReason).toContain("wasn't uploaded");
