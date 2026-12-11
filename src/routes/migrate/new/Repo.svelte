@@ -9,9 +9,22 @@
 </script>
 
 <div class="space-y-5">
-	<div class="grid grid-cols-2 rounded-md border border-gray-700 bg-gray-900 p-1">
-		<button type="button" aria-pressed={controller.mode === "single"} onclick={() => (controller.mode = "single")} class="flex min-h-10 items-center justify-center gap-2 rounded px-3 py-2 text-sm font-medium transition-colors {controller.mode === 'single' ? 'bg-gray-700 text-gray-50' : 'text-gray-400 hover:text-gray-200'}"><Octicon name="repo" size={16} />Single repository</button>
-		<button type="button" aria-pressed={controller.mode === "batch"} onclick={() => (controller.mode = "batch")} class="flex min-h-10 items-center justify-center gap-2 rounded px-3 py-2 text-sm font-medium transition-colors {controller.mode === 'batch' ? 'bg-gray-700 text-gray-50' : 'text-gray-400 hover:text-gray-200'}"><Octicon name="stack" size={16} />Batch</button>
+	<div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+		<fieldset class="min-w-0">
+			<legend class="float-left mr-2 text-[13px] leading-9 font-medium text-gray-400">Migration type</legend>
+			<div class="inline-flex rounded-md border border-gray-700 bg-gray-900 p-0.5">
+				<button type="button" aria-pressed={controller.mode === "single"} onclick={() => (controller.mode = "single")} class="min-h-8 whitespace-nowrap rounded px-2.5 text-[13px] text-gray-400 hover:text-gray-200 aria-pressed:bg-gray-700 aria-pressed:font-semibold aria-pressed:text-gray-50">Single repository</button>
+				<button type="button" aria-pressed={controller.mode === "batch"} onclick={() => (controller.mode = "batch")} class="min-h-8 whitespace-nowrap rounded px-2.5 text-[13px] text-gray-400 hover:text-gray-200 aria-pressed:bg-gray-700 aria-pressed:font-semibold aria-pressed:text-gray-50">Batch</button>
+			</div>
+		</fieldset>
+		{#if controller.mode === "batch" && !controller.batchProjectsUnavailable}
+			<button type="button" onclick={() => {
+				controller.batchInput = controller.choosingProjects ? "pastedList" : "projects";
+				controller.issues = [];
+			}} class="min-h-9 rounded text-[13px] font-medium text-blue-400 hover:underline">
+				{controller.choosingProjects ? "Paste a list" : "Choose from projects"}
+			</button>
+		{/if}
 	</div>
 
 	{#if controller.mode === "single"}
@@ -27,19 +40,12 @@
 		{:else}
 			<div><label for="sourceRepo" class="block text-sm font-medium text-gray-400">Source repository <span class="text-red-400">*</span></label><input id="sourceRepo" data-migration-field="sourceRepository" type="text" bind:value={controller.sourceRepo} placeholder="owner/repository" class="mt-1.5 h-10 w-full rounded-md border border-gray-700 bg-gray-800 px-3 font-mono text-sm text-gray-50 placeholder-gray-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500" /></div>
 		{/if}
-	{:else}
-		{#if controller.batchProjectsUnavailable}
-			<p role="status" class="text-sm text-gray-400">Project profiles could not be loaded. You can still paste a list.</p>
-		{:else}
-			<div class="inline-flex flex-wrap rounded-md border border-gray-700 p-0.5 text-sm">
-				<button type="button" aria-pressed={controller.choosingProjects} onclick={() => { controller.batchInput = "projects"; controller.issues = []; }} class="min-h-10 rounded px-2 aria-pressed:bg-gray-700">Choose from projects</button>
-				<button type="button" aria-pressed={!controller.choosingProjects} onclick={() => { controller.batchInput = "pastedList"; controller.issues = []; }} class="min-h-10 rounded px-2 aria-pressed:bg-gray-700">Paste a list</button>
-			</div>
-		{/if}
+	{:else if controller.batchProjectsUnavailable}
+		<p role="status" class="text-sm text-gray-400">Project profiles could not be loaded. You can still paste a list.</p>
 	{/if}
 
 	{#if controller.choosingProjects}
-		<ProjectPicker projects={controller.batchProjects} groups={controller.sourceAdapter?.presentation.namespaceUnit === "group"} selected={controller.pickedRepos} onselect={(paths) => {
+		<ProjectPicker picker={controller.projectPicker} projects={controller.batchProjects} groups={controller.sourceAdapter?.presentation.namespaceUnit === "group"} selected={controller.pickedRepos} onselect={(paths) => {
 			controller.pickedRepos = paths;
 			if (paths.length) controller.issues = [];
 		}} />

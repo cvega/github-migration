@@ -96,6 +96,13 @@ interface NewMigrationControllerOptions {
   fetch?: typeof fetch;
 }
 
+export class ProjectPickerState {
+  query = $state("");
+  repoQuery = $state("");
+  open = $state("");
+  visible = $state(5);
+}
+
 export class NewMigrationController {
   stage = $state<MigrationWorkflowStage>("route");
   configurationStep = $state<MigrationConfigurationStep>("repositories");
@@ -112,6 +119,7 @@ export class NewMigrationController {
   repoInput = $state("");
   batchInput = $state<"projects" | "pastedList">();
   pickedRepos = $state<string[]>([]);
+  projectPicker = $state(new ProjectPickerState());
   dragOver = $state(false);
   sourceApiUrl = $state("");
   targetOrg = $state("");
@@ -500,6 +508,7 @@ export class NewMigrationController {
   selectSourceProvider(provider: SourceProvider): void {
     this.batchInput = undefined;
     this.pickedRepos = [];
+    this.projectPicker = new ProjectPickerState();
     this.sourceProvider = provider;
     const compatibleTargets = this.compatibleTargetProfiles(provider);
     if (

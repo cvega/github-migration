@@ -169,7 +169,7 @@ for (const width of [1280, 390]) {
 		await page.screenshot({ path: testInfo.outputPath("route-notice.png") });
 		await page.getByRole("button", { name: "Continue", exact: true }).click();
 		await page.getByRole("button", { name: "Batch", exact: true }).click();
-		await expect(page.getByRole("button", { name: "Paste a list" })).toHaveAttribute("aria-pressed", "true");
+		await expect(page.getByRole("textbox", { name: /Repository list/ })).toBeVisible();
 		await page.getByRole("button", { name: "Choose from projects" }).click();
 		await expect(page.getByRole("checkbox", { name: "Select all repositories in test-source-org" })).toBeDisabled();
 		await expect(page.getByText("Not profiled yet. Profile it to choose its repositories.")).toBeVisible();
@@ -212,7 +212,15 @@ for (const width of [1280, 390]) {
 		await expect(page.getByText("This route has not been verified end to end.")).toBeVisible();
 		await page.getByRole("button", { name: "Continue", exact: true }).click();
 		await page.getByRole("button", { name: "Batch", exact: true }).click();
-		await expect(page.getByRole("button", { name: "Choose from projects" })).toHaveAttribute("aria-pressed", "true");
+		const mode = page.getByRole("group", { name: "Migration type" });
+		await expect(mode.getByRole("button", { name: "Batch", exact: true })).toHaveAttribute("aria-pressed", "true");
+		const pasteAction = page.getByRole("button", { name: "Paste a list" });
+		if (width === 1280) {
+			const batchBox = (await mode.getByRole("button", { name: "Batch", exact: true }).boundingBox())!;
+			const pasteBox = (await pasteAction.boundingBox())!;
+			expect(pasteBox.x).toBeGreaterThan(batchBox.x + batchBox.width);
+			expect(Math.abs(pasteBox.y + pasteBox.height / 2 - batchBox.y - batchBox.height / 2)).toBeLessThan(2);
+		}
 		await page.getByRole("button", { name: "Continue to source access" }).click();
 		await expect(page.getByText("Select at least one repository.")).toBeVisible();
 		const search = page.getByRole("searchbox", { name: "Search projects" });
@@ -239,16 +247,38 @@ for (const width of [1280, 390]) {
 		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 		await page.screenshot({ path: info.outputPath("project-picker.png"), fullPage: true });
 
-		await page.getByRole("button", { name: "Paste a list" }).click();
+		await search.fill("platform");
+		await page.getByRole("searchbox", { name: "Search repositories" }).fill("legacy");
+		await search.press("Enter");
+		await expect(search).toBeVisible();
+		await pasteAction.press("Enter");
+		const chooseAction = page.getByRole("button", { name: "Choose from projects" });
+		await expect(chooseAction).toBeFocused();
 		const paste = page.getByRole("textbox", { name: /Repository list/ });
 		await paste.fill("platform/payments-api");
 		await expect(page.getByText("1 valid")).toBeVisible();
-		await page.getByRole("button", { name: "Choose from projects" }).click();
+		await page.screenshot({ path: info.outputPath("paste-list.png"), fullPage: true });
+
+		const single = mode.getByRole("button", { name: "Single repository" });
+		const batch = mode.getByRole("button", { name: "Batch", exact: true });
+		await single.press("Space");
+		const singleRepo = page.getByLabel(/Source repository/);
+		await singleRepo.fill("platform/one-repository");
+		await batch.press("Enter");
+		await expect(paste).toHaveValue("platform/payments-api");
+		await chooseAction.press("Space");
+		await expect(pasteAction).toBeFocused();
+		await expect(search).toHaveValue("platform");
+		await expect(repoSearch).toHaveValue("legacy");
 		await page.getByRole("button", { name: "Continue to source access" }).click();
 		await expect(page.getByText("Administrator-managed credentials")).toBeVisible();
 		await page.getByRole("button", { name: "Back", exact: true }).click();
 		await expect(selected.getByText("200 repositories")).toBeVisible();
-		await page.getByRole("button", { name: "Paste a list" }).click();
+		await expect(search).toHaveValue("platform");
+		await expect(repoSearch).toHaveValue("legacy");
+		await pasteAction.press("Enter");
 		await expect(paste).toHaveValue("platform/payments-api");
+		await single.press("Enter");
+		await expect(singleRepo).toHaveValue("platform/one-repository");
 	});
 }
