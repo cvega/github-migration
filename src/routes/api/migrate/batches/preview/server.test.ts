@@ -866,3 +866,38 @@ test("dry run discards mapping decisions changed during the directory read", asy
   } as unknown as ReturnType<typeof targets.getMigrationTargetClient>);
   expect((await dryRun(event({ projects }, "operator"))).status).toBe(403);
 });
+
+test.each(["unavailable", "at-least", "unknown", "active"] as const)(
+  "dry run evaluates an exact left sighting alongside %s people evidence",
+  async (sibling) => {
+    evidence("exact", request.repos[0], "left");
+    evidence(
+      "sibling",
+      request.repos[1],
+      sibling === "active" || sibling === "unknown" ? sibling : "left",
+      sibling === "unavailable" || sibling === "at-least" ? sibling : "exact",
+    );
+    getDb().run(
+      "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility','private')",
+    );
+    using _lookup = emptyDirectory();
+    using _read = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+    using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+    savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
+    const call = async (repos: readonly string[]) =>
+      (await (await dryRun(event({ ...request, repos }))).json()).repositories;
+    const [alone] = await call([request.repos[0]]);
+    expect(alone).toMatchObject({
+      sourceRepo: "acme/z/two",
+      status: "ready",
+      people: { missing: 0 },
+    });
+    const batch = await call(body.repos);
+    expect(batch.find((row: typeof alone) => row.sourceRepo === alone.sourceRepo)).toMatchObject(
+      sibling === "unavailable" ? alone : { status: "unavailable", people: { missing: 0 } },
+    );
+    expect(batch.find((row: typeof alone) => row.sourceRepo === request.repos[1]).status).toBe(
+      "unavailable",
+    );
+  },
+);

@@ -36,15 +36,9 @@ function peopleCheck(profile: Profile | undefined, decisions: Map<string, People
   };
 }
 
-type Checks = {
-  source: Awaited<ReturnType<typeof probeSourceRepository>>;
-  targetName: Awaited<ReturnType<typeof probeGhesName>>;
-  visibility: "allowed" | "disallowed" | "unavailable";
-  people: ReturnType<typeof peopleCheck>;
-  teams: { coverage: string; missing: number | null };
-};
+type Probe = Awaited<ReturnType<typeof probeRepositories>>[number];
 
-function status(check: Checks) {
+function status(check: Probe & ReturnType<typeof profileChecks>) {
   if (
     check.source === "unreadable" ||
     check.targetName === "taken" ||
@@ -111,23 +105,6 @@ async function probeRepositories(
   return probes;
 }
 
-async function currentPeopleDecisions(
-  target: MigrationTargetProfile,
-  org: string,
-  source: Parameters<typeof classifyGhesPeople>[2],
-  paths: Set<string>,
-  bound: ProfileRunSelection,
-  revalidate: () => void,
-) {
-  const approvals = () =>
-    JSON.stringify(listIdentityMappings(target.apiUrl, org, new URL(source.apiUrl).origin));
-  const initial = approvals();
-  const { people } = await classifyGhesPeople(target.id, org, source, paths, bound, revalidate);
-  revalidate();
-  if (initial !== approvals()) throw new Error("Mapping decisions changed");
-  return new Map(people.map((person) => [person.sourceIdentity, person]));
-}
-
 export async function repositoryReadiness(
   body: BatchMigrationRequest,
   target: MigrationTargetProfile,
@@ -148,40 +125,36 @@ export async function repositoryReadiness(
   const profiles = selectedRepositoryProfiles(provider, api, paths, runs);
   const bound = new Map(profiles.map((row) => [row.path, row.runId]));
   const byPath = new Map(profiles.map((row) => [row.path, row]));
-  const probes = await probeRepositories(items, provider, api, target, body.targetOrg, revalidate);
+  const org = body.targetOrg;
+  const probes = await probeRepositories(items, provider, api, target, org, revalidate);
   revalidate();
   const selected = new Set(paths);
-  const decisions = await currentPeopleDecisions(
-    target,
-    body.targetOrg,
-    { provider, apiUrl: api },
-    selected,
-    bound,
+  const source = { provider, apiUrl: api };
+  const approvals = () =>
+    JSON.stringify(listIdentityMappings(target.apiUrl, org, new URL(api).origin));
+  const initial = approvals();
+  const { people } = await classifyGhesPeople(target.id, org, source, selected, bound, {
     revalidate,
-  );
+  });
   revalidate();
+  if (initial !== approvals()) throw new Error("Mapping decisions changed");
+  const decisions = new Map(people.map((person) => [person.sourceIdentity, person]));
   const { teams: missingTeams } = undecidedTeams(
     target.apiUrl,
-    body.targetOrg,
+    org,
     provider,
     api,
     selected,
     bound,
   );
   const allowed = targetVisibility(target).allowed;
-  const repositories = probes.map(({ sourceRepo, targetRepo, source, targetName }) => {
-    const profile = byPath.get(sourceRepo);
-    const check: Checks = {
-      source,
-      targetName,
-      ...profileChecks(profile, allowed, decisions, missingTeams),
-    };
+  const repositories = probes.map((probe) => {
+    const profile = byPath.get(probe.sourceRepo);
+    const check = { ...probe, ...profileChecks(profile, allowed, decisions, missingTeams) };
     return {
-      sourceRepo,
-      targetRepo,
       ...check,
       status: status(check),
-      ...(targetName === "unavailable" && {
+      ...(probe.targetName === "unavailable" && {
         action: `Ask the administrator to verify access to ${body.targetOrg} on GHES with an active organization owner and classic repo scope, then retry.`,
       }),
     };
