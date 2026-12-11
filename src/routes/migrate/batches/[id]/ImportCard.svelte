@@ -141,8 +141,8 @@
 				{/each}
 				{#if entry.mappingReview}
 					<p class="flex gap-2"><Octicon name="alert" size={16} class="mt-0.5 shrink-0 {color}" /><span>{entry.mappingReview.message}</span></p>
-					<form method="POST" action="?/continueImport" class="flex flex-wrap gap-2">
-						<CompactButton href="/mannequins">{entry.mappingReview.reviewLabel ?? "Open Mappings"}</CompactButton>
+					<form method="POST" action={scoped ? "?/continueOwnedImport" : "?/continueImport"} class="flex flex-wrap gap-2">
+						{#if !scoped}<CompactButton href="/mannequins">{entry.mappingReview.reviewLabel ?? "Open Mappings"}</CompactButton>{/if}
 						<button class="compact-neutral-action continue-import" type="submit" name="member" value={entry.mappingReview.continueMember ?? ""} disabled={!entry.mappingReview.continueMember}>Continue import</button>
 					</form>
 				{:else if entry.failures?.some((failure) => failure.kind === "mapping")}

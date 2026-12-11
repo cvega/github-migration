@@ -1,7 +1,7 @@
 import { error, fail } from "@sveltejs/kit";
 import type { BatchImport } from "$lib/migrate/batch-imports";
 import type { Migration } from "$lib/migrate/types";
-import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
+import { requireAdminIfAuthEnabled, requireUser } from "$lib/server/core/auth/authorization";
 import { targetListError } from "$lib/server/core/target-list";
 import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import {
@@ -16,6 +16,7 @@ import { requeueGroupedMapping } from "$lib/server/migrate/runs/queue";
 import { resolveSavedDestination } from "$lib/server/migrate/saved-destination";
 import { restartValidationInput } from "$lib/server/migrate/validate";
 import { checkMigrationAdmission } from "../migration-policy";
+import { continueOwnedImport } from "../self-service/jobs";
 
 export function authorizedGroupedMember(member: Migration) {
   return (
@@ -100,5 +101,24 @@ export async function continueMappingReview(batchId: string, request: Request, l
   if (!requeueGroupedMapping(member, authorizedGroupedMember))
     return fail(409, { reviewError: "This import is no longer available to continue." });
   drainQueue();
+  return { queued: true };
+}
+
+export async function continueOwnedMappingReview(
+  batchId: string,
+  request: Request,
+  locals: App.Locals,
+) {
+  const user = requireUser(locals);
+  const fields = [...(await request.formData())];
+  const member = fields[0]?.[1];
+  if (
+    user.role !== "operator" ||
+    fields.length !== 1 ||
+    fields[0]?.[0] !== "member" ||
+    typeof member !== "string" ||
+    !continueOwnedImport(user.id, batchId, member)
+  )
+    return fail(409, { reviewError: "This import is no longer available to continue." });
   return { queued: true };
 }

@@ -173,7 +173,10 @@ function enforceOperatorRoutes(event: RequestEvent): Response | null {
     : operatorWrites.has(`${event.request.method} ${route}`) ||
       (route === "/migrate/[id]" &&
         event.request.method === "POST" &&
-        event.url.search === "?/continueImport");
+        event.url.search === "?/continueImport") ||
+      (route === "/migrate/batches/[id]" &&
+        event.request.method === "POST" &&
+        event.url.search === "?/continueOwnedImport");
   if (PUBLIC_PATHS.has(route) || route === PASSWORD_CHANGE_PATH || allowed) return null;
   return applySecurityHeaders(new Response("Not found", { status: 404 }));
 }

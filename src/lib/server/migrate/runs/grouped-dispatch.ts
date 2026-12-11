@@ -2,7 +2,11 @@ import type { CreateMigrationRequest, Migration, MigrationEvent } from "$lib/mig
 import { isTerminalMigrationState } from "$lib/migration-state";
 import { getDb } from "$lib/server/core/db";
 import { insertEvent } from "../database/events";
-import { groupedImportMembers, hasAdmittedImportMembership } from "../database/grouped-imports";
+import {
+  groupedImportMembers,
+  hasAdmittedImportMembership,
+  hasGroupedMappingCheckpoint,
+} from "../database/grouped-imports";
 import { getMigration, hasSavedRemoteWork, updateMigrationState } from "../database/migrations";
 import { requestForMigration } from "../validate";
 import { activeMigrationRuns, type Claims } from "./active";
@@ -17,7 +21,9 @@ import { authorizeGroupedMember, claimNextGroupedImport } from "./queue";
 
 type OwnedPolicy = (member: Migration) => CreateMigrationRequest;
 
-function runGroup(claims: Claims, authorizeOwned?: OwnedPolicy) {
+type ReviewPolicy = (members: Migration[]) => boolean;
+
+function runGroup(claims: Claims, authorizeOwned?: OwnedPolicy, authorizeReview?: ReviewPolicy) {
   const ids = groupedImportMembers(claims[0]!.id);
   const members = claims.map(({ id }) => getMigration(id)!);
   if (
@@ -26,6 +32,12 @@ function runGroup(claims: Claims, authorizeOwned?: OwnedPolicy) {
     !hasAdmittedImportMembership(members)
   )
     throw new Error("Shared import membership changed");
+  if (
+    members[0]?.ownerUserId &&
+    hasGroupedMappingCheckpoint(members[0].id) &&
+    !authorizeReview?.(members)
+  )
+    throw new Error("Shared import review changed");
   const guarded = claims.map(({ id }, index) => {
     const member = members[index]!;
     const decision = guardDispatch(member, "group");
@@ -113,11 +125,15 @@ function settleGroup(claims: Claims, result?: Migration) {
   }
 }
 
-export function launchGroupedImport(drain: () => void, authorizeOwned?: OwnedPolicy) {
+export function launchGroupedImport(
+  drain: () => void,
+  authorizeOwned?: OwnedPolicy,
+  authorizeReview?: ReviewPolicy,
+) {
   const claims = claimNextGroupedImport();
   if (!claims) return;
   const promise = Promise.resolve()
-    .then(() => runGroup(claims, authorizeOwned))
+    .then(() => runGroup(claims, authorizeOwned, authorizeReview))
     .then(
       (result) => settleGroup(claims, result),
       () => settleGroup(claims),

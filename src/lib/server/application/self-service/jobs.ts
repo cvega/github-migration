@@ -8,12 +8,15 @@ import { recordAuditEvent } from "$lib/server/core/auth/audit";
 import { getDb } from "$lib/server/core/db";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import {
+  groupedImportMembers,
   hasAdmittedImportMembership,
   hasCheckedImportExport,
   hasFreshExportCheckpoint,
   isGroupedImportMember,
+  ownedReviewReady,
 } from "$lib/server/migrate/database/grouped-imports";
 import {
+  getMigration,
   getOwnedMigration,
   hasContradictoryRouteEvidence,
   hasSavedRemoteWork,
@@ -22,12 +25,14 @@ import {
 } from "$lib/server/migrate/database/migrations";
 import {
   cancel,
+  drainQueue,
   enqueueOwnedBatch,
   restart,
   restartGroup,
   setOwnedDispatchPolicy,
 } from "$lib/server/migrate/manager";
 import { activeMigrationRuns } from "$lib/server/migrate/runs/active";
+import { requeueGroupedMapping } from "$lib/server/migrate/runs/queue";
 import { resolveSavedDestination } from "$lib/server/migrate/saved-destination";
 import { restartValidationInput } from "$lib/server/migrate/validate";
 import { profileSelectionError } from "$lib/server/profile/selection";
@@ -76,7 +81,11 @@ export function configureOperatorJobPolicy(): void {
       if (!checkMigrationAdmission(request).admitted) throw denied();
       return request;
     },
-    { allowsImport: allowsOwnedRestart, allowsMember: admitsRestartMember },
+    {
+      allowsImport: allowsOwnedRestart,
+      allowsMember: admitsRestartMember,
+      allowsReview: allowsOwnedReview,
+    },
   );
 }
 
@@ -239,6 +248,49 @@ function admitsRestartMember(member: Migration) {
     resolveSavedDestination(member).cause === null &&
     checkMigrationAdmission(restartValidationInput(member, {})).admitted
   );
+}
+
+function allowsOwnedReview(members: Migration[], owner = members[0]?.ownerUserId) {
+  const first = members[0];
+  return (
+    !!owner &&
+    !!first?.batchId &&
+    !hasOtherBatchOwner(owner, first.batchId) &&
+    ownsImport(owner, first.batchId, members) &&
+    hasConsistentImportState(members) &&
+    members.every(admitsRestartMember) &&
+    ownedReviewReady(first)
+  );
+}
+
+export function canContinueOwnedImport(members: Migration[]) {
+  return (
+    !activeMigrationRuns.retiring &&
+    members.every(
+      (m) => m.state === "reconciliation_required" && !activeMigrationRuns.hasClaim(m.id),
+    ) &&
+    allowsOwnedReview(members)
+  );
+}
+
+export function continueOwnedImport(owner: string, batchId: string, leader: string) {
+  const queued = getDb()
+    .transaction(() => {
+      const members = groupedImportMembers(leader).map(getMigration);
+      const first = members[0];
+      if (
+        first?.id !== leader ||
+        first.batchId !== batchId ||
+        first.ownerUserId !== owner ||
+        !members.every((m): m is Migration => !!m) ||
+        !canContinueOwnedImport(members)
+      )
+        return false;
+      return requeueGroupedMapping(leader, admitsRestartMember);
+    })
+    .immediate();
+  if (queued) drainQueue();
+  return queued;
 }
 
 export function canRestartOwnedImport(members: Migration[]) {

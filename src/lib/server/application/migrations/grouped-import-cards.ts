@@ -7,6 +7,7 @@ import {
 import type { Migration } from "$lib/migrate/types";
 import { isExecutingMigrationState, isRestartableMigrationState } from "$lib/migration-state";
 import {
+  canContinueOwnedImport,
   canRestartOwnedImport,
   hasConsistentImportState,
   hasOtherBatchOwner,
@@ -178,6 +179,16 @@ function checkpointSteps(
   return steps;
 }
 
+function scopedMappingReview(leader: string, members: Migration[]) {
+  const ready = canContinueOwnedImport(members);
+  return {
+    message: ready
+      ? "Every person and team has a saved mapping decision. Continue the import."
+      : "This import is paused for identity mapping review.",
+    continueMember: ready ? leader : null,
+  };
+}
+
 // Build scoped output from approved fields. Provider diagnostics and administrator
 // action arguments may name repositories outside the operator's assignments.
 function scopedCard(card: BatchImport, leader: string, members: Migration[]): BatchImport {
@@ -206,9 +217,9 @@ function scopedCard(card: BatchImport, leader: string, members: Migration[]): Ba
       sizeKb,
       status: review ? (local ? "In export" : "Uploaded") : status,
     })),
-    failureMessage: review
-      ? "This import is paused for identity mapping review."
-      : status === "Needs an administrator"
+    mappingReview: review ? scopedMappingReview(leader, members) : undefined,
+    failureMessage:
+      status === "Needs an administrator"
         ? "An administrator needs to verify the import outcome on GitHub Enterprise Server. No action is required from you."
         : steps.Check === "Failed"
           ? "The export check failed before upload."

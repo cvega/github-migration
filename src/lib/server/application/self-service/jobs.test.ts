@@ -5,10 +5,11 @@ import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { saveTargetVisibility } from "$lib/server/core/target-visibility";
 import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { insertEvent } from "$lib/server/migrate/database/events";
+import { saveApprovedMapping } from "$lib/server/migrate/database/identity-mappings.fixture";
 import { getMigration, insertMigration } from "$lib/server/migrate/database/migrations";
 import { migrateStore } from "$lib/server/migrate/database/schema";
 import { getRegisteredMigrationExecutor } from "$lib/server/migrate/executors/registry";
-import { cancel, recoverOrphans, restart } from "$lib/server/migrate/manager";
+import { cancel, drainQueue, recoverOrphans, restart } from "$lib/server/migrate/manager";
 import { resolveEffectiveSourceApiUrl } from "$lib/server/migrate/ports/source-runtime";
 import { profileStore } from "$lib/server/profile/database/schema";
 import type { SourceProvider } from "$lib/source-provider";
@@ -21,6 +22,7 @@ import { POST as restartRoute } from "../../../../routes/api/migrate/[id]/restar
 import { POST as adminProfileBatch } from "../../../../routes/api/migrate/batches/+server";
 import { POST as operatorProfileBatch } from "../../../../routes/api/profile/[id]/+server";
 import { load as detailPage } from "../../../../routes/migrate/[id]/+page.server";
+import { actions as batchActions } from "../../../../routes/migrate/batches/[id]/+page.server";
 import { assignGrant, listGrants } from "./grants";
 import {
   cancelOwnJob,
@@ -1184,3 +1186,134 @@ test.each(["admin", "operator"])(
     ).toEqual(remaining);
   },
 );
+
+function heldImport(prepared = false) {
+  const { batchId, jobIds } = queuedOwnedImport();
+  const leader = jobIds[0]!;
+  const db = getDb();
+  const key = JSON.stringify(["https://gitlab.example/api/v4", "private-identity"]);
+  db.run("UPDATE migrations SET state='reconciliation_required' WHERE batch_id=?", [batchId]);
+  db.run("UPDATE migrations SET pipeline_step='source_export' WHERE id=?", [leader]);
+  db.run(
+    `INSERT INTO ghes_import_jobs(id,migration_id,phase,ghes_import_id,archive_path,archive_sha256,review_identities,created_at,updated_at)
+    VALUES ('held',?,?,?,'private-archive','sha',?,'now','now')`,
+    [
+      leader,
+      prepared ? "mapping_review" : "archive_review",
+      prepared ? "private-guid" : null,
+      JSON.stringify([{ kind: "user", key }]),
+    ],
+  );
+  const post = (owner = "alice", member = leader, extra = {}) =>
+    batchActions.continueOwnedImport!({
+      params: { id: batchId },
+      locals: { authEnabled: true, user: { id: owner, role: "operator" } },
+      request: new Request("http://localhost/", {
+        method: "POST",
+        body: new URLSearchParams({ member, ...extra }),
+      }),
+    } as never);
+  const approve = () =>
+    saveApprovedMapping({
+      targetApiUrl: "https://ghes.example/api/v3",
+      targetOrg: "dest",
+      sourceKind: "ghe-migrator:gitlab",
+      sourceIdentity: key,
+      targetLogin: "approved",
+    });
+  return { jobIds, batchId, post, approve };
+}
+
+test.each([false, true])(
+  "owned Continue submits the same ready checkpoint (prepared=%s)",
+  async (prepared) => {
+    const { jobIds, batchId, post, approve } = heldImport(prepared);
+    const card = () =>
+      batchDetail(batchId, new URLSearchParams(), {
+        user: { id: "alice", role: "operator" },
+      } as App.Locals).imports?.[0];
+    expect(card()?.mappingReview?.continueMember).toBeNull();
+    expect(await post()).toMatchObject({ status: 409 });
+    approve();
+    expect(card()?.mappingReview?.continueMember).toBe(jobIds[0]!);
+    expect(JSON.stringify(card())).not.toContain("private-");
+    expect(await post("alice", jobIds[1]!)).toMatchObject({ status: 409 });
+    expect(await post("alice", jobIds[0]!, { members: "partial" })).toMatchObject({ status: 409 });
+    const checkpoint = () => getDb().query("SELECT * FROM ghes_import_jobs").all();
+    const before = checkpoint();
+    expect(await post()).toEqual({ queued: true });
+    expect(jobIds.map((id) => getMigration(id)?.state)).toEqual(["queued", "queued"]);
+    expect(checkpoint()).toEqual(before);
+  },
+);
+
+test.each([
+  ...importDenials,
+  ["uncertain import", "UPDATE ghes_import_jobs SET phase='importing'", "alice"],
+  ["uncertain unlock", "UPDATE ghes_import_jobs SET phase='unlocking'", "alice"],
+  ["unconfirmed decisions", "UPDATE ghes_import_jobs SET review_identities=NULL", "alice"],
+  [
+    "inconsistent leader step",
+    "UPDATE migrations SET pipeline_step='archive_upload' WHERE source_repo='repo'",
+    "alice",
+  ],
+] as const)("owned Continue denies %s without writes", async (_, sql, owner) => {
+  const { post, approve } = heldImport(true);
+  approve();
+  if (sql) getDb().exec(sql);
+  const writes = () => getDb().query("SELECT total_changes() AS writes").get();
+  const before = writes();
+  expect(await post(owner)).toMatchObject({ status: 409 });
+  expect(writes()).toEqual(before);
+});
+
+test.each([
+  ["approved decision removed", "DELETE FROM migration_identity_mappings"],
+  [
+    "member removed from inventory",
+    "DELETE FROM profile_source_inventory_projects WHERE path='SRC/next'",
+  ],
+  [
+    "changed membership order",
+    "UPDATE migration_batch_items SET import_position=5 WHERE source_repo='next'",
+  ],
+])("owned Continue rechecks %s at dispatch", async (_, change) => {
+  const { jobIds, post, approve } = heldImport(true);
+  approve();
+  expect(await post()).toEqual({ queued: true });
+  getDb().run(change!);
+  getDb().run("DELETE FROM migrations WHERE id='blocker'");
+  drainQueue();
+  await Bun.sleep(0);
+  expect(jobIds.map((id) => getMigration(id)?.state)).toEqual([
+    "reconciliation_required",
+    "reconciliation_required",
+  ]);
+  expect(getDb().query("SELECT phase,ghes_import_id FROM ghes_import_jobs").get()).toEqual({
+    phase: "mapping_review",
+    ghes_import_id: "private-guid",
+  });
+});
+
+test("the owned Continue action dispatches the entire reviewed import on the retained GUID", async () => {
+  const { jobIds, post, approve } = heldImport(true);
+  const first = getMigration(jobIds[0]!)!;
+  const executor = getRegisteredMigrationExecutor(first);
+  const run = spyOn(executor, "run").mockImplementation(async ({ claims }) => {
+    expect(claims?.map((c) => c.id)).toEqual(jobIds);
+    expect(
+      getDb().query("SELECT phase,ghes_import_id,archive_path FROM ghes_import_jobs").get(),
+    ).toEqual({
+      phase: "mapping_review",
+      ghes_import_id: "private-guid",
+      archive_path: "private-archive",
+    });
+    return { ...first, state: "succeeded" };
+  });
+  getDb().run("DELETE FROM migrations WHERE id='blocker'");
+  approve();
+  expect(await post()).toEqual({ queued: true });
+  await Bun.sleep(0);
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(jobIds.map((id) => getMigration(id)?.state)).toEqual(["succeeded", "succeeded"]);
+});

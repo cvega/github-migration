@@ -1,3 +1,4 @@
+import { saveApprovedMapping } from "../../../src/lib/server/migrate/database/identity-mappings.fixture";
 // Run in Bun after the isolated Playwright server has bootstrapped its admin.
 import { createUser, findUserByUsername } from "../../../src/lib/server/core/auth/users";
 import { DOMAIN_STORES } from "../../../src/lib/server/schemas";
@@ -23,7 +24,8 @@ const targetOrg = "test-target-org";
 const timestamp = "2021-03-01T12:00:00.000Z";
 const unavailable = { kind: "unavailable", reason: "not-reported" } as const;
 const stopped = process.argv[3] === "stopped-import";
-const repoName = (tag: string) => stopped ? `private-${tag}-billing-service-enterprise-migration-platform` : `private-${tag}`;
+const review = process.argv[3] === "review-import";
+const repoName = (tag: string) => (stopped || review) ? `private-${tag}-billing-service-enterprise-migration-platform` : `private-${tag}`;
 for (const tag of ["a", "b"]) {
   const username = `portal-${tag}-${suffix}`;
   const namespace = `PORTAL${tag.toUpperCase()}${suffix}`;
@@ -54,7 +56,7 @@ for (const tag of ["a", "b"]) {
   db.query(`INSERT INTO events (migration_id,event_type,phase,payload,created_at)
     VALUES (?, 'step','IMPORTING_GIT','{"message":"private-provider-diagnostic"}',?)`).run(username, timestamp);
 }
-if (process.argv[3] === "owned-import" || stopped) {
+if (process.argv[3] === "owned-import" || stopped || review) {
   const owner = findUserByUsername(`portal-a-${suffix}`)!;
   const targetProfile = requireMigrationTargetProfile("enterprise");
   const batchId = `owned-import-${suffix}`;
@@ -78,6 +80,16 @@ if (process.argv[3] === "owned-import" || stopped) {
       getDb().query(`INSERT INTO ghes_import_jobs(id,migration_id,phase,archive_path,created_at,updated_at)
         VALUES (?,?,'failed','checked-export','now','now')`).run(`export-${suffix}`, members[0]!.id);
       getDb().query("UPDATE migration_batch_items SET archive_missing=(import_position=1) WHERE batch_id=?").run(batchId);
+    }
+    if (review) {
+      const key = JSON.stringify([sourceApiUrl,"private-review-user"]);
+      saveApprovedMapping({targetApiUrl:targetProfile.apiUrl,targetOrg,sourceKind:"ghe-migrator:bitbucket-server",sourceIdentity:key,targetLogin:"approved-person"});
+      getDb().query("UPDATE migrations SET state='reconciliation_required' WHERE batch_id=?").run(batchId);
+      getDb().query("UPDATE migrations SET pipeline_step='source_export' WHERE id=?").run(members[0]!.id);
+      getDb().query(`INSERT INTO ghes_import_jobs(id,migration_id,phase,archive_path,archive_sha256,review_identities,created_at,updated_at)
+        VALUES (?,?,'archive_review','kept-export','sha',?,'now','now')`).run(`review-${suffix}`,members[0]!.id,JSON.stringify([{kind:"user",key}]));
+    }
+    if (stopped || review) {
       // Occupy the appliance slot so the browser can verify the queued restart offline.
       getDb().query(`INSERT INTO migrations(id,source_api_url,source_org,source_repo,target_org,target_repo,target_platform,state,started_at)
         VALUES (?,'https://bitbucket.invalid','TEST','busy','dest','busy','ghes','running','now')`).run(`busy-${suffix}`);

@@ -151,6 +151,7 @@ class IdentityDecisionsNeeded extends KnownPreImportStop {
     readonly decisions: readonly GhesPendingDecision[],
     host: string,
     organization: string,
+    readonly reviewKeys?: ArchivedIdentity[],
   ) {
     const named = decisions
       .slice(0, MAX_REASON_DECISIONS)
@@ -876,6 +877,7 @@ function stopForMissingDecisions(
   run: StartedImport,
   guid: string,
   pending: readonly GhesPendingDecision[],
+  reviewKeys?: () => ArchivedIdentity[] | undefined,
 ): void {
   if (pending.length === 0) return;
   const { targetApiUrl, targetOrg, sourceProvider } = run.migration;
@@ -902,7 +904,7 @@ function stopForMissingDecisions(
     createdAt: new Date().toISOString(),
   });
   const host = new URL(run.config.profile.webUrl).host;
-  throw new IdentityDecisionsNeeded(guid, pending, host, run.migration.targetOrg);
+  throw new IdentityDecisionsNeeded(guid, pending, host, run.migration.targetOrg, reviewKeys?.());
 }
 
 /** Stops on ghe-migrator output that could be used only by rewriting a compared field. */
@@ -984,17 +986,29 @@ function mappingDecisions(run: StartedImport, records: string) {
       run.source.conflictBasedCloudTeams ? teams : undefined,
     ),
     verifyDecisions: decisionVerifier(run, users, teams, publicBase),
-    pending: (conflicts: string, records: string) =>
-      getGhesPendingDecisions(
+    checkMissing(guid: string, conflicts: string, currentRecords: string) {
+      const pending = getGhesPendingDecisions(
         conflicts,
-        records,
+        currentRecords,
         users,
         teams,
         sourceKind,
         sourceApiUrl,
         publicBase,
-      ),
+      );
+      stopForMissingDecisions(run, guid, pending, () => reviewKeys(run, conflicts, records));
+    },
   };
+}
+
+function reviewKeys(run: StartedImport, conflicts: string, audit: string) {
+  if (!run.sharedSourceWebUrl) return undefined;
+  const base = run.sharedSourceWebUrl;
+  return (["user", "team"] as const).flatMap((kind) =>
+    [...new Set([...run.archived[kind], ...reportedIdentities(conflicts, audit, kind)])].map(
+      (url) => archiveIdentity(run.migration, base, kind, url),
+    ),
+  );
 }
 
 /**
@@ -1016,7 +1030,7 @@ async function applyMappings(
   run.signal?.throwIfAborted();
   requireExactRows(run, guid, conflicts, "conflicts");
   requireExactRows(run, guid, audit, "mapping records");
-  const { users, teams, pending, verifyDecisions, archiveRecords, name } = mappingDecisions(
+  const { users, teams, checkMissing, verifyDecisions, archiveRecords, name } = mappingDecisions(
     run,
     audit,
   );
@@ -1024,7 +1038,7 @@ async function applyMappings(
   const applied = new Set<string>();
   let previousConflicts: string | undefined;
   for (;;) {
-    stopForMissingDecisions(run, guid, pending(conflicts, records));
+    checkMissing(guid, conflicts, records);
     const taken = [];
     for (const kind of ["user", "team"] as const)
       taken.push(...(await verifyDecisions(reportedIdentities(conflicts, records, kind), kind)));
@@ -1162,6 +1176,7 @@ async function mapShared(
       run.migration.id,
       guid,
       error.groupedReason(new URL(run.config.profile.webUrl).host),
+      error.reviewKeys,
     );
     return "needs_review";
   }
