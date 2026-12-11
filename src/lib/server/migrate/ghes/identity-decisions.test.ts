@@ -18,7 +18,7 @@ import { openTestStore, seedBitbucketGrantProfile } from "../../../../test-store
 import { getEvents, insertEvent } from "../database/events";
 import {
   groupedArchiveFailures,
-  ownedReviewReady,
+  savedReviewStatus,
   saveGroupedImportPlan,
 } from "../database/grouped-imports";
 import { listIdentityMappings, saveIdentityMappings } from "../database/identity-mappings";
@@ -1567,7 +1567,7 @@ test.each(
         archivePath,
         sourceWasArchived: null,
       });
-      expect(ownedReviewReady(getMigration("first")!)).toBe(false);
+      expect(savedReviewStatus(getMigration("first")!)).toBe("awaiting_decisions");
       if (edition.local) {
         expect(h.calls.some((call) => call.startsWith("ssh."))).toBe(false);
         expect(requeueGroupedMapping("first", () => true)).toBe(false);
@@ -1607,7 +1607,7 @@ test.each(
       expect(getGhesImportJobByMigrationId("first")).toEqual(checkpoint);
       approve(h, edition, "user", "approved-login");
       approve(h, edition, "team", "approved-team");
-      expect(ownedReviewReady(getMigration("first")!)).toBe(true);
+      expect(savedReviewStatus(getMigration("first")!)).toBe("ready");
       if (edition.local) {
         const readSpace = h.ssh.availableUploadBytes;
         h.ssh.availableUploadBytes = async () => {

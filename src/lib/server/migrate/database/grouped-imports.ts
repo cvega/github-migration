@@ -162,7 +162,7 @@ export function localReviewDecisions(migration: Migration) {
 }
 
 // Only a stopped identity check with saved, complete evidence can be continued by its owner.
-export function ownedReviewReady(leader: Migration) {
+export function savedReviewStatus(leader: Migration) {
   const row = queryOne(
     getDb().query(`SELECT review_identities FROM ghes_import_jobs job JOIN migrations m ON m.id=job.migration_id
       WHERE m.id=? AND job.phase IN ('archive_review','mapping_review') AND json_valid(job.review_identities)
@@ -170,12 +170,13 @@ export function ownedReviewReady(leader: Migration) {
     z.object({ review_identities: z.string() }).describe("owned import review evidence"),
     leader.id,
   );
-  if (!row || !hasGroupedMappingCheckpoint(leader.id)) return false;
+  if (!row || !hasGroupedMappingCheckpoint(leader.id)) return null;
   const identities = archivedIdentity
     .array()
     .nonempty()
     .safeParse(JSON.parse(row.review_identities));
-  return identities.success && missingArchiveDecisions(leader, identities.data).length === 0;
+  if (!identities.success || identities.data.some((identity) => !identity.key)) return null;
+  return missingArchiveDecisions(leader, identities.data).length ? "awaiting_decisions" : "ready";
 }
 
 export function batchMappingReviews(batchId: string) {

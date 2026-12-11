@@ -21,7 +21,10 @@ import { GET as logRoute } from "../../../../routes/api/migrate/[id]/events/+ser
 import { POST as restartRoute } from "../../../../routes/api/migrate/[id]/restart/+server";
 import { POST as adminProfileBatch } from "../../../../routes/api/migrate/batches/+server";
 import { POST as operatorProfileBatch } from "../../../../routes/api/profile/[id]/+server";
-import { load as detailPage } from "../../../../routes/migrate/[id]/+page.server";
+import {
+  actions as detailActions,
+  load as detailPage,
+} from "../../../../routes/migrate/[id]/+page.server";
 import { actions as batchActions } from "../../../../routes/migrate/batches/[id]/+page.server";
 import { assignGrant, listGrants } from "./grants";
 import {
@@ -886,9 +889,14 @@ test("owned import results require the complete admitted group and current assig
   expect(page().imports).toBeUndefined();
 });
 
-function queuedOwnedImport() {
+function queuedOwnedImport(grouped = true) {
   getDb().run(`INSERT INTO migrations(id,source_api_url,source_org,source_repo,target_org,target_repo,target_platform,state,started_at)
     VALUES ('blocker','https://gitlab.example','SRC','busy','dest','busy','ghes','running','now')`);
+  if (!grouped)
+    return submitOwnBatch("alice", {
+      ...fixture("gitlab", "enterprise").selection,
+      groupRepositories: false,
+    });
   return submitOwnedImport("gitlab").batch;
 }
 
@@ -1187,8 +1195,8 @@ test.each(["admin", "operator"])(
   },
 );
 
-function heldImport(prepared = false) {
-  const { batchId, jobIds } = queuedOwnedImport();
+function heldImport(prepared = false, grouped = true) {
+  const { batchId, jobIds } = queuedOwnedImport(grouped);
   const leader = jobIds[0]!;
   const db = getDb();
   const key = JSON.stringify(["https://gitlab.example/api/v4", "private-identity"]);
@@ -1224,6 +1232,51 @@ function heldImport(prepared = false) {
   return { jobIds, batchId, post, approve };
 }
 
+const waitingExplanation = "Available once everyone in this import is mapped.";
+
+function continuationEvents() {
+  return getDb()
+    .query(
+      "SELECT actor_user_id,resource_type,resource_id,metadata FROM audit_events WHERE action='operator.migration.continued'",
+    )
+    .all();
+}
+
+function expectContinuationEvent(id: string) {
+  expect(continuationEvents()).toEqual([
+    { actor_user_id: "alice", resource_type: "migration", resource_id: id, metadata: "{}" },
+  ]);
+}
+
+test("standalone operator Continue audits only the successful action", async () => {
+  const { jobIds, approve } = heldImport(false, false);
+  const id = jobIds[0]!;
+  const post = (owner: string) =>
+    detailActions.continueImport!({
+      params: { id },
+      locals: { user: { role: "operator", id: owner }, authEnabled: true },
+    } as never);
+  expect(await post("alice")).toMatchObject({ status: 409 });
+  approve();
+  expect(await post("bob")).toMatchObject({ status: 409 });
+  expect(continuationEvents()).toEqual([]);
+  expect(await post("alice")).toEqual({ queued: true });
+  expectContinuationEvent(id);
+});
+
+test.each(["mapping_review", "importing", "unlocking"])(
+  "a %s checkpoint without saved review identities omits the mapping explanation",
+  (phase) => {
+    const { batchId } = heldImport(true);
+    getDb().run("UPDATE ghes_import_jobs SET phase=?,review_identities=NULL", [phase]);
+    const card = batchDetail(batchId, new URLSearchParams(), {
+      user: { id: "alice", role: "operator" },
+    } as App.Locals).imports?.[0];
+    expect(card).toBeDefined();
+    expect(JSON.stringify(card)).not.toContain(waitingExplanation);
+  },
+);
+
 test.each([false, true])(
   "owned Continue submits the same ready checkpoint (prepared=%s)",
   async (prepared) => {
@@ -1232,16 +1285,20 @@ test.each([false, true])(
       batchDetail(batchId, new URLSearchParams(), {
         user: { id: "alice", role: "operator" },
       } as App.Locals).imports?.[0];
+    expect(card()?.mappingReview?.message).toContain(waitingExplanation);
     expect(card()?.mappingReview?.continueMember).toBeNull();
     expect(await post()).toMatchObject({ status: 409 });
     approve();
+    expect(card()?.mappingReview?.message).not.toContain(waitingExplanation);
     expect(card()?.mappingReview?.continueMember).toBe(jobIds[0]!);
     expect(JSON.stringify(card())).not.toContain("private-");
     expect(await post("alice", jobIds[1]!)).toMatchObject({ status: 409 });
     expect(await post("alice", jobIds[0]!, { members: "partial" })).toMatchObject({ status: 409 });
     const checkpoint = () => getDb().query("SELECT * FROM ghes_import_jobs").all();
     const before = checkpoint();
+    expect(continuationEvents()).toEqual([]);
     expect(await post()).toEqual({ queued: true });
+    expectContinuationEvent(jobIds[0]!);
     expect(jobIds.map((id) => getMigration(id)?.state)).toEqual(["queued", "queued"]);
     expect(checkpoint()).toEqual(before);
   },

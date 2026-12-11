@@ -24,7 +24,8 @@ const targetOrg = "test-target-org";
 const timestamp = "2021-03-01T12:00:00.000Z";
 const unavailable = { kind: "unavailable", reason: "not-reported" } as const;
 const stopped = process.argv[3] === "stopped-import";
-const review = process.argv[3] === "review-import";
+const unmapped = process.argv[3] === "unmapped-import";
+const review = unmapped || process.argv[3] === "review-import";
 const repoName = (tag: string) => (stopped || review) ? `private-${tag}-billing-service-enterprise-migration-platform` : `private-${tag}`;
 for (const tag of ["a", "b"]) {
   const username = `portal-${tag}-${suffix}`;
@@ -85,8 +86,8 @@ if (process.argv[3] === "owned-import" || stopped || review) {
       getDb().query("UPDATE migration_batch_items SET archive_missing=(import_position=1) WHERE batch_id=?").run(batchId);
     }
     if (review) {
-      const key = JSON.stringify([sourceApiUrl,"private-review-user"]);
-      saveApprovedMapping({targetApiUrl:targetProfile.apiUrl,targetOrg,sourceKind:"ghe-migrator:bitbucket-server",sourceIdentity:key,targetLogin:"approved-person"});
+      const key = JSON.stringify([sourceApiUrl,`private-review-user-${suffix}`]);
+      if (!unmapped) saveApprovedMapping({targetApiUrl:targetProfile.apiUrl,targetOrg,sourceKind:"ghe-migrator:bitbucket-server",sourceIdentity:key,targetLogin:"approved-person"});
       getDb().query("UPDATE migrations SET state='reconciliation_required' WHERE batch_id=?").run(batchId);
       getDb().query("UPDATE migrations SET pipeline_step='source_export' WHERE id=?").run(members[0]!.id);
       getDb().query(`INSERT INTO ghes_import_jobs(id,migration_id,phase,archive_path,archive_sha256,review_identities,created_at,updated_at)

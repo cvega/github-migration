@@ -13,7 +13,7 @@ import {
   hasCheckedImportExport,
   hasFreshExportCheckpoint,
   isGroupedImportMember,
-  ownedReviewReady,
+  savedReviewStatus,
 } from "$lib/server/migrate/database/grouped-imports";
 import {
   getMigration,
@@ -84,7 +84,7 @@ export function configureOperatorJobPolicy(): void {
     {
       allowsImport: allowsOwnedRestart,
       allowsMember: admitsRestartMember,
-      allowsReview: allowsOwnedReview,
+      allowsReview: (members) => authorizedReviewStatus(members) === "ready",
     },
   );
 }
@@ -250,27 +250,35 @@ function admitsRestartMember(member: Migration) {
   );
 }
 
-function allowsOwnedReview(members: Migration[], owner = members[0]?.ownerUserId) {
+function authorizedReviewStatus(members: Migration[]) {
   const first = members[0];
-  return (
-    !!owner &&
+  const owner = first?.ownerUserId;
+  return !!owner &&
     !!first?.batchId &&
     !hasOtherBatchOwner(owner, first.batchId) &&
     ownsImport(owner, first.batchId, members) &&
     hasConsistentImportState(members) &&
-    members.every(admitsRestartMember) &&
-    ownedReviewReady(first)
-  );
+    members.every(admitsRestartMember)
+    ? savedReviewStatus(first)
+    : null;
 }
 
-export function canContinueOwnedImport(members: Migration[]) {
-  return (
-    !activeMigrationRuns.retiring &&
+export function ownedContinuationStatus(members: Migration[]) {
+  return !activeMigrationRuns.retiring &&
     members.every(
       (m) => m.state === "reconciliation_required" && !activeMigrationRuns.hasClaim(m.id),
-    ) &&
-    allowsOwnedReview(members)
-  );
+    )
+    ? authorizedReviewStatus(members)
+    : null;
+}
+
+export function recordOperatorContinuation(owner: string, id: string) {
+  recordAuditEvent({
+    actorUserId: owner,
+    action: "operator.migration.continued",
+    resourceType: "migration",
+    resourceId: id,
+  });
 }
 
 export function continueOwnedImport(owner: string, batchId: string, leader: string) {
@@ -283,10 +291,12 @@ export function continueOwnedImport(owner: string, batchId: string, leader: stri
         first.batchId !== batchId ||
         first.ownerUserId !== owner ||
         !members.every((m): m is Migration => !!m) ||
-        !canContinueOwnedImport(members)
+        ownedContinuationStatus(members) !== "ready"
       )
         return false;
-      return requeueGroupedMapping(leader, admitsRestartMember);
+      if (!requeueGroupedMapping(leader, admitsRestartMember)) return false;
+      recordOperatorContinuation(owner, leader);
+      return true;
     })
     .immediate();
   if (queued) drainQueue();

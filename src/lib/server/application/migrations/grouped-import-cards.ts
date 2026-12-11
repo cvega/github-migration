@@ -7,10 +7,10 @@ import {
 import type { Migration } from "$lib/migrate/types";
 import { isExecutingMigrationState, isRestartableMigrationState } from "$lib/migration-state";
 import {
-  canContinueOwnedImport,
   canRestartOwnedImport,
   hasConsistentImportState,
   hasOtherBatchOwner,
+  ownedContinuationStatus,
   ownsImport,
 } from "$lib/server/application/self-service/jobs";
 import { getDb, queryAll } from "$lib/server/core/db";
@@ -180,12 +180,15 @@ function checkpointSteps(
 }
 
 function scopedMappingReview(leader: string, members: Migration[]) {
-  const ready = canContinueOwnedImport(members);
+  const status = ownedContinuationStatus(members);
   return {
-    message: ready
-      ? "Every person and team has a saved mapping decision. Continue the import."
-      : "This import is paused for identity mapping review.",
-    continueMember: ready ? leader : null,
+    message:
+      status === "ready"
+        ? "Every person and team has a saved mapping decision. Continue the import."
+        : status === "awaiting_decisions"
+          ? "Available once everyone in this import is mapped."
+          : "This import is paused for identity mapping review.",
+    continueMember: status === "ready" ? leader : null,
   };
 }
 

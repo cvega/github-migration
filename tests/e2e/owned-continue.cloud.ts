@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { seedOperators } from "./fixtures/seed-operators";
 
-test("assigned operator continues the reviewed import", async ({ browser }, info) => {
-  const { suffix, password } = seedOperators("review-import");
+for (const unmapped of [true,false]) test(unmapped ? "operator sees why Continue is disabled" : "assigned operator continues the reviewed import", async ({ browser }, info) => {
+  const { suffix, password } = seedOperators(unmapped ? "unmapped-import" : "review-import");
   const context = await browser.newContext({ storageState: undefined });
   try {
     const page = await context.newPage();
@@ -20,14 +20,20 @@ test("assigned operator continues the reviewed import", async ({ browser }, info
     const action = card.getByRole("button", {name:"Continue import"});
     for (const width of [1440,390]) {
       await page.setViewportSize({width,height:900});
-      await expect(action).toBeEnabled();
-      await expect(card).toContainText("Every person and team has a saved mapping decision");
+      if (unmapped) {
+        await expect(action).toBeDisabled();
+        await expect(card).toContainText("Available once everyone in this import is mapped.");
+      } else {
+        await expect(action).toBeEnabled();
+        await expect(card).toContainText("Every person and team has a saved mapping decision");
+        await action.focus();
+      }
       await expect(card).not.toContainText("private-review-user");
       await expect(card.getByText("Open Mappings")).toHaveCount(0);
-      await action.focus();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await card.screenshot({path:info.outputPath(`continue-card-${width}.png`)});
     }
+    if (unmapped) return;
     await action.press("Enter");
     await expect(card).toContainText("Waiting");
     for (const tag of ["a","b"]) {
