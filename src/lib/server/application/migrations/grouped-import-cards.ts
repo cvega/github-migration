@@ -10,6 +10,7 @@ import {
   canRestartOwnedImport,
   hasConsistentImportState,
   hasOtherBatchOwner,
+  ownedContinuationStatus,
   ownsImport,
 } from "$lib/server/application/self-service/jobs";
 import { getDb, queryAll } from "$lib/server/core/db";
@@ -178,6 +179,19 @@ function checkpointSteps(
   return steps;
 }
 
+function scopedMappingReview(leader: string, members: Migration[]) {
+  const status = ownedContinuationStatus(members);
+  return {
+    message:
+      status === "ready"
+        ? "Every person and team has a saved mapping decision. Continue the import."
+        : status === "awaiting_decisions"
+          ? "Available once everyone in this import is mapped."
+          : "This import is paused for identity mapping review.",
+    continueMember: status === "ready" ? leader : null,
+  };
+}
+
 // Build scoped output from approved fields. Provider diagnostics and administrator
 // action arguments may name repositories outside the operator's assignments.
 function scopedCard(card: BatchImport, leader: string, members: Migration[]): BatchImport {
@@ -206,9 +220,9 @@ function scopedCard(card: BatchImport, leader: string, members: Migration[]): Ba
       sizeKb,
       status: review ? (local ? "In export" : "Uploaded") : status,
     })),
-    failureMessage: review
-      ? "This import is paused for identity mapping review."
-      : status === "Needs an administrator"
+    mappingReview: review ? scopedMappingReview(leader, members) : undefined,
+    failureMessage:
+      status === "Needs an administrator"
         ? "An administrator needs to verify the import outcome on GitHub Enterprise Server. No action is required from you."
         : steps.Check === "Failed"
           ? "The export check failed before upload."

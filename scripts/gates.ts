@@ -167,6 +167,7 @@ const GATES: Gate[] = [
       "test:e2e:cloud",
       "new-migration.cloud.ts",
       "owned-restart.cloud.ts",
+      "owned-continue.cloud.ts",
       "profile.cloud.ts",
       "--output=test-results/configured-target",
     ],

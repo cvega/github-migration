@@ -23,7 +23,7 @@ import {
 } from "$lib/server/migrate/target-counts";
 import { restartValidationInput } from "$lib/server/migrate/validate";
 import { checkMigrationAdmission } from "../migration-policy";
-import { ownedExecutionGrant } from "../self-service/jobs";
+import { ownedExecutionGrant, recordOperatorContinuation } from "../self-service/jobs";
 import { authorizedGroupedMember, reviewLabel } from "./grouped-review";
 
 function canContinue(migration: Migration, locals: App.Locals) {
@@ -59,6 +59,7 @@ export function continueImport(id: string, locals: App.Locals) {
   if (locals?.user?.role !== "operator") requireAdminIfAuthEnabled(locals);
   if (!continueArchiveReview(id, (migration) => canContinue(migration, locals)))
     return fail(409, { reviewError: "This import is no longer available to continue." });
+  if (locals?.user?.role === "operator") recordOperatorContinuation(locals.user.id, id);
   return { queued: true };
 }
 

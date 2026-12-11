@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
-export function seedOperators(ownedImport: false | "owned-import" | "stopped-import" = false) {
+export function seedOperators(ownedImport: false | "owned-import" | "stopped-import" | "review-import" | "unmapped-import" = false) {
   const suffix = randomBytes(4).toString("hex").toUpperCase();
   const password = randomBytes(16).toString("hex");
   const fixture = fileURLToPath(new URL("./portal-users.ts", import.meta.url));

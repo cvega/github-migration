@@ -1,5 +1,8 @@
 import { batchDetail } from "$lib/server/application/migrations/batch-detail";
-import { continueMappingReview } from "$lib/server/application/migrations/grouped-review";
+import {
+  continueMappingReview,
+  continueOwnedMappingReview,
+} from "$lib/server/application/migrations/grouped-review";
 import type { Actions, PageServerLoad } from "./$types";
 
 export const load: PageServerLoad = ({ params, url, locals }) => {
@@ -7,6 +10,8 @@ export const load: PageServerLoad = ({ params, url, locals }) => {
 };
 
 export const actions: Actions = {
+  continueOwnedImport: ({ params, request, locals }) =>
+    continueOwnedMappingReview(params.id, request, locals),
   continueImport: ({ params, request, locals }) =>
     continueMappingReview(params.id, request, locals),
 };

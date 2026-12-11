@@ -94,7 +94,7 @@ import {
 
 export function drainQueue(): void {
   if (activeMigrationRuns.retiring) return;
-  launchGroupedImport(drainQueue, ownedRequest);
+  launchGroupedImport(drainQueue, ownedRequest, ownedRestartPolicy?.allowsReview);
   drainMigrationQueue(launchPipeline);
 }
 
@@ -131,6 +131,7 @@ const finisher = createMigrationRunFinisher(drainQueue);
 type OwnedDispatchPolicy = (migration: Migration) => CreateMigrationRequest;
 let ownedDispatchPolicy: OwnedDispatchPolicy | undefined;
 type OwnedRestartPolicy = {
+  allowsReview: (members: Migration[]) => boolean;
   allowsImport: (members: Migration[], owner?: string) => boolean;
   allowsMember: (member: Migration) => boolean;
 };
