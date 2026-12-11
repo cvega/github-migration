@@ -4,9 +4,9 @@
 #   3. release          — build the image once, scan it with Trivy, push the
 #                         versioned tags, then draft a GitHub Release whose
 #                         notes are generated from Conventional Commits
-#   4. update-changelog — regenerate CHANGELOG.md and commit it to main
+# The release preparation PR updates the changelog on main.
 #
-# The release is created as a DRAFT for human review before publishing.
+# The release is drafted with its changelog attached before publication.
 name: Release
 
 on:
@@ -142,28 +142,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Create draft release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
-        with:
-          name: ${{ github.ref_name }}
-          tag_name: ${{ github.ref_name }}
-          draft: true
-          body: ${{ steps.notes.outputs.content }}
-
-  update-changelog:
-    name: Update CHANGELOG.md
-    needs: [release]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write # commit CHANGELOG.md back to main
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: main
-          fetch-depth: 0
-
-      - name: Generate CHANGELOG.md
+      - name: Generate changelog asset
         uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4
         with:
           config: cliff.toml
@@ -171,27 +150,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Commit if changed
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # Stage first, then check the staged diff: `git diff` alone ignores
-          # untracked files, so on the first release (CHANGELOG.md not yet
-          # tracked) it reported "no change" and silently skipped the commit.
-          git add CHANGELOG.md
-          if git diff --cached --quiet -- CHANGELOG.md; then
-            echo "CHANGELOG.md unchanged — nothing to commit."
-          else
-            git commit -m "docs(changelog): update for ${{ github.ref_name }} [skip ci]"
-            for attempt in 1 2 3; do
-              if git push origin HEAD:main; then
-                exit 0
-              fi
-              if [ "$attempt" -eq 3 ]; then
-                echo "::error::Could not update CHANGELOG.md after 3 attempts."
-                exit 1
-              fi
-              git fetch origin main
-              git rebase origin/main
-            done
-          fi
+      - name: Create draft release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        with:
+          name: ${{ github.ref_name }}
+          tag_name: ${{ github.ref_name }}
+          draft: true
+          body: ${{ steps.notes.outputs.content }}
+          files: CHANGELOG.md
+          fail_on_unmatched_files: true
