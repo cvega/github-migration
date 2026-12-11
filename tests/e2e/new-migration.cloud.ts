@@ -151,6 +151,56 @@ test.describe("restart visibility", () => {
 });
 
 for (const width of [1280, 390]) {
+	test(`selected route notice fits at ${width}px`, async ({ page }, testInfo) => {
+		await page.setViewportSize({ width, height: 850 });
+		await page.route("**/api/rate-limits", route => route.fulfill({ json: {} }));
+		const hydrated = page.waitForRequest((request) => request.url().endsWith("/api/rate-limits"));
+		await page.goto("/migrate/new");
+		await hydrated;
+		const notice = page.getByText("This route has not been verified end to end.");
+		await expect(notice).toHaveCount(0);
+		await page.getByText("GitHub", { exact: true }).click();
+		const target = page.getByRole("button", { name: /GitHub Enterprise Cloud/ });
+		await target.focus();
+		await page.keyboard.press("Enter");
+		await expect(notice).toBeVisible();
+		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+		await notice.scrollIntoViewIfNeeded();
+		await page.screenshot({ path: testInfo.outputPath("route-notice.png") });
+		await page.getByRole("button", { name: "Continue", exact: true }).click();
+		await page.getByRole("button", { name: "Batch", exact: true }).click();
+		await expect(page.getByRole("button", { name: "Paste a list" })).toHaveAttribute("aria-pressed", "true");
+		await page.getByRole("button", { name: "Choose from projects" }).click();
+		await expect(page.getByRole("checkbox", { name: "Select all repositories in test-source-org" })).toBeDisabled();
+		await expect(page.getByText("Not profiled yet. Profile it to choose its repositories.")).toBeVisible();
+		await page.getByRole("button", { name: "Single repository" }).click();
+		await page.getByLabel(/Repository name/).fill("api");
+		await page.getByRole("button", { name: "Continue to source access" }).click();
+		await page.getByRole("button", { name: "Continue to target" }).click();
+		await expect(page.getByLabel(/Target repository name/)).toBeVisible();
+		await expect(page.getByText("Administrator-managed credentials", { exact: true })).toBeVisible();
+	});
+}
+
+test("selects the configured GHES destination and its listed organization", async ({ page }) => {
+	await page.route("**/api/rate-limits", route => route.fulfill({ json: {} }));
+	const hydrated = page.waitForRequest("**/api/rate-limits");
+	await page.goto("/migrate/new");
+	await hydrated;
+	await page.getByText("Bitbucket Cloud", { exact: true }).click();
+	const target = page.getByRole("button", { name: /GitHub Enterprise Server/ });
+	await expect(target).toBeEnabled();
+	await target.press("Enter");
+	await expect(target).toHaveAttribute("aria-pressed", "true");
+	await page.getByRole("button", { name: "Continue", exact: true }).click();
+	await page.getByLabel(/Source repository/).fill("platform/payments-api");
+	await page.getByRole("button", { name: "Continue to source access" }).click();
+	await page.getByRole("button", { name: "Continue to target" }).click();
+	await expect(page.locator('[data-migration-field="targetOrganization"]')).toContainText("bitbucket-migration-test");
+	await expect(page.getByText("Administrator-managed credentials", { exact: true })).toBeVisible();
+});
+
+for (const width of [1280, 390]) {
 	test(`batch project selection includes all 200 repositories at ${width}px`, async ({ page }, info) => {
 		await page.setViewportSize({ width, height: 844 });
 		await page.route("**/api/rate-limits", route => route.fulfill({ json: {} }));
