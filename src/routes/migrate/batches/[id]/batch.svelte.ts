@@ -183,8 +183,9 @@ export class BatchDetailController {
   }
 
   get sourcePlatform() {
-    return getSourceProviderAdapter(this.batch.sourceProvider).sourcePlatform(
-      this.batch.sourceApiUrl,
+    return (
+      this.data.scopedSourcePlatform ??
+      getSourceProviderAdapter(this.batch.sourceProvider).sourcePlatform(this.batch.sourceApiUrl)
     );
   }
 

@@ -55,7 +55,7 @@ const review = {
 const running = makeImport(3, "Running", { ...uploaded, Map: "Complete", Import: "Running" }, "Importing");
 const waiting = { ...makeImport(4, "Waiting", pending, "Waiting"), waitsFor: 3 };
 
-async function showImports(page: Page, imports: BatchImport[], reviewOnly = false) {
+async function showImports(page: Page, imports: BatchImport[], reviewOnly = false, scoped = false) {
 	const hydrated = page.waitForRequest("**/api/rate-limits");
 	await page.goto("/migrate");
 	await hydrated;
@@ -63,14 +63,15 @@ async function showImports(page: Page, imports: BatchImport[], reviewOnly = fals
 		const response = await route.fetch();
 		const payload = await response.json();
 		const node = payload.nodes.at(-1);
-		const data: { batch: BatchSummary; imports?: BatchImport[]; mappingReviews?: BatchImport[] } = parse(JSON.stringify(node.data));
+		const data: { scoped: boolean; batch: BatchSummary; imports?: BatchImport[]; mappingReviews?: BatchImport[] } = parse(JSON.stringify(node.data));
+		data.scoped = scoped;
 		if (reviewOnly) data.mappingReviews = imports;
 		else data.imports = imports;
 		data.batch.totalCount = imports.length * 50 + (reviewOnly ? 1 : 0);
-		data.batch.failedCount = reviewOnly ? 1 : 50;
+		data.batch.failedCount = scoped ? 0 : reviewOnly ? 1 : 50;
 		data.batch.runningCount = imports.length === 4 ? 50 : 0;
 		data.batch.pendingCount = imports.length === 4 ? 50 : 0;
-		data.batch.reconciliationRequiredCount = reviewOnly || imports.length === 4 ? 50 : 0;
+		data.batch.reconciliationRequiredCount = scoped ? data.batch.totalCount : reviewOnly || imports.length === 4 ? 50 : 0;
 		node.data = JSON.parse(stringify(data));
 		await route.fulfill({ response, json: payload });
 	});
@@ -88,11 +89,32 @@ async function showImports(page: Page, imports: BatchImport[], reviewOnly = fals
 async function verifyLayout(page: Page, width: number, name: string) {
 	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 	if (process.env.IMPORTS_SCREENSHOT_DIR) {
-		await page.screenshot({ path: `${process.env.IMPORTS_SCREENSHOT_DIR}/${name}-${width}.png`, fullPage: true });
+		const path = `${process.env.IMPORTS_SCREENSHOT_DIR}/${name}-${width}.png`;
+		if (name === "owned-results") await page.getByRole("main").screenshot({ path });
+		else await page.screenshot({ path, fullPage: true });
 	}
 }
 
 for (const width of [390, 1440]) {
+	test(`shows owned read-only results at ${width}px`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		const entry = { ...review, failures: undefined, failureMessage: "This import is paused for identity mapping review." };
+		const unknown = { ...afterStart, failureMessage: "An administrator needs to verify the import outcome on GitHub Enterprise Server. No action is required from you." };
+		await showImports(page, [unknown, entry], false, true);
+		const card = page.getByRole("article", { name: "Import 2", exact: true });
+		await expect(card.getByText(entry.failureMessage)).toBeVisible();
+		await expect(page.getByText(unknown.failureMessage)).toBeVisible();
+		await expect(page.getByRole("heading", { name: "Batch Migration" }).locator("..")).toContainText("Needs review");
+		await expect(page.getByRole("button", { name: /Continue import|Cancel import|Restart import/ })).toHaveCount(0);
+		await expect(page.getByRole("link", { name: "Open Mappings" })).toHaveCount(0);
+		const toggle = card.getByRole("button", { name: /^Import 2 Needs review/ });
+		await toggle.focus();
+		await page.keyboard.press("Enter");
+		await expect(toggle).toHaveAttribute("aria-expanded", "false");
+		await page.keyboard.press("Space");
+		await verifyLayout(page, width, "owned-results");
+	});
+
 	test(`shows a kept export awaiting decisions at ${width}px`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 900 });
 		await showImports(page, [{

@@ -6,7 +6,7 @@
 
 	import ImportActions from "./ImportActions.svelte";
 
-	let { entry }: { entry: BatchImport } = $props();
+	let { entry, scoped = false }: { entry: BatchImport; scoped?: boolean } = $props();
 	type Filter = "All" | "Failed" | "Problems";
 	const statusColors = {
 		Waiting: "text-violet-400",
@@ -130,7 +130,7 @@
 				{#if entry.failureMessage}
 					<p class="flex gap-2"><Octicon name="alert" size={16} class="mt-0.5 shrink-0 {color}" /><span>{entry.failureMessage}</span></p>
 				{/if}
-				{#if needsAdmin}
+				{#if needsAdmin && !scoped}
 					<p class="pl-6 text-gray-300">Later imports in this batch wait until an administrator resolves this one.</p>
 				{/if}
 				{#each entry.failures ?? [] as failure (failure)}
