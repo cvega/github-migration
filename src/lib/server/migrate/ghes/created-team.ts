@@ -12,6 +12,7 @@ const exported = z.object({
 });
 
 interface TeamReadback {
+  name: string;
   slug: string;
   org: string;
   members: string[];
@@ -51,6 +52,7 @@ export async function readCreatedTeam(
   }
   const repos = await teamPages((page) => api.teams.listReposInOrg({ ...params, page }));
   return {
+    name: team.name,
     slug: team.slug,
     org: team.organization.login,
     members,
@@ -69,21 +71,18 @@ function sameSet(expected: string[], actual: string[]) {
   return values.size === actual.length && actual.every((value) => values.delete(value));
 }
 
-export function matchesExportedTeam(
+export async function matchesExportedTeam(
   raw: unknown,
   org: string,
   slug: string,
   users: ApprovedIdentities,
   destinations: readonly { model_name: string; source_url: string; target_url: string }[],
   actual: TeamReadback,
+  isSuspended: (login: string) => Promise<boolean>,
+  skipped: (login: string) => void,
 ) {
   const team = exported.parse(raw);
   if (actual.slug !== slug || actual.org.toLowerCase() !== org.toLowerCase()) return false;
-  const members = team.members.map(({ user, role }) => {
-    const binding = users.get(user);
-    if (!binding) throw new Error("Missing exported member mapping");
-    return `${role}/${binding.target.toLowerCase()}`;
-  });
   const repositories = team.permissions.map(({ repository, access }) => {
     const row = destinations.find(
       (r) => r.model_name === "repository" && r.source_url === repository,
@@ -91,5 +90,18 @@ export function matchesExportedTeam(
     if (!row) throw new Error("Missing exported repository mapping");
     return `${new URL(row.target_url).pathname.slice(1).toLowerCase()}/${access}`;
   });
-  return sameSet(members, actual.members) && sameSet(repositories, actual.repositories);
+  if (!sameSet(repositories, actual.repositories)) return false;
+  const confirmed = new Set<string>();
+  const visible = new Set(actual.members);
+  for (const { user, role } of team.members) {
+    const binding = users.get(user);
+    if (!binding) throw new Error("Missing exported member mapping");
+    const login = binding.target.toLowerCase();
+    const membership = `${role}/${login}`;
+    if (visible.has(membership)) confirmed.add(membership);
+    else if (visible.has(`${role === "member" ? "maintainer" : "member"}/${login}`)) return false;
+    else if (login === "ghost" || (await isSuspended(binding.target))) skipped(binding.target);
+    else return false;
+  }
+  return sameSet([...confirmed], actual.members);
 }
