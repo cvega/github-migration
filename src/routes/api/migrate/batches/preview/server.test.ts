@@ -914,6 +914,8 @@ test("saved dry runs bind ownership and current grants on read and rerun", async
     load({ params: { id: result.id }, locals: { user: { role: "operator", id } } } as never);
   expect(await read("operator")).toMatchObject({
     id: result.id,
+    targetOrg: "dest",
+    imports: [result.repositories.map((row: { targetRepo: string }) => row.targetRepo).sort()],
     repositories: result.repositories,
   });
   expect(() => read("another")).toThrow();
@@ -956,7 +958,7 @@ test("administrator result reload and rerun use only the admitted selection", as
       params: { id },
       locals: { authEnabled: true, user: { id: "admin", role: "admin" } },
     } as never);
-  expect(await read()).toMatchObject({ id });
+  expect(await read()).toMatchObject({ id, imports: null, source: "GitLab Self-Managed" });
   expect(
     (await dryRun(event({ resultId: id, repos: ["other/repo"] }, "admin", "admin"))).status,
   ).toBe(403);
@@ -966,4 +968,18 @@ test("administrator result reload and rerun use only the admitted selection", as
   expect(() => read()).toThrow();
   expect((await dryRun(event({ resultId: id }, "admin", "admin"))).status).toBe(403);
   expect(source).not.toHaveBeenCalled();
+});
+
+test("a saved ungrouped selection shows one import per repository", async () => {
+  const projects = assignedProjects();
+  using _lookup = emptyDirectory();
+  using _read = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+  using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+  const { id, repositories } = await (
+    await dryRun(event({ projects, groupRepositories: false }, "operator"))
+  ).json();
+  const { load } = await import("../../../../migrate/batches/[id]/dry-run/+page.server");
+  expect(
+    await load({ params: { id }, locals: { user: { role: "operator", id: "operator" } } } as never),
+  ).toMatchObject({ imports: repositories.map((row: { targetRepo: string }) => [row.targetRepo]) });
 });
