@@ -102,9 +102,11 @@ bootstrap values as in [Deployment](deployment.md#first-start).
 3. **Map.** In **Mappings**, map Bitbucket usernames to existing GHES logins and
    Bitbucket groups to existing teams. Unmapped identities stop the import before
    it writes; see [Getting started](getting-started.md#map-identities).
-4. **Migrate.** In **Build migration plan**, select only `PLAT/widgets`, confirm
-   the GHES host, organization and unused name, and **Launch batch**. There is
-   no dry run.
+4. **Migrate.** Open **Migrations → New migration** and select only
+   `PLAT/widgets` in **Batch** mode. Confirm the GHES destination and organization.
+   On **Readiness**, choose **Dry run** to check source access, destination names,
+   visibility, and mappings without exporting or importing. Review the batch
+   results and start the pilot from there once the repository is ready.
 5. **Check.** After **Succeeded**, compare on GHES the default branch and head
    commit, branches, tags, a representative PR and its attribution, and access.
    For LFS, fetch a real object. Release metadata is not exported.

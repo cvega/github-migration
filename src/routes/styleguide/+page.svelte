@@ -19,7 +19,7 @@
 	import type { GitHubStatus as GitHubStatusValue } from "$lib/status";
 
 	type PreviewStage = "path" | "configure" | "review";
-	type RunMode = "dry-run" | "production";
+	type RunMode = "keep-source-unlocked" | "production";
 
 	const workflowSteps = [
 		"Path",
@@ -302,7 +302,7 @@
 	let activeStage = $state<PreviewStage>("path");
 	let compactPreview = $state(false);
 	let selectedSource = $state<(typeof sourceOptions)[number]["id"]>("github");
-	let runMode = $state<RunMode>("dry-run");
+	let runMode = $state<RunMode>("keep-source-unlocked");
 	let catalogProvider = $state<SourceProvider>("github");
 	let catalogOrg = $state("octo-org");
 	let catalogLockedOrg = $state("octo-platform");
@@ -314,7 +314,7 @@
 		activeStage === "review"
 			? runMode === "production"
 				? "Start production migration"
-				: "Start dry run"
+				: "Start migration"
 			: "Continue",
 	);
 
@@ -685,7 +685,7 @@
 									<div class="mapping-row"><code>test-group/payments-service</code><Octicon name="arrow-right" size={16} /><code>test-target-org/payments-service</code></div>
 								</div>
 								<div class="launch-grid">
-									<div><p class="structural-label">Run mode</p><div class="run-modes"><button type="button" class:selected={runMode === "dry-run"} onclick={() => (runMode = "dry-run")}><span></span> Dry run</button><button type="button" class:selected={runMode === "production"} class:production={runMode === "production"} onclick={() => (runMode = "production")}><span></span> Production</button></div></div>
+									<div><p class="structural-label">Source handling</p><div class="run-modes"><button type="button" class:selected={runMode === "keep-source-unlocked"} onclick={() => (runMode = "keep-source-unlocked")}><span></span> Keep source unlocked</button><button type="button" class:selected={runMode === "production"} class:production={runMode === "production"} onclick={() => (runMode = "production")}><span></span> Production</button></div></div>
 									<div><p class="structural-label">Capacity</p><strong class="capacity-ready"><i></i> Available now</strong><small>10 migration slots are open.</small></div>
 								</div>
 							{/if}
@@ -693,7 +693,7 @@
 
 						<footer class="action-dock">
 							<span>{activeStage === "review" ? "Ready to launch" : "Configuration is valid"}</span>
-							<div><button class="button secondary" type="button">{activeStage === "path" ? "Cancel" : "Back"}</button><button class:ready={activeStage === "review" && runMode === "dry-run"} class:production={activeStage === "review" && runMode === "production"} class="button primary" type="button">{primaryAction}{#if activeStage !== "review"} <Octicon name="arrow-right" size={16} />{/if}</button></div>
+							<div><button class="button secondary" type="button">{activeStage === "path" ? "Cancel" : "Back"}</button><button class:ready={activeStage === "review" && runMode === "keep-source-unlocked"} class:production={activeStage === "review" && runMode === "production"} class="button primary" type="button">{primaryAction}{#if activeStage !== "review"} <Octicon name="arrow-right" size={16} />{/if}</button></div>
 						</footer>
 					</section>
 				</div>
