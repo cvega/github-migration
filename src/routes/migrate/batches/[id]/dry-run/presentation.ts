@@ -21,7 +21,8 @@ function repositoryResult(row: Repository) {
   if (row.source === "unavailable") reasons.push("Source access check unavailable");
   if (row.targetName === "taken") reasons.push("Name taken on GHES");
   if (row.targetName === "unavailable") reasons.push("Target name check unavailable");
-  if (row.visibility === "disallowed") reasons.push("Source visibility disallowed on target");
+  if (row.visibility === "disallowed")
+    reasons.push("Source visibility incompatible with the requested visibility or target policy");
   if (row.visibility === "unavailable") reasons.push("Source visibility unavailable");
   if (row.people.lookupUnavailable) reasons.push("People lookup unavailable");
   reasons.push(...mappingReasons("teams", row.teams), ...mappingReasons("people", row.people));
