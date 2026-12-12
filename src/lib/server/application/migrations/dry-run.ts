@@ -83,7 +83,7 @@ function profileChecks(
     visibility: visibility
       ? policy.allowed.includes(visibility) &&
         policy.allowed.includes(requested) &&
-        (visibility === "private" || requested === "public")
+        (visibility !== "public" || requested === "public")
         ? ("allowed" as const)
         : ("disallowed" as const)
       : ("unavailable" as const),

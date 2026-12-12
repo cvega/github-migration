@@ -760,20 +760,23 @@ test.each(["admin", "operator"])(
 );
 
 test.each([
-  ["admin", "private", "blocked"],
-  ["admin", "internal", "blocked"],
-  ["admin", "public", "ready"],
-  ["operator", "private", "blocked"],
-  ["operator", "public", "ready"],
+  ["admin", "public", "private", "blocked"],
+  ["admin", "public", "internal", "blocked"],
+  ["admin", "public", "public", "ready"],
+  ["operator", "public", "private", "blocked"],
+  ["operator", "public", "public", "ready"],
+  ["admin", "internal", "internal", "ready"],
+  ["operator", "internal", "private", "ready"],
 ] as const)(
-  "dry run checks public source visibility for %s choosing %s",
-  async (role, visibility, status) => {
+  "dry run checks source visibility for %s with %s source choosing %s",
+  async (role, sourceVisibility, visibility, status) => {
     const projects = assignedProjects();
     using _lookup = emptyDirectory();
     using _read = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
     using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
     getDb().run(
-      "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility','public') WHERE path='acme/z/two'",
+      "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility',?) WHERE path='acme/z/two'",
+      [sourceVisibility],
     );
     getDb().run(
       "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility','private') WHERE path='acme/a/one'",
