@@ -1,0 +1,58 @@
+# Mapping first for GHES migrations
+
+Design reference for deciding every person and team before a migration to GitHub Enterprise Server, for Bitbucket Data Center and GitLab alike. Reference only; this PR is never merged. It replaces GitLab's mid-import mapping. Teams come over, the exporters are unchanged, and archives are never edited.
+
+## Why
+
+Verification found GitLab imports creating teams under their source names, with repository access nobody approved, because GitLab decided only what ghe-migrator reported as conflicts. Bitbucket already decides up front. Both providers now follow one rule: decide first, then migrate, and give ghe-migrator an explicit decision for every person and team in the archive.
+
+## Profile
+
+- People and teams come from the source APIs, never from Git. The profile collects the same set the exporter carries: everyone who authored, reviewed, approved, merged, commented on or was assigned to a pull request, merge request or issue, project and group members, and the teams with their repository access.
+- Today's profile collects fewer people (authors, reviewers, members). Widening it is API-only; no clone.
+
+## Mappings: decide before migrating
+
+- Opened from readiness ("Review suggestions") or the Mappings page, scoped to the batch's projects and target.
+- Heading: "<n> people and <k> teams need a decision", with the source projects, the target and the profile date.
+- Suggestions, grouped:
+  - "Matched to an existing GHES account": the same login on GHES (case-insensitive). "Map to @<login>", with the reason ("Same login: <login>"). Matching by email is not automatic: GHES offers no verified-email lookup the app can rely on, and a wrong match is permanent. Administrators can still map anyone by hand.
+  - "Left the company": inactive at the source (Bitbucket DC user `active` false, including deleted users; GitLab user state blocked or deactivated). A person whose active state the profile can't read is treated as unknown, not as having left. Handled by the target's "People who left" setting (below): either "Map to @<login> (suspended)" when their own suspended account exists, or "Needs a suspended account on GHES"; or "Map to ghost".
+  - "Needs your choice": active at the source, or active state unknown, with no GHES account of the same login. Never decided automatically, never sent to ghost by the setting.
+  - "Teams": "Merge into <org>/<team>" when a team with that name exists in the target organization; otherwise "Create <org>/<team>", with its members and repository access as exported.
+- Each row has "Change". One button approves every suggestion: "Approve <n> suggestions"; rows that need a choice are left out and named beside it.
+- Decisions are saved once and reused by every later import to the same GHES instance.
+- Note on the page, "Mapping is permanent": "Pull requests, reviews and comments can't be moved to another account after migration. Commits keep their original author. The app never creates accounts: every person maps to one that already exists on GHES."
+- The app never creates GHES accounts and never sends rename or map_or_rename for people. Every person is mapped with plain map to an existing account, active or suspended, or to ghost.
+
+## People who left: a setting per GHES target
+
+- Setup, on each GHES target, under Repository visibility: "People who left", "Inactive in Bitbucket or GitLab, with no matching account on this GHES target". Two choices, no default:
+  - "Map to their own suspended account": "Their name stays on their pull requests, reviews and comments, and the account can be handed back if they return. You create the suspended accounts on GHES; readiness lists who still needs one." Their own account is the GHES account with the same login.
+  - "Map to ghost": "Their pull requests, reviews and comments show as a deleted user. Nothing to set up. This is permanent: they can't be moved to another account later. Commits keep their original author."
+- Not chosen: "Not chosen yet. Migrations that include people who left stop at readiness until it is." Changing it later affects only migrations that haven't started.
+- Per-person overrides in Mappings win over the setting (for example, map one person who left to a real account).
+- Both behaviors were verified on GHES 3.22.5: a suspended account mapped with plain map stays suspended after import and unlock; plain map to ghost is accepted and credits ghost.
+
+### Readiness for people who left
+
+- Setting not chosen: "<n> people in this batch left the company", "Choose how <host> maps people who left. It's chosen once for this target.", with "Choose in Setup" and a disabled "Start migration".
+- Own suspended account, some missing: "<k> people who left need a suspended account on GHES", "<m> already have one. Create the rest on <host>, suspended, then check again. The list has each person's name, source username and email, and the GHES login to create (the same as the source username)." Actions "Download list (CSV)", "Check again", disabled "Start migration". CSV columns: source, source username, name, email, GHES login to create (the source username, so it matches by login).
+- Ghost: "<n> people who left will be mapped to ghost", "This target's setting. Override anyone in Mappings before launching; after migration it can't be changed." Nothing blocks.
+
+![People who left: a setting per GHES target](mockups/mapping-first/people-who-left.png)
+
+## Readiness
+
+- Blocks launch until everyone in the batch is decided: "<n> people and <k> teams in this batch need a decision", "<m> have a suggestion ready. Launch opens once everyone is decided.", with "Review suggestions" and a disabled "Start migration".
+- When everything is decided, today's "All people and teams are mapped" line shows.
+
+## Safety check before upload
+
+- After export, the app checks that every person and team in the archive has a decision. Normally it passes unnoticed.
+- If not (someone commented after the profile ran, or the migration credential sees more than the profile's), the import stops before upload in Needs review, keeps the export, and names them: "<count> people in this export have no decision: <names>. Nothing was uploaded and the export is kept. Decide on them, then continue." Actions: "Review <count> people" and "Continue import" (enabled once decided; continues from the kept export without exporting again).
+- At import, the mapping sent to ghe-migrator holds a decision for every person and team in the archive, not only reported conflicts. Nothing takes ghe-migrator's defaults.
+
+![Mappings: decide before migrating](mockups/mapping-first/mapping-suggestions.png)
+
+![Readiness and the safety check](mockups/mapping-first/mapping-check.png)
