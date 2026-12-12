@@ -22,7 +22,7 @@ test("unplanned repositories retain every known problem and incomplete observati
   expect(group?.problems[0]?.reasons).toEqual([
     "Source repository cannot be read",
     "Name taken on GHES",
-    "Source visibility disallowed on target",
+    "Source visibility incompatible with the requested visibility or target policy",
     "People lookup unavailable",
     "Team inventory unavailable",
     "At least 1 person to map",

@@ -63,7 +63,8 @@ function status(
 
 function profileChecks(
   profile: Profile | undefined,
-  allowed: readonly string[],
+  policy: ReturnType<typeof targetVisibility>,
+  requested: NonNullable<BatchMigrationRequest["targetRepoVisibility"]>,
   decisions: Map<string, People[number]>,
   missingTeams: Set<string>,
 ) {
@@ -80,7 +81,9 @@ function profileChecks(
     teams,
     people: peopleCheck(profile, decisions),
     visibility: visibility
-      ? allowed.includes(visibility)
+      ? policy.allowed.includes(visibility) &&
+        policy.allowed.includes(requested) &&
+        (visibility !== "public" || requested === "public")
         ? ("allowed" as const)
         : ("disallowed" as const)
       : ("unavailable" as const),
@@ -149,10 +152,14 @@ export async function repositoryReadiness(
     selected,
     bound,
   );
-  const allowed = targetVisibility(target).allowed;
+  const policy = targetVisibility(target);
+  const requested = body.targetRepoVisibility ?? policy.preselected;
   const repositories = probes.map((probe) => {
     const profile = byPath.get(probe.sourceRepo);
-    const check = { ...probe, ...profileChecks(profile, allowed, decisions, missingTeams) };
+    const check = {
+      ...probe,
+      ...profileChecks(profile, policy, requested, decisions, missingTeams),
+    };
     return {
       ...check,
       status: status(check),

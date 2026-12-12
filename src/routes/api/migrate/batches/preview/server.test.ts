@@ -759,6 +759,56 @@ test.each(["admin", "operator"])(
   },
 );
 
+test.each([
+  ["admin", "public", "private", "blocked"],
+  ["admin", "public", "internal", "blocked"],
+  ["admin", "public", "public", "ready"],
+  ["operator", "public", "private", "blocked"],
+  ["operator", "public", "public", "ready"],
+  ["admin", "internal", "internal", "ready"],
+  ["operator", "internal", "private", "ready"],
+] as const)(
+  "dry run checks source visibility for %s with %s source choosing %s",
+  async (role, sourceVisibility, visibility, status) => {
+    const projects = assignedProjects();
+    using _lookup = emptyDirectory();
+    using _read = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+    using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+    getDb().run(
+      "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility',?) WHERE path='acme/z/two'",
+      [sourceVisibility],
+    );
+    getDb().run(
+      "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility','private') WHERE path='acme/a/one'",
+    );
+    const target = targets.requireMigrationTargetProfile("enterprise");
+    savePeopleWhoLeftPolicy(target, "ghost");
+    saveTargetVisibility(
+      target,
+      ["private", "internal", "public"],
+      role === "operator" ? visibility : "private",
+    );
+    const input =
+      role === "admin" ? { ...request, targetRepoVisibility: visibility } : { projects };
+    const response = await dryRun(event(input, role));
+    expect(response.status).toBe(200);
+    const result = await response.json();
+    expect(result.repositories).toContainEqual(
+      expect.objectContaining({
+        sourceRepo: "acme/z/two",
+        status,
+        visibility: status === "ready" ? "allowed" : "disallowed",
+      }),
+    );
+    expect(result.repositories).toContainEqual(
+      expect.objectContaining({
+        sourceRepo: "acme/a/one",
+        visibility: "allowed",
+      }),
+    );
+  },
+);
+
 test("dry run rechecks the selection before the next probe", async () => {
   using _lookup = emptyDirectory();
   const projects = assignedProjects();
