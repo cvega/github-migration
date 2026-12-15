@@ -1,9 +1,11 @@
 <script lang="ts">
+	import { tick } from "svelte";
 	import { describeRequestFailure, readApiErrorReason } from "$lib/api-error";
 	import Octicon from "$lib/components/Octicon.svelte";
 	import type { BatchImportPreview } from "$lib/migrate/batch-import-preview";
 	import { visibilityLabel } from "$lib/repository-visibility";
 	import { getSourceProviderAdapter } from "$lib/source-provider";
+	import AssignedReview, { type ReviewedPreview } from "./AssignedReview.svelte";
 	import ImportPreview from "./ImportPreview.svelte";
 	import LaunchConfirm from "./LaunchConfirm.svelte";
 	import MappingReview from "./MappingReview.svelte";
@@ -16,14 +18,17 @@
 		getSourceProviderAdapter(controller.sourceProvider || "github").capabilities,
 	);
 
-	let result = $state<{ body: string; data?: BatchImportPreview; error?: string }>();
+	let result = $state<{ body: string; data?: BatchImportPreview; error?: string; reviewId?: string; stale?: boolean }>();
 	const request = $derived(controller.batchPreviewRequest);
 	const preview = $derived(result?.body === request ? result.data ?? null : null);
 	const left = $derived(preview?.decisions?.left);
 	const visibility = $derived(controller.assignedPath?.visibility ?? controller.form.state.targetRepoVisibility);
 	let refresh = $state(0);
 	const blocked = $derived(preview?.decisions?.message);
-	const ready = $derived((!request && !controller.assignedProjects) || (!!preview && !blocked));
+	let reviewing = $state(false);
+	let reviewButton = $state<HTMLButtonElement>();
+	const stale = $derived(result?.body === request && result.stale);
+	const ready = $derived(!reviewing && !stale && ((!request && !controller.assignedProjects) || (!!preview && !blocked)));
 	const previewError = $derived(result?.body === request ? result.error ?? "" : "");
 	const previewPending = $derived(!!request && !preview && !previewError);
 
@@ -32,6 +37,27 @@
     for (const repo of controller.mode === "single" ? [controller.effectiveSourceRepo] : controller.validRepos) params.append("repo",repo);
     return `/mannequins?${params}`;
   });
+
+	async function finishReview(body: string, data?: ReviewedPreview) {
+		if (body !== request) return;
+		reviewing = false;
+		if (data) result = { body, data, reviewId: data.reviewId };
+		else result = { body, stale: true, error: "The selection could not be verified. Check your assignments and review mappings again." };
+		await tick();
+		reviewButton?.focus();
+	}
+
+	async function launchAssigned() {
+		if (!ready || !request || !controller.assignedProjects) return;
+		const body = request;
+		await controller.launchAssigned(body, result?.reviewId);
+		if (controller.error && result?.reviewId) finishReview(body);
+	}
+
+	function openReview() {
+		controller.error = "";
+		reviewing = true;
+	}
 
 	async function loadPreview(body: string, signal: AbortSignal) {
 		try {
@@ -51,6 +77,8 @@
 
 	$effect(() => {
 		void refresh;
+		reviewing = false;
+		result = undefined;
 		if (!request) return;
 		const abort = new AbortController();
 		void loadPreview(request, abort.signal);
@@ -58,6 +86,15 @@
 	});
 </script>
 
+{#if request && controller.assignedPath && reviewing}
+	{#key request}
+		<AssignedReview body={request} reviewId={result?.reviewId} path={controller.assignedPath}
+			repositories={controller.pickedRepos} finish={finishReview} />
+	{/key}
+{/if}
+{#if stale}
+	<button type="button" class="policy-action mb-4 text-sm font-semibold" bind:this={reviewButton} onclick={openReview} disabled={reviewing || controller.submitting}>Review mappings again</button>
+{/if}
 {#if preview?.decisions}
 	<section class="mb-4 flex flex-wrap items-center justify-between gap-4 rounded-md border border-gray-700 border-t-2 bg-gray-950 px-5 py-4 {blocked ? 'border-t-amber-500' : 'border-t-green-500'}" aria-live="polite">
 		<div class="flex min-w-0 items-start gap-3">
@@ -75,9 +112,12 @@
 						{:else}This target's setting. Override anyone in Mappings before launching; after migration it can't be changed.{/if}
 					</p>
 				{/if}
+				{#if controller.assignedProjects && blocked && left && blocked !== left.heading && blocked !== preview.decisions.manual}
+					<p class="text-sm text-amber-400">{blocked}</p>
+				{/if}
 				{#if preview.decisions.manual || (!left && blocked)}
 					<h3 class="font-semibold text-gray-100">{preview.decisions.manual || blocked}</h3>
-					<p class="mt-1 text-sm text-gray-400">Launch opens once everyone is decided.</p>
+					<p class="mt-1 text-sm text-gray-400">{#if controller.assignedProjects}Review people for this migration. Only administrators can approve team access.{:else}Launch opens once everyone is decided.{/if}</p>
 				{:else if !left && preview.decisions.complete}
 					<p class="font-semibold text-gray-100">All people and teams are mapped</p>
 				{/if}
@@ -85,7 +125,9 @@
 				{#if !preview.decisions.complete}<p class="text-sm text-gray-400">Profile coverage is incomplete. The export will be checked before upload.</p>{/if}
 			</div>
 		</div>
-		{#if !controller.assignedProjects && (blocked || left)}
+		{#if controller.assignedProjects}
+			<button type="button" class="policy-action text-sm font-semibold" bind:this={reviewButton} onclick={openReview} disabled={reviewing || controller.submitting}>Review mappings</button>
+		{:else if blocked || left}
 			<div class="flex flex-wrap gap-2 text-sm font-semibold">
 				{#if left?.mode === "unset"}<a class="policy-action" href="/setup#targets">Choose in Setup</a>{/if}
 				{#if left?.csv}
@@ -280,8 +322,8 @@
 	>
 		<button
 			type="button"
-			disabled={controller.submitting}
-			onclick={() => controller.goBack()}
+			disabled={controller.submitting || reviewing}
+			onclick={() => { controller.error = ""; controller.goBack(); }}
 			class="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-gray-600 px-4 text-sm font-medium text-gray-300 transition-colors hover:bg-gray-800 hover:text-gray-50"
 		>
 			<Octicon name="chevron-left" size={16} />
@@ -292,14 +334,14 @@
 				<button
 					type="button"
 					class="policy-action text-sm font-semibold disabled:opacity-50"
-					disabled={controller.submitting || !request}
+					disabled={controller.submitting || reviewing || stale || !request}
 					onclick={() => controller.dryRun()}
 				>{controller.checking ? "Checking…" : "Dry run"}</button>
 			{/if}
-			{#if !blocked && (!left || controller.assignedProjects)}
+			{#if controller.assignedProjects || (!blocked && !left)}
 				<button
 					type={controller.assignedProjects ? "button" : "submit"}
-					onclick={() => { if (controller.assignedProjects && ready && request) void controller.launchAssigned(request); }}
+					onclick={launchAssigned}
 					disabled={controller.submitting || (!controller.assignedProjects && !controller.readyForSubmission) || !ready}
 					class="inline-flex h-10 items-center justify-center gap-2 rounded-md px-5 text-sm font-semibold text-white shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 {controller
 						.form.state.migrationMode === 'production'

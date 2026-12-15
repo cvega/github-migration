@@ -717,7 +717,7 @@ export class NewMigrationController {
     }
   }
 
-  async launchAssigned(previewed: string): Promise<void> {
+  async launchAssigned(previewed: string, reviewId?: string): Promise<void> {
     if (
       !this.assignedProjects ||
       this.stage !== "review" ||
@@ -729,7 +729,7 @@ export class NewMigrationController {
     if (body)
       await this.submitPlan({
         endpoint: "/api/migrate/batches",
-        body,
+        body: { ...body, reviewId },
         destination: (id) => `/migrate/batches/${id}`,
       });
   }

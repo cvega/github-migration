@@ -39,7 +39,7 @@
 	<div class="flex flex-wrap items-start justify-between gap-3">
 		<h3 id="import-preview-heading" class="text-sm font-semibold text-gray-100">Imports on GitHub Enterprise Server</h3>
 		<label class="flex cursor-pointer items-center gap-2 text-sm text-gray-200">
-			<input type="checkbox" role="switch" aria-checked={controller.groupRepositories} bind:checked={controller.groupRepositories}
+			<input type="checkbox" role="switch" disabled={controller.submitting} aria-checked={controller.groupRepositories} bind:checked={controller.groupRepositories}
 				onchange={() => { openImport = null; showAll = false; }}
 				class="peer sr-only" />
 			<span aria-hidden="true" class="relative h-5 w-9 shrink-0 rounded-full bg-gray-700 after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white peer-checked:bg-blue-600 peer-checked:after:translate-x-4 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-blue-400"></span>

@@ -1,3 +1,4 @@
+import { seedOperators } from "./fixtures/seed-operators";
 import { type APIRequestContext, expect, test } from "@playwright/test";
 
 test.describe.configure({ mode: "serial" });
@@ -283,3 +284,194 @@ for (const width of [1280, 390]) {
 		await expect(singleRepo).toHaveValue("platform/one-repository");
 	});
 }
+
+for (const width of [1440, 390]) test(`assigned readiness approves only for the selected repositories at ${width}px`, async ({ browser }, info) => {
+	const { suffix, password } = seedOperators("review-import");
+	const context = await browser.newContext({ storageState: undefined, viewport: { width, height: 900 } });
+	try {
+		const page = await context.newPage();
+		await page.goto("/login", {waitUntil:"networkidle"});
+		await page.getByLabel("Username").fill(`portal-a-${suffix}`);
+		await page.getByLabel("Password").fill(password);
+		await page.getByRole("button", { name: "Sign in" }).click();
+		await expect(page.getByRole("heading", { name: "Profile, map, and migrate" })).toBeVisible();
+		await page.goto("/migrate/new", { waitUntil: "networkidle" });
+		const button = (name: string) => page.getByRole("button", { name, exact: true });
+		const pick = page.getByLabel(new RegExp(`Select all repositories in PORTALB${suffix} to ghes`));
+		await pick.check();
+		const advance = async () => {
+			await page.getByRole("button", {name:/Continue to/i}).click();
+			await button("Continue to readiness").click();
+		};
+		let reviewId = "";
+		const sourceIdentity = "fixture-identity";
+		let approved = "";
+		let expired = false;
+		let teamBlocked = false;
+		let cloud = false;
+		const approval = Promise.withResolvers<void>();
+		const pending = Promise.withResolvers<void>();
+		const requests: unknown[] = [];
+		await page.route("**/api/migrate/batches/preview", async route => {
+			const body = route.request().postDataJSON();
+			requests.push(body);
+			if (cloud) return route.fulfill({json:{repositoryCount:1,imports:[]}});
+			if (body.review) {
+				reviewId = crypto.randomUUID();
+				approved = "";
+			}
+			if (body.reviewId && (expired || reviewId !== body.reviewId)) return route.fulfill({status:403,json:{error:"Review mappings again."}});
+			if (body.person) {
+				if (!["Octo","octocat"].includes(body.person.login)) return route.fulfill({status:403,json:{error:"Review mappings again."}});
+				approved = body.person.action === "approve" ? body.person.login : "";
+				if (approved) {
+					pending.resolve();
+					await approval.promise;
+				}
+				return route.fulfill({json:{candidate:{login:body.person.login}}});
+			}
+			if (teamBlocked) return route.fulfill({json:{
+				repositoryCount:1, imports:[],
+				decisions:{complete:width === 1440, message:"Ask an administrator to approve people. This selection may include team memberships.",
+					left:{mode:"suspended",heading:"1 person who left needs a suspended account on GHES"},
+					manual:"1 person and 0 teams in this batch need a decision"},
+				...(body.review && {reviewId,people:[
+					{sourceIdentity, login:"other", result:"same-login",targetLogin:"other",editable:false},
+					{sourceIdentity:"policy", login:"former", result:"needs-suspended-account",editable:false},
+				]}),
+			}});
+			const done = approved && body.reviewId === reviewId;
+			const targetRepo = body.projects[0].repos[0];
+			const sourceRepo = `PORTAL${targetRepo.startsWith("private-a") ? "A" : "B"}${suffix}/${targetRepo}`;
+			const imports = done && body.groupRepositories
+				? [{sizeBytes:1024,oversized:false,repositories:[{sourceRepo,targetRepo,sizeBytes:1024}]}] : [];
+			await route.fulfill({json:{
+				repositoryCount:1, imports,
+				decisions:{complete:true, message:done ? null : "1 person and 0 teams in this batch need a decision"},
+				...((body.review || body.reviewId) && {reviewId,people:[
+					{sourceIdentity, login:"octocat", result:done ? "assigned" : "same-login", targetLogin:done ? approved : "octocat", editable:true},
+					{sourceIdentity:"policy",login:"former",result:"ghost",targetLogin:"ghost",editable:false},
+				]}),
+			}});
+		});
+		await advance();
+		await expect(page.getByText(/1 person and 0 teams/)).toBeVisible();
+		await page.screenshot({path:info.outputPath("readiness.png"),fullPage:true});
+		await button("Review mappings").press("Enter");
+		await expect(page.getByRole("dialog")).toContainText("Same login");
+		await expect(button("Approve for this migration")).toBeEnabled();
+		await button("Change").click();
+		const login = page.getByLabel("Existing GHES login");
+		await login.fill("missing");
+		await button("Look up").click();
+		await expect(page.getByRole("dialog")).toContainText("Could not verify");
+		await login.fill("Octo");
+		await button("Look up").press("Enter");
+		const approve = button("Approve for this migration");
+		await expect(approve).toBeEnabled();
+		await login.fill("another");
+		await expect(approve).toHaveCount(0);
+		await login.fill("Octo");
+		await login.press("Enter");
+		await approve.focus();
+		expect(await page.getByRole("dialog").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+		await page.screenshot({path:info.outputPath("review.png")});
+		await approve.press("Enter");
+		await pending.promise;
+		try {
+			await expect(button("Back to readiness")).toBeDisabled();
+			await expect(login).toBeDisabled();
+			await expect(button("Start migration")).toBeDisabled();
+		} finally { approval.resolve(); }
+		await expect(page.getByText("All people and teams are mapped")).toBeVisible();
+		await expect(page.getByText("1 repository in 1 import")).toBeVisible();
+		await expect(button("Review mappings")).toBeFocused();
+		await page.screenshot({path:info.outputPath("ready.png"),fullPage:true});
+		const selection = requests[0] as object;
+		expect(requests.at(-2)).toEqual({...selection,reviewId,person:{action:"approve",sourceIdentity,login:"Octo"}});
+		expect(requests.at(-1)).toEqual({...selection,reviewId});
+		let dryRun;
+		await page.route("**/api/migrate/batches/dry-run", async route => {
+			dryRun = route.request().postDataJSON();
+			await route.fulfill({status:403,json:{error:"Fixture stopped dry run"}});
+		});
+		await button("Dry run").click();
+		await expect(page.getByRole("alert")).toContainText("Fixture stopped dry run");
+		expect(dryRun).toEqual(selection);
+		let launch;
+		let admit = false;
+		const id = `owned-import-${suffix}`;
+		await page.route("**/api/migrate/batches", async route => {
+			launch = route.request().postDataJSON();
+			if (admit) return route.fulfill({status:201,json:{id}});
+			await route.fulfill({status:403,json:{error:"Review mappings again."}});
+		});
+		await button("Start migration").click();
+		await expect(button("Review mappings again")).toBeVisible();
+		expect(launch).toEqual({...selection,reviewId});
+		await expect(button("Start migration")).toBeDisabled();
+		approved = "";
+		await button("Review mappings again").click();
+		await expect(button("Change")).toBeVisible();
+		expect(requests.at(-1)).toEqual({...selection, review:true});
+		expired = true;
+		await button("Approve for this migration").click();
+		await expect(button("Review mappings again")).toBeVisible();
+		await expect(page.getByRole("dialog")).toHaveCount(0);
+		await button("Back").click();
+		await button("Back").click();
+		await expect(pick).toBeChecked();
+		await pick.uncheck();
+		teamBlocked = true;
+		await page.getByLabel(new RegExp(`Select all repositories in PORTALA${suffix} to ghes`)).check();
+		await advance();
+		await expect(button("Review mappings")).toBeVisible();
+		expect(requests.at(-1)).not.toHaveProperty("reviewId");
+		expect(requests.at(-1)).not.toEqual(selection);
+		await expect(page.getByText(/This selection may include team memberships/)).toBeVisible();
+		await expect(page.getByRole("link",{name:"Choose in Setup"})).toHaveCount(0);
+		await button("Review mappings").click();
+		await expect(page.getByRole("dialog")).toContainText("An administrator must create a suspended account");
+		await expect(button("Change")).toHaveCount(0);
+		await expect(button("Approve for this migration")).toHaveCount(0);
+		await expect(page.getByRole("dialog")).not.toContainText("octocat");
+		await page.screenshot({path:info.outputPath("administrator.png")});
+		await page.keyboard.press("Escape");
+		await expect(page.getByRole("dialog")).toHaveCount(0);
+		await expect(button("Start migration")).toBeDisabled();
+
+		teamBlocked = expired = false;
+		await button("Back").click();
+		await button("Back").click();
+		const serverPick = page.getByLabel(new RegExp(`Select all repositories in PORTALA${suffix} to ghes`));
+		const cloudPick = page.getByLabel(new RegExp(`Select all repositories in PORTALA${suffix} to github.com`));
+		await serverPick.uncheck();
+		await cloudPick.check();
+		cloud = true;
+		await advance();
+		await expect(page.getByRole("heading", {name:"Ready to launch"})).toBeVisible();
+		await expect(button("Review mappings")).toHaveCount(0);
+		expect(requests.at(-1)).not.toHaveProperty("reviewId");
+		await button("Back").click();
+		await button("Back").click();
+		await cloudPick.uncheck();
+		await serverPick.check();
+		cloud = false;
+		await advance();
+		await expect(button("Review mappings")).toBeVisible();
+		const nextSelection = requests.at(-1) as object;
+		await button("Review mappings").click();
+		await button("Approve for this migration").click();
+		await expect(button("Start migration")).toBeEnabled();
+		await page.getByRole("switch").press("Space");
+		await expect(page.getByText(/1 person and 0 teams/)).toBeVisible();
+		expect(requests.at(-1)).toEqual({...nextSelection,groupRepositories:false});
+		await expect(button("Start migration")).toBeDisabled();
+		await button("Review mappings").click();
+		await button("Approve for this migration").click();
+		admit = true;
+		await button("Start migration").click();
+		await expect(page).toHaveURL(new RegExp(`/migrate/batches/${id}$`));
+		expect(launch).toEqual({...nextSelection,groupRepositories:false,reviewId});
+	} finally { await context.close(); }
+});
