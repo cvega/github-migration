@@ -359,6 +359,7 @@ for (const width of [1440, 390]) test(`assigned readiness approves only for the 
 		await page.screenshot({path:info.outputPath("readiness.png"),fullPage:true});
 		await button("Review mappings").press("Enter");
 		await expect(page.getByRole("dialog")).toContainText("Same login");
+		await expect(page.getByRole("dialog")).not.toContainText("Ask an administrator");
 		await expect(button("Approve for this migration")).toBeEnabled();
 		await button("Change").click();
 		const login = page.getByLabel("Existing GHES login");

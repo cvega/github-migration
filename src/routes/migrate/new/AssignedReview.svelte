@@ -125,7 +125,6 @@
 	</header>
 	{#if preview}
 		{#if preview.decisions?.message}<p class="px-5 pt-4 text-amber-400">{preview.decisions.message}</p>{/if}
-		<p class="px-5 py-3 text-gray-400">Ask an administrator to resolve team access or change the destination policy.</p>
 		<fieldset disabled={busy} class="min-w-0 divide-y divide-gray-700">
 			{#each preview.people as person (person.sourceIdentity)}
 				{@const changing = editing === person.sourceIdentity}
