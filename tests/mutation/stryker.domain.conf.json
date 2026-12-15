@@ -1,5 +1,6 @@
 {
   "$schema": "../../node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "ignorePatterns": [".claude/**"],
   "testRunner": "command",
   "commandRunner": {
     "command": "cp tests/mutation/tsconfig.json tsconfig.json && bun test --no-env-file src/lib/migration-state.test.ts src/lib/migration-target.test.ts src/lib/source-provider.test.ts"
