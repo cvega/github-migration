@@ -86,7 +86,7 @@ export function undecidedTeams(
   return { teams, status, teamFree } as const;
 }
 
-function admittedPeople(people: People, teamFree: boolean, approvals?: Map<string, string>) {
+export function admittedPeople(people: People, teamFree: boolean, approvals?: Map<string, string>) {
   const assignedPeople: [string, string][] = [];
   const policyPeople: [string, string][] = [];
   let missing = 0;

@@ -10,7 +10,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
   const body = await parseJsonBody(request);
   if ("error" in body) return json({ error: body.error }, { status: body.status });
   const { data, init } = operator
-    ? await previewAssignedBatch(operator.id, body.data)
+    ? await previewAssignedBatch(locals, body.data)
     : await previewBatch(body.data);
   return json(data, init);
 };

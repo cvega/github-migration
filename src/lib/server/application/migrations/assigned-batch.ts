@@ -77,10 +77,13 @@ function selectionDenied(input: Record<string, unknown>, message: string) {
   return operationResult({ error }, { status: 403 });
 }
 
+type ResultContext = { id: string; validate(): void };
+
 export async function assignedPreview(
   userId: string,
   input: Record<string, unknown>,
   checkTarget: typeof targetAdministrationError,
+  result?: ResultContext,
 ) {
   const denied = () =>
     selectionDenied(input, "Operator preview is unavailable for this selection.");
@@ -88,20 +91,24 @@ export async function assignedPreview(
   if (!parsed.success) return denied();
   const { groupRepositories, review, person, reviewId } = parsed.data;
   try {
-    const { scope, revalidate, approvals, saved, digest } = checkedSelection(userId, parsed.data);
+    const { scope, revalidate, approvals, saved, digest } = checkedSelection(
+      userId,
+      parsed.data,
+      result,
+    );
     const { body, targetPlatform, runs, readSize } = scope;
     if (await checkTarget(body)) return denied();
     revalidate();
-    if (person && saved)
+    if (person)
       return operationResult(
-        await reviews.reviewPerson(userId, saved, person, scope.target, revalidate),
+        await reviews.reviewPerson(userId, saved!, person, scope.target, revalidate),
       );
     const policy = await profileDecisions(body, runs, { revalidate, approvals });
     revalidate();
     if (review && !policy) return denied();
     const decisions = assignedDecisions(policy);
     const plan =
-      groupRepositories !== false && !decisions?.message
+      !result && groupRepositories !== false && !decisions?.message
         ? planGhesImports({ ...body, targetPlatform }, readSize)
         : null;
     return operationResult({
@@ -125,10 +132,15 @@ export async function assignedPreview(
   }
 }
 
-function checkedSelection(userId: string, input: z.infer<typeof previewInput>) {
+export function checkedSelection(
+  userId: string,
+  input: z.infer<typeof previewInput>,
+  result?: ResultContext,
+) {
   const { projects, groupRepositories, reviewId, person, review } = input;
   if (review && reviewId) throw new Error("Invalid review");
   function current() {
+    result?.validate();
     const scope = assignedScope(userId, projects);
     const { target, body, runs } = scope;
     const policy = target.platform === "ghes" && [
@@ -136,7 +148,14 @@ function checkedSelection(userId: string, input: z.infer<typeof previewInput>) {
       selectedRepositoryIdentities(body.sourceProvider, body.sourceApiUrl, [...runs.keys()], runs),
     ];
     const { saved, digest } = reviews.boundReview(
-      JSON.stringify([userId, projects, scope.binding, groupRepositories !== false, policy]),
+      JSON.stringify([
+        result?.id,
+        userId,
+        projects,
+        scope.binding,
+        groupRepositories !== false,
+        policy,
+      ]),
       reviewId,
       person,
     );
@@ -170,15 +189,14 @@ export async function assignedLaunch(
   userId: string,
   input: Record<string, unknown>,
   checkTarget: typeof targetAdministrationError,
-  validateResult?: () => void,
+  result?: ResultContext,
 ) {
   const denied = () => selectionDenied(input, "Migration unavailable for this selection.");
   const parsed = launchInput.safeParse(input);
   if (!parsed.success) return denied();
   const { groupRepositories, reviewId } = parsed.data;
-  if (validateResult && reviewId) return denied();
   try {
-    const { scope, revalidate, approvals } = checkedSelection(userId, parsed.data);
+    const { scope, revalidate, approvals } = checkedSelection(userId, parsed.data, result);
     if (await checkTarget(scope.body)) return denied();
     revalidate();
     const policy = await profileDecisions(scope.body, scope.runs, { revalidate, approvals });
@@ -198,7 +216,6 @@ export async function assignedLaunch(
     const batch = enqueueOwnedBatch(userId, requests, groupRepositories !== false, {
       readSize: scope.readSize,
       admit(batchId) {
-        validateResult?.();
         revalidate();
         recordAuditEvent({
           actorUserId: userId,

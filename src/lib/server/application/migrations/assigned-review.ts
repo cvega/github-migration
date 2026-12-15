@@ -6,6 +6,7 @@ import { confirmedUser } from "$lib/server/application/identity-mappings/profile
 import { recordAuditEvent } from "$lib/server/core/auth/audit";
 import { getDb } from "$lib/server/core/db";
 import { getMigrationTargetClient } from "$lib/server/core/targets";
+import type { savedDryRun } from "$lib/server/migrate/database/dry-run-results";
 
 export const personAction = z.strictObject({
   action: z.enum(["lookup", "approve"]),
@@ -18,6 +19,7 @@ type Review = {
   editable: Set<string>;
   approvals: Map<string, string>;
   expires: number;
+  repositories?: ReturnType<typeof savedDryRun>["repositories"];
 };
 
 // Only admitted decisions survive a restart. Bound the number and lifetime of open reviews.
@@ -68,6 +70,7 @@ export async function reviewPerson(
         });
       })
       .immediate();
+    review.repositories = undefined;
     review.approvals.set(person.sourceIdentity, candidate.login);
   }
   return { candidate };
