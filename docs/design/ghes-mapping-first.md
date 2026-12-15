@@ -42,6 +42,33 @@ Verification found GitLab imports creating teams under their source names, with 
 
 ![People who left: a setting per GHES target](mockups/mapping-first/people-who-left.png)
 
+## Assigned person approvals
+
+On Readiness, **Review mappings** opens the people for the selected repositories
+and destination. Show the verified same-login suggestion when available. Under
+**Change**, the operator may look up an existing GHES login by exact name and
+approve that account. Show **Approve for this migration** and return to
+Readiness with the same repository selection and refreshed mapping status.
+
+An approval applies only to the signed-in operator's exact selection, including
+the current View and migrate assignments, source connection, repositories,
+completed profile runs, destination profile and organization. Another operator
+or selection requires its own review. If an assignment or profile changes,
+show **Review mappings again** and recheck the selection before launch. A saved
+administrator mapping takes precedence.
+
+Automatic suggestions match by login only. The administrator's People who left
+setting determines ghost or own suspended account. Show that decision as
+read-only and send missing suspended accounts or policy changes to an
+administrator. Team create and merge decisions also require an administrator
+because they grant repository access. Operators can see the blockers for their
+selected repositories.
+
+After launch, use the admitted person decisions for that import, including
+restart and recovery. An archive identity outside the approved evidence still
+needs review. Dry-run results and archive review will gain scoped approval entry
+points after the Readiness-to-launch flow is available.
+
 ## Readiness
 
 - Blocks launch until everyone in the batch is decided: "<n> people and <k> teams in this batch need a decision", "<m> have a suggestion ready. Launch opens once everyone is decided.", with "Review suggestions" and a disabled "Start migration".
