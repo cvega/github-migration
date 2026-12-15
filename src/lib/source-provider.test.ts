@@ -413,6 +413,7 @@ describe("provider rules carried by the adapters", () => {
       archiveBase: expect.any(Function),
       identityOrigin: "repository",
       ownerLabel: "GitLab group",
+      pendingTeamOwnerSlug: expect.any(Function),
       serializesBatches: true,
       archiveWriteFailure: "GitLab exporter could not write the migration archive",
     });
