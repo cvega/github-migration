@@ -411,6 +411,64 @@ describe("getRepoCounts", () => {
     });
   });
 
+  const commits = "GET /repos/{owner}/{repo}/commits";
+  const path = "https://ghes.example/api/v3/repositories/432/commits";
+  const pastEnd = {
+    headers: {
+      link: `<${path}?page=2&per_page=1>; rel="next", <${path}?page=1&per_page=1>; rel="last"`,
+    },
+    data: [{ sha: "abc" }],
+  };
+
+  function oneCommitClient(confirm: () => unknown) {
+    const calls: unknown[] = [];
+    const octokit = client(async (...args: unknown[]) => {
+      calls.push(args);
+      return calls.length === 1 ? pastEnd : confirm();
+    });
+    return { octokit, calls };
+  }
+
+  test("confirms one GHES commit when next points past the last page", async () => {
+    const { octokit, calls } = oneCommitClient(() => ({ data: pastEnd.data, headers: {} }));
+    expect((await getRepoCounts(octokit, graph, "acme", "repo")).commits).toBe(1);
+    expect(calls).toEqual([
+      [commits, { owner: "acme", repo: "repo", page: 1, per_page: 1 }],
+      [commits, { owner: "acme", repo: "repo", page: 1, per_page: 2 }],
+    ]);
+  });
+
+  test("keeps the profiled branch when confirming one commit", async () => {
+    const { octokit, calls } = oneCommitClient(() => ({ data: pastEnd.data, headers: {} }));
+    const params = { owner: "acme", repo: "repo", sha: "stable" };
+    expect(await countByPagination(octokit, commits, params)).toBe(1);
+    expect(calls[1]).toEqual([commits, { ...params, page: 1, per_page: 2 }]);
+  });
+
+  test.each(["409", "503", "empty", "multiple", "malformed", "still paginated"])(
+    "keeps the count unavailable when single-commit confirmation fails (%s)",
+    async (scenario) => {
+      const { octokit, calls } = oneCommitClient(() => {
+        if (scenario === "409" || scenario === "503") throw httpError(Number(scenario));
+        if (scenario === "still paginated") return pastEnd;
+        if (scenario === "malformed") return { data: {}, headers: {} };
+        return { data: scenario === "empty" ? [] : [{}, {}], headers: {} };
+      });
+      await expect(getRepoCounts(octokit, graph, "acme", "repo")).rejects.toThrow(
+        scenario === "503" ? "HTTP 503" : "Cannot determine",
+      );
+      expect(calls).toHaveLength(2);
+    },
+  );
+
+  test("does not retry contradictory links for other collections", async () => {
+    const { octokit, calls } = oneCommitClient(() => ({ data: [{}], headers: {} }));
+    await expect(
+      countByPagination(octokit, "GET /repos/{owner}/{repo}/hooks", {}),
+    ).rejects.toThrow();
+    expect(calls).toHaveLength(1);
+  });
+
   test("does not turn failed or incomplete lookups into zero counts", async () => {
     const ok = client(async () => ({ headers: {}, data: [] }));
     const brokenGraph = (async () => {

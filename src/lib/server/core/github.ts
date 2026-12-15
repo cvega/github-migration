@@ -423,7 +423,7 @@ export async function doesRepoExist(
  *
  * @param client REST client.
  * @param route  Octokit route, e.g. `"GET /repos/{owner}/{repo}/commits"`.
- * @param params Route + query params; `page` and `per_page` are forced to 1.
+ * @param params Route and query parameters. The initial request uses page 1 with one item.
  * @returns The item count.
  */
 export async function countByPagination(
@@ -431,16 +431,34 @@ export async function countByPagination(
   route: string,
   params: Record<string, string | number>,
 ): Promise<number> {
-  const res = await client.request(route, { ...params, page: 1, per_page: 1 });
+  const firstPage = (size: number) => client.request(route, { ...params, page: 1, per_page: size });
+  const res = await firstPage(1);
   if (!Array.isArray(res.data) || res.data.length > 1)
     throw new Error(`Invalid count response for ${route}`);
 
   const count = countFromPageLinks(res.data.length, res.headers?.link ?? "", res.url);
-  if (count !== null) return count;
+  if (typeof count === "number") return count;
+  if (count === "past-end" && route === "GET /repos/{owner}/{repo}/commits") {
+    // GHES can advertise next=2 and last=1 for one commit. Confirm with a
+    // larger first page on the original route, keeping any branch filter.
+    // A second-request 409 cannot prove an empty repository after we saw a commit.
+    const check = await firstPage(2).catch((error: unknown) => {
+      if (isEmptyRepositoryError(error)) return null;
+      throw error;
+    });
+    if (
+      Array.isArray(check?.data) &&
+      check.data.length === 1 &&
+      countFromPageLinks(1, check.headers?.link ?? "", check.url) === 1
+    )
+      return 1;
+  }
   throw new Error(`Cannot determine count from pagination for ${route}`);
 }
 
-function countFromPageLinks(items: number, header: string, baseUrl: string): number | null {
+type PageCount = number | "past-end" | null;
+
+function countFromPageLinks(items: number, header: string, baseUrl: string): PageCount {
   const entries = parseLinkRelations(header);
   if (!entries) return null;
   const next: string[] = [];
@@ -457,19 +475,19 @@ function countFromPageLinks(items: number, header: string, baseUrl: string): num
   return lastPageOfSameCollection(next[0]!, last[0]!, baseUrl);
 }
 
-/** The last page number, provided `next` is page 2 of the very collection `last` ends. */
-function lastPageOfSameCollection(next: string, last: string, baseUrl: string): number | null {
+/** Compare page numbers only for matching collections with `next` pointing to page 2. */
+function lastPageOfSameCollection(next: string, last: string, baseUrl: string): PageCount {
   const nextPage = paginationLinkPage(next, baseUrl);
   const lastPage = paginationLinkPage(last, baseUrl);
   if (
     nextPage?.page !== 2 ||
     !lastPage ||
-    lastPage.page < nextPage.page ||
+    lastPage.page < 1 ||
     nextPage.collection !== lastPage.collection
   ) {
     return null;
   }
-  return lastPage.page;
+  return lastPage.page === 1 ? "past-end" : lastPage.page;
 }
 
 function paginationLinkPage(target: string, baseUrl: string) {
@@ -551,6 +569,10 @@ export async function getRepoCounts(
   return counts;
 }
 
+function isEmptyRepositoryError(error: unknown) {
+  return error instanceof Error && "status" in error && error.status === 409;
+}
+
 async function getResourceCount(
   client: InstanceType<typeof RetryOctokit>,
   owner: string,
@@ -563,14 +585,7 @@ async function getResourceCount(
       repo,
     });
   } catch (error) {
-    if (
-      resource === "commits" &&
-      error instanceof Error &&
-      "status" in error &&
-      error.status === 409
-    ) {
-      return 0;
-    }
+    if (resource === "commits" && isEmptyRepositoryError(error)) return 0;
     throw error;
   }
 }
