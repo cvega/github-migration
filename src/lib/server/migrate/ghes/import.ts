@@ -45,7 +45,12 @@ import type { Claims } from "../runs/active";
 import { isMigrationRetirement } from "../runs/retirement";
 import { reportedKey, sourceIdentityText } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
-import { type ArchivedIdentity, admittedPeople, archiveIdentity } from "./archive-identities";
+import {
+  type ArchivedIdentity,
+  admittedPeople,
+  archiveIdentity,
+  teamReview,
+} from "./archive-identities";
 import { inspectRepositoryArchive, UnreadableArchive } from "./archive-records";
 import { checkArchiveUploadSpace } from "./archive-space";
 import { grantArchiveDigest, recordMissingTeamGrants } from "./bitbucket-grants";
@@ -664,8 +669,8 @@ function approvedMappings(
   migration: Migration,
   kind: string,
   publicBase?: string,
-): ApprovedIdentities {
-  const approvals = new Map<string, ApprovedIdentity>();
+): ApprovedIdentities & { delegated: boolean } {
+  const approvals = new Map<string, ApprovedIdentity & { assigned?: boolean }>();
   if (kind === `ghe-migrator:${migration.sourceProvider}`) {
     for (const [source, decision] of admittedPeople(migration))
       approvals.set(source, { ...decision, decision: "map" });
@@ -679,6 +684,7 @@ function approvedMappings(
       });
   }
   return {
+    delegated: Array.from(approvals.values()).some((p) => p.assigned),
     get(raw) {
       const key = reportedKey(kind, migration.sourceApiUrl, raw, publicBase);
       return key ? approvals.get(key) : undefined;
@@ -794,8 +800,9 @@ function targetLookups(run: StartedImport) {
 }
 
 class PreImportReview extends KnownPreImportStop {}
+class PreparedReview extends PreImportReview {}
 
-class MappingAuditStop extends PreImportReview {
+class MappingAuditStop extends PreparedReview {
   constructor(guid: string, names: string[]) {
     const first = names.slice(0, MAX_REASON_DECISIONS);
     const more = names.length - first.length;
@@ -1001,6 +1008,13 @@ function mappingDecisions(run: StartedImport, records: string) {
     ),
     verifyDecisions: decisionVerifier(run, users, teams, publicBase),
     checkMissing(guid: string, conflicts: string, currentRecords: string) {
+      if (
+        users.delegated &&
+        (run.archived.team.size || reportedIdentities(conflicts, records, "team").size)
+      ) {
+        run.reviewStop?.(guid, "mapping_decision");
+        throw new PreparedReview(teamReview);
+      }
       const pending = getGhesPendingDecisions(
         conflicts,
         currentRecords,
@@ -1192,7 +1206,7 @@ async function mapShared(
     return "mapped";
   } catch (error) {
     if (error instanceof TeamCreateCollision) run.reviewStop?.(guid, "mapping_decision");
-    if (error instanceof TeamCreateCollision || error instanceof MappingAuditStop) {
+    if (error instanceof TeamCreateCollision || error instanceof PreparedReview) {
       pauseGroupedMapping(run.migration.id, guid, error.message);
       return "needs_review";
     }

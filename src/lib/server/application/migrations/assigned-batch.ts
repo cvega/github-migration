@@ -19,14 +19,7 @@ import {
   profiledExportBytes,
   selectedRepositoryIdentities,
 } from "$lib/server/profile/database/inventories";
-import {
-  boundReview,
-  consumeReview,
-  openReview,
-  personAction,
-  reviewPerson,
-  verifyAssignedPeople,
-} from "./assigned-review";
+import * as reviews from "./assigned-review";
 import { profileDecisions } from "./profile-decisions";
 
 const assignedSelection = z.strictObject({
@@ -39,7 +32,7 @@ const assignedSelection = z.strictObject({
 const launchInput = assignedSelection.extend({ reviewId: z.uuid().optional() });
 const previewInput = launchInput.extend({
   review: z.literal(true).optional(),
-  person: personAction.optional(),
+  person: reviews.personAction.optional(),
 });
 type Projects = z.infer<typeof assignedSelection>["projects"];
 
@@ -80,10 +73,8 @@ function assignedDecisions(policy: Awaited<ReturnType<typeof profileDecisions>>)
 }
 
 function selectionDenied(input: Record<string, unknown>, message: string) {
-  return operationResult(
-    { error: input.reviewId ? "Review mappings again." : message },
-    { status: 403 },
-  );
+  const error = input.reviewId ? "Review mappings again." : message;
+  return operationResult({ error }, { status: 403 });
 }
 
 export async function assignedPreview(
@@ -102,7 +93,9 @@ export async function assignedPreview(
     if (await checkTarget(body)) return denied();
     revalidate();
     if (person && saved)
-      return operationResult(await reviewPerson(userId, saved, person, scope.target, revalidate));
+      return operationResult(
+        await reviews.reviewPerson(userId, saved, person, scope.target, revalidate),
+      );
     const policy = await profileDecisions(body, runs, { revalidate, approvals });
     revalidate();
     if (review && !policy) return denied();
@@ -112,11 +105,11 @@ export async function assignedPreview(
         ? planGhesImports({ ...body, targetPlatform }, readSize)
         : null;
     return operationResult({
-      ...(review && policy
-        ? openReview(digest, policy.people)
-        : reviewId
-          ? { reviewId, people: policy?.people }
-          : {}),
+      ...((review || reviewId) &&
+        policy && {
+          reviewId: reviews.openReview(digest, policy.people, reviewId),
+          people: policy.people,
+        }),
       repositoryCount: body.items.length,
       decisions,
       imports:
@@ -142,7 +135,7 @@ function checkedSelection(userId: string, input: z.infer<typeof previewInput>) {
       peopleWhoLeftPolicy(target),
       selectedRepositoryIdentities(body.sourceProvider, body.sourceApiUrl, [...runs.keys()], runs),
     ];
-    const { saved, digest } = boundReview(
+    const { saved, digest } = reviews.boundReview(
       JSON.stringify([userId, projects, scope.binding, groupRepositories !== false, policy]),
       reviewId,
       person,
@@ -194,7 +187,7 @@ export async function assignedLaunch(
       return operationResult({ error: policy.decisions.message }, { status: 409 });
     }
     if (policy?.assignedPeople) {
-      await verifyAssignedPeople(scope.target, policy.assignedPeople, revalidate);
+      await reviews.verifyAssignedPeople(scope.target, policy.assignedPeople, revalidate);
       revalidate();
     }
     const requests = scope.requests.map((request) => ({
@@ -215,7 +208,7 @@ export async function assignedLaunch(
         });
       },
     });
-    consumeReview(reviewId);
+    reviews.consumeReview(reviewId);
     return operationResult({ id: batch.batchId }, { status: 201 });
   } catch (error) {
     if (isKnownFailure(error) && error.code === "export-preflight")

@@ -6,7 +6,6 @@ import { confirmedUser } from "$lib/server/application/identity-mappings/profile
 import { recordAuditEvent } from "$lib/server/core/auth/audit";
 import { getDb } from "$lib/server/core/db";
 import { getMigrationTargetClient } from "$lib/server/core/targets";
-import type { profileDecisions } from "./profile-decisions";
 
 export const personAction = z.strictObject({
   action: z.enum(["lookup", "approve"]),
@@ -33,15 +32,14 @@ export function boundReview(binding: string, id?: string, person?: z.infer<typeo
   return { digest, saved };
 }
 
-export function openReview(
-  binding: string,
-  people: NonNullable<Awaited<ReturnType<typeof profileDecisions>>>["people"],
-) {
+type ReviewPerson = { sourceIdentity: string; editable: boolean };
+export function openReview(binding: string, people: ReviewPerson[], existing?: string) {
+  if (existing) return existing;
   const reviewId = crypto.randomUUID();
   const editable = new Set(people.filter((p) => p.editable).map((p) => p.sourceIdentity));
   if (reviews.size >= 128) reviews.delete(reviews.keys().next().value!);
   reviews.set(reviewId, { binding, editable, approvals: new Map(), expires: Date.now() + 3600000 });
-  return { reviewId, people };
+  return reviewId;
 }
 
 export function consumeReview(id?: string) {
@@ -49,7 +47,7 @@ export function consumeReview(id?: string) {
 }
 
 export async function reviewPerson(
-  userId: string,
+  actorUserId: string,
   review: Review,
   person: z.infer<typeof personAction>,
   target: MigrationTargetProfile,
@@ -63,7 +61,7 @@ export async function reviewPerson(
       .transaction(() => {
         revalidate();
         recordAuditEvent({
-          actorUserId: userId,
+          actorUserId,
           action: "operator.person.approved",
           resourceType: "target",
           resourceId: target.id,

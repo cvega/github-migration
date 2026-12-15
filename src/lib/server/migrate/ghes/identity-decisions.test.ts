@@ -56,6 +56,7 @@ import { checkGroupedExportBeforeUpload } from "./grouped-check";
 import {
   type ExporterGhesSourceAdapter,
   type GhesImportClient,
+  resumeExporterGhesMigration,
   runExporterGhesMigration,
   runGroupedGhesImport,
 } from "./import";
@@ -2998,3 +2999,82 @@ test.each([null, "today"])(
     }
   },
 );
+
+function delegatePerson(edition: Edition) {
+  getDb().run(
+    "UPDATE migrations SET owner_user_id='operator',request_options=json_set(request_options,'$.assignedPeople',json(?))",
+    [JSON.stringify([[mappingKey(edition.apiUrl, NAME.user), "delegate"]])],
+  );
+}
+for (const edition of [EDITIONS[0]!, EDITIONS[2]!]) {
+  test(`${edition.name} delegated person imports only while no team is reported`, async () => {
+    const h = harness(edition, "safe", ["user"]);
+    delegatePerson(edition);
+    expect((await h.run()).state).toBe("succeeded");
+    expect(h.calls).toContainEqual(expect.stringContaining("source.verify delegate"));
+    expect(listIdentityMappings(h.record.targetApiUrl, h.record.targetOrg)).toEqual([]);
+  });
+  test(`${edition.name} delegated person stops when a later conflict reveals a team`, async () => {
+    const h = harness(edition, "late", ["user"]);
+    delegatePerson(edition);
+    approve(h, edition, "team", NAME.team);
+    h.conflicts.push(HEADER + conflictRow(edition, "team"));
+    expect((await h.run()).failureReason).toContain("administrator");
+    expect(h.calls.filter((c) => c.startsWith("ssh.map@"))).toHaveLength(1);
+    expect(h.calls.some((c) => c.startsWith("ssh.import"))).toBe(false);
+  });
+  test.each(["create", "map"] as const)(
+    edition.name + " delegated person stops before upload on archived team %s",
+    async (decision) => {
+      const h = harness(edition, "drift", ["user", "team"]);
+      delegatePerson(edition);
+      approve(h, edition, "team", NAME.team, decision);
+      await addTeamManifest(join(scratch, "drift.tar.gz"), edition, NAME.team);
+      const stopped = await h.run();
+      expect(stopped.failureReason).toContain("administrator");
+      expect(h.calls).toEqual([]);
+      expect(getGhesImportJobByMigrationId("drift")?.phase).toBe("archive_review");
+    },
+  );
+  test(edition.name + " delegated person stops on a prepared team before mapping", async () => {
+    const h = harness(edition, "prepared", ["user", "team"]);
+    delegatePerson(edition);
+    approve(h, edition, "team", NAME.team);
+    const result = await h.run();
+    expect(result.failureReason).toContain("administrator");
+    expect(h.calls.some((c) => c.startsWith("ssh.map@") || c.startsWith("ssh.import"))).toBe(false);
+    expect(getGhesImportJobByMigrationId("prepared")?.ghesImportId).toBe(GUID);
+    updateMigrationState("prepared", "running");
+    const recovered = await resumeExporterGhesMigration(
+      getMigration("prepared")!,
+      insertEvent,
+      undefined,
+      h.source,
+    );
+    expect(recovered.failureReason).toContain("administrator");
+    expect(h.calls.some((c) => c.startsWith("ssh.map@") || c.startsWith("ssh.import"))).toBe(false);
+    approve(h, edition, "user", "approved-user");
+    updateMigrationState("prepared", "pending");
+    expect((await h.run()).state).toBe("succeeded");
+    expect(h.calls.filter((c) => c.startsWith("ssh.prepare"))).toHaveLength(1);
+  });
+  test(edition.name + " delegated person stops when shared archive contains a team", async () => {
+    const h = await sharedExecutorFixture(edition);
+    try {
+      delegatePerson(edition);
+      approve(h, edition, "team", NAME.team);
+      await h.archive(["first", "second"], {
+        url: edition.team,
+        members: [{ user: edition.user }],
+      });
+      const result = await h.run();
+      expect(result.failureReason).toContain("administrator");
+      expect(savedReviewStatus(getMigration("first")!)).toBe("awaiting_decisions");
+      approve(h, edition, "user", "approved-user");
+      expect(savedReviewStatus(getMigration("first")!)).toBe("ready");
+      expect(h.calls).toEqual([]);
+    } finally {
+      h.finish();
+    }
+  });
+}

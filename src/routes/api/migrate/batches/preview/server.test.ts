@@ -1259,13 +1259,13 @@ test("assigned person review verifies exact accounts and admits only scoped arch
       policyPeople: [],
     });
     const outside = { kind: "user" as const, key: "outside" };
-    expect(
-      missingArchiveDecisions(job, [
-        { kind: "user", key: sourceIdentity },
-        outside,
-        { kind: "team", key: sourceIdentity },
-      ]),
-    ).toEqual([outside, { kind: "team", key: sourceIdentity }]);
+    const selected = { kind: "user" as const, key: sourceIdentity };
+    const team = { kind: "team" as const, key: sourceIdentity };
+    expect(missingArchiveDecisions(job, [selected, outside])).toEqual([outside]);
+    expect(missingArchiveDecisions(job, [selected, team])).toEqual([
+      { ...selected, adminRequired: true },
+      team,
+    ]);
   }
   expect(
     getDb()
@@ -1437,3 +1437,46 @@ test("standalone assigned restart and recovery keep the admitted account after t
   expect(resume).toHaveBeenCalledTimes(1);
   expect(JSON.parse(resume.mock.calls[0]![0].requestOptions!)).toMatchObject({ assignedPeople });
 });
+
+test.each(["map", "create", "at-least", "unavailable"] as const)(
+  "assigned person requires exact empty teams even for %s",
+  async (mode) => {
+    using directory = reviewDirectory();
+    const selection = await openReview();
+    const { projects } = selection;
+    const key = mappingKey(request.sourceApiUrl, "ops");
+    const teams =
+      mode === "map" || mode === "create"
+        ? { kind: "exact", records: [{ sourceIdentity: key, displayName: "ops" }] }
+        : mode === "at-least"
+          ? { kind: mode, records: [] }
+          : { kind: mode, reason: "not-reported" };
+    if (mode === "map" || mode === "create")
+      saveApprovedMapping({
+        targetApiUrl: "https://ghes.example.com/api/v3",
+        targetOrg: "dest",
+        sourceIdentity: key,
+        sourceKind: "ghe-migrator:gitlab:team",
+        targetLogin: "ops",
+        decision: mode,
+      });
+    getDb().run(
+      "UPDATE profile_source_inventory_projects SET identities=json_set(identities,'$.teams',json(?)) WHERE run_id='1'",
+      [JSON.stringify(teams)],
+    );
+    expect((await start(event(selection, "operator"))).status).toBe(403);
+    const { people, reviewId, decisions } = await (
+      await preview(event({ projects, review: true }, "operator"))
+    ).json();
+    expect(people[0].editable).toBe(false);
+    expect(decisions.message).toContain("administrator");
+    directory.mockClear();
+    expect((await preview(event({ projects, reviewId, person }, "operator"))).status).toBe(403);
+    expect(directory).not.toHaveBeenCalled();
+    expect((await start(event({ projects, reviewId }, "operator"))).status).toBe(409);
+    const safe = await (
+      await preview(event({ projects: projects.slice(0, 1), review: true }, "operator"))
+    ).json();
+    expect(safe.people[0].editable).toBe(true);
+  },
+);
