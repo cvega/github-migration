@@ -65,7 +65,10 @@
 		return counts;
 	});
 	const activeOrigin = $derived(origins.has(origin) ? origin : "");
-	const rows = $derived(activeOrigin ? tabRows.filter(row => row.sourceOrigin === activeOrigin) : tabRows);
+	const filteredRows = $derived(activeOrigin ? tabRows.filter(row => row.sourceOrigin === activeOrigin) : tabRows);
+	const rows = $derived(teams
+		? filteredRows.toSorted((a, b) => (a.targetOrg ?? "").localeCompare(b.targetOrg ?? "") || place(a).localeCompare(place(b)))
+		: filteredRows);
 	const ready = $derived(Object.entries(data.reclaimStatuses).flatMap(([org, statuses]) => Object.values(statuses).flatMap(s => s.ready ? [{org, key:s.ready}] : [])));
 	async function openDraft() {
 		source = "";
@@ -250,15 +253,18 @@
 	{#if form?.error || form?.success}<p role="status" class="text-sm {form.error ? 'text-red-400' : 'text-green-400'}">{form.error ?? form.success}</p>{/if}
 	<div class="overflow-hidden rounded-md border border-gray-700">
 		<div class="hidden grid-cols-[1fr_1fr_5rem] gap-4 bg-gray-900 px-4 py-2 text-sm text-gray-400 sm:grid"><span>Source {teams ? "group or team" : "user"}</span><span>GitHub {kind}</span></div>
-		{#each rows as row ([row.targetId,row.targetOrg,row.sourceOrigin,row.sourceKind,row.sourceKey].join("\0"))}
+		{#each rows as row, index ([row.targetId,row.targetOrg,row.sourceOrigin,row.sourceKind,row.sourceKey].join("\0"))}
       {@const reclaimStatus = row.targetId === data.target.id ? data.reclaimStatuses[row.organization]?.[JSON.stringify([row.sourceOrigin,row.sourceKind,row.sourceKey])] : null}
+			{#if teams && (index === 0 || place(rows[index - 1]!) !== place(row))}
+				<h3 class="break-all border-t border-gray-800 bg-gray-900 px-4 py-2 text-sm font-semibold">{place(row)}</h3>
+			{/if}
 			<div class="grid items-center gap-2 border-t border-gray-800 px-4 py-3 sm:grid-cols-[1fr_1fr_5rem] sm:gap-4">
 				<span class="min-w-0"><span class="block break-words font-mono text-sm">{row.sourceLabel}</span><span class="block break-all text-[13px] text-gray-400">{row.sourceDescription ?? place(row)}</span>{#if row.reservedLogin}<span class="block text-[13px] text-gray-400">Reserved login on GitHub</span>{/if}</span>
 				{#if row.targetLogin === null}
 					<span class="text-sm text-gray-400">Needs a decision</span>
 				{:else}
 					<span class="min-w-0">
-						<span class="block break-words font-mono text-sm">{teams ? "" : "@"}{row.targetLogin}</span>
+						<span class="block break-words font-mono text-sm">{teams ? (row.targetOrg ? `${row.targetOrg} / ` : "") : "@"}{row.targetLogin}</span>
 						{#if row.targetId === data.target.id && data.target.platform === "ghec" && row.sourceKind.startsWith("mannequin-")}
 							{#if reclaimStatus?.text !== ""}
 								<span class="block text-[13px]" class:text-green-400={reclaimStatus?.tone === "success"}
