@@ -26,8 +26,15 @@ export function identitySourceKind(migration: Migration, kind: ArchivedIdentity[
   return `ghe-migrator:${migration.sourceProvider}${kind === "team" ? ":team" : ""}`;
 }
 
-export function policyPeople(migration: Migration) {
-  return new Map(tryParsePersistedRequestOptions(migration.requestOptions)?.policyPeople);
+export function admittedPeople(migration: Migration) {
+  const saved = tryParsePersistedRequestOptions(migration.requestOptions);
+  const people = new Map<string, { target: string; requireSuspended: boolean }>();
+  if (migration.ownerUserId)
+    for (const [source, target] of saved?.assignedPeople ?? [])
+      people.set(source, { target, requireSuspended: false });
+  for (const [source, target] of saved?.policyPeople ?? [])
+    people.set(source, { target, requireSuspended: target !== "ghost" });
+  return people;
 }
 
 export function missingArchiveDecisions(migration: Migration, identities: ArchivedIdentity[]) {
@@ -40,7 +47,7 @@ export function missingArchiveDecisions(migration: Migration, identities: Archiv
       .filter((row) => row.status === "approved" && row.targetLogin)
       .map((row) => `${row.sourceKind}\0${row.sourceIdentity}`),
   );
-  for (const key of policyPeople(migration).keys())
+  for (const key of admittedPeople(migration).keys())
     approved.add(`${identitySourceKind(migration, "user")}\0${key}`);
   return identities.filter(
     (row) => !row.key || !approved.has(`${identitySourceKind(migration, row.kind)}\0${row.key}`),

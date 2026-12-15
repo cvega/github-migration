@@ -15,6 +15,7 @@ import { getMigration } from "$lib/server/migrate/database/migrations";
 import { migrateStore } from "$lib/server/migrate/database/schema";
 import { getRegisteredMigrationExecutor } from "$lib/server/migrate/executors/registry";
 import { missingArchiveDecisions } from "$lib/server/migrate/ghes/archive-identities";
+import { recoverOrphans, restart } from "$lib/server/migrate/manager";
 import * as sourceRuntime from "$lib/server/migrate/ports/source-runtime";
 import { activeMigrationRuns } from "$lib/server/migrate/runs/active";
 import { setGroupedMemberPolicy } from "$lib/server/migrate/runs/queue";
@@ -472,6 +473,7 @@ test("assigned preview rejects forged scopes, view-only assignments and foreign 
   for (const body of [
     { projects, targetOrg: "other" },
     { projects, policyPeople: [["shared", "ghost"]] },
+    { projects, assignedPeople: [["shared", "forged"]] },
     { projects, targetRepoVisibility: "public" },
     { projects: [{ ...projects[0], repos: projects[1]?.repos }] },
     { projects: [{ ...projects[0], profileRunId: "1" }] },
@@ -1190,3 +1192,248 @@ test.each(["admin", "operator"])(
     expect(db.query("SELECT count(*) AS n FROM migration_batch_items").get()).toEqual({ n: 0 });
   },
 );
+
+const sourceIdentity = mappingKey(request.sourceApiUrl, "shared");
+const person = { action: "approve", sourceIdentity, login: "Elsewhere" };
+function reviewDirectory(detail = (username: string) => username) {
+  return spyOn(targets, "getMigrationTargetClient").mockReturnValue({
+    users: {
+      list: async () => ({ data: [{ login: "shared", type: "User" }], headers: {} }),
+      getByUsername: async ({ username }: { username: string }) => ({
+        data: { type: "User", login: detail(username), suspended_at: null },
+      }),
+    },
+  } as unknown as ReturnType<typeof targets.getMigrationTargetClient>);
+}
+
+async function openReview() {
+  const projects = assignedProjects();
+  getDb().run(
+    "UPDATE profile_source_inventory_projects SET identities=replace(identities,'left','active')",
+  );
+  const response = await preview(event({ projects, review: true }, "operator"));
+  expect(response.status).toBe(200);
+  const { reviewId, people } = await response.json();
+  expect(people).toEqual([
+    {
+      sourceIdentity,
+      login: "shared",
+      result: "same-login",
+      targetLogin: "shared",
+      editable: true,
+    },
+  ]);
+  expect(reviewId).toBeString();
+  return { projects, reviewId };
+}
+
+test("assigned person review verifies exact accounts and admits only scoped archive keys", async () => {
+  using _directory = reviewDirectory();
+  const selection = await openReview();
+  configureOperatorJobPolicy();
+  expect((await dryRun(event(selection, "operator"))).status).toBe(403);
+  const lookup = await preview(
+    event({ ...selection, person: { ...person, action: "lookup" } }, "operator"),
+  );
+  expect(await lookup.json()).toMatchObject({ candidate: { login: "Elsewhere" } });
+  expect((await start(event(selection, "operator"))).status).toBe(409);
+  expect((await preview(event({ ...selection, person }, "operator"))).status).toBe(200);
+  expect(await (await preview(event(selection, "operator"))).json()).toMatchObject({
+    decisions: { message: null },
+  });
+  expect((await start(event({ projects: selection.projects }, "operator"))).status).toBe(409);
+  const executor = getRegisteredMigrationExecutor({ ...request, targetPlatform: "ghes" });
+  using run = spyOn(executor, "run").mockImplementation(async ({ id }) => ({
+    ...getMigration(id!)!,
+    state: "succeeded",
+  }));
+  expect((await start(event(selection, "operator"))).status).toBe(201);
+  await Bun.sleep(0);
+  expect(run).toHaveBeenCalledTimes(1);
+  const jobs = getDb().query<{ id: string }, []>("SELECT id FROM migrations").all();
+  expect(jobs).toHaveLength(2);
+  for (const { id } of jobs) {
+    const job = getMigration(id)!;
+    expect(JSON.parse(job.requestOptions!)).toMatchObject({
+      assignedPeople: [[sourceIdentity, "Elsewhere"]],
+      policyPeople: [],
+    });
+    const outside = { kind: "user" as const, key: "outside" };
+    expect(
+      missingArchiveDecisions(job, [
+        { kind: "user", key: sourceIdentity },
+        outside,
+        { kind: "team", key: sourceIdentity },
+      ]),
+    ).toEqual([outside, { kind: "team", key: sourceIdentity }]);
+  }
+  expect(
+    getDb()
+      .query(
+        "SELECT actor_user_id,metadata FROM audit_events WHERE action='operator.person.approved'",
+      )
+      .all(),
+  ).toEqual([{ actor_user_id: "operator", metadata: "{}" }]);
+  expect((await start(event(selection, "operator"))).status).toBe(403);
+});
+
+test.each(["other", "changed", "view", "revoked", "evidence", "profile", "destination", "source"])(
+  "assigned person denies %s before lookup or admission",
+  async (stage) => {
+    using directory = reviewDirectory();
+    const selection = await openReview();
+    const db = getDb();
+    if (stage === "other") {
+      db.run(
+        "INSERT INTO app_users(id,username,password_hash,role,created_at,updated_at) VALUES ('other','other','unused','operator','now','now')",
+      );
+      for (const grant of listGrants("operator")) assignGrant("admin", "other", grant);
+      selection.projects = selection.projects.map(({ grantId, repos }) => ({
+        repos,
+        grantId: listGrants("other").find(
+          (g) => g.namespace === listGrants("operator").find((g) => g.id === grantId)!.namespace,
+        )!.id,
+      }));
+    }
+    if (stage === "changed") selection.projects.pop();
+    if (stage === "view") db.run("UPDATE self_service_grants SET can_migrate=0");
+    if (stage === "revoked") db.run("DELETE FROM self_service_grants");
+    if (stage === "evidence")
+      db.run("UPDATE profile_source_inventory_projects SET identities=NULL");
+    if (stage === "profile") evidence("zzz", request.repos[0], "active");
+    if (stage === "destination") process.env.GHES_TARGET_URL = "https://different.example.com";
+    if (stage === "source") process.env.GITLAB_SOURCE_URL = "https://different.example.com/api/v4";
+    const id = stage === "other" ? "other" : "operator";
+    targetCheck.mockClear();
+    directory.mockClear();
+    expect((await preview(event({ ...selection, person }, "operator", id))).status).toBe(403);
+    expect((await start(event(selection, "operator", id))).status).toBe(403);
+    expect(targetCheck).not.toHaveBeenCalled();
+    expect(directory).not.toHaveBeenCalled();
+  },
+);
+
+test("assigned person rejects reserved, unselected and mismatched logins and rechecks revocation after lookup", async () => {
+  using directory = reviewDirectory((login) => {
+    if (login === "Elsewhere") getDb().run("DELETE FROM self_service_grants");
+    return login === "wrong" ? "different" : login;
+  });
+  const selection = await openReview();
+  directory.mockClear();
+  for (const change of [{ login: "GhOsT" }, { sourceIdentity: "foreign" }, { policy: "ghost" }])
+    expect(
+      (await preview(event({ ...selection, person: { ...person, ...change } }, "operator"))).status,
+    ).toBe(403);
+  expect(directory).not.toHaveBeenCalled();
+  for (const login of ["wrong", "Elsewhere"])
+    expect(
+      (await preview(event({ ...selection, person: { ...person, login } }, "operator"))).status,
+    ).toBe(403);
+  expect(
+    getDb().query("SELECT id FROM audit_events WHERE action='operator.person.approved'").all(),
+  ).toEqual([]);
+});
+
+test("assigned person launch refuses a disappeared account and honors a later administrator decision", async () => {
+  let gone = false;
+  using _directory = reviewDirectory((login) =>
+    gone && login === "Elsewhere" ? "redirected" : login,
+  );
+  const selection = await openReview();
+  configureOperatorJobPolicy();
+  expect((await preview(event({ ...selection, person }, "operator"))).status).toBe(200);
+  gone = true;
+  const executor = getRegisteredMigrationExecutor({ ...request, targetPlatform: "ghes" });
+  using run = spyOn(executor, "run").mockImplementation(async ({ id }) => ({
+    ...getMigration(id!)!,
+    state: "succeeded",
+  }));
+  expect((await start(event(selection, "operator"))).status).toBe(403);
+  expect(run).not.toHaveBeenCalled();
+  saveApprovedMapping({
+    targetApiUrl: "https://ghes.example.com/api/v3",
+    targetOrg: "other",
+    sourceKind: "ghe-migrator:gitlab",
+    sourceIdentity,
+    targetLogin: "adminChoice",
+  });
+  expect((await preview(event({ ...selection, person }, "operator"))).status).toBe(403);
+  expect(await (await preview(event(selection, "operator"))).json()).toMatchObject({
+    people: [{ result: "approved", editable: false, targetLogin: "adminChoice" }],
+  });
+  expect((await start(event(selection, "operator"))).status).toBe(201);
+  await Bun.sleep(0);
+  for (const { id } of getDb().query<{ id: string }, []>("SELECT id FROM migrations").all())
+    expect(getMigration(id)?.requestOptions).not.toContain("Elsewhere");
+});
+
+test.each(["ghost", "suspended"] as const)(
+  "assigned person review leaves %s policy and team decisions with administrator",
+  async (mode) => {
+    using _lookup = emptyDirectory();
+    const projects = assignedProjects();
+    savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), mode);
+    getDb().run(
+      "UPDATE profile_source_inventory_projects SET identities=json_set(identities,'$.teams.records',json(?))",
+      [
+        JSON.stringify([
+          { sourceIdentity: mappingKey(request.sourceApiUrl, "team"), displayName: "team" },
+        ]),
+      ],
+    );
+    const { reviewId, people, decisions } = await (
+      await preview(event({ projects, review: true }, "operator"))
+    ).json();
+    expect(people).toMatchObject([
+      { editable: false, result: mode === "ghost" ? "ghost" : "needs-suspended-account" },
+    ]);
+    expect(decisions.manual).toContain("1 team");
+    for (const key of [sourceIdentity, mappingKey(request.sourceApiUrl, "team")])
+      expect(
+        (
+          await preview(
+            event({ projects, reviewId, person: { ...person, sourceIdentity: key } }, "operator"),
+          )
+        ).status,
+      ).toBe(403);
+    expect((await start(event({ projects, reviewId }, "operator"))).status).toBe(409);
+  },
+);
+
+test("standalone assigned restart and recovery keep the admitted account after the review is consumed", async () => {
+  using _directory = reviewDirectory();
+  configureOperatorJobPolicy();
+  const projects = assignedProjects().slice(0, 1);
+  getDb().run(
+    "UPDATE profile_source_inventory_projects SET identities=replace(identities,'left','active')",
+  );
+  const input = { projects, groupRepositories: false };
+  const { reviewId } = await (await preview(event({ ...input, review: true }, "operator"))).json();
+  const selection = { ...input, reviewId };
+  expect((await preview(event({ ...selection, person }, "operator"))).status).toBe(200);
+  const executor = getRegisteredMigrationExecutor({ ...request, targetPlatform: "ghes" });
+  using run = spyOn(executor, "run").mockImplementation(async ({ id }) => ({
+    ...getMigration(id!)!,
+    state: "failed",
+  }));
+  using resume = spyOn(executor, "resume").mockImplementation(async (job) => ({
+    ...job,
+    state: "failed",
+  }));
+  expect((await start(event(selection, "operator"))).status).toBe(201);
+  await Bun.sleep(0);
+  const id = run.mock.calls[0]![0].id!;
+  restart(id, {});
+  await Bun.sleep(0);
+  const assignedPeople = [[sourceIdentity, "Elsewhere"]];
+  expect(run.mock.calls[1]![0]).toMatchObject({ assignedPeople });
+  getDb().run("UPDATE migrations SET state='running' WHERE id=?", [id]);
+  getDb().run(
+    "INSERT INTO ghes_import_jobs(id,migration_id,phase,exporter_job_id,created_at,updated_at) VALUES ('job',?,'exporting',?,'now','now')",
+    [id, `gh-migrate-gl-${id}`],
+  );
+  recoverOrphans();
+  await Bun.sleep(0);
+  expect(resume).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(resume.mock.calls[0]![0].requestOptions!)).toMatchObject({ assignedPeople });
+});

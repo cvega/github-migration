@@ -188,7 +188,10 @@ export function profileDraft(
 
 export type Candidate = { login: string; suspended?: boolean };
 
-async function confirmedUser(client: GitHubClient, login: string): Promise<Candidate | null> {
+export async function confirmedUser(
+  client: GitHubClient,
+  login: string,
+): Promise<Candidate | null> {
   try {
     const { data } = await client.users.getByUsername({ username: login });
     if (data.type !== "User" || data.login.toLowerCase() !== login.toLowerCase()) return null;

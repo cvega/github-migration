@@ -109,6 +109,7 @@ export async function classifyGhesPeople(
   repositories: ReadonlySet<string>,
   runs?: ProfileRunSelection,
   readiness?: { revalidate: () => void },
+  revalidate = readiness?.revalidate,
 ) {
   const target = admittedTarget(targetId, org, source, repositories);
   const kind = `ghe-migrator:${source.provider}` as const;
@@ -125,7 +126,7 @@ export async function classifyGhesPeople(
   try {
     if (wanted.length) {
       const client = getMigrationTargetClient(target);
-      matches = await userCandidates(target, client, wanted, readiness?.revalidate);
+      matches = await userCandidates(target, client, wanted, revalidate);
     }
   } catch {
     // Only a completed directory traversal can establish absence.
@@ -142,6 +143,7 @@ export async function classifyGhesPeople(
       : classifyUnmapped(login, state, match, policy, !!readiness);
     return {
       sourceIdentity,
+      sourceState: record.sourceState,
       login,
       displayName: record.displayName,
       email: record.email,

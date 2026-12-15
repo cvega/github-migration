@@ -83,21 +83,47 @@ export function undecidedTeams(
   return { teams, status } as const;
 }
 
-function admittedPeople(people: People) {
+function admittedPeople(people: People, approvals?: ReadonlyMap<string, string>) {
+  const assignedPeople: [string, string][] = [];
   const policyPeople: [string, string][] = [];
   let missing = 0;
-  for (const p of people) {
-    if (p.result === "approved") continue;
-    if (p.result === "ghost" || (p.result === "same-login" && p.policySuspended))
-      policyPeople.push([p.sourceIdentity, p.targetLogin]);
-    else if (p.result !== "choose-policy" && p.result !== "needs-suspended-account") missing++;
-  }
-  return { policyPeople, missing };
+  const rows = people.map((p) => {
+    const { sourceIdentity, login, result, targetLogin } = p;
+    const editable =
+      !p.policySuspended &&
+      p.sourceState !== "left" &&
+      (result === "needs-choice" || result === "same-login");
+    const approved = editable && approvals?.get(sourceIdentity);
+    if (approved) assignedPeople.push([sourceIdentity, approved]);
+    else if (result === "ghost" || (result === "same-login" && p.policySuspended))
+      policyPeople.push([sourceIdentity, targetLogin]);
+    else if (
+      result !== "approved" &&
+      result !== "choose-policy" &&
+      result !== "needs-suspended-account"
+    )
+      missing++;
+    return {
+      sourceIdentity,
+      login,
+      result: approved ? "assigned" : result,
+      targetLogin: approved || targetLogin,
+      policySuspended: p.policySuspended || undefined,
+      editable,
+    };
+  });
+  return {
+    policyPeople,
+    missing,
+    assignedPeople: assignedPeople.length ? assignedPeople : undefined,
+    people: rows,
+  };
 }
 
 export async function profileDecisions(
   body: BatchMigrationRequest | CreateMigrationRequest,
   runs: ProfileRunSelection | undefined = body.profileRunId,
+  assigned?: { revalidate: () => void; approvals?: ReadonlyMap<string, string> },
 ) {
   if (!body.sourceProvider) return;
   const target = requireMigrationTargetProfile(body.targetProfileId);
@@ -114,7 +140,10 @@ export async function profileDecisions(
     { provider, apiUrl: api },
     paths,
     runs,
+    undefined,
+    assigned?.revalidate,
   );
+  assigned?.revalidate();
   const { teams: keys, status } = undecidedTeams(
     target.apiUrl,
     body.targetOrg,
@@ -125,7 +154,7 @@ export async function profileDecisions(
   );
   const teams = keys.size;
   const complete = classified.status === "exact" && status === "exact";
-  const { policyPeople, missing } = admittedPeople(classified.people);
+  const { missing, ...admitted } = admittedPeople(classified.people, assigned?.approvals);
   const left = peopleWhoLeft(
     classified.people,
     mappingSource(provider, api),
@@ -137,7 +166,7 @@ export async function profileDecisions(
       : null;
   const message = left && left.mode !== "ghost" ? left.heading : manual;
   return {
-    policyPeople,
+    ...admitted,
     coverage: { people: classified.status, teams: status },
     decisions: {
       complete,

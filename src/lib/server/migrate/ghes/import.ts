@@ -45,7 +45,7 @@ import type { Claims } from "../runs/active";
 import { isMigrationRetirement } from "../runs/retirement";
 import { reportedKey, sourceIdentityText } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
-import { type ArchivedIdentity, archiveIdentity, policyPeople } from "./archive-identities";
+import { type ArchivedIdentity, admittedPeople, archiveIdentity } from "./archive-identities";
 import { inspectRepositoryArchive, UnreadableArchive } from "./archive-records";
 import { checkArchiveUploadSpace } from "./archive-space";
 import { grantArchiveDigest, recordMissingTeamGrants } from "./bitbucket-grants";
@@ -667,8 +667,8 @@ function approvedMappings(
 ): ApprovedIdentities {
   const approvals = new Map<string, ApprovedIdentity>();
   if (kind === `ghe-migrator:${migration.sourceProvider}`) {
-    for (const [source, target] of policyPeople(migration))
-      approvals.set(source, { target, decision: "map", requireSuspended: target !== "ghost" });
+    for (const [source, decision] of admittedPeople(migration))
+      approvals.set(source, { ...decision, decision: "map" });
   }
   const origin = new URL(migration.sourceApiUrl).origin;
   for (const mapping of listIdentityMappings(migration.targetApiUrl, migration.targetOrg, origin)) {

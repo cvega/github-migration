@@ -75,6 +75,7 @@ export const safeParsePersistedRequestOptions = tryParsePersistedRequestOptions;
 export function serializeRequestOptions(request: CreateMigrationRequest): string {
   return JSON.stringify({
     policyPeople: request.policyPeople,
+    assignedPeople: request.assignedPeople,
     profileRunId: request.profileRunId,
     sourceApiUrl: request.sourceApiUrl,
     sourceRepo: request.sourceRepo,
