@@ -62,12 +62,14 @@ setting determines ghost or own suspended account. Show that decision as
 read-only and send missing suspended accounts or policy changes to an
 administrator. Team create and merge decisions also require an administrator
 because they grant repository access. Operators can see the blockers for their
-selected repositories.
+selected repositories. Delegated person approval requires complete evidence
+that every selected repository has zero teams. If teams appear in the export
+or prepared records, an administrator must approve before mapping proceeds.
 
 After launch, use the admitted person decisions for that import, including
 restart and recovery. An archive identity outside the approved evidence still
-needs review. Dry-run results and archive review will gain scoped approval entry
-points after the Readiness-to-launch flow is available.
+needs review. Dry-run results use the same review for the saved selection.
+Archive review is a separate entry point.
 
 ## Readiness
 
