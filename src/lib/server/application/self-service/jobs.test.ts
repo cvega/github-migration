@@ -7,6 +7,7 @@ import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { insertEvent } from "$lib/server/migrate/database/events";
 import { saveApprovedMapping } from "$lib/server/migrate/database/identity-mappings.fixture";
 import { getMigration, insertMigration } from "$lib/server/migrate/database/migrations";
+import { seedMappingStop } from "$lib/server/migrate/database/saved-destination.fixture";
 import { migrateStore } from "$lib/server/migrate/database/schema";
 import { getRegisteredMigrationExecutor } from "$lib/server/migrate/executors/registry";
 import { cancel, drainQueue, recoverOrphans, restart } from "$lib/server/migrate/manager";
@@ -859,6 +860,7 @@ test("owned import results require the complete admitted group and current assig
     [batch.jobIds[0]!],
   );
   db.run("UPDATE migrations SET state='reconciliation_required'");
+  seedMappingStop(batch.jobIds[0]!, "private-guid");
   expect(page().imports?.[0]).toMatchObject({
     status: "Needs review",
     steps: { Map: "Needs review" },
@@ -1222,6 +1224,7 @@ function heldImport(prepared = false, grouped = true) {
       JSON.stringify([{ kind: "user", key }]),
     ],
   );
+  if (prepared) seedMappingStop(leader, "private-guid");
   const post = (owner = "alice", member = leader, extra = {}) =>
     batchActions.continueOwnedImport!({
       params: { id: batchId },

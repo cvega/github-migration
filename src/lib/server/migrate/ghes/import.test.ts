@@ -709,11 +709,11 @@ describe("GHES import execution", () => {
         cancel: async () => {},
       });
       const ssh = source.createSshClient({} as never);
-      const controller = new AbortController();
+      const claim = activeMigrationRuns.claim(record.id)!;
       let passes = 0;
       let imported = false;
       ssh.conflicts = async () => {
-        if (cancel && passes > 0) controller.abort();
+        if (cancel && passes > 0) activeMigrationRuns.abort(record.id);
         return {
           stdout: `model_name,source_url,target_url,recommended_action\nteam,https://gitlab.example/groups/admin-${changing ? passes : 0},https://ghes.example/orgs/target/teams/admin,merge\n`,
           stderr: "",
@@ -733,12 +733,14 @@ describe("GHES import execution", () => {
         {
           id: record.id,
           sourceProvider: record.sourceProvider,
-          signal: controller.signal,
+          signal: claim.signal,
           emit: () => {},
         },
         source,
       );
 
+      createMigrationRunFinisher(() => {}).settleResult(record.id, claim.token, result);
+      expect(isGhesSlotHeld()).toBe(cancel);
       expect(passes).toBe(expectedPasses);
       expect(imported).toBe(false);
       expect(result.state).toBe("reconciliation_required");

@@ -1,5 +1,7 @@
 import type { Migration } from "$lib/migrate/types";
-import { insertMigration } from "./migrations";
+import { beginApplianceAttempt, releaseReviewedAttempt } from "./ghes-slot";
+import { getGhesImportJobByMigrationId } from "./import-jobs";
+import { getMigration, insertMigration } from "./migrations";
 
 /**
  * Test fixture: save the destination a real start serializes (its admitted target
@@ -31,4 +33,11 @@ function withSavedDestination(migration: Migration): Migration {
 /** Insert a fixture row as a real start would have saved it. */
 export function insertSavedMigration(migration: Migration): void {
   insertMigration(withSavedDestination(migration));
+}
+
+export function seedMappingStop(id: string, guid: string) {
+  const { signal } = new AbortController();
+  const job = getGhesImportJobByMigrationId(id)!;
+  beginApplianceAttempt(getMigration(id)!, job.id, signal)(guid, "mapping_decision");
+  releaseReviewedAttempt(id, signal);
 }

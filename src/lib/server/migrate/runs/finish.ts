@@ -1,7 +1,9 @@
 import type { Migration, MigrationState } from "$lib/migrate/types";
 import { isTerminalMigrationState } from "$lib/migration-state";
 import { configIssueOf } from "$lib/server/core/config-issue";
+import { getDb } from "$lib/server/core/db";
 import { publicFailureMessage } from "$lib/server/core/safe-error";
+import { releaseReviewedAttempt } from "../database/ghes-slot";
 import { getGhesImportJobByMigrationId } from "../database/import-jobs";
 import {
   getMigration,
@@ -106,7 +108,12 @@ function settleResult(
     return;
   }
 
-  const state = settleOwnedResult(id, result);
+  const state = getDb().transaction(() => {
+    const outcome = settleOwnedResult(id, result);
+    if (outcome === "reconciliation_required" && result.state === outcome)
+      releaseReviewedAttempt(id, activeMigrationRuns.signalFor(id, runToken));
+    return outcome;
+  })();
   finish(drainQueue, id, runToken, isTerminalMigrationState(state) ? state : undefined);
 }
 

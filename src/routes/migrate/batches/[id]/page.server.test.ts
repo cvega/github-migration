@@ -8,7 +8,10 @@ import { saveGroupedImportPlan } from "$lib/server/migrate/database/grouped-impo
 import { saveApprovedMapping } from "$lib/server/migrate/database/identity-mappings.fixture";
 import { insertGhesImportJob } from "$lib/server/migrate/database/import-jobs";
 import { insertMigration } from "$lib/server/migrate/database/migrations";
-import { insertSavedMigration } from "$lib/server/migrate/database/saved-destination.fixture";
+import {
+  insertSavedMigration,
+  seedMappingStop,
+} from "$lib/server/migrate/database/saved-destination.fixture";
 import { migrateStore } from "$lib/server/migrate/database/schema";
 import { drainQueue } from "$lib/server/migrate/manager";
 import { setGroupedMemberPolicy } from "$lib/server/migrate/runs/queue";
@@ -146,6 +149,7 @@ test.each([true, false])(
       getDb().run(
         "UPDATE migrations SET state='reconciliation_required', failure_reason='Map them, then continue the import.'",
       );
+      if (!local) seedMappingStop("one", "guid");
       if (local) {
         const key = JSON.stringify(["https://gitlab.example/api/v4", "jsmith"]);
         getDb().run("UPDATE migrations SET pipeline_step='source_export' WHERE id='one'");

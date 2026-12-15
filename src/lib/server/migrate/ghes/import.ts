@@ -13,6 +13,7 @@ import { sleep } from "$lib/server/core/polling";
 import { safeErrorReason } from "$lib/server/core/safe-error";
 import { assertExporterHostname, LoopbackSourceError } from "$lib/source/url";
 import { getSourceProviderAdapter, supportsGroupedImports } from "$lib/source-provider";
+import { beginApplianceAttempt } from "../database/ghes-slot";
 import {
   clearStoppedGroupExport,
   excludedExportOwners,
@@ -276,6 +277,8 @@ interface ImportRun {
 
 /** A run whose target configuration and source were validated. */
 interface StartedImport extends ImportRun {
+  leaderSignal?: AbortSignal;
+  reviewStop?: ReturnType<typeof beginApplianceAttempt>;
   config: GhesTargetConnectionConfig;
   checkedArchive?: CheckedArchive;
   archived: Record<"user" | "team", Set<unknown>>;
@@ -593,11 +596,12 @@ async function awaitArchive(run: StartedImport, shared = false): Promise<GhesImp
 
 // ── Appliance phases ───────────────────────────────────────────────────────
 
-async function connectAppliance(run: StartedImport, archivePath: string): Promise<Appliance> {
+async function connectAppliance(run: StartedImport, job: GhesImportJob): Promise<Appliance> {
+  run.reviewStop = beginApplianceAttempt(run.migration, job.id, run.leaderSignal ?? run.signal);
   const ssh = run.source.createSshClient(run.config);
   run.ssh = ssh;
   await ssh.connect(run.signal);
-  return { ssh, remoteArchivePath: ssh.remoteArchivePath(archivePath) };
+  return { ssh, remoteArchivePath: ssh.remoteArchivePath(job.archivePath!) };
 }
 
 async function scanBeforeUpload(run: StartedImport, job: GhesImportJob) {
@@ -904,7 +908,15 @@ function stopForMissingDecisions(
     createdAt: new Date().toISOString(),
   });
   const host = new URL(run.config.profile.webUrl).host;
-  throw new IdentityDecisionsNeeded(guid, pending, host, run.migration.targetOrg, reviewKeys?.());
+  const stop = new IdentityDecisionsNeeded(
+    guid,
+    pending,
+    host,
+    run.migration.targetOrg,
+    reviewKeys?.(),
+  );
+  run.reviewStop?.(guid, "mapping_decision");
+  throw stop;
 }
 
 /** Stops on ghe-migrator output that could be used only by rewriting a compared field. */
@@ -943,7 +955,9 @@ async function applyMappingPass(
     await appliance.ssh.map(guid, mapping);
   } catch (error) {
     if (!(error instanceof RejectedGhesMapRows)) throw error;
-    throw new MappingAuditStop(guid, rejectedMappingRows(error.rowNumbers, mapping, name));
+    const stop = new MappingAuditStop(guid, rejectedMappingRows(error.rowNumbers, mapping, name));
+    run.reviewStop?.(guid, "map_rejected");
+    throw stop;
   }
   run.signal?.throwIfAborted();
   announce(run, "mapping", "Checking GHES for remaining conflicts");
@@ -1044,14 +1058,12 @@ async function applyMappings(
       taken.push(...(await verifyDecisions(reportedIdentities(conflicts, records, kind), kind)));
     run.signal?.throwIfAborted();
     stopForMissingDecisions(run, guid, taken);
-    const { webUrl } = run.config.profile;
-    const { targetOrg, targetRepo } = run.migration;
     const mapping = buildGhesMigrationMap(
       conflicts,
       records,
-      webUrl,
-      targetOrg,
-      targetRepo,
+      run.config.profile.webUrl,
+      run.migration.targetOrg,
+      run.migration.targetRepo,
       users,
       teams,
       run.archiveRows && { rows: run.archiveRows, firstPass: applied.size === 0 },
@@ -1062,6 +1074,7 @@ async function applyMappings(
       applied.has(mapping) ||
       conflicts === previousConflicts
     ) {
+      run.reviewStop?.(guid, "conflicts");
       throw new GhesImportDiagnostic(
         "GHES conflicts remain after applying target mappings; resolve them before importing",
       );
@@ -1091,8 +1104,10 @@ async function confirmPreparedMappings(
       const team = exportedTeamOwner.safeParse(run.exportedTeams.get(source_url));
       const login = team.success && run.organizationLogins.get(team.data.organization);
       const identity = { model_name: "team", source_url };
-      if (!login || teamSlug(team.data.name) !== binding.target)
+      if (!login || teamSlug(team.data.name) !== binding.target) {
+        run.reviewStop?.(guid, "mapping_decision");
         throw new MappingAuditStop(guid, [name(identity)]);
+      }
       const { webUrl } = run.config.profile;
       // The pending team still belongs to its exported organization until GHES imports it.
       return [
@@ -1118,7 +1133,10 @@ async function confirmPreparedMappings(
     throw new MappingAuditStop(guid, ["unavailable GUID audit"]);
   }
   run.signal?.throwIfAborted();
-  if (failures.length) throw new MappingAuditStop(guid, failures);
+  if (failures.length) {
+    run.reviewStop?.(guid, "mapping_audit");
+    throw new MappingAuditStop(guid, failures);
+  }
 }
 
 async function sharedArchiveRows(
@@ -1163,10 +1181,13 @@ async function mapShared(
   const guid = job.ghesImportId!;
   run.sharedSourceWebUrl = sourceWebUrl.replace(/\/$/, "");
   run.archiveRows = await sharedArchiveRows(run, members, sourceWebUrl, job.archivePath!);
+  // The first conflicts read can itself be interrupted on a retained GUID.
+  updateGhesImportJobCheckpoint(job.id, "mapping");
   try {
     await applyMappings(run, appliance, job.archivePath!, guid, job);
     return "mapped";
   } catch (error) {
+    if (error instanceof TeamCreateCollision) run.reviewStop?.(guid, "mapping_decision");
     if (error instanceof TeamCreateCollision || error instanceof MappingAuditStop) {
       pauseGroupedMapping(run.migration.id, guid, error.message);
       return "needs_review";
@@ -1228,10 +1249,12 @@ async function verifyGroup(
           row.name?.toLowerCase() === members[i]!.targetRepo.toLowerCase(),
       ),
     )
-  )
+  ) {
+    if (rows.length && rows.every(Boolean)) run.reviewStop?.(guid, "repository_audit");
     throw new ImportedOwnerUnconfirmed(
       "GHES did not confirm every repository in the shared import",
     );
+  }
   const read = run.source.readImportedRepository ?? readImportedRepository;
   for (const member of members) {
     const found = await read(run.config, member.targetOrg, member.targetRepo, run.signal);
@@ -1239,8 +1262,10 @@ async function verifyGroup(
       found.type !== "Organization" ||
       found.owner.toLowerCase() !== member.targetOrg.toLowerCase() ||
       found.name.toLowerCase() !== member.targetRepo.toLowerCase()
-    )
+    ) {
+      run.reviewStop?.(guid, "repository_readback");
       throw new ImportedOwnerUnconfirmed("GHES did not confirm the shared import destinations");
+    }
   }
 }
 
@@ -1269,7 +1294,7 @@ async function executeShared(
     if (result.message) return getMigration(run.migration.id)!;
   }
   run.signal?.throwIfAborted();
-  const appliance = await connectAppliance(run, job.archivePath!);
+  const appliance = await connectAppliance(run, job);
   if (!continuing) {
     if (!(await transferArchive(run, appliance, job, job.archivePath!, allowUpload)))
       return getMigration(run.migration.id)!;
@@ -1324,6 +1349,7 @@ export async function runGroupedGhesImport(
     sourceUnlockRequired: false,
   });
   try {
+    run.leaderSignal = claims[0]!.signal;
     return await executeShared(run, claims, members, base, saved);
   } catch (error) {
     return await settleShared(run, error);
@@ -1431,8 +1457,10 @@ async function auditImport(
 ): Promise<GhesImportJob> {
   announce(run, "auditing", "Checking for GHES import errors");
   const failures = countGhesAuditFailures((await appliance.ssh.auditFailures(guid)).stdout);
-  if (failures > 0)
+  if (failures > 0) {
+    run.reviewStop?.(guid, "failed_records");
     throw new GhesImportDiagnostic(`GHES import audit found ${failures} failed record(s)`);
+  }
   return reloadJob(run.migration.id);
 }
 
@@ -1463,6 +1491,14 @@ async function confirmImportedOwner(run: StartedImport, ssh: GhesImportClient, g
     ? await read(run.config, targetOrg, targetRepo, run.signal).catch(() => null)
     : null;
   const actualOwner = matches ? found?.owner : audit?.owner;
+  if (
+    found?.type === "Organization" &&
+    found.owner.toLowerCase() === targetOrg.toLowerCase() &&
+    found.name.toLowerCase() === targetRepo.toLowerCase()
+  )
+    return;
+  if (found) run.reviewStop?.(guid, "repository_readback");
+  else if (audit && !matches) run.reviewStop?.(guid, "repository_audit");
   const host = new URL(run.config.profile.webUrl).hostname;
   if (
     actualOwner &&
@@ -1473,14 +1509,9 @@ async function confirmImportedOwner(run: StartedImport, ssh: GhesImportClient, g
       `${sourceOrg}/${sourceRepo} was imported to ${actualOwner} instead of ${targetOrg} and stays locked. Ask an administrator to check the import on ${host} before continuing.`,
     );
   }
-  if (
-    found?.type !== "Organization" ||
-    found.owner.toLowerCase() !== targetOrg.toLowerCase() ||
-    found.name.toLowerCase() !== targetRepo.toLowerCase()
-  )
-    throw new ImportedOwnerUnconfirmed(
-      `${sourceOrg}/${sourceRepo} was imported, but ${host} didn't confirm it as ${targetOrg}/${targetRepo}, so it stays locked. Ask an administrator to check the import on ${host} before continuing.`,
-    );
+  throw new ImportedOwnerUnconfirmed(
+    `${sourceOrg}/${sourceRepo} was imported, but ${host} didn't confirm it as ${targetOrg}/${targetRepo}, so it stays locked. Ask an administrator to check the import on ${host} before continuing.`,
+  );
 }
 
 async function unlockRepository(
@@ -1517,7 +1548,10 @@ async function verifyImportedIdentities(run: StartedImport, appliance: Appliance
       run.migration.targetOrg,
       !!run.source.conflictBasedCloudTeams,
     );
-    if (teamsConfirmed) teamsConfirmed = await confirmCreatedTeams(run);
+    if (teamsConfirmed) {
+      teamsConfirmed = await confirmCreatedTeams(run);
+      if (!teamsConfirmed) run.reviewStop?.(guid, "team_readback");
+    } else if (audit.stdout.trim()) run.reviewStop?.(guid, "identity_audit");
   } catch {
     teamsConfirmed = false;
     // Keep the repository locked if either independent check is unavailable.
@@ -1717,7 +1751,7 @@ async function importFromCheckpoint(run: StartedImport, opened: GhesImportJob): 
     ? await checkArchivePreflight(run, job, archivePath)
     : undefined;
   checkDecisionsBeforeUpload?.(false);
-  const appliance = await connectAppliance(run, archivePath);
+  const appliance = await connectAppliance(run, job);
   if (["archive_ready", "archive_review", "transferring"].includes(job.phase)) {
     await transferArchive(run, appliance, job, archivePath, checkDecisionsBeforeUpload);
     job = await prepareImport(run, appliance, job);
