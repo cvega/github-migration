@@ -63,11 +63,22 @@ export const UNRESOLVED_REMOTE_WORK_SQL = `(state = 'cancelling' OR github_migra
 export const EXCLUDED_GROUP_MEMBER_SQL = `EXISTS (SELECT 1 FROM migration_batch_items
   WHERE migration_id = migrations.id AND import_number IS NOT NULL AND import_position IS NULL)`;
 
+// The same prepared GUID can be used by another attempt. Missing or mismatched
+// evidence never releases a hold or authorizes continuation.
+export const RELEASED_GHES_SLOT_SQL = `COALESCE(job.slot_attempt = job.released_attempt AND job.released_at IS NOT NULL
+      AND job.released_guid = job.ghes_import_id AND job.released_phase = job.phase
+      AND migrations.target_platform = 'ghes' AND job.released_api_url = migrations.target_api_url
+      AND job.released_profile = migrations.target_profile_id AND job.released_start = migrations.started_at
+      AND ((job.phase IN ('mapping', 'mapping_review') AND job.release_evidence IN
+        ('mapping_decision','conflicts','map_rejected','mapping_audit'))
+        OR (job.phase = 'auditing' AND job.release_evidence IN
+        ('failed_records','repository_audit','repository_readback','identity_audit','team_readback'))), 0)`;
+
 // A shared continuation may retain its leader's export step while queued for the same GUID.
 export const GROUP_MAPPING_CHECKPOINT_SQL = `EXISTS (SELECT 1 FROM migration_batch_items member
   JOIN ghes_import_jobs job ON job.migration_id = member.migration_id
   WHERE member.migration_id = migrations.id AND member.import_position = 0
-    AND job.archive_path IS NOT NULL AND ((job.phase = 'mapping_review' AND job.ghes_import_id IS NOT NULL)
+    AND job.archive_path IS NOT NULL AND ((job.phase = 'mapping_review' AND ${RELEASED_GHES_SLOT_SQL})
       OR (job.phase = 'archive_review' AND job.ghes_import_id IS NULL AND job.review_identities IS NOT NULL
         AND job.archive_sha256 IS NOT NULL AND migrations.pipeline_step = 'source_export')))`;
 

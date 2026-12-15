@@ -86,6 +86,10 @@ export class ActiveMigrationRuns {
     return true;
   }
 
+  signalFor(id: string, token: symbol) {
+    return this.owns(id, token) ? this.#controllers.get(id)?.signal : undefined;
+  }
+
   owns(id: string, token: symbol): boolean {
     return this.#runTokens.get(id) === token;
   }

@@ -10,12 +10,14 @@ import { join } from "node:path";
 import { describeLogEvent } from "$lib/migrate/event-summary";
 import { exportedTeamSlug } from "$lib/migrate/ghes-decisions";
 import type { Migration, MigrationEvent } from "$lib/migrate/types";
-import { closeStore, getDb } from "$lib/server/core/db";
+import { authStore } from "$lib/server/core/auth/schema";
+import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import * as github from "$lib/server/core/github";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import { mappingKey, mappingSource } from "$lib/source/mapping-key";
 import { openTestStore, seedBitbucketGrantProfile } from "../../../../test-store.fixture";
 import { getEvents, insertEvent } from "../database/events";
+import { releaseReviewedAttempt } from "../database/ghes-slot";
 import {
   groupedArchiveFailures,
   savedReviewStatus,
@@ -33,13 +35,15 @@ import {
   updateMigrationState,
 } from "../database/migrations";
 import { insertSavedMigration } from "../database/saved-destination.fixture";
+import { migrateStore } from "../database/schema";
+import { getExecutorForMigration } from "../executors/registry";
 import type { ExporterWorker } from "../exporters/worker";
 import { parseIdentityCsv } from "../identity-input";
 import { cancel, confirmRestart, continueArchiveReview, restart as restartGroup } from "../manager";
-
 import { activeMigrationRuns } from "../runs/active";
 import { emitGroupedStep } from "../runs/events";
 import { createMigrationRunFinisher } from "../runs/finish";
+import { launchGroupedImport, settleGroup } from "../runs/grouped-dispatch";
 import {
   claimNextGroupedImport,
   requeueGroupedMapping,
@@ -55,7 +59,7 @@ import {
   runExporterGhesMigration,
   runGroupedGhesImport,
 } from "./import";
-import { GhesSshClient } from "./ssh";
+import { GhesMigratorBusyError, GhesSshClient, RejectedGhesMapRows } from "./ssh";
 import {
   type ByteOutput,
   byteConnection,
@@ -1551,7 +1555,9 @@ test.each(
     });
     const map = () => runGroupedGhesImport(claims, base, h.source, insertEvent);
     try {
-      expect((await map()).state).toBe("reconciliation_required");
+      const stopped = await map();
+      expect(stopped.state).toBe("reconciliation_required");
+      settleGroup(claims, stopped);
       for (const id of ["first", "second"])
         expect(getMigration(id)).toMatchObject({
           state: "reconciliation_required",
@@ -1821,6 +1827,7 @@ async function sharedExecutorFixture(edition = EDITIONS[0]!) {
     path,
     archive,
     audit,
+    settle: (result: Migration) => settleGroup(claims, result),
     finish,
     run: () =>
       runGroupedGhesImport(claims, base, h.source, (event) => emitGroupedStep(claims, event)),
@@ -2165,6 +2172,188 @@ describe("shared export restart", () => {
       else process.env[key] = value;
     }
   });
+
+  test.each(["lost audit", "rejected", "lost map", "aborted", "unsettled"])(
+    "mapping review requires settlement and a confirmed command (%s)",
+    async (scenario) => {
+      const h = await sharedExecutorFixture();
+      const db = getDb();
+      let mapped = false;
+      h.source.createSshClient = () => h.ssh;
+      h.ssh.map = async () => {
+        mapped = true;
+        if (scenario === "lost map") throw new Error("lost response");
+        if (scenario !== "lost audit") throw new RejectedGhesMapRows([2]);
+        return EMPTY;
+      };
+      const records = h.ssh.mappingRecords;
+      h.ssh.mappingRecords = async (...args) => {
+        if (mapped) throw new Error("lost response");
+        return records(...args);
+      };
+      try {
+        const stopped = await h.run();
+        expect(stopped.state).toBe("reconciliation_required");
+        expect(isGhesSlotHeld()).toBe(true);
+        if (scenario === "aborted") activeMigrationRuns.abort("second");
+        if (scenario !== "unsettled") h.settle(stopped);
+        h.finish();
+        const released = scenario === "rejected";
+        expect(isGhesSlotHeld()).toBe(!released);
+        expect(requeueGroupedMapping("first", () => true)).toBe(released);
+        expect(h.calls.some((call) => call.startsWith("ssh.import"))).toBe(false);
+        if (!released) return;
+        h.reclaim();
+        expect(isGhesSlotHeld()).toBe(true);
+        h.ssh.conflicts = async () => {
+          throw new Error("lost on resume");
+        };
+        const interrupted = await h.run();
+        expect(interrupted.state).toBe("reconciliation_required");
+        h.settle(interrupted);
+        h.finish();
+        expect(isGhesSlotHeld()).toBe(true);
+        expect(
+          db
+            .query("SELECT slot_attempt != released_attempt AS changed FROM ghes_import_jobs")
+            .get(),
+        ).toEqual({ changed: 1 });
+        expect(h.calls.filter((call) => call.startsWith("ssh.prepare"))).toHaveLength(1);
+      } finally {
+        h.finish();
+      }
+    },
+  );
+
+  test.each(["attempt", "guid", "target", "start", "phase", "unchanged"])(
+    "standalone audit release is idempotent and bound to the saved %s",
+    async (change) => {
+      const h = harness(EDITIONS[0]!, "single");
+      const claim = activeMigrationRuns.claim("single")!;
+      const finish = createMigrationRunFinisher(() => {});
+      h.ssh.auditFailures = async () => ({
+        stdout: HEADER + "repository,https://example.org/group/project,,failed_import\n",
+        stderr: "",
+      });
+      const db = getDb();
+      const read = () =>
+        db.query("SELECT released_at,release_evidence FROM ghes_import_jobs").get();
+      try {
+        const result = await runExporterGhesMigration(
+          { id: "single", sourceProvider: "gitlab", signal: claim.signal, emit: insertEvent },
+          h.source,
+        );
+        expect(result.state).toBe("reconciliation_required");
+        expect(isGhesSlotHeld()).toBe(true);
+        finish.settleResult("single", claim.token, result);
+        const proof = read();
+        expect(proof).toEqual({
+          released_at: expect.any(String),
+          release_evidence: "failed_records",
+        });
+        expect(isGhesSlotHeld()).toBe(false);
+        if (change === "attempt") db.run("UPDATE ghes_import_jobs SET slot_attempt='different'");
+        if (change === "guid") db.run("UPDATE ghes_import_jobs SET ghes_import_id='different'");
+        if (change === "target")
+          db.run("UPDATE migrations SET target_api_url='https://other.example/api/v3'");
+        if (change === "start") db.run("UPDATE migrations SET started_at='another attempt'");
+        if (change === "phase") db.run("UPDATE ghes_import_jobs SET phase='unlocking'");
+        releaseReviewedAttempt("single", claim.signal);
+        finish.settleResult("single", claim.token, result);
+        expect(read()).toEqual(proof);
+        expect(isGhesSlotHeld()).toBe(change !== "unchanged");
+      } finally {
+        activeMigrationRuns.finish("single", claim.token);
+      }
+    },
+  );
+
+  test.each(["destination", "lost audit", "lost API", "busy", "aborted", "restart"])(
+    "settled shared review admits the next batch only on confirmed mismatch (%s)",
+    async (scenario) => {
+      const reopen = () => {
+        closeStore();
+        initStore(join(scratch, "queue.db"), [authStore, migrateStore]);
+      };
+      if (scenario === "restart") reopen();
+      const h = await sharedExecutorFixture();
+      h.finish();
+      for (const id of ["first", "second"]) updateMigrationState(id, "queued");
+      insertSavedMigration({
+        ...h.record,
+        id: "next",
+        batchId: "other",
+        state: "queued",
+        targetOrg: "another",
+      });
+      saveGroupedImportPlan("other", [["next"]]);
+      getDb().run(
+        "INSERT OR IGNORE INTO target_organizations VALUES ('ghes','https://ghes.example/api/v3','target'), ('ghes','https://ghes.example/api/v3','another')",
+      );
+      const previous = setGroupedMemberPolicy(() => true);
+      const starts: string[] = [];
+      const writes: string[] = [];
+      h.ssh.import = async () => {
+        writes.push("import");
+        return EMPTY;
+      };
+      h.ssh.unlock = async () => {
+        writes.push("unlock");
+        return EMPTY;
+      };
+      h.ssh.repositoryAudit = async () => {
+        if (scenario === "lost audit") throw new Error("connection lost");
+        if (scenario === "busy") throw new GhesMigratorBusyError();
+        return h.audit(["first", "second"]);
+      };
+      h.source.readImportedRepository = async (_config, owner, name) => {
+        if (scenario === "lost API") throw new Error("connection lost");
+        if (scenario === "aborted") activeMigrationRuns.abort("second");
+        return { owner, name, type: "User" };
+      };
+      const executor = spyOn(getExecutorForMigration(h.record), "run").mockImplementation(
+        async (options) => {
+          starts.push(options.id!);
+          if (options.id === "next") return { ...getMigration("next")!, state: "succeeded" };
+          const result = await runExporterGhesMigration(options, h.source);
+          expect(claimNextGroupedImport()).toBeNull();
+          return result;
+        },
+      );
+      const drain = () => launchGroupedImport(drain);
+      try {
+        launchGroupedImport(scenario === "restart" ? () => {} : drain);
+        while (activeMigrationRuns.isActive("first") || activeMigrationRuns.isActive("next"))
+          await Bun.sleep(1);
+        for (const id of ["first", "second"])
+          expect(getMigration(id)?.state).toBe("reconciliation_required");
+        expect(getGhesImportJobByMigrationId("first")).toMatchObject({
+          phase: "auditing",
+          ghesImportId: GUID,
+        });
+        expect(starts).toEqual(scenario === "destination" ? ["first", "next"] : ["first"]);
+        const history = getEvents("first");
+        const checkpoint = getGhesImportJobByMigrationId("first");
+        const released = scenario === "destination" || scenario === "restart";
+        for (let i = 0; i < 2; i++) {
+          if (scenario === "restart") reopen();
+          else recoverInterruptedMigrations(getDb());
+          drain();
+          drain();
+          while (activeMigrationRuns.isActive("next")) await Bun.sleep(1);
+          expect(starts).toEqual(released ? ["first", "next"] : ["first"]);
+          expect(isGhesSlotHeld()).toBe(!released);
+          expect(getEvents("first")).toEqual(history);
+          expect(getGhesImportJobByMigrationId("first")).toEqual(checkpoint);
+          expect(getMigration("second")?.state).toBe("reconciliation_required");
+        }
+        expect(writes).toEqual(["import"]);
+      } finally {
+        executor.mockRestore();
+        setGroupedMemberPolicy(previous);
+      }
+    },
+  );
 
   test.each([true, false])(
     "restart after cancellation requires confirmed exporter cleanup (%s)",
@@ -2690,7 +2879,15 @@ test.each(
         ],
       };
     };
-    const result = await h.run().finally(() => group?.finish());
+    const result = await h
+      .run()
+      .then((result) => {
+        group?.settle(result);
+        return result;
+      })
+      .finally(() => group?.finish());
+    if (group && imported && !unlocked)
+      expect(isGhesSlotHeld()).toBe(scenario === "unknown" || scenario === "lookup failed");
     expect(imported).toBe(
       [
         "matching readback",

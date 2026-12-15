@@ -2,6 +2,7 @@ import type { CreateMigrationRequest, Migration, MigrationEvent } from "$lib/mig
 import { isTerminalMigrationState } from "$lib/migration-state";
 import { getDb } from "$lib/server/core/db";
 import { insertEvent } from "../database/events";
+import { releaseReviewedAttempt } from "../database/ghes-slot";
 import {
   groupedImportMembers,
   hasAdmittedImportMembership,
@@ -72,7 +73,7 @@ function runGroup(claims: Claims, authorizeOwned?: OwnedPolicy, authorizeReview?
   });
 }
 
-function settleGroup(claims: Claims, result?: Migration) {
+export function settleGroup(claims: Claims, result?: Migration) {
   if (!claims.every((c) => activeMigrationRuns.owns(c.id, c.token))) return;
   if (
     result?.state !== "succeeded" &&
@@ -93,8 +94,8 @@ function settleGroup(claims: Claims, result?: Migration) {
       : "Shared import dispatch stopped. Check the saved destination, authorization and checkpoints.");
   const completedAt = new Date().toISOString();
   const events = getDb()
-    .transaction(() =>
-      claims.map(({ id }) => {
+    .transaction(() => {
+      const recorded = claims.map(({ id }) => {
         const member = getMigration(id)!;
         // Archive checks already persisted the failing repository's individual diagnostic.
         const reason = isTerminalMigrationState(member.state)
@@ -116,8 +117,15 @@ function settleGroup(claims: Claims, result?: Migration) {
         };
         event.id = insertEvent(event);
         return event;
-      }),
-    )
+      });
+      if (
+        !cancelled &&
+        result?.state === "reconciliation_required" &&
+        !claims.some((c) => c.signal.aborted)
+      )
+        releaseReviewedAttempt(claims[0]!.id, claims[0]!.signal);
+      return recorded;
+    })
     .immediate();
   for (const event of events) {
     broadcastMigrationEvent(event.migrationId, event);

@@ -114,6 +114,16 @@ GHES work is serialized on the appliance. A held GHES run can block queued
 siblings while GHEC runs continue. Batch membership records the source and
 target identities of each repository. It does not start a second scheduler.
 
+A completed mapping check, a rejected mapping row or a completed verification
+that finds a mismatch can leave an import in **Needs review**. When its executor
+settles, the dashboard records the final check and release time against that
+attempt, appliance and GUID. The queue can then admit an independent import.
+Review, checkpoints and repository locks remain in place. Continuing a prepared
+shared import requires a new queue claim and invalidates the previous release
+before contacting GHES. Interrupted or ambiguous work keeps its hold. Earlier
+review rows receive no automatic release. The appliance still enforces its own
+execution lock.
+
 ### GHES imports
 
 <!-- BEGIN GENERATED: ghes-import-phases -->
@@ -200,7 +210,7 @@ dashboard recovers interrupted work and prunes retained history.
 | `dry_run_results` | Completed API-only batch readiness checks | Owner-scoped selections with admitted nonsecret launch options, route and repository observations for reload and rerun |
 | `migrations` | One row per repository migration, including the admitted membership digest for owned shared imports | Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, configured target auth mode, request options, counts, and timestamps |
 | `events` | Append-only migration event log | Replayed for SSE catch-up |
-| `ghes_import_jobs` | Durable exporter-to-GHES import state | Stores exporter identity, archive path and hash, missing Bitbucket team grants, ghe-migrator GUID, required team audit, source lock state, phase (including a shared import paused for mapping decisions), and failure reason |
+| `ghes_import_jobs` | Durable exporter-to-GHES import state | Stores exporter identity, archive path and hash, missing Bitbucket team grants, ghe-migrator GUID, required team audit, source lock state, phase (including a shared import paused for mapping decisions), failure reason, and the appliance attempt and its acknowledged review stop |
 | `ghes_batch_grouping` | Grouping choice for eligible GHES batches | Saved with the first admitted member and retained until the last member is deleted |
 | `migration_batch_items` | Durable batch membership | Enforces unique source and target identities per batch and records ordered shared GHES import membership and pre-upload archive check results, excluded members, and the prior checkpoint for a fresh export |
 | `migration_identity_mappings` | Approved source-to-target identity decisions | Scoped by source origin, target API, source kind, and source identity, and by organization for team merges and mannequins; a GHES user decision applies to the whole instance. Each decision maps a user or imports a team with exported access or merges it into an existing one. A target organization can have one approval per mannequin login or node ID across source origins. Mannequin mappings added through the panel retain the configured source label. GHEC approvals retain the last reclaim status and observation time |

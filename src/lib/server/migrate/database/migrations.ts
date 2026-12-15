@@ -50,6 +50,7 @@ import {
   MANUAL_GHES_IMPORT_SQL,
   PRE_IMPORT_EXPORT_SQL,
   RECOVERABLE_CHECKPOINT_SQL,
+  RELEASED_GHES_SLOT_SQL,
   MIGRATION_COLS as STORED_COLS,
   UNRESOLVED_REMOTE_WORK_SQL,
 } from "./columns";
@@ -722,11 +723,12 @@ export function searchMigrationsPaginated(
 
 const blockingImportRow = z.object({ id: z.string() }).describe("unreconciled GHES import");
 
-const UNRECONCILED_GHES_IMPORT = `SELECT m.id FROM migrations m
-  JOIN ghes_import_jobs job ON job.migration_id = m.id
-  WHERE m.state = 'reconciliation_required'
-    AND (job.phase IN ('mapping', 'importing', 'auditing', 'unlocking', 'restoring_grants')
-      OR (job.ghes_import_id IS NULL AND job.phase = 'preparing'))`;
+const UNRECONCILED_GHES_IMPORT = `SELECT migrations.id FROM migrations
+  JOIN ghes_import_jobs job ON job.migration_id = migrations.id
+  WHERE migrations.state = 'reconciliation_required'
+    AND (job.phase IN ('mapping', 'mapping_review', 'importing', 'auditing', 'unlocking', 'restoring_grants')
+      OR (job.ghes_import_id IS NULL AND job.phase = 'preparing'))
+    AND NOT ${RELEASED_GHES_SLOT_SQL}`;
 
 export function ghesQueueBlockers(
   migration: Pick<Migration, "targetPlatform" | "state">,
@@ -790,7 +792,7 @@ export function hasContradictoryRouteEvidence(id: string): boolean {
 
 export function hasUnreconciledGhesImport(id?: string): boolean {
   if (id === undefined) return !!getDb().prepare(`${UNRECONCILED_GHES_IMPORT} LIMIT 1`).get();
-  return !!getDb().prepare(`${UNRECONCILED_GHES_IMPORT} AND m.id = ? LIMIT 1`).get(id);
+  return !!getDb().prepare(`${UNRECONCILED_GHES_IMPORT} AND migrations.id = ? LIMIT 1`).get(id);
 }
 
 export function isGhesSlotHeld(): boolean {

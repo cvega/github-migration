@@ -37,7 +37,7 @@ export const MIGRATE_DURABLE_TABLES = [
     name: "ghes_import_jobs",
     purpose: "Durable exporter-to-GHES import state",
     notes:
-      "Stores exporter identity, archive path and hash, missing Bitbucket team grants, ghe-migrator GUID, required team audit, source lock state, phase (including a shared import paused for mapping decisions), and failure reason",
+      "Stores exporter identity, archive path and hash, missing Bitbucket team grants, ghe-migrator GUID, required team audit, source lock state, phase (including a shared import paused for mapping decisions), failure reason, and the appliance attempt and its acknowledged review stop",
   },
   {
     name: "ghes_batch_grouping",
@@ -115,6 +115,15 @@ const MIGRATE_DDL = `
     review_identities TEXT,
     requires_identity_audit INTEGER NOT NULL DEFAULT 0 CHECK (requires_identity_audit IN (0,1)),
     ghes_import_id TEXT,
+    slot_attempt TEXT,
+    released_attempt TEXT,
+    released_guid TEXT,
+    released_phase TEXT,
+    released_api_url TEXT,
+    released_profile TEXT,
+    released_start TEXT,
+    release_evidence TEXT,
+    released_at TEXT,
     source_was_archived INTEGER,
     failure_reason TEXT,
     created_at TEXT NOT NULL,
@@ -239,7 +248,7 @@ export function pruneTerminalMigrationHistory(
 /** Migrate domain store descriptor — see `$lib/server/schemas`. */
 export const migrateStore: DomainStore = {
   domain: "migrate",
-  version: 35,
+  version: 36,
   tables: MIGRATE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(MIGRATE_DDL)).immediate();
