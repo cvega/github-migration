@@ -54,7 +54,13 @@ interface SourceProfileFeatures {
 
 /** How a migration to GitHub Enterprise Server is carried out for this source. */
 type GhesRoute =
-  | { status: "unsupported"; identityOrigin?: never; archiveBase?: never; ownerLabel?: never }
+  | {
+      status: "unsupported";
+      identityOrigin?: never;
+      archiveBase?: never;
+      ownerLabel?: never;
+      pendingTeamOwnerSlug?: never;
+    }
   | {
       status: "supported";
       executor: MigrationExecutor;
@@ -62,6 +68,7 @@ type GhesRoute =
       archiveBase(apiUrl: string): string;
       identityOrigin: "repository" | "configured";
       ownerLabel: "GitLab group" | "Bitbucket project";
+      pendingTeamOwnerSlug?(organization: string, teamUrl: string): string | undefined;
       /** A failed sibling holds the rest of its batch until it is resolved. */
       serializesBatches: boolean;
       /** Operator-facing reason for an exporter that could not write its archive. */
@@ -339,6 +346,11 @@ const SOURCE_PROVIDER_ADAPTERS: Record<SourceProvider, SourceProviderAdapter> = 
       archiveBase: (apiUrl) => apiWebBaseUrl(apiUrl, "/api/v4"),
       identityOrigin: "repository",
       ownerLabel: "GitLab group",
+      // GHES uses the exported group URL slug, which can include parent groups.
+      pendingTeamOwnerSlug: (organization, teamUrl) =>
+        teamUrl.startsWith(`${organization}/teams/`)
+          ? /\/groups\/([\w.-]+)$/.exec(organization)?.[1]
+          : undefined,
       serializesBatches: true,
       archiveWriteFailure: "GitLab exporter could not write the migration archive",
     },

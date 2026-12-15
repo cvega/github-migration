@@ -8,7 +8,14 @@ const levels = ["admin", "maintain", "push", "triage", "pull"] as const;
 const exported = z.object({
   name: z.string(),
   members: z.array(z.object({ user: z.string(), role: z.enum(["member", "maintainer"]) })),
-  permissions: z.array(z.object({ repository: z.string(), access: z.enum(levels) })),
+  permissions: z.array(
+    z.object({
+      repository: z.string(),
+      access: z
+        .enum([...levels, "read"])
+        .transform((access) => (access === "read" ? "pull" : access)),
+    }),
+  ),
 });
 
 interface TeamReadback {

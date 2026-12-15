@@ -2777,7 +2777,22 @@ test.each(
         "member",
         "access",
         "unknown",
-      ].map((scenario) => ({ edition, grouped, scenario })),
+      ]
+        .concat(
+          edition.provider === "gitlab" && grouped
+            ? ["GitLab group URL", "wrong GitLab group URL"]
+            : [],
+        )
+        .map((scenario) => ({
+          edition: scenario.includes("GitLab group URL")
+            ? {
+                ...edition,
+                team: `${new URL(edition.apiUrl).origin}/groups/group/teams/${NAME.team}`,
+              }
+            : edition,
+          grouped,
+          scenario,
+        })),
     ),
   ),
 )(
@@ -2786,7 +2801,16 @@ test.each(
     const group = grouped ? await sharedExecutorFixture(edition) : undefined;
     const h = group ?? harness(edition, "create", ["team", "user"]);
     approve(h, edition, "user", "mapped-member");
-    approve(h, edition, "team", NAME.team, "create");
+    if (scenario.includes("GitLab group URL")) {
+      saveApprovedMapping({
+        targetApiUrl: h.record.targetApiUrl,
+        targetOrg: h.record.targetOrg,
+        sourceKind: sourceKind(edition, "team"),
+        sourceIdentity: mappingKey(edition.apiUrl, `group/teams/${NAME.team}`),
+        targetLogin: NAME.team,
+        decision: "create",
+      });
+    } else approve(h, edition, "team", NAME.team, "create");
     const repo = grouped
       ? new URL(edition.apiUrl).origin +
         (edition.provider === "gitlab" ? "/group/second" : "/projects/group/repos/second")
@@ -2828,7 +2852,10 @@ test.each(
       const orgRow = `organization,${mapped && scenario === "wrong source org" ? owner + "-other" : owner},https://ghes.example/${scenario === "wrong mapped org" ? "other" : "target"},${scenario === "wrong org state" ? "import" : "map"}\n`;
       let url = TARGET.team;
       if (!imported && scenario !== "wrong pending owner")
-        url = url.replace("/target/", "/exported-source/");
+        url = url.replace(
+          "/target/",
+          scenario === "GitLab group URL" ? "/group/" : "/exported-source/",
+        );
       if (scenario === "wrong pending slug") url += "-1";
       return {
         stdout:
@@ -2891,6 +2918,7 @@ test.each(
     expect(imported).toBe(
       [
         "matching readback",
+        "GitLab group URL",
         "member",
         "access",
         "unknown",
@@ -2899,7 +2927,9 @@ test.each(
       ].includes(scenario),
     );
     expect(read).toBe(imported);
-    expect(unlocked).toBe(["matching readback", "absent suspended"].includes(scenario));
+    expect(unlocked).toBe(
+      ["matching readback", "absent suspended", "GitLab group URL"].includes(scenario),
+    );
     if (scenario === "absent suspended") {
       expect(lookup).toHaveBeenCalled();
       for (const id of grouped ? ["first", "second"] : [h.record.id])

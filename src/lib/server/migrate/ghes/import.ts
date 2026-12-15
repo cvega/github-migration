@@ -1109,11 +1109,15 @@ async function confirmPreparedMappings(
         throw new MappingAuditStop(guid, [name(identity)]);
       }
       const { webUrl } = run.config.profile;
+      const groupSlug = getSourceProviderAdapter(run.source.provider).ghes.pendingTeamOwnerSlug?.(
+        team.data.organization,
+        source_url,
+      );
       // The pending team still belongs to its exported organization until GHES imports it.
       return [
         {
           ...identity,
-          target_url: targetUrl(webUrl, "orgs", login, "teams", binding.target),
+          target_url: targetUrl(webUrl, "orgs", groupSlug ?? login, "teams", binding.target),
           recommended_action: "import",
         },
         {
