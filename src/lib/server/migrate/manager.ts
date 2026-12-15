@@ -151,6 +151,7 @@ function ownedRequest(migration: Migration): CreateMigrationRequest {
   return {
     ...request,
     policyPeople: saved?.policyPeople,
+    assignedPeople: saved?.assignedPeople,
     targetRepoVisibility: saved?.targetRepoVisibility,
   };
 }
@@ -295,6 +296,7 @@ function enqueueOwnedMember(
   migration.ownerUserId = ownerUserId;
   const request = ownedRequest(migration);
   request.policyPeople = input.policyPeople;
+  request.assignedPeople = input.assignedPeople;
   if (shared) request.profileRunId = input.profileRunId;
   request.targetRepoVisibility = admittedVisibility(
     request.targetProfileId,

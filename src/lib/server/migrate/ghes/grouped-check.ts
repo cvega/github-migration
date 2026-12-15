@@ -119,7 +119,7 @@ export function checkDecisions(migration: Migration, all: ArchivedIdentity[], st
   const missing = missingArchiveDecisions(migration, all);
   if (!missing.length) return null;
   for (const row of missing) {
-    if (row.key)
+    if (row.key && !row.adminRequired)
       discoverIdentityMapping(
         migration.targetApiUrl,
         migration.targetOrg,

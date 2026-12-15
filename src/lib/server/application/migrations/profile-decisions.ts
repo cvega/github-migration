@@ -80,24 +80,55 @@ export function undecidedTeams(
   const exact = rows.length === paths.size && rows.every((row) => row?.teams.kind === "exact");
   const observed = rows.some((row) => row && row.teams.kind !== "unavailable");
   const status = exact ? "exact" : observed ? "at-least" : "unavailable";
-  return { teams, status } as const;
+  // Even an approved merge or create can import the selected person's team membership.
+  const teamFree =
+    exact && rows.every((row) => row?.teams.kind === "exact" && !row.teams.records.length);
+  return { teams, status, teamFree } as const;
 }
 
-function admittedPeople(people: People) {
+function admittedPeople(people: People, teamFree: boolean, approvals?: Map<string, string>) {
+  const assignedPeople: [string, string][] = [];
   const policyPeople: [string, string][] = [];
   let missing = 0;
-  for (const p of people) {
-    if (p.result === "approved") continue;
-    if (p.result === "ghost" || (p.result === "same-login" && p.policySuspended))
-      policyPeople.push([p.sourceIdentity, p.targetLogin]);
-    else if (p.result !== "choose-policy" && p.result !== "needs-suspended-account") missing++;
-  }
-  return { policyPeople, missing };
+  const rows = people.map((p) => {
+    const { sourceIdentity, login, result, targetLogin } = p;
+    const editable =
+      teamFree &&
+      !p.policySuspended &&
+      p.sourceState !== "left" &&
+      (result === "needs-choice" || result === "same-login");
+    const approved = editable && approvals?.get(sourceIdentity);
+    if (approved) assignedPeople.push([sourceIdentity, approved]);
+    else if (result === "ghost" || (result === "same-login" && p.policySuspended))
+      policyPeople.push([sourceIdentity, targetLogin]);
+    else if (
+      result !== "approved" &&
+      result !== "choose-policy" &&
+      result !== "needs-suspended-account"
+    )
+      missing++;
+    return {
+      sourceIdentity,
+      login,
+      result: approved ? "assigned" : result,
+      targetLogin: approved || targetLogin,
+      policySuspended: p.policySuspended || undefined,
+      editable,
+    };
+  });
+  return {
+    policyPeople,
+    missing,
+    adminRequired: !!approvals && !teamFree && missing > 0,
+    assignedPeople: assignedPeople.length ? assignedPeople : undefined,
+    people: rows,
+  };
 }
 
 export async function profileDecisions(
   body: BatchMigrationRequest | CreateMigrationRequest,
   runs: ProfileRunSelection | undefined = body.profileRunId,
+  assigned?: { revalidate: () => void; approvals: Map<string, string> },
 ) {
   if (!body.sourceProvider) return;
   const target = requireMigrationTargetProfile(body.targetProfileId);
@@ -114,18 +145,16 @@ export async function profileDecisions(
     { provider, apiUrl: api },
     paths,
     runs,
+    undefined,
+    assigned?.revalidate,
   );
-  const { teams: keys, status } = undecidedTeams(
-    target.apiUrl,
-    body.targetOrg,
-    provider,
-    api,
-    paths,
-    runs,
-  );
+  assigned?.revalidate();
+  const evidence = undecidedTeams(target.apiUrl, body.targetOrg, provider, api, paths, runs);
+  const { teams: keys, status, teamFree } = evidence;
   const teams = keys.size;
   const complete = classified.status === "exact" && status === "exact";
-  const { policyPeople, missing } = admittedPeople(classified.people);
+  const decisions = admittedPeople(classified.people, teamFree, assigned?.approvals);
+  const { missing, adminRequired, ...admitted } = decisions;
   const left = peopleWhoLeft(
     classified.people,
     mappingSource(provider, api),
@@ -135,9 +164,13 @@ export async function profileDecisions(
     missing || teams
       ? `${countPeople(missing)} and ${teams} ${teams === 1 ? "team" : "teams"} in this batch need a decision`
       : null;
-  const message = left && left.mode !== "ghost" ? left.heading : manual;
+  const message = adminRequired
+    ? "Ask an administrator to approve people. This selection may include team memberships."
+    : left && left.mode !== "ghost"
+      ? left.heading
+      : manual;
   return {
-    policyPeople,
+    ...admitted,
     coverage: { people: classified.status, teams: status },
     decisions: {
       complete,

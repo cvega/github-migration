@@ -445,6 +445,7 @@ export interface MigrationOptions {
 }
 
 export interface CreateMigrationRequest extends MigrationOptions {
+  assignedPeople?: [string, string][];
   policyPeople?: [string, string][];
   profileRunId?: string;
   sourceProvider?: SourceProvider;

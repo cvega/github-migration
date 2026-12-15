@@ -19,6 +19,7 @@ import {
   profiledExportBytes,
   selectedRepositoryIdentities,
 } from "$lib/server/profile/database/inventories";
+import * as reviews from "./assigned-review";
 import { profileDecisions } from "./profile-decisions";
 
 const assignedSelection = z.strictObject({
@@ -27,6 +28,11 @@ const assignedSelection = z.strictObject({
     .min(1)
     .max(MAX_PROFILE_PLAN_REPOS),
   groupRepositories: z.boolean().optional(),
+});
+const launchInput = assignedSelection.extend({ reviewId: z.uuid().optional() });
+const previewInput = launchInput.extend({
+  review: z.literal(true).optional(),
+  person: reviews.personAction.optional(),
 });
 type Projects = z.infer<typeof assignedSelection>["projects"];
 
@@ -66,30 +72,44 @@ function assignedDecisions(policy: Awaited<ReturnType<typeof profileDecisions>>)
   };
 }
 
+function selectionDenied(input: Record<string, unknown>, message: string) {
+  const error = input.reviewId ? "Review mappings again." : message;
+  return operationResult({ error }, { status: 403 });
+}
+
 export async function assignedPreview(
   userId: string,
   input: Record<string, unknown>,
   checkTarget: typeof targetAdministrationError,
 ) {
   const denied = () =>
-    operationResult(
-      { error: "Operator preview is unavailable for this selection." },
-      { status: 403 },
-    );
-  const parsed = assignedSelection.safeParse(input);
+    selectionDenied(input, "Operator preview is unavailable for this selection.");
+  const parsed = previewInput.safeParse(input);
   if (!parsed.success) return denied();
-  const { projects, groupRepositories } = parsed.data;
+  const { groupRepositories, review, person, reviewId } = parsed.data;
   try {
-    const { body, targetPlatform, runs, binding, readSize } = assignedScope(userId, projects);
-    const stillAssigned = () => assignedScope(userId, projects).binding === binding;
-    if ((await checkTarget(body)) || !stillAssigned()) return denied();
-    const decisions = assignedDecisions(await profileDecisions(body, runs));
-    if (!stillAssigned()) return denied();
+    const { scope, revalidate, approvals, saved, digest } = checkedSelection(userId, parsed.data);
+    const { body, targetPlatform, runs, readSize } = scope;
+    if (await checkTarget(body)) return denied();
+    revalidate();
+    if (person && saved)
+      return operationResult(
+        await reviews.reviewPerson(userId, saved, person, scope.target, revalidate),
+      );
+    const policy = await profileDecisions(body, runs, { revalidate, approvals });
+    revalidate();
+    if (review && !policy) return denied();
+    const decisions = assignedDecisions(policy);
     const plan =
       groupRepositories !== false && !decisions?.message
         ? planGhesImports({ ...body, targetPlatform }, readSize)
         : null;
     return operationResult({
+      ...((review || reviewId) &&
+        policy && {
+          reviewId: reviews.openReview(digest, policy.people, reviewId),
+          people: policy.people,
+        }),
       repositoryCount: body.items.length,
       decisions,
       imports:
@@ -105,14 +125,45 @@ export async function assignedPreview(
   }
 }
 
-function launchBinding(scope: ReturnType<typeof assignedScope>) {
-  const { target, body, runs } = scope;
-  const policy = target.platform === "ghes" && [
-    peopleWhoLeftPolicy(target),
-    listIdentityMappings(target.apiUrl, body.targetOrg, new URL(body.sourceApiUrl).origin),
-    selectedRepositoryIdentities(body.sourceProvider, body.sourceApiUrl, [...runs.keys()], runs),
-  ];
-  return JSON.stringify([scope.binding, targetVisibility(target), policy]);
+function checkedSelection(userId: string, input: z.infer<typeof previewInput>) {
+  const { projects, groupRepositories, reviewId, person, review } = input;
+  if (review && reviewId) throw new Error("Invalid review");
+  function current() {
+    const scope = assignedScope(userId, projects);
+    const { target, body, runs } = scope;
+    const policy = target.platform === "ghes" && [
+      peopleWhoLeftPolicy(target),
+      selectedRepositoryIdentities(body.sourceProvider, body.sourceApiUrl, [...runs.keys()], runs),
+    ];
+    const { saved, digest } = reviews.boundReview(
+      JSON.stringify([userId, projects, scope.binding, groupRepositories !== false, policy]),
+      reviewId,
+      person,
+    );
+    const mappings = policy
+      ? listIdentityMappings(target.apiUrl, body.targetOrg, new URL(body.sourceApiUrl).origin)
+      : [];
+    if (
+      person &&
+      mappings.some(
+        (m) =>
+          m.sourceIdentity === person.sourceIdentity &&
+          m.sourceKind === `ghe-migrator:${body.sourceProvider}` &&
+          m.status === "approved",
+      )
+    )
+      throw new Error("Already approved");
+    const approvals = new Map(saved?.approvals);
+    const binding = JSON.stringify([digest, targetVisibility(target), mappings, [...approvals]]);
+    return { scope, binding, approvals, saved, digest };
+  }
+  const initial = current();
+  return {
+    ...initial,
+    revalidate() {
+      if (current().binding !== initial.binding) throw new Error("Selection changed");
+    },
+  };
 }
 
 export async function assignedLaunch(
@@ -121,28 +172,28 @@ export async function assignedLaunch(
   checkTarget: typeof targetAdministrationError,
   validateResult?: () => void,
 ) {
-  const denied = () =>
-    operationResult({ error: "Migration unavailable for this selection." }, { status: 403 });
-  const parsed = assignedSelection.safeParse(input);
+  const denied = () => selectionDenied(input, "Migration unavailable for this selection.");
+  const parsed = launchInput.safeParse(input);
   if (!parsed.success) return denied();
-  const { projects, groupRepositories } = parsed.data;
+  const { groupRepositories, reviewId } = parsed.data;
+  if (validateResult && reviewId) return denied();
   try {
-    const scope = assignedScope(userId, projects);
-    const binding = launchBinding(scope);
-    const revalidate = () => {
-      if (launchBinding(assignedScope(userId, projects)) !== binding)
-        throw new Error("Selection changed");
-    };
+    const { scope, revalidate, approvals } = checkedSelection(userId, parsed.data);
     if (await checkTarget(scope.body)) return denied();
     revalidate();
-    const policy = await profileDecisions(scope.body, scope.runs);
+    const policy = await profileDecisions(scope.body, scope.runs, { revalidate, approvals });
+    revalidate();
     if (policy?.decisions.message) {
-      revalidate();
       return operationResult({ error: policy.decisions.message }, { status: 409 });
+    }
+    if (policy?.assignedPeople) {
+      await reviews.verifyAssignedPeople(scope.target, policy.assignedPeople, revalidate);
+      revalidate();
     }
     const requests = scope.requests.map((request) => ({
       ...request,
       policyPeople: policy?.policyPeople,
+      assignedPeople: policy?.assignedPeople,
     }));
     const batch = enqueueOwnedBatch(userId, requests, groupRepositories !== false, {
       readSize: scope.readSize,
@@ -157,6 +208,7 @@ export async function assignedLaunch(
         });
       },
     });
+    reviews.consumeReview(reviewId);
     return operationResult({ id: batch.batchId }, { status: 201 });
   } catch (error) {
     if (isKnownFailure(error) && error.code === "export-preflight")

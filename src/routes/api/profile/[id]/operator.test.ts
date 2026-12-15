@@ -229,6 +229,8 @@ test("policy feedback is scoped to the admitted grant and suppresses private CSV
   using administration = spyOn(organizations, "targetAdministrationError").mockResolvedValue(null);
   using policy = spyOn(decisions, "profileDecisions").mockResolvedValue({
     policyPeople: [],
+    people: [],
+    assignedPeople: undefined,
     coverage: { people: "exact", teams: "exact" },
     decisions: {
       complete: true,

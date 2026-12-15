@@ -26,11 +26,23 @@ export function identitySourceKind(migration: Migration, kind: ArchivedIdentity[
   return `ghe-migrator:${migration.sourceProvider}${kind === "team" ? ":team" : ""}`;
 }
 
-export function policyPeople(migration: Migration) {
-  return new Map(tryParsePersistedRequestOptions(migration.requestOptions)?.policyPeople);
+export const teamReview =
+  "Ask an administrator to approve people. This export contains teams that could grant access.";
+
+type Person = { target: string; requireSuspended?: boolean; assigned?: boolean };
+export function admittedPeople(migration: Migration) {
+  const saved = tryParsePersistedRequestOptions(migration.requestOptions);
+  const people = new Map<string, Person>();
+  if (migration.ownerUserId)
+    for (const [source, target] of saved?.assignedPeople ?? [])
+      people.set(source, { target, assigned: true });
+  for (const [source, target] of saved?.policyPeople ?? [])
+    people.set(source, { target, requireSuspended: target !== "ghost" });
+  return people;
 }
 
 export function missingArchiveDecisions(migration: Migration, identities: ArchivedIdentity[]) {
+  const teams = identities.some((row) => row.kind === "team");
   const approved = new Set(
     listIdentityMappings(
       migration.targetApiUrl,
@@ -40,14 +52,24 @@ export function missingArchiveDecisions(migration: Migration, identities: Archiv
       .filter((row) => row.status === "approved" && row.targetLogin)
       .map((row) => `${row.sourceKind}\0${row.sourceIdentity}`),
   );
-  for (const key of policyPeople(migration).keys())
-    approved.add(`${identitySourceKind(migration, "user")}\0${key}`);
-  return identities.filter(
-    (row) => !row.key || !approved.has(`${identitySourceKind(migration, row.kind)}\0${row.key}`),
-  );
+  // A team requires independent approval of every delegated key, even if a member
+  // appears only in team records. Keep the actual archive evidence unchanged.
+  const missing: MissingIdentity[] = [];
+  for (const [key, person] of admittedPeople(migration)) {
+    const id = `${identitySourceKind(migration, "user")}\0${key}`;
+    if (teams && person.assigned && !approved.has(id))
+      missing.push({ kind: "user", key, adminRequired: true });
+    approved.add(id);
+  }
+  for (const row of identities)
+    if (!row.key || !approved.has(`${identitySourceKind(migration, row.kind)}\0${row.key}`))
+      missing.push(row);
+  return missing;
 }
 
-export function archiveReviewMessage(missing: ArchivedIdentity[]) {
+type MissingIdentity = ArchivedIdentity & { adminRequired?: boolean };
+export function archiveReviewMessage(missing: MissingIdentity[]) {
+  if (missing.some((row) => row.adminRequired)) return teamReview;
   const names = (["user", "team"] as const).flatMap((kind) => {
     const rows = missing.filter((row) => row.kind === kind);
     if (!rows.length) return [];

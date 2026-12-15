@@ -509,8 +509,23 @@ describe("GHES import execution", () => {
       expect(getGhesImportJobByMigrationId(sibling.id)).toBeNull();
     },
   );
-  test("checkpoints exporter, transfer, prepare, import, audit, and unlock", async () => {
+  test.each(["admin", "assigned", "superseded"])(
+    "checkpoints exporter, transfer, prepare, import, audit, and unlock with %s approval",
+    checkImport,
+  );
+  async function checkImport(approval: string) {
     const record = migration("ghes-success");
+    if (approval !== "admin") {
+      record.ownerUserId = "operator";
+      record.requestOptions = JSON.stringify({
+        assignedPeople: [
+          [
+            mappingKey(record.sourceApiUrl, "alice"),
+            approval === "assigned" ? "octocat" : "oldChoice",
+          ],
+        ],
+      });
+    }
     insertMigration(record);
     const worker: ExporterWorker = {
       submit: async () => ({ jobId: "export-job" }),
@@ -525,13 +540,14 @@ describe("GHES import execution", () => {
     const ssh = source.createSshClient({} as never);
     const calls: string[] = [];
     let mapped = false;
-    saveApprovedMapping({
-      targetApiUrl: record.targetApiUrl,
-      targetOrg: record.targetOrg,
-      sourceKind: "ghe-migrator:gitlab",
-      sourceIdentity: mappingKey("https://gitlab.example/api/v4", "alice"),
-      targetLogin: "octocat",
-    });
+    if (approval !== "assigned")
+      saveApprovedMapping({
+        targetApiUrl: record.targetApiUrl,
+        targetOrg: record.targetOrg,
+        sourceKind: "ghe-migrator:gitlab",
+        sourceIdentity: mappingKey("https://gitlab.example/api/v4", "alice"),
+        targetLogin: "octocat",
+      });
     ssh.conflicts = async () => {
       calls.push("conflicts-start");
       await Promise.resolve();
@@ -608,14 +624,18 @@ describe("GHES import execution", () => {
       "disconnect",
       "counts",
     ]);
-    expect(listIdentityMappings(record.targetApiUrl, record.targetOrg)).toMatchObject([
-      {
-        sourceIdentity: mappingKey("https://gitlab.example/api/v4", "alice"),
-        targetLogin: "octocat",
-        status: "approved",
-      },
-    ]);
-  });
+    expect(listIdentityMappings(record.targetApiUrl, record.targetOrg)).toMatchObject(
+      approval === "assigned"
+        ? []
+        : [
+            {
+              sourceIdentity: mappingKey("https://gitlab.example/api/v4", "alice"),
+              targetLogin: "octocat",
+              status: "approved",
+            },
+          ],
+    );
+  }
 
   test("resolves team conflicts revealed by organization mapping before importing", async () => {
     const record = migration("ghes-team-conflict");
