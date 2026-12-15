@@ -121,7 +121,8 @@ test("saves user mappings and team merges from the keyboard", async ({ page }, i
 	await page.keyboard.type("release-managers");
 	await page.keyboard.press("Enter");
 	await expect(page.getByRole("status")).toHaveText("Saved mapping for release_managers.");
-	const mergedTeam = page.getByText("release-managers", { exact: true });
+	await expect(page.getByRole("heading", { name: "ghes.example/bitbucket-migration-test" })).toBeVisible();
+	const mergedTeam = page.getByText("bitbucket-migration-test / release-managers", { exact: true });
 	await expect(mergedTeam).toBeVisible();
 	await expect(mergedTeam.locator("..")).toContainText("Merged into the existing team");
 	expect(await noHorizontalScroll(page)).toBe(true);
