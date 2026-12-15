@@ -1,11 +1,32 @@
 <script lang="ts">
+	import { tick } from "svelte";
 	import { goto } from "$app/navigation";
 	import CompactButton from "$lib/components/CompactButton.svelte";
 	import Octicon from "$lib/components/Octicon.svelte";
+	import AssignedReview, { type ReviewedPreview } from "../../../new/AssignedReview.svelte";
 	import type { PageData } from "./$types";
 	import { resultGroups } from "./presentation";
 
-	let { data }: { data: PageData } = $props();
+	let { data: saved }: { data: PageData } = $props();
+	type Preview = ReviewedPreview & { result?: Pick<PageData, "repositories" | "selectionKey"> };
+	let reviewed = $state<{ id: string; preview?: Preview }>();
+	let reviewing = $state<string>();
+	let reviewButton: HTMLButtonElement | undefined;
+	const request = $derived(JSON.stringify({ resultId: saved.id }));
+	const preview = $derived(reviewed?.id === saved.id ? reviewed.preview : undefined);
+	const stale = $derived(reviewed?.id === saved.id && !preview);
+	const data = $derived({ ...saved, ...preview?.result });
+
+	async function finishReview(body: string, next?: Preview) {
+		if (body !== request) return;
+		reviewing = undefined;
+		reviewed = { id: saved.id, preview: next?.result ? next : undefined };
+		expanded = {};
+		failure = next?.result ? "" : "The selection could not be verified. Check your assignments and review mappings again.";
+		await tick();
+		reviewButton?.focus();
+	}
+
 	const groups = $derived(resultGroups(data));
 	const total = $derived(data.repositories.length);
 	const ready = $derived(data.repositories.filter((row) => row.status === "ready").length);
@@ -28,12 +49,21 @@
 		try {
 			const response = await fetch(action === "rerun" ? "/api/migrate/batches/dry-run" : "/api/migrate/batches", {
 				method: "POST", headers: { "content-type": "application/json" },
-				body: JSON.stringify({ resultId: data.id, ...(action !== "rerun" && { migrate: action, selectionKey: data.selectionKey }) }),
+				body: JSON.stringify({ resultId: data.id, ...(action !== "rerun" && { migrate: action, selectionKey: data.selectionKey, reviewId: preview?.reviewId }) }),
 			});
+			if (!response.ok && preview && action !== "rerun") {
+				if (action === "ready" && response.status === 409) {
+					failure = "Check the ready repositories separately in Readiness. This selection’s approvals do not apply to a subset.";
+					return;
+				}
+				pending = null;
+				return await finishReview(request);
+			}
 			if (!response.ok) throw new Error();
 			const result = await response.json();
 			if (typeof result.id !== "string" || !result.id) throw new Error();
 			await goto(`/migrate/batches/${encodeURIComponent(result.id)}${action === "rerun" ? "/dry-run" : ""}`);
+			reviewed = undefined;
 			expanded = {};
 		} catch {
 			failure = action !== "rerun" ? "Could not start this migration. Run the dry run again to check readiness and access." : "Could not repeat the dry run. Check your access and try again.";
@@ -60,14 +90,24 @@
 				<p class="text-sm text-gray-400">{attention ? `Check ${attention}.` : "All checks passed."}</p>
 			</div>
 			<div class="flex flex-wrap gap-2 [&_button:disabled]:cursor-default [&_button:disabled]:opacity-50">
+				{#if saved.assignedPath}
+					<button type="button" class="compact-neutral-action" disabled={!!pending}
+						onclick={(event) => { failure = ""; reviewButton = event.currentTarget; reviewing = request; }}>{stale ? "Review mappings again" : "Review mappings"}</button>
+				{/if}
 				<CompactButton onclick={() => submit("rerun")} disabled={!!pending}><Octicon name="sync" size={16} class="mr-1" />{pending === "rerun" ? "Checking…" : "Dry run again"}</CompactButton>
-				<CompactButton disabled={!!pending || ready === 0} onclick={() => submit("ready")}>{pending === "ready" ? "Starting…" : `Migrate the ${ready} ready`}</CompactButton>
-				<CompactButton disabled={!!pending || ready !== total} onclick={() => submit("all")}>{pending === "all" ? "Starting…" : `Migrate all ${total}`}</CompactButton>
+				<CompactButton disabled={!!pending || stale || ready === 0 || (!!preview && ready === total)} onclick={() => submit("ready")}>{pending === "ready" ? "Starting…" : `Migrate the ${ready} ready`}</CompactButton>
+				<CompactButton disabled={!!pending || stale || ready !== total} onclick={() => submit("all")}>{pending === "all" ? "Starting…" : `Migrate all ${total}`}</CompactButton>
 			</div>
+			{#if preview?.decisions?.message}<p role="status" class="w-full text-sm text-amber-400">{preview.decisions.message}</p>{/if}
 			{#if failure}<p role="alert" class="w-full text-sm text-red-400">{failure}</p>{/if}
 		</div>
 		<p class="mt-2 text-sm text-gray-400">A dry run doesn’t export, so a problem that only shows while exporting or importing still shows in the real run, which checks the archive before upload.</p>
 	</section>
+	{#if reviewing === request && saved.assignedPath}
+		<AssignedReview body={request} reviewId={preview?.reviewId}
+			path={saved.assignedPath}
+			repositories={data.repositories.map(row => row.sourceRepo)} finish={finishReview} />
+	{/if}
 	<section class="space-y-3">
 		<h2 class="text-lg font-semibold">{data.imports ? "Imports" : "Repository checks"}</h2>
 		{#if !data.imports}<p class="text-sm text-gray-400">Import grouping is unavailable without profiled export sizes.</p>{/if}
