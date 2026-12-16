@@ -17,6 +17,8 @@ jobs:
     name: Verify
     if: ${{ !github.event.pull_request.draft }}
     uses: ./.github/workflows/verify.yml
+    secrets:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
 
   # Runs only the mutation lanes whose source, tests or config the PR touched.
   # The runner exits without running Stryker when no lane is affected, so

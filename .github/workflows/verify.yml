@@ -6,6 +6,10 @@ name: Verify
 
 on:
   workflow_call:
+    secrets:
+      DOCKERHUB_TOKEN:
+        description: Read-only Docker Hub token for CI image pulls
+        required: false
     outputs:
       line_coverage:
         description: Line coverage measured by the coverage gate
@@ -49,6 +53,16 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      - name: Log in to Docker Hub
+        if: steps.paths.outputs.docs_only != 'true' && vars.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        with:
+          registry: docker.io
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
 
       - name: Validate GitHub Actions workflows
         if: steps.paths.outputs.docs_only != 'true'
@@ -160,13 +174,23 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          if git diff --quiet "$BASE...$HEAD_SHA" -- Dockerfile .dockerignore docker-compose.yml deploy/ scripts/packaging/ entrypoint.sh package.json bun.lock; then
+          if git diff --quiet "$BASE...$HEAD_SHA" -- .github/workflows/verify.yml Dockerfile .dockerignore docker-compose.yml deploy/ scripts/packaging/ entrypoint.sh package.json bun.lock; then
             echo 'changed=false' >> "$GITHUB_OUTPUT"
           else
             status=$?
             [[ $status == 1 ]] || exit "$status"
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Log in to Docker Hub
+        if: (github.event_name != 'pull_request' || steps.paths.outputs.changed == 'true') && vars.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        with:
+          registry: docker.io
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         if: github.event_name != 'pull_request' || steps.paths.outputs.changed == 'true'
