@@ -10,6 +10,7 @@ import {
 } from "$lib/server/profile/database/inventories";
 import { groupedImportProvider } from "$lib/source-provider";
 import { probeGhesName, probeSourceRepository } from "../adapters/repository-probes";
+import { projectShareAccess } from "../adapters/source-providers";
 import { classifyGhesPeople } from "../identity-mappings/classify-people";
 import { operationResult } from "../operation-result";
 import { admittedPeople, undecidedTeams } from "./profile-decisions";
@@ -44,9 +45,12 @@ function peopleCheck(profile: Profile | undefined, decisions: Decisions) {
 type Probe = Awaited<ReturnType<typeof probeRepositories>>[number];
 
 function status(
-  check: Probe & ReturnType<typeof profileChecks>,
+  check: Probe & { shareAccess: ReturnType<typeof projectShareAccess> } & ReturnType<
+      typeof profileChecks
+    >,
 ): "ready" | "unavailable" | "blocked" {
   if (
+    check.shareAccess === "unsupported" ||
     check.source === "unreadable" ||
     check.targetName === "taken" ||
     check.visibility === "disallowed" ||
@@ -55,6 +59,7 @@ function status(
   )
     return "blocked";
   if (
+    check.shareAccess === "unavailable" ||
     check.source === "unavailable" ||
     check.targetName === "unavailable" ||
     check.visibility === "unavailable" ||
@@ -159,8 +164,9 @@ export async function repositoryReadiness(
     const profile = byPath.get(probe.sourceRepo);
     const check = {
       ...probe,
+      shareAccess: projectShareAccess(provider, profile?.identities),
       ...profileChecks(profile, policy, requested, decisions, missingTeams),
-    };
+    } as const;
     return {
       ...check,
       status: status(check),

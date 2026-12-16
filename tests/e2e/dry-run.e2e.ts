@@ -21,8 +21,8 @@ for (const width of [1280, 390]) {
 		await page.route("**/dry-run/__data.json*", async (route) => {
 			const url = route.request().url();
 			const id = url.includes("/second/") ? "second" : "first";
-			const data = { assignedPath: id === "first" ? { source: "Bitbucket Data Center · bitbucket.example", destination: "ghes.example / engineering" } : undefined, id, selectionKey: id, source: "Bitbucket Data Center", targetOrg: "engineering", imports: [[names[0]], [names[1]], names.slice(2)],
-				repositories: id === "first" ? repositories : repositories.map(row => ({ ...row, ...ready })),
+			const data = { assignedPath: id === "first" ? { source: "GitLab · gitlab.example", destination: "ghes.example / engineering" } : undefined, id, selectionKey: id, source: "GitLab", targetOrg: "engineering", imports: [[names[0]], [names[1]], names.slice(2)],
+				repositories: id === "first" ? repositories.map((row,i)=>({...row,shareAccess:i===2?"unavailable":"limited"})) : repositories.map(row => ({ ...row, ...ready })),
 			};
 			const response = await route.fetch();
 			const payload = await response.json();
@@ -37,6 +37,8 @@ for (const width of [1280, 390]) {
 			link.remove();
 		});
 		await expect(page.getByText("2 of 4 repositories are ready")).toBeVisible();
+		await expect(page.getByText(/GitLab may hide shared groups/)).toBeVisible();
+		await expect(page.getByText(/Run a new profile/)).toBeVisible();
 		await expect(page.locator("article h3")).toHaveText(["Import 3", "Import 2", "Import 1"]);
 		await expect(page.getByText("People to map", { exact: true })).toBeVisible();
 		await expect(page.getByText(/Target name check unavailable.*Team inventory incomplete/)).toBeVisible();
@@ -99,6 +101,8 @@ for (const width of [1280, 390]) {
 		await page.getByRole("button", { name: "Migrate all 4" }).click();
 		await expect(page.getByRole("button", { name: "Review mappings again" })).toBeVisible();
 		await expect(page.getByText("2 of 4 repositories are ready")).toBeVisible();
+		await expect(page.getByText(/GitLab may hide shared groups/)).toBeVisible();
+		await expect(page.getByText(/Run a new profile/)).toBeVisible();
 		const rerun = page.getByRole("button", { name: "Dry run again" });
 		await page.route("**/api/migrate/batches/dry-run", route => route.fulfill({ status: 403 }));
 		await rerun.click();

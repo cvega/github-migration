@@ -3,6 +3,7 @@
 	import { goto } from "$app/navigation";
 	import CompactButton from "$lib/components/CompactButton.svelte";
 	import Octicon from "$lib/components/Octicon.svelte";
+	import { shareMessages } from "$lib/migrate/batch-import-preview";
 	import AssignedReview, { type ReviewedPreview } from "../../../new/AssignedReview.svelte";
 	import type { PageData } from "./$types";
 	import { resultGroups } from "./presentation";
@@ -30,7 +31,9 @@
 	const groups = $derived(resultGroups(data));
 	const total = $derived(data.repositories.length);
 	const ready = $derived(data.repositories.filter((row) => row.status === "ready").length);
+	const limitedShares = $derived(data.repositories.some((r) => r.shareAccess === "limited"));
 	const attention = $derived([
+		data.repositories.some((r) => r.shareAccess && r.shareAccess !== "limited") && "GitLab project shares",
 		data.repositories.some((row) => row.exportSizeUnknown) && "profiled export sizes",
 		data.repositories.some((r) => r.source !== "readable") && "source access",
 		data.repositories.some((r) => r.targetName !== "available") && "target names",
@@ -87,7 +90,8 @@
 		<div class="flex flex-wrap items-center justify-between gap-4 rounded-md border border-gray-700 bg-gray-950/40 p-4">
 			<div>
 				<h2 class="text-lg font-semibold">{ready} of {total} {total === 1 ? "repository is" : "repositories are"} ready</h2>
-				<p class="text-sm text-gray-400">{attention ? `Check ${attention}.` : "All checks passed."}</p>
+				{#if attention || !limitedShares}<p class="text-sm text-gray-400">{attention ? `Check ${attention}.` : "All checks passed."}</p>{/if}
+				{#if limitedShares}<p class="text-sm text-amber-400">{shareMessages.limited}</p>{/if}
 			</div>
 			<div class="flex flex-wrap gap-2 [&_button:disabled]:cursor-default [&_button:disabled]:opacity-50">
 				{#if saved.assignedPath}

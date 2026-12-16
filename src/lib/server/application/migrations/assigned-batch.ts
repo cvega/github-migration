@@ -66,6 +66,7 @@ function assignedDecisions(policy: Awaited<ReturnType<typeof profileDecisions>>)
     complete,
     message,
     coverage: policy.coverage,
+    shareAccess: policy.decisions.shareAccess,
     lookupUnavailable,
     manual,
     left: left && { mode: left.mode, heading: left.heading },

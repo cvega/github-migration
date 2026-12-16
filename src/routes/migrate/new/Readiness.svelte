@@ -2,7 +2,7 @@
 	import { tick } from "svelte";
 	import { describeRequestFailure, readApiErrorReason } from "$lib/api-error";
 	import Octicon from "$lib/components/Octicon.svelte";
-	import type { BatchImportPreview } from "$lib/migrate/batch-import-preview";
+	import { type BatchImportPreview, shareMessages } from "$lib/migrate/batch-import-preview";
 	import { visibilityLabel } from "$lib/repository-visibility";
 	import { getSourceProviderAdapter } from "$lib/source-provider";
 	import AssignedReview, { type ReviewedPreview } from "./AssignedReview.svelte";
@@ -25,6 +25,8 @@
 	const visibility = $derived(controller.assignedPath?.visibility ?? controller.form.state.targetRepoVisibility);
 	let refresh = $state(0);
 	const blocked = $derived(preview?.decisions?.message);
+	const shareAccess = $derived(preview?.decisions?.shareAccess);
+	const mappingBlocker = $derived(shareAccess && shareAccess !== "limited" ? null : blocked);
 	let reviewing = $state(false);
 	let reviewButton = $state<HTMLButtonElement>();
 	const stale = $derived(result?.body === request && result.stale);
@@ -112,13 +114,14 @@
 						{:else}This target's setting. Override anyone in Mappings before launching; after migration it can't be changed.{/if}
 					</p>
 				{/if}
-				{#if controller.assignedProjects && blocked && left && blocked !== left.heading && blocked !== preview.decisions.manual}
+				{#if shareAccess}<p class="text-sm text-amber-400">{shareMessages[shareAccess]}</p>{/if}
+				{#if controller.assignedProjects && mappingBlocker && left && blocked !== left.heading && blocked !== preview.decisions.manual}
 					<p class="text-sm text-amber-400">{blocked}</p>
 				{/if}
-				{#if preview.decisions.manual || (!left && blocked)}
+				{#if preview.decisions.manual || (!left && mappingBlocker)}
 					<h3 class="font-semibold text-gray-100">{preview.decisions.manual || blocked}</h3>
 					<p class="mt-1 text-sm text-gray-400">{#if controller.assignedProjects}Review people for this migration. Only administrators can approve team access.{:else}Launch opens once everyone is decided.{/if}</p>
-				{:else if !left && preview.decisions.complete}
+				{:else if !left && !blocked && preview.decisions.complete}
 					<p class="font-semibold text-gray-100">All people and teams are mapped</p>
 				{/if}
 				{#if preview.decisions.lookupUnavailable}<p class="text-sm text-gray-400">GHES account lookup is unavailable. Check again before deciding.</p>{/if}

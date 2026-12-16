@@ -1,4 +1,5 @@
 import { stringify } from "csv-stringify/sync";
+import { shareMessages } from "$lib/migrate/batch-import-preview";
 import type { BatchMigrationRequest, CreateMigrationRequest } from "$lib/migrate/types";
 import { classifyGhesPeople } from "$lib/server/application/identity-mappings/classify-people";
 import { requireMigrationTargetProfile } from "$lib/server/core/targets";
@@ -6,10 +7,11 @@ import { listIdentityMappings } from "$lib/server/migrate/database/identity-mapp
 import { resolveEffectiveSourceApiUrl } from "$lib/server/migrate/ports/source-runtime";
 import {
   type ProfileRunSelection,
-  selectedRepositoryIdentities,
+  selectedRepositoryProfiles,
 } from "$lib/server/profile/database/inventories";
 import { mappingSource } from "$lib/source/mapping-key";
 import { groupedImportProvider } from "$lib/source-provider";
+import { projectShareAccess } from "../adapters/source-providers";
 
 type People = Awaited<ReturnType<typeof classifyGhesPeople>>["people"];
 const countPeople = (n: number) => `${n} ${n === 1 ? "person" : "people"}`;
@@ -56,6 +58,7 @@ export function undecidedTeams(
   api: string,
   paths: Set<string>,
   runs?: ProfileRunSelection,
+  bound?: Map<string, string>,
 ) {
   const approvedTeams = new Set(
     listIdentityMappings(targetApi, org, new URL(api).origin)
@@ -67,7 +70,8 @@ export function undecidedTeams(
       )
       .map((row) => row.sourceIdentity),
   );
-  const rows = selectedRepositoryIdentities(provider, api, [...paths], runs);
+  const profiles = selectedRepositoryProfiles(provider, api, [...paths], runs);
+  const rows = profiles.map((row) => row.identities);
   const teams = new Set(
     rows
       .flatMap((row) =>
@@ -83,7 +87,8 @@ export function undecidedTeams(
   // Even an approved merge or create can import the selected person's team membership.
   const teamFree =
     exact && rows.every((row) => row?.teams.kind === "exact" && !row.teams.records.length);
-  return { teams, status, teamFree } as const;
+  const shareAccess = bound && selectionShareAccess(provider, paths, bound, profiles);
+  return { teams, status, teamFree, shareAccess } as const;
 }
 
 export function admittedPeople(people: People, teamFree: boolean, approvals?: Map<string, string>) {
@@ -125,6 +130,34 @@ export function admittedPeople(people: People, teamFree: boolean, approvals?: Ma
   };
 }
 
+function selectionShareAccess(
+  provider: Parameters<typeof projectShareAccess>[0],
+  paths: Set<string>,
+  bound: Map<string, string>,
+  current: ReturnType<typeof selectedRepositoryProfiles>,
+) {
+  const byPath = new Map(current.map((row) => [row.path, row]));
+  const states = new Set(
+    [...paths].map((path) => {
+      const row = byPath.get(path);
+      // A newer profile during directory lookup needs its own mapping review.
+      return projectShareAccess(
+        provider,
+        row?.runId === bound.get(path) ? row?.identities : undefined,
+      );
+    }),
+  );
+  return (["unsupported", "unavailable", "limited"] as const).find((state) => states.has(state));
+}
+
+function launchDecision(
+  shareAccess: ReturnType<typeof selectionShareAccess>,
+  message: string | null,
+) {
+  if (!shareAccess) return { message };
+  return { shareAccess, message: shareAccess === "limited" ? message : shareMessages[shareAccess] };
+}
+
 export async function profileDecisions(
   body: BatchMigrationRequest | CreateMigrationRequest,
   runs: ProfileRunSelection | undefined = body.profileRunId,
@@ -139,27 +172,26 @@ export async function profileDecisions(
   const paths = new Set(
     "sourceRepo" in body ? [body.sourceRepo] : (body.items?.map((i) => i.sourceRepo) ?? body.repos),
   );
+  const selected = selectedRepositoryProfiles(provider, api, [...paths], runs);
+  const bound = new Map(selected.map((row) => [row.path, row.runId]));
   const classified = await classifyGhesPeople(
     target.id,
     body.targetOrg,
     { provider, apiUrl: api },
     paths,
-    runs,
+    bound,
     undefined,
     assigned?.revalidate,
   );
   assigned?.revalidate();
-  const evidence = undecidedTeams(target.apiUrl, body.targetOrg, provider, api, paths, runs);
+  const evidence = undecidedTeams(target.apiUrl, body.targetOrg, provider, api, paths, runs, bound);
   const { teams: keys, status, teamFree } = evidence;
   const teams = keys.size;
   const complete = classified.status === "exact" && status === "exact";
   const decisions = admittedPeople(classified.people, teamFree, assigned?.approvals);
   const { missing, adminRequired, ...admitted } = decisions;
-  const left = peopleWhoLeft(
-    classified.people,
-    mappingSource(provider, api),
-    new URL(target.apiUrl).host,
-  );
+  const source = mappingSource(provider, api);
+  const left = peopleWhoLeft(classified.people, source, new URL(target.apiUrl).host);
   const manual =
     missing || teams
       ? `${countPeople(missing)} and ${teams} ${teams === 1 ? "team" : "teams"} in this batch need a decision`
@@ -174,7 +206,7 @@ export async function profileDecisions(
     coverage: { people: classified.status, teams: status },
     decisions: {
       complete,
-      message,
+      ...launchDecision(evidence.shareAccess, message),
       left,
       manual: left ? manual : undefined,
       lookupUnavailable: classified.people.some((p) => p.result === "unavailable") || undefined,

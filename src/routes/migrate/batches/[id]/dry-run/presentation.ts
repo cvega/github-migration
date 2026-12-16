@@ -1,3 +1,4 @@
+import { shareMessages } from "$lib/migrate/batch-import-preview";
 import type { PageData } from "./$types";
 
 type Repository = PageData["repositories"][number];
@@ -26,6 +27,8 @@ function repositoryResult(row: Repository) {
   if (row.visibility === "unavailable") reasons.push("Source visibility unavailable");
   if (row.people.lookupUnavailable) reasons.push("People lookup unavailable");
   reasons.push(...mappingReasons("teams", row.teams), ...mappingReasons("people", row.people));
+  if (row.shareAccess && row.shareAccess !== "limited")
+    reasons.push(shareMessages[row.shareAccess]);
   if (row.exportSizeUnknown) reasons.push("Profiled export size unavailable");
   return { ...row, reasons };
 }

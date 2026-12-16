@@ -116,7 +116,7 @@ for (const width of [1440, 390]) {
 	test(`GitLab mapping readiness at ${width}px`, async ({ page }, info) => {
 		await page.setViewportSize({ width, height: 900 });
 		const message = "2 people and 1 team in this batch need a decision";
-		let decisions: NonNullable<BatchImportPreview["decisions"]> = { complete: false, message };
+		let decisions: NonNullable<BatchImportPreview["decisions"]> = { complete: false, message, shareAccess: "limited" };
 		await page.route("**/api/migrate/batches/preview", route =>
 			route.fulfill({ json: { repositoryCount: 1, imports: [], decisions } }),
 		);
@@ -128,10 +128,18 @@ for (const width of [1440, 390]) {
 		const launch = page.getByRole("button", { name: "Start migration" });
 		await expect(launch).toBeDisabled();
 		await expect(page.getByText(message)).toBeVisible();
+		await expect(page.getByText(/GitLab may hide shared groups/)).toBeVisible();
 		await expect(page.getByText(/Profile coverage is incomplete/)).toBeVisible();
 		await page.getByRole("link", { name: "Review suggestions" }).focus();
 		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 		await page.screenshot({ path: info.outputPath(`gitlab-readiness-${width}.png`), fullPage: true });
+		decisions = { complete: true, message: "Unsupported project share", shareAccess: "unsupported" };
+		await page.getByRole("button", { name: "Back", exact: true }).click();
+		await page.getByRole("button", { name: "Continue to readiness" }).click();
+		await expect(page.getByText(/cannot preserve extra access/)).toBeVisible();
+		await expect(launch).toBeDisabled();
+		await expect(page.getByText("All people and teams are mapped")).toHaveCount(0);
+		await page.screenshot({ path: info.outputPath(`gitlab-blocked-${width}.png`), fullPage: true });
 		decisions = { complete: false, message: null };
 		await page.getByRole("button", { name: "Back", exact: true }).click();
 		await page.getByRole("button", { name: "Continue to readiness" }).click();
