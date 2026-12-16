@@ -29,6 +29,7 @@ import {
 } from "$lib/server/migrate/database/migrations";
 import type { GhesImportJobPhase } from "$lib/server/migrate/ghes/job";
 import { activeMigrationRuns } from "$lib/server/migrate/runs/active";
+import { archiveReviewBinding } from "./archive-review";
 
 const importHead = z
   .object({
@@ -179,8 +180,19 @@ function checkpointSteps(
   return steps;
 }
 
-function scopedMappingReview(leader: string, members: Migration[]) {
+function scopedMappingReview(leader: string, members: Migration[], local: boolean) {
   const status = ownedContinuationStatus(members);
+  const owner = members[0]?.ownerUserId;
+  if (local && owner && status === "awaiting_decisions") {
+    const archiveBinding = archiveReviewBinding(owner, leader);
+    return {
+      archiveBinding,
+      message: archiveBinding
+        ? "Nothing has been uploaded. Review the remaining mappings to continue from the saved export."
+        : "An administrator must resolve the remaining mappings. Available once everyone in this import is mapped.",
+      continueMember: null,
+    };
+  }
   return {
     message:
       status === "ready"
@@ -220,7 +232,7 @@ function scopedCard(card: BatchImport, leader: string, members: Migration[]): Ba
       sizeKb,
       status: review ? (local ? "In export" : "Uploaded") : status,
     })),
-    mappingReview: review ? scopedMappingReview(leader, members) : undefined,
+    mappingReview: review ? scopedMappingReview(leader, members, local) : undefined,
     failureMessage:
       status === "Needs an administrator"
         ? "An administrator needs to verify the import outcome on GitHub Enterprise Server. No action is required from you."

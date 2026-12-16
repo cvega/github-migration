@@ -1,8 +1,11 @@
 <script lang="ts">
+	import { tick } from "svelte";
+	import { invalidateAll } from "$app/navigation";
 	import CompactButton from "$lib/components/CompactButton.svelte";
 	import Octicon from "$lib/components/Octicon.svelte";
 	import { formatRepoSize } from "$lib/format";
 	import { type BatchImport, type BatchImportRepository, IMPORT_STEPS, importFailureMessage } from "$lib/migrate/batch-imports";
+	import AssignedReview from "../../new/AssignedReview.svelte";
 
 	import ImportActions from "./ImportActions.svelte";
 
@@ -38,6 +41,23 @@
 	const visible = $derived(showAll ? results[filter] : results[filter].slice(0, 5));
 	const color = $derived(statusColors[entry.status]);
 	const titleId = $props.id();
+	const binding = $derived(scoped ? entry.mappingReview?.archiveBinding : undefined);
+	let reviewing = $state<string>();
+	let reviewError = $state(false);
+	let reviewForm = $state<HTMLFormElement>();
+	let toggle: HTMLButtonElement;
+
+	async function finishReview(failed: boolean) {
+		reviewing = undefined;
+		reviewError = failed;
+		try {
+			await invalidateAll();
+		} catch {
+			reviewError = true;
+		}
+		await tick();
+		(reviewForm?.querySelector<HTMLButtonElement>("button:enabled") ?? toggle)?.focus();
+	}
 </script>
 
 <article aria-labelledby={titleId} class={["min-w-0 overflow-hidden rounded-md border border-gray-700 bg-gray-900", {
@@ -47,6 +67,7 @@
 	}]}>
 	<button
 		type="button"
+		bind:this={toggle}
 		aria-expanded={open}
 		aria-controls={`${titleId}-body`}
 		onclick={() => (openOverride = !open)}
@@ -141,8 +162,13 @@
 				{/each}
 				{#if entry.mappingReview}
 					<p class="flex gap-2"><Octicon name="alert" size={16} class="mt-0.5 shrink-0 {color}" /><span>{entry.mappingReview.message}</span></p>
-					<form method="POST" action={scoped ? "?/continueOwnedImport" : "?/continueImport"} class="flex flex-wrap gap-2">
+					{#if reviewError}<p role="alert">Could not verify the saved export. Refresh the batch and check your assignments.</p>{/if}
+					<form bind:this={reviewForm} method="POST" action={scoped ? "?/continueOwnedImport" : "?/continueImport"} class="flex flex-wrap gap-2">
 						{#if !scoped}<CompactButton href="/mannequins">{entry.mappingReview.reviewLabel ?? "Open Mappings"}</CompactButton>{/if}
+						{#if binding}
+							<button type="button" class="compact-neutral-action" aria-haspopup="dialog"
+								onclick={() => { reviewError = false; reviewing = binding; }}>Review mappings</button>
+						{/if}
 						<button class="compact-neutral-action continue-import" type="submit" name="member" value={entry.mappingReview.continueMember ?? ""} disabled={!entry.mappingReview.continueMember}>Continue import</button>
 					</form>
 				{:else if entry.failures?.some((failure) => failure.kind === "mapping")}
@@ -152,6 +178,9 @@
 			</div>
 		{/if}
 	</div>
+	{#if binding && reviewing === binding && all[0]}
+		<AssignedReview member={all[0].migrationId} {binding} finish={finishReview} />
+	{/if}
 </article>
 
 <style>
