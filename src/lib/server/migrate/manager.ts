@@ -54,6 +54,7 @@ import {
   hasUnresolvedRemoteWork,
   insertMigration,
   markMigrationReviewed,
+  type RoleSnapshot,
   requiresManualImportReview,
   resetMigration,
   updateMigrationSourceSize,
@@ -291,6 +292,7 @@ function enqueueOwnedMember(
   input: CreateMigrationRequest,
   batchId: string,
   shared: boolean,
+  roles?: RoleSnapshot,
 ) {
   const migration = newMigration(input, batchId);
   migration.ownerUserId = ownerUserId;
@@ -305,7 +307,7 @@ function enqueueOwnedMember(
   migration.state = "queued";
   migration.authMode = determineAuthModeFromRequest(request);
   migration.requestOptions = serializeRequestOptions(request);
-  insertMigration(migration, shared);
+  insertMigration(migration, shared, roles?.(migration, input.profileRunId));
   recordGhesQueueHold(migration);
   return { migration, request };
 }
@@ -319,6 +321,7 @@ export function enqueueOwnedBatch(
     admit(batchId: string): void;
     readSize: NonNullable<Parameters<typeof planGhesImports>[1]>;
   },
+  roles?: RoleSnapshot,
 ) {
   requireAdmission();
   const first = requests[0];
@@ -340,7 +343,9 @@ export function enqueueOwnedBatch(
           },
           admission?.readSize,
         );
-      const jobs = requests.map((input) => enqueueOwnedMember(ownerUserId, input, batchId, !!plan));
+      const jobs = requests.map((input) =>
+        enqueueOwnedMember(ownerUserId, input, batchId, !!plan, roles),
+      );
       if (plan) {
         const byPath = new Map(
           jobs.map(({ migration, request }) => [request.sourceRepo, migration]),
@@ -381,6 +386,7 @@ export function start(
   batchId?: string,
   actorUserId?: string | null,
   groupRepositories?: boolean,
+  roles?: RoleSnapshot,
 ): Migration {
   requireAdmission();
   const admitted = admittedMigration(request, batchId);
@@ -394,7 +400,7 @@ export function start(
       migration.state = "queued";
     }
     try {
-      insertMigration(migration, groupRepositories);
+      insertMigration(migration, groupRepositories, roles?.(migration));
     } catch (error) {
       existing = batchId
         ? getBatchMigrationByItem(
@@ -813,6 +819,7 @@ function admitGhesBatch(
   items: ReturnType<typeof normalizedBatchRequests>,
   actor?: string | null,
   validate?: (batchId: string) => void,
+  roles?: RoleSnapshot,
 ) {
   const standalone = getDb()
     .transaction(() => {
@@ -823,7 +830,7 @@ function admitGhesBatch(
         migration.state = "queued";
         if (plan && !authorizeGroupedMember(migration))
           throw new TypeError("Shared import member is no longer authorized");
-        insertMigration(migration, !!plan);
+        insertMigration(migration, !!plan, roles?.(migration));
         recordGhesQueueHold(migration);
         if (input.noSslVerify) auditSourceTlsOverride(migration, "start", "admitted", actor);
         return job;
@@ -854,6 +861,7 @@ export function startBatch(
     validate(batchId: string): void;
     readSize: NonNullable<Parameters<typeof planGhesImports>[1]>;
   },
+  roles?: RoleSnapshot,
 ): BatchSummary {
   requireAdmission();
   if (!request.targetProfileId?.trim()) throw new TypeError("Choose a destination for this batch.");
@@ -882,8 +890,9 @@ export function startBatch(
       resultAdmission?.readSize,
     );
   if (plan || resultAdmission)
-    admitGhesBatch(batchId, plan || null, items, actorUserId, resultAdmission?.validate);
-  else for (const item of items) start(item, batchId, actorUserId, request.groupRepositories);
+    admitGhesBatch(batchId, plan || null, items, actorUserId, resultAdmission?.validate, roles);
+  else
+    for (const item of items) start(item, batchId, actorUserId, request.groupRepositories, roles);
   const summary = getBatchSummary(batchId);
   if (!summary) throw new Error("Batch contains no migrations");
   return summary;

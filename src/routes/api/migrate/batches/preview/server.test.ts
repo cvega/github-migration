@@ -35,6 +35,27 @@ const request = {
   repos: ["acme/z/two", "acme/a/one", "acme/a/one"],
 } as const;
 const limitedShares = { levels: [], overlays: { kind: "at-least", records: [] } };
+function roles(level: number) {
+  return {
+    kind: "at-least",
+    records: [{ sourceIdentity: mappingKey(request.sourceApiUrl, "shared"), level }],
+  };
+}
+
+function snapshot(runId: string, path: string, level: number) {
+  return { runId, sourceApiUrl: request.sourceApiUrl, path, roles: roles(level) };
+}
+
+function expectBoundRoles() {
+  const rows = getDb()
+    .query("SELECT source_repo,gitlab_roles FROM migrations ORDER BY source_repo")
+    .values();
+  expect(rows.map(([name, value]) => [name, JSON.parse(String(value))])).toEqual([
+    ["one", snapshot("1", request.repos[1], 20)],
+    ["two", snapshot("0", request.repos[0], 30)],
+  ]);
+}
+
 const settings = {
   GITLAB_SOURCE_URL: request.sourceApiUrl,
   GITLAB_SOURCE_TOKEN: "synthetic-gitlab",
@@ -116,6 +137,9 @@ test("preview matches the admitted grouped order and removes duplicate selection
     expect(admitted.status).toBe(201);
     await Bun.sleep(0);
     expect(run).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(plan)).not.toContain("gitLabRoles");
+    getDb().run("DELETE FROM profile_source_inventory_projects");
+    expectBoundRoles();
     expect(executed).toEqual(
       group.map(
         ({ sourceRepo, targetRepo }: { sourceRepo: string; targetRepo: string }) =>
@@ -316,6 +340,17 @@ test("launch blocks unset policy and readiness lists only missing suspended acco
   const launched = await startSingle(event(single));
   expect(launched.status).toBe(201);
   const migration = getMigration((await launched.json()).id)!;
+  expect(JSON.stringify(migration)).not.toContain("gitlab_roles");
+  expect(getDb().query("SELECT gitlab_roles FROM migrations WHERE id=?").get(migration.id)).toEqual(
+    {
+      gitlab_roles: JSON.stringify({
+        runId: "profile",
+        sourceApiUrl: request.sourceApiUrl,
+        path: request.repos[0],
+        roles: { kind: "unavailable", reason: "not-reported" },
+      }),
+    },
+  );
   expect(JSON.parse(migration.requestOptions!).policyPeople).toEqual([
     [person.sourceIdentity, "ghost"],
   ]);
@@ -362,6 +397,7 @@ function evidence(
     JSON.stringify({
       people: people === "unavailable" ? unavailable : { kind: people, records: [person] },
       gitLabProjectShares: limitedShares,
+      gitLabRoles: roles(path === request.repos[0] ? 30 : 20),
       teams: teams === "unavailable" ? unavailable : { kind: teams, records: [] },
     }),
     path,
@@ -1271,6 +1307,7 @@ test("assigned person review verifies exact accounts and admits only scoped arch
   expect(run).toHaveBeenCalledTimes(1);
   const jobs = getDb().query<{ id: string }, []>("SELECT id FROM migrations").all();
   expect(jobs).toHaveLength(2);
+  expectBoundRoles();
   for (const { id } of jobs) {
     const job = getMigration(id)!;
     expect(JSON.parse(job.requestOptions!)).toMatchObject({
@@ -1382,6 +1419,7 @@ test("assigned person launch refuses a disappeared account and honors a later ad
   });
   expect((await start(event(selection, "operator"))).status).toBe(201);
   await Bun.sleep(0);
+  expectBoundRoles();
   for (const { id } of getDb().query<{ id: string }, []>("SELECT id FROM migrations").all())
     expect(getMigration(id)?.requestOptions).not.toContain("Elsewhere");
 });
@@ -1442,6 +1480,10 @@ test("standalone assigned restart and recovery keep the admitted account after t
   expect((await start(event(selection, "operator"))).status).toBe(201);
   await Bun.sleep(0);
   const id = run.mock.calls[0]![0].id!;
+  getDb().run(
+    "UPDATE profile_source_inventory_projects SET identities=json_set(identities,'$.gitLabRoles',json(?))",
+    [JSON.stringify(roles(50))],
+  );
   restart(id, {});
   await Bun.sleep(0);
   const assignedPeople = [[sourceIdentity, "Elsewhere"]];
@@ -1455,6 +1497,9 @@ test("standalone assigned restart and recovery keep the admitted account after t
   await Bun.sleep(0);
   expect(resume).toHaveBeenCalledTimes(1);
   expect(JSON.parse(resume.mock.calls[0]![0].requestOptions!)).toMatchObject({ assignedPeople });
+  expect(getDb().query("SELECT gitlab_roles FROM migrations WHERE id=?").get(id)).toEqual({
+    gitlab_roles: JSON.stringify(snapshot("0", request.repos[0], 30)),
+  });
 });
 
 test.each(["map", "create", "at-least", "unavailable"] as const)(
@@ -1799,4 +1844,65 @@ test("operator profile submissions require share evidence from the current run",
   expect(stale.status).toBe(409);
   expect((await stale.json()).error).toContain("latest profile");
   expect(db.query("SELECT count(*) AS n FROM migrations").get()).toEqual({ n: 0 });
+});
+
+test("ungrouped launch pins the selected run even when a newer profile exists", async () => {
+  const path = request.repos[0];
+  evidence("first", path, "active", "unavailable", "unavailable");
+  evidence("newer", path, "active", "unavailable", "unavailable");
+  getDb().run(
+    "UPDATE profile_source_inventory_projects SET identities=json_set(identities,'$.gitLabRoles',json(?)) WHERE run_id='newer'",
+    [JSON.stringify(roles(50))],
+  );
+  const executor = getRegisteredMigrationExecutor({ ...request, targetPlatform: "ghes" });
+  using _run = spyOn(executor, "run").mockImplementation(async ({ id }) => ({
+    ...getMigration(id!)!,
+    state: "succeeded",
+  }));
+  const response = await start(
+    event({
+      ...request,
+      repos: [path],
+      groupRepositories: false,
+      profileRunId: "first",
+      gitLabRoles: roles(40),
+    }),
+  );
+  expect(response.status).toBe(201);
+  await Bun.sleep(0);
+  expect(getDb().query("SELECT gitlab_roles FROM migrations").get()).toEqual({
+    gitlab_roles: JSON.stringify(snapshot("first", path, 30)),
+  });
+});
+
+test("operator profile launch stores only the current granted project's source roles", async () => {
+  const [project] = assignedProjects();
+  configureOperatorJobPolicy();
+  using _check = spyOn(targetOrganizations, "targetAdministrationError").mockResolvedValue(null);
+  using _lookup = emptyDirectory();
+  savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
+  const executor = getRegisteredMigrationExecutor({ ...request, targetPlatform: "ghes" });
+  using _run = spyOn(executor, "run").mockImplementation(async ({ id }) => ({
+    ...getMigration(id!)!,
+    state: "succeeded",
+  }));
+  const { POST } = await import("../../../profile/[id]/+server");
+  const result = await POST({
+    params: { id: "0" },
+    locals: { user: { id: "operator", role: "operator" }, authEnabled: true },
+    request: new Request("http://localhost/api/profile/0", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...project, groupRepositories: false }),
+    }),
+  } as never);
+  expect(result.status).toBe(201);
+  await Bun.sleep(0);
+  expect(Object.keys(await result.json())).toEqual(["id"]);
+  expect(getDb().query("SELECT owner_user_id,gitlab_roles FROM migrations").all()).toEqual([
+    {
+      owner_user_id: "operator",
+      gitlab_roles: JSON.stringify(snapshot("0", request.repos[0], 30)),
+    },
+  ]);
 });

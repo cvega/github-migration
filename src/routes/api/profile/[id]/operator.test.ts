@@ -203,7 +203,12 @@ test("profile submission rejects destination overrides, missing paths, read-only
     const response = await POST(event("mine", "", { repos: ["direct"], grantId }));
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({ id: "batch" });
-    expect(submit).toHaveBeenCalledWith("alice", { grantId, repos: ["direct"] }, undefined);
+    expect(submit).toHaveBeenCalledWith(
+      "alice",
+      { grantId, repos: ["direct"] },
+      undefined,
+      undefined,
+    );
   } finally {
     submit.mockRestore();
     targetRead.mockRestore();
@@ -229,6 +234,7 @@ test("policy feedback is scoped to the admitted grant and suppresses private CSV
   using administration = spyOn(organizations, "targetAdministrationError").mockResolvedValue(null);
   using policy = spyOn(decisions, "profileDecisions").mockResolvedValue({
     policyPeople: [],
+    roleSnapshot: undefined,
     people: [],
     assignedPeople: undefined,
     coverage: { people: "exact", teams: "exact" },

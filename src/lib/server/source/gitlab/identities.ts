@@ -136,6 +136,7 @@ async function collectTeams(
   options: Options,
   projectPath: string,
   levels: Levels,
+  roles: Levels,
   people: CollectionEvidence,
   addPerson: AddPerson,
 ) {
@@ -159,6 +160,7 @@ async function collectTeams(
         const member = groupMember.parse(entry);
         recordLevel(levels, member);
         if (member.membership_state !== "active" && member.state !== "active") return;
+        recordLevel(roles, member);
         addPerson(member);
         const permission = permissionLabels.get(member.access_level);
         if (!permission) return;
@@ -237,6 +239,19 @@ async function projectShares(
   return { levels, overlays: evidence.observation(overlays) };
 }
 
+// Direct and active inherited grants are minima. Hidden shares can raise access even
+// when the project reports no invited groups. Keep the share comparison independent.
+function observedRoles(api: string, levels: Levels, failure?: Unavailable) {
+  if (failure && !levels.size) return failure;
+  return {
+    kind: "at-least" as const,
+    records: Array.from(levels, ([username, level]) => ({
+      sourceIdentity: mappingKey(api, username),
+      level,
+    })),
+  };
+}
+
 async function projectIdentities(
   client: GitLabClient,
   id: string,
@@ -265,14 +280,17 @@ async function projectIdentities(
     if (permissionLabels.has(member.access_level)) addPerson(member);
   });
   const directFailure = evidence.failure;
+  const roles = new Map(levels);
   const { details, teams, groupFailure } = await collectTeams(
     client,
     options,
     path,
     levels,
+    roles,
     evidence,
     addPerson,
   );
+  const gitLabRoles = observedRoles(client.apiUrl, roles, directFailure ?? groupFailure);
   const raw = details?.shared_with_groups;
   if (!Array.isArray(raw) || !raw.length) levels.clear();
   const readShares = () =>
@@ -287,7 +305,7 @@ async function projectIdentities(
   else evidence.recordUnavailable(account);
 
   await collectCommitComments(client, path, options, evidence, addPerson);
-  return { people: evidence.observation(people), teams, readShares };
+  return { people: evidence.observation(people), teams, gitLabRoles, readShares };
 }
 
 async function configuredAccount(client: GitLabClient, options: Options) {

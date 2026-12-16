@@ -4,14 +4,15 @@ import type { BatchMigrationRequest, CreateMigrationRequest } from "$lib/migrate
 import { classifyGhesPeople } from "$lib/server/application/identity-mappings/classify-people";
 import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
+import type { RoleSnapshot } from "$lib/server/migrate/database/migrations";
 import { resolveEffectiveSourceApiUrl } from "$lib/server/migrate/ports/source-runtime";
 import {
   type ProfileRunSelection,
   selectedRepositoryProfiles,
 } from "$lib/server/profile/database/inventories";
-import { mappingSource } from "$lib/source/mapping-key";
+import { mappingParts, mappingSource } from "$lib/source/mapping-key";
 import { groupedImportProvider } from "$lib/source-provider";
-import { projectShareAccess } from "../adapters/source-providers";
+import { getServerSourceProviderAdapter, projectShareAccess } from "../adapters/source-providers";
 
 type People = Awaited<ReturnType<typeof classifyGhesPeople>>["people"];
 const countPeople = (n: number) => `${n} ${n === 1 ? "person" : "people"}`;
@@ -88,7 +89,11 @@ export function undecidedTeams(
   const teamFree =
     exact && rows.every((row) => row?.teams.kind === "exact" && !row.teams.records.length);
   const shareAccess = bound && selectionShareAccess(provider, paths, bound, profiles);
-  return { teams, status, teamFree, shareAccess } as const;
+  const roleSnapshot =
+    bound && getServerSourceProviderAdapter(provider).requiresProjectShareCheck
+      ? admittedRoles(api, profiles)
+      : undefined;
+  return { teams, status, teamFree, shareAccess, roleSnapshot } as const;
 }
 
 export function admittedPeople(people: People, teamFree: boolean, approvals?: Map<string, string>) {
@@ -127,6 +132,29 @@ export function admittedPeople(people: People, teamFree: boolean, approvals?: Ma
     adminRequired: !!approvals && !teamFree && missing > 0,
     assignedPeople: assignedPeople.length ? assignedPeople : undefined,
     people: rows,
+  };
+}
+
+// Capture the same private observations checked for launch. A newer profile or a
+// changed mapping must never supply a different project's grant after enqueue.
+function admittedRoles(
+  api: string,
+  profiles: ReturnType<typeof selectedRepositoryProfiles>,
+): RoleSnapshot {
+  const byPath = new Map(profiles.map((row) => [row.path, row]));
+  return (migration, ownedRun) => {
+    const row = byPath.get(`${migration.sourceOrg}/${migration.sourceRepo}`);
+    const roles = row?.identities?.gitLabRoles ?? { kind: "unavailable", reason: "not-reported" };
+    if (
+      !row ||
+      migration.sourceApiUrl !== api ||
+      (migration.ownerUserId && row.runId !== ownedRun) ||
+      (roles.kind !== "unavailable" &&
+        roles.records.some((r) => mappingParts(r.sourceIdentity)?.api !== api))
+    )
+      throw new Error("Profile roles do not match the admitted repository");
+    // Destination accounts are resolved by the import's approved mappings only.
+    return JSON.stringify({ runId: row.runId, sourceApiUrl: api, path: row.path, roles });
   };
 }
 
@@ -203,6 +231,7 @@ export async function profileDecisions(
       : manual;
   return {
     ...admitted,
+    roleSnapshot: evidence.roleSnapshot,
     coverage: { people: classified.status, teams: status },
     decisions: {
       complete,

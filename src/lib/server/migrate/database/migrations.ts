@@ -360,7 +360,13 @@ function insertBatchGrouping(migration: Migration, groupRepositories: boolean) {
     .run(migration.batchId, Number(groupRepositories));
 }
 
-export function insertMigration(migration: Migration, groupRepositories = true): void {
+export type RoleSnapshot = (migration: Migration, ownedRun?: string) => string;
+
+export function insertMigration(
+  migration: Migration,
+  groupRepositories = true,
+  roles?: string,
+): void {
   assertMigrationSourceApiUrl(migration.sourceApiUrl, migration.sourceProvider);
   const targetProfileId = migration.targetProfileId || "ghec";
   const targetPlatform = migration.targetPlatform || "ghec";
@@ -372,8 +378,8 @@ export function insertMigration(migration: Migration, groupRepositories = true):
         `INSERT INTO migrations (id, batch_id, github_migration_id, source_provider, source_api_url,
 					target_profile_id, target_platform, target_api_url, source_org, source_repo,
 					target_org, target_repo, state, started_at, source_counts, target_counts,
-					auth_mode, request_options, owner_user_id)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					auth_mode, request_options, owner_user_id, gitlab_roles)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         migration.id,
@@ -395,6 +401,7 @@ export function insertMigration(migration: Migration, groupRepositories = true):
         migration.authMode,
         migration.requestOptions,
         migration.ownerUserId ?? null,
+        roles ?? null,
       );
     if (migration.batchId) {
       insertBatchGrouping(migration, groupRepositories);

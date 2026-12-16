@@ -23,6 +23,7 @@ import {
   hasContradictoryRouteEvidence,
   hasSavedRemoteWork,
   hasUnresolvedRemoteWork,
+  type RoleSnapshot,
   requiresManualImportReview,
 } from "$lib/server/migrate/database/migrations";
 import { setArchiveScope } from "$lib/server/migrate/ghes/archive-approvals";
@@ -178,12 +179,13 @@ export function submitOwnBatch(
   userId: string,
   selection: ProjectSelection,
   policyPeople?: CreateMigrationRequest["policyPeople"],
+  roles?: RoleSnapshot,
 ) {
   const requests = resolveAssignedRepositories(userId, [selection]).map((request) => ({
     ...request,
     policyPeople,
   }));
-  const batch = enqueueOwnedBatch(userId, requests, selection.groupRepositories);
+  const batch = enqueueOwnedBatch(userId, requests, selection.groupRepositories, undefined, roles);
   recordAuditEvent({
     actorUserId: userId,
     action: "operator.batch.submitted",

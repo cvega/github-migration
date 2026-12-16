@@ -512,6 +512,12 @@ test("only the shared project records the effective Developer overlay privately"
     ["platform/api-1", "platform/api-2"],
     "run",
   );
+  for (const row of rows)
+    expect(row.identities?.gitLabRoles).toEqual({
+      kind: "at-least",
+      records: [{ sourceIdentity: mappingKey(client.apiUrl, "reader"), level: 20 }],
+    });
+  expect(JSON.stringify(getProfileDetail("run"))).not.toContain("gitLabRoles");
   const shares = new Map(rows.map((row) => [row.path, row.identities?.gitLabProjectShares]));
   expect(shares.get("platform/api-1")).toEqual({
     levels: [30],

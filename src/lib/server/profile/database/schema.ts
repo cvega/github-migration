@@ -42,7 +42,8 @@ export const PROFILE_DURABLE_TABLES = [
   {
     name: "profile_source_inventory_projects",
     purpose: "Source inventory projects",
-    notes: "Ordered project rows with private identity evidence separate from public inventory",
+    notes:
+      "Ordered projects with private identity evidence, including observed GitLab roles and project shares, separate from public inventory",
   },
   {
     name: "profile_source_project_profiles",
@@ -317,7 +318,7 @@ export function pruneProfileHistory(
 /** Profile domain store descriptor — see `$lib/server/schemas`. */
 export const profileStore: DomainStore = {
   domain: "profile",
-  version: 9,
+  version: 10,
   tables: PROFILE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(PROFILE_DDL)).immediate();

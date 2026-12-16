@@ -70,12 +70,28 @@ const repositoryIdentitiesSchema = z
     teamGrants: teamGrants.optional(),
     // Absent on a GitLab record means permission evidence was unavailable.
     gitLabProjectShares: gitLabProjectShares.optional(),
+    gitLabRoles: z
+      .discriminatedUnion("kind", [
+        unavailable,
+        z.strictObject({
+          kind: z.literal("at-least"),
+          records: z.array(z.strictObject({ sourceIdentity, level: access })),
+        }),
+      ])
+      .optional(),
   })
   .strict();
 export type RepositoryIdentities = z.infer<typeof repositoryIdentitiesSchema>;
 
 export const repositoryIdentitySchemas: Record<SourceProvider, z.ZodType<RepositoryIdentities>> = {
-  github: repositoryIdentitiesSchema.omit({ gitLabProjectShares: true, teamGrants: true }),
+  github: repositoryIdentitiesSchema.omit({
+    gitLabRoles: true,
+    gitLabProjectShares: true,
+    teamGrants: true,
+  }),
   gitlab: repositoryIdentitiesSchema.omit({ teamGrants: true }),
-  "bitbucket-server": repositoryIdentitiesSchema.omit({ gitLabProjectShares: true }),
+  "bitbucket-server": repositoryIdentitiesSchema.omit({
+    gitLabRoles: true,
+    gitLabProjectShares: true,
+  }),
 };

@@ -212,6 +212,7 @@ async function admitBatch(
           audit(id);
         },
       },
+      policy?.roleSnapshot,
     );
     if (!resultAdmission) audit(batch.id);
     return operationResult(batch, { status: 201 });

@@ -28,6 +28,8 @@ export async function submitMigration(locals: App.Locals, request: Request) {
       { ...parsed.body, policyPeople: policy?.policyPeople },
       undefined,
       locals?.user?.id ?? null,
+      undefined,
+      policy?.roleSnapshot,
     );
     recordOperatorAuditEvent(locals, {
       action: "migration.started",

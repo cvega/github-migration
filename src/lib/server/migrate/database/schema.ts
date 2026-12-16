@@ -26,7 +26,7 @@ export const MIGRATE_DURABLE_TABLES = [
     purpose:
       "One row per repository migration, including the admitted membership digest for owned shared imports",
     notes:
-      "Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, configured target auth mode, request options, counts, and timestamps",
+      "Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, configured target auth mode, request options, private GitLab role observations bound to the admitted GHES project and profile run, counts, and timestamps",
   },
   {
     name: "events",
@@ -89,6 +89,7 @@ const MIGRATE_DDL = `
     pipeline_step TEXT,
     auth_mode TEXT CHECK (auth_mode IN ('env-app', 'env-pat')),
     request_options TEXT,
+    gitlab_roles TEXT,
     source_size_kb INTEGER,
     -- Keep ownership when an operator is removed. NULL denotes unrestricted work.
     owner_user_id TEXT,
@@ -250,7 +251,7 @@ export function pruneTerminalMigrationHistory(
 /** Migrate domain store descriptor — see `$lib/server/schemas`. */
 export const migrateStore: DomainStore = {
   domain: "migrate",
-  version: 39,
+  version: 40,
   tables: MIGRATE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(MIGRATE_DDL)).immediate();
