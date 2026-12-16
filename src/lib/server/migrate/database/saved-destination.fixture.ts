@@ -1,4 +1,5 @@
 import type { Migration } from "$lib/migrate/types";
+import { getMigrationExecutor } from "$lib/source-provider";
 import { beginApplianceAttempt, releaseReviewedAttempt } from "./ghes-slot";
 import { getGhesImportJobByMigrationId } from "./import-jobs";
 import { getMigration, insertMigration } from "./migrations";
@@ -30,9 +31,20 @@ function withSavedDestination(migration: Migration): Migration {
   };
 }
 
+export function emptyGitLabRoles(m: Migration) {
+  if (getMigrationExecutor(m.sourceProvider, m.targetPlatform, m.sourceApiUrl) !== "gitlab-ghes")
+    return;
+  return JSON.stringify({
+    runId: "test-profile",
+    sourceApiUrl: m.sourceApiUrl,
+    path: `${m.sourceOrg}/${m.sourceRepo}`,
+    roles: { kind: "at-least", records: [] },
+  });
+}
+
 /** Insert a fixture row as a real start would have saved it. */
 export function insertSavedMigration(migration: Migration): void {
-  insertMigration(withSavedDestination(migration));
+  insertMigration(withSavedDestination(migration), true, emptyGitLabRoles(migration));
 }
 
 export function seedMappingStop(id: string, guid: string) {

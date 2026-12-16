@@ -14,6 +14,7 @@ import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { insertEvent } from "$lib/server/migrate/database/events";
 import { saveApprovedMapping } from "$lib/server/migrate/database/identity-mappings.fixture";
 import { mappingKey } from "$lib/source/mapping-key";
+import { emptyGitLabRoles } from "$lib/server/migrate/database/saved-destination.fixture";
 import { getMigration, insertMigration } from "$lib/server/migrate/database/migrations";
 import { migrateStore } from "$lib/server/migrate/database/schema";
 import { __setGitLabToGhesDependenciesForTests } from "$lib/server/migrate/executors/gitlab-to-ghes";
@@ -471,7 +472,7 @@ async function setup(
   });
   row.requestOptions = serializeRequestOptions(requestForMigration(row, plan));
   row.authMode = "env-pat";
-  insertMigration(row);
+  insertMigration(row, true, emptyGitLabRoles(row));
   saveApprovedMapping({
     targetApiUrl: row.targetApiUrl, targetOrg: row.targetOrg, sourceKind: "ghe-migrator:gitlab",
     sourceIdentity: mappingKey(row.sourceApiUrl, "fixture-author"), targetLogin: "fixture-author",

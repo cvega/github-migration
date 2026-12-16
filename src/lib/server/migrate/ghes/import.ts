@@ -56,6 +56,7 @@ import { inspectRepositoryArchive, UnreadableArchive } from "./archive-records";
 import { checkArchiveUploadSpace } from "./archive-space";
 import { grantArchiveDigest, recordMissingTeamGrants } from "./bitbucket-grants";
 import { matchesExportedTeam, readCreatedTeam } from "./created-team";
+import { unconfirmedGitLabRole } from "./gitlab-roles";
 import { checkGroupedArchive } from "./grouped-archive";
 import {
   checkDecisions,
@@ -96,8 +97,9 @@ import {
 } from "./ssh";
 
 class ImportedIdentityUnconfirmed extends Error {
-  constructor(guid: string, identity: string, detail: string) {
-    super(`GHES import ${guid} stays locked. An administrator must check ${identity}: ${detail}.`);
+  constructor(guid: string, identity: string, detail: string, unlocking = false) {
+    const state = unlocking ? "has an unconfirmed unlock" : "stays locked";
+    super(`GHES import ${guid} ${state}. An administrator must check ${identity}: ${detail}.`);
   }
 }
 
@@ -290,7 +292,7 @@ interface StartedImport extends ImportRun {
   archived: Record<"user" | "team", Set<unknown>>;
   exportedTeams: Map<unknown, unknown>;
   organizationLogins: Map<unknown, string | null>;
-  approvedUsers?: ApprovedIdentities;
+  approvedUsers?: ReturnType<typeof approvedMappings>;
   teamBindings: Map<string, ApprovedIdentity>;
   sharedSourceWebUrl?: string;
   archiveRows?: ReturnType<typeof archiveDestinationRows>;
@@ -666,11 +668,7 @@ async function prepareImport(
   return reloadJob(run.migration.id);
 }
 
-function approvedMappings(
-  migration: Migration,
-  kind: string,
-  publicBase?: string,
-): ApprovedIdentities & { delegated: boolean } {
+function approvedMappings(migration: Migration, kind: string, publicBase?: string) {
   const approvals = new Map<string, ApprovedIdentity & { assigned?: boolean }>();
   if (kind === `ghe-migrator:${migration.sourceProvider}`) {
     for (const [source, decision] of admittedPeople(migration))
@@ -686,7 +684,8 @@ function approvedMappings(
   }
   return {
     delegated: Array.from(approvals.values()).some((p) => p.assigned),
-    get(raw) {
+    byKey: approvals,
+    get(raw: string) {
       const key = reportedKey(kind, migration.sourceApiUrl, raw, publicBase);
       return key ? approvals.get(key) : undefined;
     },
@@ -1336,7 +1335,7 @@ async function executeShared(
   await importArchive(run, appliance, job, guid);
   await auditImport(run, appliance, guid);
   await verifyGroup(run, members, appliance, guid);
-  await unlockGuid(run, appliance, job, guid, claims);
+  await unlockGuid(run, appliance, job, guid, claims, members);
   await removeArchives(appliance, job.archivePath!);
   return settled(run.migration, "succeeded");
 }
@@ -1629,9 +1628,25 @@ async function unlockGuid(
   job: GhesImportJob,
   guid: string,
   claims?: Claims,
+  members = [run.migration],
 ) {
   run.signal?.throwIfAborted();
   await verifyImportedIdentities(run, appliance, guid);
+  for (const member of members) {
+    const problem = await unconfirmedGitLabRole(
+      member,
+      run.config,
+      run.approvedUsers?.byKey,
+      run.signal,
+    );
+    if (problem)
+      throw new ImportedIdentityUnconfirmed(
+        guid,
+        `access on ${member.targetOrg}/${member.targetRepo}`,
+        problem,
+        job.phase === "unlocking",
+      );
+  }
   run.signal?.throwIfAborted();
   const grants = recordedGrants(
     job,

@@ -34,7 +34,7 @@ import {
   requiresManualImportReview,
   updateMigrationState,
 } from "../database/migrations";
-import { insertSavedMigration } from "../database/saved-destination.fixture";
+import { emptyGitLabRoles, insertSavedMigration } from "../database/saved-destination.fixture";
 import { migrateStore } from "../database/schema";
 import { getExecutorForMigration } from "../executors/registry";
 import type { ExporterWorker } from "../exporters/worker";
@@ -203,7 +203,7 @@ interface Harness {
 
 function harness(edition: Edition, id: string, archived: Kind[] = []): Harness {
   const record = migration(edition, id);
-  insertMigration(record);
+  insertMigration(record, true, emptyGitLabRoles(record));
   const calls: string[] = [];
   const archivePath = join(scratch, `${id}.tar.gz`);
   writeFileSync(archivePath, archives.get(edition.repository)!);
@@ -3093,4 +3093,202 @@ test("a local mapping reader cannot hide a prepared Bitbucket team from a delega
     HEADER + `repository,${edition.repository},,rename\nuser,${edition.user},,exported\n`;
   expect((await h.run()).failureReason).toContain("administrator");
   expect(h.calls.some((c) => c.startsWith("ssh.map@") || c.startsWith("ssh.import"))).toBe(false);
+});
+
+function observedRoles(id: string, level: number, name = NAME.user) {
+  const m = getMigration(id)!;
+  const evidence = {
+    runId: "profile-" + id,
+    sourceApiUrl: m.sourceApiUrl,
+    path: m.sourceOrg + "/" + m.sourceRepo,
+    roles: {
+      kind: "at-least",
+      records: [{ sourceIdentity: mappingKey(m.sourceApiUrl, name), level }],
+    },
+  };
+  getDb().run("UPDATE migrations SET gitlab_roles=? WHERE id=?", [JSON.stringify(evidence), id]);
+}
+
+function permissionReader(read: (repo: string, login: string) => unknown) {
+  return spyOn(github, "createSingleClient").mockReturnValue({
+    repos: {
+      getCollaboratorPermissionLevel: async ({
+        repo,
+        username,
+        owner,
+        request,
+      }: {
+        repo: string;
+        username: string;
+        owner: string;
+        request: RequestInit;
+      }) => {
+        if (owner !== "target" || request.redirect !== "error") throw new Error("wrong request");
+        return { status: 200, data: read(repo, username) };
+      },
+    },
+  } as unknown as ReturnType<typeof github.createSingleClient>);
+}
+
+for (const grouped of [false, true]) {
+  test.each(["write", "admin", "triage", "custom", "unavailable", "wrong user", "inconsistent"])(
+    "GitLab minimum role before unlock: %s (grouped=" + grouped + ")",
+    async (scenario) => {
+      const edition = EDITIONS[0]!;
+      const shared = grouped ? await sharedExecutorFixture() : undefined;
+      const h = shared ?? harness(edition, "single", ["user"]);
+      const id = grouped ? "first" : "single";
+      approve(h, edition, "user", "Approved");
+      if (grouped) observedRoles("first", 20);
+      observedRoles(grouped ? "second" : id, 30);
+      getDb().run(
+        "UPDATE migrations SET request_options=json_set(request_options,'$.policyPeople',json(?))",
+        [JSON.stringify([[mappingKey(edition.apiUrl, NAME.user), "ghost"]])],
+      );
+      const calls: string[] = [];
+      h.ssh.unlock = async () => {
+        calls.push("unlock");
+        return EMPTY;
+      };
+      using _read = permissionReader((repo, login) => {
+        calls.push(repo + "/" + login + "@" + getGhesImportJobByMigrationId(id)?.phase);
+        if (repo !== "first" && scenario === "unavailable")
+          throw new Error("private provider detail");
+        const role =
+          repo === "first"
+            ? "triage"
+            : scenario === "wrong user" || scenario === "inconsistent"
+              ? "write"
+              : scenario;
+        return {
+          user: { login: repo !== "first" && scenario === "wrong user" ? "other" : "approved" },
+          role_name: role,
+          permission:
+            role === "triage" || scenario === "inconsistent"
+              ? "read"
+              : role === "admin"
+                ? "admin"
+                : "write",
+        };
+      });
+      try {
+        const result = await h.run();
+        const success = ["write", "admin"].includes(scenario);
+        expect(result.state).toBe(success ? "succeeded" : "reconciliation_required");
+        const repo = grouped ? "second" : "project";
+        expect(calls).toEqual([
+          ...(grouped ? ["first/Approved@auditing"] : []),
+          repo + "/Approved@auditing",
+          ...(success ? ["unlock"] : []),
+        ]);
+        if (!success) {
+          expect(result.failureReason).toContain("target/" + repo);
+          expect(result.failureReason).toContain("Approved");
+          expect(result.failureReason).toContain("Write");
+          expect(result.failureReason).not.toContain("private provider detail");
+          expect(getGhesImportJobByMigrationId(id)).toMatchObject({
+            phase: "auditing",
+            ghesImportId: GUID,
+            failureReason: result.failureReason,
+          });
+        }
+      } finally {
+        shared?.finish();
+      }
+    },
+  );
+}
+
+test.each([
+  "ghost",
+  "suspended",
+  "minimal",
+  "missing",
+  "unavailable",
+  "crossed",
+  "unknown",
+  "unmapped",
+])("GitLab role applicability: %s", async (scenario) => {
+  const edition = EDITIONS[1]!;
+  const h = harness(edition, "scope");
+  observedRoles("scope", scenario === "minimal" ? 5 : scenario === "unknown" ? 25 : 30);
+  if (["ghost", "suspended"].includes(scenario))
+    getDb().run(
+      "UPDATE migrations SET request_options=json_set(request_options,'$.policyPeople',json(?))",
+      [
+        JSON.stringify([
+          [mappingKey(edition.apiUrl, NAME.user), scenario === "ghost" ? "ghost" : "former"],
+        ]),
+      ],
+    );
+  else if (!["minimal", "unmapped"].includes(scenario)) approve(h, edition, "user", "mapped");
+  if (scenario === "missing") getDb().run("UPDATE migrations SET gitlab_roles=NULL");
+  if (scenario === "unavailable")
+    getDb().run("UPDATE migrations SET gitlab_roles=json_set(gitlab_roles,'$.roles',json(?))", [
+      JSON.stringify({ kind: "unavailable", reason: "forbidden" }),
+    ]);
+  if (scenario === "crossed")
+    getDb().run("UPDATE migrations SET gitlab_roles=json_set(gitlab_roles,'$.path','group/other')");
+  using request = permissionReader(() => {
+    throw new Error("Unexpected read");
+  });
+  const unlock = spyOn(h.ssh, "unlock");
+  const result = await h.run();
+  const exempt = ["ghost", "suspended", "minimal"].includes(scenario);
+  expect(result.state).toBe(exempt ? "succeeded" : "reconciliation_required");
+  expect(request).not.toHaveBeenCalled();
+  expect(unlock).toHaveBeenCalledTimes(exempt ? 1 : 0);
+  if (!exempt) expect(result.failureReason).toContain("access on target/project");
+});
+
+test.each(["auditing", "unlocking"])(
+  "recovery from %s cannot substitute today's approvals",
+  async (phase) => {
+    const edition = EDITIONS[0]!;
+    const h = harness(edition, "resume");
+    observedRoles("resume", 30);
+    approve(h, edition, "user", "before");
+    using request = permissionReader(() => ({
+      role_name: "read",
+      permission: "read",
+      user: { login: "before" },
+    }));
+    const unlock = spyOn(h.ssh, "unlock");
+    expect((await h.run()).state).toBe("reconciliation_required");
+    getDb().run("DELETE FROM migration_identity_mappings");
+    approve(h, edition, "user", "after");
+    getDb().run("UPDATE ghes_import_jobs SET phase=?", [phase]);
+    const recovered = await resumeExporterGhesMigration(
+      getMigration("resume")!,
+      insertEvent,
+      undefined,
+      h.source,
+    );
+    expect(recovered.state).toBe("reconciliation_required");
+    expect(recovered.failureReason).toContain("original user mapping");
+    if (phase === "unlocking") expect(recovered.failureReason).toContain("unconfirmed unlock");
+    expect(getGhesImportJobByMigrationId("resume")).toMatchObject({ phase, ghesImportId: GUID });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(unlock).not.toHaveBeenCalled();
+    expect(h.calls.filter((c) => c.startsWith("ssh.import"))).toHaveLength(1);
+  },
+);
+
+test("GitLab permission verification uses the configured GHES endpoint and a read-only request", async () => {
+  const edition = EDITIONS[0]!;
+  const h = harness(edition, "read");
+  observedRoles("read", 40);
+  approve(h, edition, "user", "mapped");
+  const config = h.source.getConfig("ghes", edition.apiUrl);
+  h.source.getConfig = () => ({ ...config, siteAdminToken: Bun.randomUUIDv7() });
+  using send = spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json({ user: { login: "mapped" }, permission: "write", role_name: "maintain" }),
+  );
+  const result = await h.run();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0]?.[0]).toBe(
+    "https://ghes.example/api/v3/repos/target/project/collaborators/mapped/permission",
+  );
+  expect(send.mock.calls[0]?.[1]).toMatchObject({ method: "GET", redirect: "error" });
+  expect(result.state).toBe("succeeded");
 });
