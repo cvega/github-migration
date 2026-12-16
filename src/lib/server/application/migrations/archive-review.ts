@@ -51,6 +51,17 @@ function review(owner: string, id: string) {
   return { data, job, target, approved: archive.people };
 }
 
+// Page data carries only the opaque checkpoint. Verify the bytes and disclose
+// unresolved identities only when the operator opens the review.
+export function archiveReviewBinding(owner: string, id: string) {
+  try {
+    const { data } = review(owner, id);
+    return data.people.some((person) => person.editable) ? data.binding : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function reviewArchive(owner: string, id: string, body: unknown, signal: AbortSignal) {
   const parsed = input.parse(body);
   const initial = review(owner, id);

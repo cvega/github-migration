@@ -9,6 +9,10 @@ export default defineConfig({
   testMatch: "**/*.cloud.ts",
   webServer: {
     ...server,
+    command: server.command.replace(
+      "exec bun",
+      "exec bun --preload ./scripts/fixtures/archive-account.ts",
+    ),
     env: {
       ...server.env,
       GITHUB_CLOUD_SOURCE_TOKEN: "fixture",

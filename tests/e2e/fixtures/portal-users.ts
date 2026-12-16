@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs";
+import { hashArchive } from "../../../src/lib/server/migrate/exporters/docker";
 import { saveApprovedMapping } from "../../../src/lib/server/migrate/database/identity-mappings.fixture";
 // Run in Bun after the isolated Playwright server has bootstrapped its admin.
 import { createUser, findUserByUsername } from "../../../src/lib/server/core/auth/users";
@@ -7,7 +9,7 @@ import { settleProfileInventoryRun } from "../../../src/lib/server/profile/datab
 import { createProfileRun } from "../../../src/lib/server/profile/database/runs";
 import { assignGrant, configuredGrantSource } from "../../../src/lib/server/application/self-service/grants";
 
-import { bindOwnedImport, saveGroupedImportPlan } from "../../../src/lib/server/migrate/database/grouped-imports";
+import { bindOwnedImport, pauseGroupedMapping, saveGroupedImportPlan } from "../../../src/lib/server/migrate/database/grouped-imports";
 import { insertMigration } from "../../../src/lib/server/migrate/database/migrations";
 import { newMigrationRecord } from "../../../src/lib/server/migrate/migration-record";
 import { requireMigrationTargetProfile } from "../../../src/lib/server/core/targets";
@@ -24,7 +26,12 @@ const targetOrg = "test-target-org";
 const timestamp = "2021-03-01T12:00:00.000Z";
 const unavailable = { kind: "unavailable", reason: "not-reported" } as const;
 const stopped = process.argv[3] === "stopped-import";
-const unmapped = process.argv[3] === "unmapped-import";
+const team = process.argv[3] === "archive-team";
+const archive = team || process.argv[3] === "archive-import";
+const path = `.e2e-data/export-${suffix}`;
+if (archive) writeFileSync(path, "retained archive fixture");
+const sha = archive ? await hashArchive(path) : undefined;
+const unmapped = archive || process.argv[3] === "unmapped-import";
 const review = unmapped || process.argv[3] === "review-import";
 const repoName = (tag: string) => (stopped || review) ? `private-${tag}-billing-service-enterprise-migration-platform` : `private-${tag}`;
 for (const tag of ["a", "b"]) {
@@ -86,12 +93,23 @@ if (process.argv[3] === "owned-import" || stopped || review) {
       getDb().query("UPDATE migration_batch_items SET archive_missing=(import_position=1) WHERE batch_id=?").run(batchId);
     }
     if (review) {
+      getDb().query("UPDATE migrations SET pipeline_step='source_export' WHERE id=?").run(members[0]!.id);
       const key = JSON.stringify([sourceApiUrl,`private-review-user-${suffix}`]);
       if (!unmapped) saveApprovedMapping({targetApiUrl:targetProfile.apiUrl,targetOrg,sourceKind:"ghe-migrator:bitbucket-server",sourceIdentity:key,targetLogin:"approved-person"});
-      getDb().query("UPDATE migrations SET state='reconciliation_required' WHERE batch_id=?").run(batchId);
-      getDb().query("UPDATE migrations SET pipeline_step='source_export' WHERE id=?").run(members[0]!.id);
-      getDb().query(`INSERT INTO ghes_import_jobs(id,migration_id,phase,archive_path,archive_sha256,review_identities,created_at,updated_at)
-        VALUES (?,?,'archive_review','kept-export','sha',?,'now','now')`).run(`review-${suffix}`,members[0]!.id,JSON.stringify([{kind:"user",key}]));
+      if (archive) {
+        const person = {sourceIdentity:key, displayName:"Private",login:`private-review-user-${suffix}`,sourceState:"active"};
+        getDb().query("UPDATE profile_source_inventory_projects SET identities=? WHERE run_id IN (?,?)")
+          .run(JSON.stringify({people:{kind:"exact",records:[person]},teams:{kind:"exact",records:[]}}),`portal-a-${suffix}`,`portal-b-${suffix}`);
+        getDb().query("UPDATE migrations SET state='running' WHERE batch_id=?").run(batchId);
+        getDb().query(`INSERT INTO ghes_import_jobs(id,migration_id,phase,archive_path,archive_sha256,created_at,updated_at)
+          VALUES (?,?,'archive_ready',?,?,'now','now')`).run(`review-${suffix}`,members[0]!.id,path,sha!);
+        const identities = [{kind:"user" as const,key}];
+        pauseGroupedMapping(members[0]!.id,null,"Review",team ? [...identities,{kind:"team",key}] : identities,false,sha);
+      } else {
+        getDb().query("UPDATE migrations SET state='reconciliation_required' WHERE batch_id=?").run(batchId);
+        getDb().query(`INSERT INTO ghes_import_jobs(id,migration_id,phase,archive_path,archive_sha256,review_identities,created_at,updated_at)
+          VALUES (?,?,'archive_review','kept-export','sha',?,'now','now')`).run(`review-${suffix}`,members[0]!.id,JSON.stringify([{kind:"user",key}]));
+      }
     }
     if (stopped || review) {
       // Occupy the appliance slot so the browser can verify the queued restart offline.

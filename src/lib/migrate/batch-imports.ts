@@ -43,7 +43,12 @@ export type BatchImport = {
   host: string;
   sizeKb: number | null;
   repositories: readonly BatchImportRepository[];
-  mappingReview?: { reviewLabel?: string; message: string; continueMember: string | null };
+  mappingReview?: {
+    reviewLabel?: string;
+    archiveBinding?: string;
+    message: string;
+    continueMember: string | null;
+  };
   waitsFor?: number;
   failureMessage?: string;
   actions?: { member: string; canCancel: boolean; canRestart: boolean };
