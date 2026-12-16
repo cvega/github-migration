@@ -6,6 +6,7 @@ import type { Visibility } from "$lib/repository-visibility";
 import { checkMigrationAdmission } from "$lib/server/application/migration-policy";
 import { recordAuditEvent } from "$lib/server/core/auth/audit";
 import { getDb } from "$lib/server/core/db";
+import { peopleWhoLeftPolicy } from "$lib/server/core/people-who-left";
 import { getMigrationTargetProfile } from "$lib/server/core/targets";
 import {
   groupedImportMembers,
@@ -13,6 +14,7 @@ import {
   hasCheckedImportExport,
   hasFreshExportCheckpoint,
   isGroupedImportMember,
+  ownedImportDigest,
   savedReviewStatus,
 } from "$lib/server/migrate/database/grouped-imports";
 import {
@@ -23,6 +25,7 @@ import {
   hasUnresolvedRemoteWork,
   requiresManualImportReview,
 } from "$lib/server/migrate/database/migrations";
+import { setArchiveScope } from "$lib/server/migrate/ghes/archive-approvals";
 import {
   cancel,
   drainQueue,
@@ -36,12 +39,14 @@ import { requeueGroupedMapping } from "$lib/server/migrate/runs/queue";
 import { resolveSavedDestination } from "$lib/server/migrate/saved-destination";
 import { restartValidationInput } from "$lib/server/migrate/validate";
 import { profileSelectionError } from "$lib/server/profile/selection";
+import { groupedImportProvider } from "$lib/source-provider";
+import { selectedPeople } from "../identity-mappings/classify-people";
 import { type Grant, grantsForSource, listGrants } from "./grants";
 import { currentRun, lookupCurrentRepository } from "./inventory";
 
 const denied = () => new Error("Operator migration is not available");
 
-export function ownedExecutionGrant(userId: string, job: Migration): Grant | null {
+export function ownedExecutionGrant(userId: string, job: Migration) {
   if (job.ownerUserId !== userId) return null;
   const grant = grantsForSource(userId, job.sourceProvider, job.sourceApiUrl, job.sourceOrg).find(
     (g) => g.targetProfileId === job.targetProfileId && g.targetOrg === job.targetOrg,
@@ -73,6 +78,7 @@ function requestFor(grant: Grant, repo: string) {
 }
 
 export function configureOperatorJobPolicy(): void {
+  setArchiveScope(archiveScope);
   setOwnedDispatchPolicy(
     (job) => {
       const grant = job.ownerUserId ? ownedExecutionGrant(job.ownerUserId, job) : null;
@@ -253,8 +259,8 @@ function admitsRestartMember(member: Migration) {
 function authorizedReviewStatus(members: Migration[]) {
   const first = members[0];
   const owner = first?.ownerUserId;
-  return !!owner &&
-    !!first?.batchId &&
+  return owner &&
+    first?.batchId &&
     !hasOtherBatchOwner(owner, first.batchId) &&
     ownsImport(owner, first.batchId, members) &&
     hasConsistentImportState(members) &&
@@ -352,4 +358,38 @@ export function restartOwnJob(
     resourceType: "migration",
     resourceId: id,
   });
+}
+
+function archiveScope(leader: Migration) {
+  const { id, batchId, ownerUserId: owner, sourceApiUrl: apiUrl } = leader;
+  const provider = groupedImportProvider(leader.sourceProvider, leader.targetPlatform, apiUrl);
+  if (!provider || !owner || !batchId || hasOtherBatchOwner(owner, batchId)) return;
+  const grouped = isGroupedImportMember(id);
+  const members = (grouped ? groupedImportMembers(id) : [id]).map(getMigration);
+  if (
+    members[0]?.id !== id ||
+    !members.every((m): m is Migration => !!m) ||
+    (grouped && !ownsImport(owner, batchId, members)) ||
+    (leader.state === "reconciliation_required" &&
+      members.some((m) => activeMigrationRuns.hasClaim(m.id))) ||
+    !hasConsistentImportState(members) ||
+    !members.every(admitsRestartMember)
+  )
+    return;
+  const grants = members.map((m) => ownedExecutionGrant(owner, m));
+  if (grants.some((g) => !g?.canMigrate)) return;
+  const repositories = members.map((m) => `${m.sourceOrg}/${m.sourceRepo}`);
+  const runs = new Map(repositories.map((path, i) => [path, currentRun(grants[i]!)!.id]));
+  const selected = selectedPeople({ provider, apiUrl }, new Set(repositories), runs, true);
+  const active = activePeople(selected);
+  const policy = peopleWhoLeftPolicy({ id: leader.targetProfileId, apiUrl: leader.targetApiUrl });
+  const binding = JSON.stringify([grants.map((g) => g!.id), policy]);
+  return { membership: ownedImportDigest(members), repositories, active, binding };
+}
+
+function activePeople({ records, status }: ReturnType<typeof selectedPeople>) {
+  const active = new Set<string>();
+  if (status === "exact")
+    for (const [key, person] of records) if (person.sourceState === "active") active.add(key);
+  return active;
 }

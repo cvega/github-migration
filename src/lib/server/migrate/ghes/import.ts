@@ -45,6 +45,7 @@ import type { Claims } from "../runs/active";
 import { isMigrationRetirement } from "../runs/retirement";
 import { reportedKey, sourceIdentityText } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
+import { archiveApprovals } from "./archive-approvals";
 import {
   type ArchivedIdentity,
   admittedPeople,
@@ -718,7 +719,17 @@ async function readMappingRecords(
   guid: string,
 ): Promise<string> {
   const readLocal = run.source.localMappingRecords?.bind(run.source);
-  if (!readLocal || run.sharedSourceWebUrl)
+  const archive = archiveApprovals(run.migration);
+  if (
+    archive?.people.size &&
+    (await hashArchive(archivePath, run.signal)) !== archive.job.archiveSha256
+  )
+    throw new SavedArchiveReview();
+  // A local record reader cannot rule out a team added during prepare.
+  const delegated =
+    archive?.people.size ||
+    tryParsePersistedRequestOptions(run.migration.requestOptions)?.assignedPeople?.length;
+  if (!readLocal || run.sharedSourceWebUrl || delegated)
     return exactOutput(run, guid, appliance.ssh.mappingRecords(guid, true));
   const start = performance.now();
   try {
@@ -1659,7 +1670,8 @@ async function checkArchivePreflight(run: StartedImport, job: GhesImportJob, pat
     throw new GhesImportDiagnostic(
       "The kept export changed. Restart the migration to export again.",
     );
-  const digest = grantArchiveDigest(run.migration);
+  const grants = grantArchiveDigest(run.migration);
+  const digest = grants ?? (run.migration.ownerUserId ? new Bun.CryptoHasher("sha256") : undefined);
   const inspection = inspectRepositoryArchive(path, run.signal, collectIdentity(run), digest);
   const { allPrivate, ownership, noOrganization, organizationLogins } = await inspection.catch(
     (error) => {
@@ -1698,11 +1710,10 @@ async function checkArchivePreflight(run: StartedImport, job: GhesImportJob, pat
     run.migration.targetRepo,
   );
   if (!beforeUpload) return;
-  const archiveHash =
-    ownership.repository === `${ownership.organization}/repos/${sourceRepo}`
-      ? digest?.digest("hex")
-      : undefined;
-  return decisionCheck(run, job, repo, ownership.repository, archiveHash);
+  const archiveHash = digest?.digest("hex");
+  const grantRepository =
+    !!grants && ownership.repository === `${ownership.organization}/repos/${sourceRepo}`;
+  return decisionCheck(run, job, repo, ownership.repository, grantRepository, archiveHash);
 }
 
 function decisionCheck(
@@ -1710,6 +1721,7 @@ function decisionCheck(
   job: GhesImportJob,
   repo: string,
   repository: string,
+  grantRepository: boolean,
   archiveHash?: string,
 ) {
   const suffix = `/${repo}`;
@@ -1727,9 +1739,9 @@ function decisionCheck(
     );
   return (upload = true) => {
     run.signal?.throwIfAborted();
-    const reason = localDecisions && checkDecisions(run.migration, identities, true);
+    const reason = localDecisions && checkDecisions(run.migration, identities, true, archiveHash);
     if (reason) throw new PreImportReview(reason);
-    if (upload && archiveHash && job.phase !== "transferring") {
+    if (upload && archiveHash && grantRepository && job.phase !== "transferring") {
       const save = () =>
         recordMissingTeamGrants(job, archiveHash, [run.migration], [repository], run.exportedTeams);
       getDb().transaction(save).immediate();

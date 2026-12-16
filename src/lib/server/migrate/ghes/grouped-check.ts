@@ -115,7 +115,12 @@ function recordArchiveFailure(
   }
 }
 
-export function checkDecisions(migration: Migration, all: ArchivedIdentity[], standalone = false) {
+export function checkDecisions(
+  migration: Migration,
+  all: ArchivedIdentity[],
+  standalone = false,
+  sha?: string,
+) {
   const missing = missingArchiveDecisions(migration, all);
   if (!missing.length) return null;
   for (const row of missing) {
@@ -128,7 +133,14 @@ export function checkDecisions(migration: Migration, all: ArchivedIdentity[], st
       );
   }
   const reason = archiveReviewMessage(missing);
-  pauseGroupedMapping(migration.id, null, reason, all, standalone);
+  pauseGroupedMapping(
+    migration.id,
+    null,
+    reason,
+    all,
+    standalone,
+    migration.ownerUserId ? sha : undefined,
+  );
   return reason;
 }
 
@@ -146,14 +158,15 @@ function localArchiveJob(leader: string) {
 
 function groupIdentities(leader: Migration, sourceWebUrl: string) {
   const identities = new Map<string, ArchivedIdentity>();
-  const digest = grantArchiveDigest(leader);
+  const grants = grantArchiveDigest(leader);
+  const digest = grants ?? (leader.ownerUserId ? new Bun.CryptoHasher("sha256") : undefined);
   const teams = new Map<unknown, unknown>();
   function visitIdentity(kind: ArchivedIdentity["kind"], url: unknown, record: unknown) {
-    if (digest && kind === "team") teams.set(url, teams.has(url) ? null : record);
+    if (grants && kind === "team") teams.set(url, teams.has(url) ? null : record);
     const row = archiveIdentity(leader, sourceWebUrl, kind, url);
     identities.set(`${kind}\0${row.key ?? url}`, row);
   }
-  return { digest, teams, visitIdentity, identities };
+  return { grants, digest, teams, visitIdentity, identities };
 }
 
 // Separate from the prepared-GUID mapping check: only the leader's local archive
@@ -168,26 +181,30 @@ export async function checkGroupedExportBeforeUpload(
   const leader = members[0]!.id;
   const job = localArchiveJob(leader);
   const signal = AbortSignal.any(claims.map((claim) => claim.signal));
-  const { digest, teams, visitIdentity, identities } = groupIdentities(members[0]!, sourceWebUrl);
+  const archive = groupIdentities(members[0]!, sourceWebUrl);
   const result = await checkGroupedArchive(
     job.archivePath!,
     {
       sourceProvider,
       sourceWebUrl,
       targetWebUrl,
-      visitIdentity,
-      digest,
+      visitIdentity: archive.visitIdentity,
+      digest: archive.digest,
       repositories: groupedRepositories(members),
     },
     signal,
   ).catch(() => unreadableArchive(signal));
-  const archiveHash = digest?.digest("hex");
+  const archiveHash = archive.digest?.digest("hex");
   function validate() {
     signal.throwIfAborted();
     claimedGroupMembers(claims, sourceProvider);
     requireLocalCheckpoint(leader, job, members);
   }
-  const check = () => checkDecisions(members[0]!, [...identities.values()]);
+  const check = () => {
+    if (job.phase === "archive_review" && archiveHash && archiveHash !== job.archiveSha256)
+      throw new Error("The kept export changed before upload");
+    return checkDecisions(members[0]!, [...archive.identities.values()], false, archiveHash);
+  };
   const events: MigrationEvent[] = [];
   getDb()
     .transaction(() => {
@@ -206,7 +223,8 @@ export async function checkGroupedExportBeforeUpload(
       .transaction(() => {
         validate();
         if (check()) return false;
-        if (archiveHash) recordMissingTeamGrants(job, archiveHash, members, repositories, teams);
+        if (archiveHash && archive.grants)
+          recordMissingTeamGrants(job, archiveHash, members, repositories, archive.teams);
         return true;
       })
       .immediate();

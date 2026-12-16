@@ -3,6 +3,7 @@ import { tryParsePersistedRequestOptions } from "$lib/migrate/request-options";
 import type { Migration } from "$lib/migrate/types";
 import { listIdentityMappings } from "../database/identity-mappings";
 import { reportedKey, sourceIdentityText } from "../source-identity";
+import { archiveApprovals } from "./archive-approvals";
 
 export const archivedIdentity = z.object({
   kind: z.enum(["user", "team"]),
@@ -33,6 +34,8 @@ type Person = { target: string; requireSuspended?: boolean; assigned?: boolean }
 export function admittedPeople(migration: Migration) {
   const saved = tryParsePersistedRequestOptions(migration.requestOptions);
   const people = new Map<string, Person>();
+  for (const [source, target] of archiveApprovals(migration)?.people ?? [])
+    people.set(source, { target, assigned: true });
   if (migration.ownerUserId)
     for (const [source, target] of saved?.assignedPeople ?? [])
       people.set(source, { target, assigned: true });

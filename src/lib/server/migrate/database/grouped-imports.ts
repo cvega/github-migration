@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Migration } from "$lib/migrate/types";
 import { countRow, getDb, queryAll, queryOne } from "$lib/server/core/db";
 import { supportsGroupedImports } from "$lib/source-provider";
+import { bindArchiveEvidence } from "../ghes/archive-approvals";
 import {
   type ArchivedIdentity,
   archivedIdentity,
@@ -46,7 +47,7 @@ export function saveGroupedImportPlan(batchId: string, groups: readonly (readonl
 
 // Bind each owned job to its ordered import independently of the mutable queue index.
 // A deleted index row must never turn an owned shared import into a standalone run.
-function ownedImportDigest(members: Migration[]) {
+export function ownedImportDigest(members: Migration[]) {
   const identities = members.map((m) => [
     m.id,
     m.batchId,
@@ -108,6 +109,7 @@ export function pauseGroupedMapping(
   reason: string,
   identities?: ArchivedIdentity[],
   standalone = false,
+  sha?: string,
 ) {
   const db = getDb();
   db.transaction(() => {
@@ -129,6 +131,10 @@ export function pauseGroupedMapping(
       );
     if (ids[0] !== leader || changed.changes !== 1)
       throw new Error("Shared mapping checkpoint changed");
+    if (sha) {
+      const membership = ownedImportDigest(ids.map((id) => getMigration(id)!));
+      bindArchiveEvidence(leader, sha, membership, identities);
+    }
     const pause =
       db.query(`UPDATE migrations SET state = 'reconciliation_required', failure_reason = ?, completed_at = ?
       WHERE id = ? AND state IN ('pending','running')`);

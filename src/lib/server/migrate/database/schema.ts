@@ -113,6 +113,8 @@ const MIGRATE_DDL = `
     archive_sha256 TEXT,
     missing_team_grants TEXT,
     review_identities TEXT,
+    archive_evidence TEXT,
+    archive_approvals TEXT,
     requires_identity_audit INTEGER NOT NULL DEFAULT 0 CHECK (requires_identity_audit IN (0,1)),
     ghes_import_id TEXT,
     slot_attempt TEXT,
@@ -248,7 +250,7 @@ export function pruneTerminalMigrationHistory(
 /** Migrate domain store descriptor — see `$lib/server/schemas`. */
 export const migrateStore: DomainStore = {
   domain: "migrate",
-  version: 37,
+  version: 38,
   tables: MIGRATE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(MIGRATE_DDL)).immediate();

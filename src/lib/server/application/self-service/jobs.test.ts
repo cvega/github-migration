@@ -3,6 +3,7 @@ import { batchDetail } from "$lib/server/application/migrations/batch-detail";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { saveTargetVisibility } from "$lib/server/core/target-visibility";
+import * as targets from "$lib/server/core/targets";
 import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { insertEvent } from "$lib/server/migrate/database/events";
 import { saveApprovedMapping } from "$lib/server/migrate/database/identity-mappings.fixture";
@@ -10,14 +11,19 @@ import { getMigration, insertMigration } from "$lib/server/migrate/database/migr
 import { seedMappingStop } from "$lib/server/migrate/database/saved-destination.fixture";
 import { migrateStore } from "$lib/server/migrate/database/schema";
 import { getRegisteredMigrationExecutor } from "$lib/server/migrate/executors/registry";
+import * as docker from "$lib/server/migrate/exporters/docker";
+import { admittedPeople } from "$lib/server/migrate/ghes/archive-identities";
+import { checkDecisions } from "$lib/server/migrate/ghes/grouped-check";
 import { cancel, drainQueue, recoverOrphans, restart } from "$lib/server/migrate/manager";
 import { resolveEffectiveSourceApiUrl } from "$lib/server/migrate/ports/source-runtime";
+import { recoverInterruptedMigrations } from "$lib/server/migrate/runs/startup-recovery";
 import { profileStore } from "$lib/server/profile/database/schema";
 import type { SourceProvider } from "$lib/source-provider";
 import {
   DELETE as cancelRoute,
   GET as readRoute,
 } from "../../../../routes/api/migrate/[id]/+server";
+import { POST as archiveReview } from "../../../../routes/api/migrate/[id]/archive-review/+server";
 import { GET as logRoute } from "../../../../routes/api/migrate/[id]/events/+server";
 import { POST as restartRoute } from "../../../../routes/api/migrate/[id]/restart/+server";
 import { POST as adminProfileBatch } from "../../../../routes/api/migrate/batches/+server";
@@ -901,15 +907,15 @@ test("owned import results require the complete admitted group and current assig
   expect(page().imports).toBeUndefined();
 });
 
-function queuedOwnedImport(grouped = true) {
+function queuedOwnedImport(grouped = true, provider: SourceProvider = "gitlab") {
   getDb().run(`INSERT INTO migrations(id,source_api_url,source_org,source_repo,target_org,target_repo,target_platform,state,started_at)
     VALUES ('blocker','https://gitlab.example','SRC','busy','dest','busy','ghes','running','now')`);
   if (!grouped)
     return submitOwnBatch("alice", {
-      ...fixture("gitlab", "enterprise").selection,
+      ...fixture(provider, "enterprise").selection,
       groupRepositories: false,
     });
-  return submitOwnedImport("gitlab").batch;
+  return submitOwnedImport(provider).batch;
 }
 
 function operatorCancel(id: string, owner = "alice") {
@@ -1207,11 +1213,11 @@ test.each(["admin", "operator"])(
   },
 );
 
-function heldImport(prepared = false, grouped = true) {
-  const { batchId, jobIds } = queuedOwnedImport(grouped);
+function heldImport(prepared = false, grouped = true, provider: SourceProvider = "gitlab") {
+  const { batchId, jobIds } = queuedOwnedImport(grouped, provider);
   const leader = jobIds[0]!;
   const db = getDb();
-  const key = JSON.stringify(["https://gitlab.example/api/v4", "private-identity"]);
+  const key = JSON.stringify([getMigration(leader)!.sourceApiUrl, "private-identity"]);
   db.run("UPDATE migrations SET state='reconciliation_required' WHERE batch_id=?", [batchId]);
   db.run("UPDATE migrations SET pipeline_step='source_export' WHERE id=?", [leader]);
   db.run(
@@ -1242,7 +1248,7 @@ function heldImport(prepared = false, grouped = true) {
       sourceIdentity: key,
       targetLogin: "approved",
     });
-  return { jobIds, batchId, post, approve };
+  return { jobIds, batchId, post, approve, key };
 }
 
 const waitingExplanation = "Available once everyone in this import is mapped.";
@@ -1387,3 +1393,211 @@ test("the owned Continue action dispatches the entire reviewed import on the ret
   expect(run).toHaveBeenCalledTimes(1);
   expect(jobIds.map((id) => getMigration(id)?.state)).toEqual(["succeeded", "succeeded"]);
 });
+
+function pausedArchive(
+  grouped = true,
+  state = "active",
+  team = false,
+  during = () => {},
+  provider: SourceProvider = "gitlab",
+) {
+  const { jobIds, post, approve, key } = heldImport(false, grouped, provider);
+  const id = jobIds[0]!;
+  const db = getDb();
+  const person = {
+    sourceIdentity: key,
+    displayName: "Private",
+    login: "private-identity",
+    sourceState: state,
+  };
+  db.run("UPDATE profile_source_inventory_projects SET identities=?", [
+    JSON.stringify({
+      people: { kind: "exact", records: [person] },
+      teams: { kind: "exact", records: [] },
+    }),
+  ]);
+  db.run("UPDATE migrations SET state='running' WHERE id!='blocker'");
+  db.run("UPDATE ghes_import_jobs SET phase='archive_ready'");
+  const identities = [{ kind: "user" as const, key }];
+  checkDecisions(
+    getMigration(id)!,
+    team ? [...identities, { kind: "team", key }] : identities,
+    !grouped,
+    "sha",
+  );
+  spyOn(docker, "hashArchive").mockResolvedValue("sha");
+  const lookup = mock(async () => {
+    during();
+    return { data: { type: "User", login: "Existing", suspended_at: null } };
+  });
+  spyOn(targets, "getMigrationTargetClient").mockReturnValue({
+    users: { getByUsername: lookup },
+  } as unknown as ReturnType<typeof targets.getMigrationTargetClient>);
+  const request = (body = {}, owner = "alice") =>
+    archiveReview({
+      params: { id },
+      locals: { authEnabled: true, user: { id: owner, role: "operator" } },
+      request: new Request("http://localhost/", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    } as never);
+  const action = (binding: string, action = "approve", sourceIdentity = key) => ({
+    binding,
+    person: { action, sourceIdentity, login: "existing" },
+  });
+  return { request, action, id, key, lookup, post, approve, jobIds };
+}
+
+test.each(
+  (["gitlab", "bitbucket-server"] as const).flatMap((provider) =>
+    [true, false].map((grouped) => ({ provider, grouped })),
+  ),
+)(
+  "$provider archive approval waits for explicit Continue and preserves admission (grouped $grouped)",
+  async ({ grouped, provider }) => {
+    const { request, action, id, key, post, jobIds } = pausedArchive(
+      grouped,
+      "active",
+      false,
+      undefined,
+      provider,
+    );
+    const snapshot = () =>
+      getDb().query("SELECT request_options,owned_import_digest FROM migrations").all();
+    const original = snapshot();
+    expect((await request({}, "bob")).status).toBe(403);
+    const result = await (await request()).json();
+    expect(result.people).toEqual([{ sourceIdentity: key, editable: true }]);
+    expect(JSON.stringify(result)).not.toContain("private-archive");
+    expect((await request(action(result.binding), "bob")).status).toBe(403);
+    expect((await request(action(result.binding, "approve", "outside"))).status).toBe(403);
+    expect(await (await request(action(result.binding, "lookup"))).json()).toEqual({
+      candidate: { login: "Existing" },
+    });
+    expect(admittedPeople(getMigration(id)!).size).toBe(0);
+    expect((await request(action(result.binding))).status).toBe(200);
+    expect((await request(action(result.binding))).status).toBe(403);
+    expect(snapshot()).toEqual(original);
+    expect(admittedPeople(getMigration(id)!).get(key)).toEqual({
+      target: "Existing",
+      assigned: true,
+    });
+    expect(jobIds.map((i) => getMigration(i)?.state)).toEqual(
+      jobIds.map(() => "reconciliation_required"),
+    );
+    expect(getDb().query("SELECT phase,ghes_import_id FROM ghes_import_jobs").get()).toEqual({
+      phase: "archive_review",
+      ghes_import_id: null,
+    });
+    expect(
+      getDb().query("SELECT 1 FROM migration_identity_mappings WHERE status='approved'").get(),
+    ).toBeNull();
+    const continued = grouped
+      ? await post()
+      : await detailActions.continueImport!({
+          params: { id },
+          locals: { user: { role: "operator", id: "alice" }, authEnabled: true },
+        } as never);
+    expect(continued).toEqual({ queued: true });
+    recoverInterruptedMigrations(getDb());
+    expect(getMigration(id)?.state).toBe("queued");
+    expect(admittedPeople(getMigration(id)!).get(key)?.target).toBe("Existing");
+  },
+);
+
+test.each([
+  "UPDATE self_service_grants SET can_migrate=0",
+  "UPDATE ghes_import_jobs SET archive_sha256='changed'",
+  "DELETE FROM migration_batch_items WHERE import_position=1",
+  "UPDATE ghes_import_jobs SET phase='mapping_review',ghes_import_id='guid'",
+])("archive rechecks after account lookup %s", async (sql) => {
+  const { request, action, id } = pausedArchive(true, "active", false, () => getDb().run(sql));
+  const { binding } = await (await request()).json();
+  expect((await request(action(binding))).status).toBe(403);
+  expect(admittedPeople(getMigration(id)!).size).toBe(0);
+});
+test.each(["unknown", "left", "team"])("operator cannot resolve archive %s", async (hold) => {
+  const { request, action, lookup, post } = pausedArchive(
+    true,
+    hold === "team" ? "active" : hold,
+    hold === "team",
+  );
+  const result = await (await request()).json();
+  expect(result.adminRequired).toBe(true);
+  expect((await request(action(result.binding))).status).toBe(403);
+  expect(lookup).not.toHaveBeenCalled();
+  expect(await post()).toMatchObject({ status: 409 });
+});
+test.each([
+  "UPDATE ghes_import_jobs SET archive_sha256='new'",
+  "UPDATE self_service_grants SET id='different' WHERE user_id='alice'",
+  "DELETE FROM migration_batch_items WHERE import_position=1",
+])("archive approvals cannot survive %s", async (sql) => {
+  const { request, action, id, post } = pausedArchive();
+  const { binding } = await (await request()).json();
+  expect((await request(action(binding))).status).toBe(200);
+  getDb().run(sql);
+  expect(admittedPeople(getMigration(id)!).size).toBe(0);
+  expect(await post()).toMatchObject({ status: 409 });
+});
+
+test("an administrator decision made during lookup takes precedence", async () => {
+  const fixture = pausedArchive(true, "active", false, () => fixture.approve());
+  const { binding } = await (await fixture.request()).json();
+  expect((await fixture.request(fixture.action(binding))).status).toBe(403);
+  expect(admittedPeople(getMigration(fixture.id)!).size).toBe(0);
+  expect(await fixture.post()).toEqual({ queued: true });
+});
+
+test("replacing retained bytes during GHES verification refuses approval", async () => {
+  const { request, action, id } = pausedArchive(true, "active", false, () =>
+    spyOn(docker, "hashArchive").mockResolvedValue("changed"),
+  );
+  const { binding } = await (await request()).json();
+  expect((await request(action(binding))).status).toBe(403);
+  expect(admittedPeople(getMigration(id)!).size).toBe(0);
+});
+
+test("a known team still prevents approval after reusable team mapping", async () => {
+  const { request, action, key } = pausedArchive(true, "active", true);
+  saveApprovedMapping({
+    targetApiUrl: "https://ghes.example/api/v3",
+    targetOrg: "dest",
+    sourceKind: "ghe-migrator:gitlab:team",
+    sourceIdentity: key,
+    targetLogin: "approved-team",
+  });
+  const result = await (await request()).json();
+  expect(result.people).toEqual([{ sourceIdentity: key, editable: false }]);
+  expect((await request(action(result.binding))).status).toBe(403);
+});
+
+test("the approved login persists through queued recovery and preparation only for the same job", async () => {
+  const { request, action, key, post, id } = pausedArchive();
+  const { binding } = await (await request()).json();
+  expect((await request(action(binding))).status).toBe(200);
+  expect(await post()).toEqual({ queued: true });
+  const db = getDb();
+  db.run("UPDATE migrations SET state='running' WHERE id!='blocker'");
+  db.run("UPDATE ghes_import_jobs SET phase='preparing',ghes_import_id='retained'");
+  configureOperatorJobPolicy();
+  expect(admittedPeople(getMigration(id)!).get(key)?.target).toBe("Existing");
+  expect((await request()).status).toBe(403);
+  db.run("UPDATE ghes_import_jobs SET archive_sha256='different'");
+  expect(admittedPeople(getMigration(id)!).size).toBe(0);
+});
+
+test.each([0, 1])(
+  "standalone approval preserves exporter source lock observation %i",
+  async (state) => {
+    const { request, action } = pausedArchive(false);
+    getDb().run("UPDATE ghes_import_jobs SET source_was_archived=?", [state]);
+    const { binding } = await (await request()).json();
+    expect((await request(action(binding))).status).toBe(200);
+    expect(getDb().query("SELECT source_was_archived FROM ghes_import_jobs").get()).toEqual({
+      source_was_archived: state,
+    });
+  },
+);
