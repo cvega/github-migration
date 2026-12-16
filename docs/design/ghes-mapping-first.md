@@ -69,7 +69,24 @@ or prepared records, an administrator must approve before mapping proceeds.
 After launch, use the admitted person decisions for that import, including
 restart and recovery. An archive identity outside the approved evidence still
 needs review. Dry-run results use the same review for the saved selection.
-Archive review is a separate entry point.
+Archive review uses the saved export as its selection.
+
+On an owned import paused before upload, **Review mappings** opens the people
+still unresolved in the retained export. Show the repositories and destination
+in the review. An operator with current View and migrate grants for every
+repository can look up an existing GHES account and **Approve for this
+migration** when complete archive evidence shows zero teams and the person is
+eligible under the destination policy. Administrator mappings take precedence.
+Unknown policy eligibility, missing suspended accounts, and exports with teams
+require an administrator.
+
+Approvals apply only to this owner, destination, exact import membership and
+archive checkpoint. A changed grant, membership or archive requires another
+review. When the final blocker clears, return to the import card and enable
+**Continue import**. The operator continues explicitly from the retained export,
+which is checked again before upload. Closing review keeps the import paused.
+Review never modifies a reusable mapping. A hold after upload or prepare keeps
+its existing continuation rules.
 
 ## Readiness
 
