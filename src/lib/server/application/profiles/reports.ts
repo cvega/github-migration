@@ -143,7 +143,12 @@ export async function submitProfileSelection(id: string, request: Request, local
       return operationResult({ error: "Migration not permitted" }, { status: 403 });
     const rejection = profileRejection(policy, grant, id);
     if (rejection) return rejection;
-    const batch = submitOwnBatch(locals.user.id, selection.data, policy?.policyPeople);
+    const batch = submitOwnBatch(
+      locals.user.id,
+      selection.data,
+      policy?.policyPeople,
+      policy?.roleSnapshot,
+    );
     return operationResult({ id: batch.batchId }, { status: 201 });
   } catch {
     return operationResult(

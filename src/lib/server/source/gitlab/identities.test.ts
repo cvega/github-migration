@@ -238,6 +238,10 @@ test("keeps visible records when a member row is malformed and a later page is f
     }
     return Response.json([]);
   });
+  expect(records?.gitLabRoles).toEqual({
+    kind: "at-least",
+    records: [{ sourceIdentity: mappingKey("https://gitlab.com/api/v4", "reader"), level: 5 }],
+  });
   expect(records?.people).toMatchObject({
     kind: "at-least",
     records: [{ login: "reader" }, { login: "exporter" }],
@@ -253,6 +257,7 @@ test("makes exhausted evidence unavailable and stops network requests at the cei
   expect(calls).toHaveLength(2);
   expect(records).toEqual({
     people: { kind: "unavailable", reason: "forbidden" },
+    gitLabRoles: { kind: "unavailable", reason: "forbidden" },
     teams: { kind: "unavailable", reason: "request-budget" },
     gitLabProjectShares: {
       levels: null,
@@ -406,6 +411,10 @@ test("keeps only visible increases over the strongest baseline on incomplete eff
           )
         : new Response(null, { status: 403 });
     return Response.json([]);
+  });
+  expect(records?.gitLabRoles).toEqual({
+    kind: "at-least",
+    records: [{ sourceIdentity: mappingKey("https://gitlab.com/api/v4", "direct"), level: 30 }],
   });
   expect(records?.gitLabProjectShares).toEqual({
     levels: [30],

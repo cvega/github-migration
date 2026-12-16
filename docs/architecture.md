@@ -208,7 +208,7 @@ dashboard recovers interrupted work and prunes retained history.
 | `target_visibility` | Allowed and preselected repository visibility | Scoped to one target connection and API instance |
 | `target_organizations` | Administrator-listed migration destinations | Organization logins belong to one target connection and API instance; listing grants no access |
 | `dry_run_results` | Completed API-only batch readiness checks | Owner-scoped selections with admitted nonsecret launch options, route and repository observations including project share status for reload and rerun |
-| `migrations` | One row per repository migration, including the admitted membership digest for owned shared imports | Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, configured target auth mode, request options, counts, and timestamps |
+| `migrations` | One row per repository migration, including the admitted membership digest for owned shared imports | Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, configured target auth mode, request options, private GitLab role observations bound to the admitted GHES project and profile run, counts, and timestamps |
 | `events` | Append-only migration event log | Replayed for SSE catch-up |
 | `ghes_import_jobs` | Durable exporter-to-GHES import state | Stores exporter identity, archive path and hash, missing Bitbucket team grants, ghe-migrator GUID, required team audit, source lock state, phase (including a shared import paused for mapping decisions), failure reason, and the appliance attempt and its acknowledged review stop |
 | `ghes_batch_grouping` | Grouping choice for eligible GHES batches | Saved with the first admitted member and retained until the last member is deleted |
@@ -219,7 +219,7 @@ dashboard recovers interrupted work and prunes retained history.
 | `profile_target_name_exceptions` | Resolved migration target names | One entry per completed-run repository whose target differs from its source leaf |
 | `profile_repos` | Repository analysis within a profile | Idempotent per run and repository; queried in filtered pages |
 | `profile_source_inventories` | Provider-neutral inventory summary | One normalized summary per profile run |
-| `profile_source_inventory_projects` | Source inventory projects | Ordered project rows with private identity evidence separate from public inventory |
+| `profile_source_inventory_projects` | Source inventory projects | Ordered projects with private identity evidence, including observed GitLab roles and project shares, separate from public inventory |
 | `profile_source_project_profiles` | Provider-specific project profiles | Stores normalized per-project profile payloads keyed to inventory rows |
 | `profile_repository_analysis_runs` | Repository analysis lifecycle and rollups | One nonterminal child run per completed GitHub profile |
 | `profile_repository_analysis_jobs` | Durable repository analysis queue | One leased job per selected repository and analysis run |

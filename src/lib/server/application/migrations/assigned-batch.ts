@@ -214,18 +214,24 @@ export async function assignedLaunch(
       policyPeople: policy?.policyPeople,
       assignedPeople: policy?.assignedPeople,
     }));
-    const batch = enqueueOwnedBatch(userId, requests, groupRepositories !== false, {
-      readSize: scope.readSize,
-      admit(batchId) {
-        revalidate();
-        recordAuditEvent({
-          actorUserId: userId,
-          action: "operator.batch.submitted",
-          resourceType: "batch",
-          resourceId: batchId,
-        });
+    const batch = enqueueOwnedBatch(
+      userId,
+      requests,
+      groupRepositories !== false,
+      {
+        readSize: scope.readSize,
+        admit(batchId) {
+          revalidate();
+          recordAuditEvent({
+            actorUserId: userId,
+            action: "operator.batch.submitted",
+            resourceType: "batch",
+            resourceId: batchId,
+          });
+        },
       },
-    });
+      policy?.roleSnapshot,
+    );
     reviews.consumeReview(reviewId);
     return operationResult({ id: batch.batchId }, { status: 201 });
   } catch (error) {
