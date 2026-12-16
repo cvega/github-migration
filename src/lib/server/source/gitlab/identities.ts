@@ -215,11 +215,14 @@ async function projectShares(
     return { levels: null, overlays };
   }
   const levels = parsed.data.map((row) => row.group_access_level);
-  if (!levels.length) return { levels, overlays: { kind: "exact" as const, records: [] } };
   // Missing baseline rows can make ordinary inherited access look like an overlay.
   if (incomplete) return { levels, overlays: incomplete };
   const evidence = new CollectionEvidence(unavailable);
+  // Neither an empty share list nor is_admin proves visibility of all invited groups.
+  // Even a complete traversal can only establish a lower bound.
+  evidence.markIncomplete();
   const overlays = new Map<string, Overlay>();
+  if (!levels.length) return { levels, overlays: evidence.observation(overlays) };
   await collectList(client, options, evidence, `${path}/members/all`, (entry) => {
     const member = projectMember.parse(entry);
     const previous = baseline.get(member.username) ?? 0;

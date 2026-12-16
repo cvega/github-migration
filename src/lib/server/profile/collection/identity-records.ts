@@ -68,6 +68,7 @@ const repositoryIdentitiesSchema = z
     people: collection(person),
     teams: collection(account),
     teamGrants: teamGrants.optional(),
+    // Absent on a GitLab record means permission evidence was unavailable.
     gitLabProjectShares: gitLabProjectShares.optional(),
   })
   .strict();

@@ -58,10 +58,15 @@ paid-tier endpoint can leave one metric unmeasured while the profile continues.
 For GitLab projects with visible group shares, the profiler privately records
 share access levels and users whose visible effective project role exceeds
 their strongest direct or namespace role. It reads effective members after
-identity collection using the remaining profile budget. Missing share metadata
-or incomplete baseline membership prevents a reliable comparison. A partial
-effective list retains confirmed increases as a lower bound. These observations
-do not change mapping coverage, predict archive contents or grant access.
+identity collection using the remaining profile budget. The profiler cannot
+verify visibility of every invited group, even for an administrator. It retains
+observed increases as a lower bound. An empty visible share list or an empty
+list of increases leaves the actual count unknown.
+
+Missing share metadata, incomplete baseline membership or an absent private
+`gitLabProjectShares` field means permission evidence is unavailable. These
+observations do not change mapping coverage, predict archive contents or
+grant access.
 
 Namespace rollups describe captured projects. Group-specific reads stay within
 the selected namespace. A group observation can apply to several projects,

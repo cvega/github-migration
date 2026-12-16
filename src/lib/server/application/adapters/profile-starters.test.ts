@@ -516,7 +516,7 @@ test("only the shared project records the effective Developer overlay privately"
   expect(shares.get("platform/api-1")).toEqual({
     levels: [30],
     overlays: {
-      kind: "exact",
+      kind: "at-least",
       records: [
         { sourceIdentity: mappingKey(client.apiUrl, "reader"), baseline: 20, effective: 30 },
       ],
@@ -524,7 +524,7 @@ test("only the shared project records the effective Developer overlay privately"
   });
   expect(shares.get("platform/api-2")).toEqual({
     levels: [],
-    overlays: { kind: "exact", records: [] },
+    overlays: { kind: "at-least", records: [] },
   });
   expect(requests.at(-1)).toBe("/projects/1/members/all");
   expect(JSON.stringify(getProfileDetail("run"))).not.toContain("gitLabProjectShares");

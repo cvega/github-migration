@@ -444,3 +444,35 @@ test("exhaustion after identity collection leaves known share levels with unknow
     overlays: { kind: "unavailable", reason: "request-budget" },
   });
 });
+
+test.each([false, undefined, true])(
+  "an empty visible share list cannot prove zero permission increases (is_admin=%s)",
+  async (is_admin) => {
+    const { records } = await collect((path) => {
+      if (path === "/user") return Response.json({ ...account("collector"), is_admin });
+      if (path === "/projects/7")
+        return Response.json({ ...sharedProject, shared_with_groups: [] });
+      return Response.json([]);
+    });
+    expect(records?.gitLabProjectShares).toEqual({
+      levels: [],
+      overlays: { kind: "at-least", records: [] },
+    });
+    expect(records?.people.kind).toBe("exact");
+    expect(records?.teams.kind).toBe("exact");
+  },
+);
+
+test("a visible share and a complete page of visible members cannot rule out hidden increases", async () => {
+  const { records } = await collect((path) => {
+    if (path === "/user") return Response.json(account("collector"));
+    if (path === "/projects/7") return Response.json(sharedProject);
+    if (path.endsWith("/members/all"))
+      return Response.json([{ username: "reader", state: "active", access_level: 20 }]);
+    return Response.json([]);
+  });
+  expect(records?.gitLabProjectShares).toEqual({
+    levels: [30],
+    overlays: { kind: "at-least", records: [] },
+  });
+});
