@@ -17,6 +17,7 @@ import {
   insertGhesImportJob,
 } from "../database/import-jobs";
 import { insertMigration, resetMigration, updateMigrationState } from "../database/migrations";
+import { emptyGitLabRoles } from "../database/saved-destination.fixture";
 import { migrateStore } from "../database/schema";
 import { exporterHostOverride } from "../exporters/source-host";
 import { ExporterOwnershipError, type ExporterWorker } from "../exporters/worker";
@@ -93,7 +94,7 @@ function harness(
   record.sourceProvider = provider;
   record.sourceRepo = sourceRepo;
   record.requestOptions = JSON.stringify(options);
-  insertMigration(record);
+  insertMigration(record, true, emptyGitLabRoles(record));
   const calls: string[] = [];
   const archivePath = join(scratch, `${id}.tar.gz`);
   writeFileSync(archivePath, privateArchive);

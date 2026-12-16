@@ -2,6 +2,7 @@ import { z } from "zod";
 import { teamSlug } from "$lib/migrate/ghes-decisions";
 import { CollectionEvidence } from "$lib/server/core/http/collection-evidence";
 import type { ApiQuery } from "$lib/server/core/http/path";
+import { gitLabPermissionLabels as permissionLabels } from "$lib/source/gitlab-permissions";
 import { mappingKey } from "$lib/source/mapping-key";
 import { collectPersonStates, type SourcePersonState } from "$lib/source/person-state";
 import type { NumericObservation } from "$lib/source/types";
@@ -54,17 +55,6 @@ const issue = z.object({
 const note = z.object({ author: user.nullable() });
 const commit = z.object({ id: z.string().regex(/^[0-9a-f]+$/i) });
 const authenticatedUser = user.extend({ is_admin: z.boolean().optional() });
-
-// gl-exporter v1.7.17 ProjectExporter::PERMISSION_MAP.
-const permissionLabels = new Map([
-  [5, "Read"],
-  [10, "Read"],
-  [15, "Read"],
-  [20, "Triage"],
-  [30, "Write"],
-  [40, "Maintain"],
-  [50, "Admin"],
-]);
 
 function unavailable(error: unknown): Unavailable {
   if (error instanceof z.ZodError) return { kind: "unavailable", reason: "malformed" };
