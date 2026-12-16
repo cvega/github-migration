@@ -12,12 +12,12 @@ import { groupedImportProvider } from "$lib/source-provider";
 import { probeGhesName, probeSourceRepository } from "../adapters/repository-probes";
 import { classifyGhesPeople } from "../identity-mappings/classify-people";
 import { operationResult } from "../operation-result";
-import { undecidedTeams } from "./profile-decisions";
+import { admittedPeople, undecidedTeams } from "./profile-decisions";
 
 type Profile = ReturnType<typeof selectedRepositoryProfiles>[number];
-type People = Awaited<ReturnType<typeof classifyGhesPeople>>["people"];
+type Decisions = Map<string, ReturnType<typeof admittedPeople>["people"][number]>;
 
-function peopleCheck(profile: Profile | undefined, decisions: Map<string, People[number]>) {
+function peopleCheck(profile: Profile | undefined, decisions: Decisions) {
   const people = profile?.identities?.people;
   let missing = 0;
   let lookupUnavailable = false;
@@ -25,7 +25,12 @@ function peopleCheck(profile: Profile | undefined, decisions: Map<string, People
     for (const record of people.records) {
       const person = decisions.get(record.sourceIdentity);
       if (!person || person.result === "unavailable") lookupUnavailable = true;
-      else if (person.result !== "approved" && person.result !== "ghost" && !person.policySuspended)
+      else if (
+        person.result !== "assigned" &&
+        person.result !== "approved" &&
+        person.result !== "ghost" &&
+        !person.policySuspended
+      )
         missing++;
     }
   }
@@ -65,7 +70,7 @@ function profileChecks(
   profile: Profile | undefined,
   policy: ReturnType<typeof targetVisibility>,
   requested: NonNullable<BatchMigrationRequest["targetRepoVisibility"]>,
-  decisions: Map<string, People[number]>,
+  decisions: Decisions,
   missingTeams: Set<string>,
 ) {
   const observed = profile?.identities?.teams;
@@ -116,6 +121,7 @@ export async function repositoryReadiness(
   api: string,
   runs: ProfileRunSelection | undefined,
   revalidate: () => void,
+  assigned?: Map<string, string>,
 ) {
   const provider = groupedImportProvider(body.sourceProvider ?? "github", target.platform, api);
   if (!provider)
@@ -143,15 +149,10 @@ export async function repositoryReadiness(
   });
   revalidate();
   if (initial !== approvals()) throw new Error("Mapping decisions changed");
-  const decisions = new Map(people.map((person) => [person.sourceIdentity, person]));
-  const { teams: missingTeams } = undecidedTeams(
-    target.apiUrl,
-    org,
-    provider,
-    api,
-    selected,
-    bound,
-  );
+  const evidence = undecidedTeams(target.apiUrl, org, provider, api, selected, bound);
+  const missingTeams = evidence.teams;
+  const admitted = admittedPeople(people, evidence.teamFree, assigned);
+  const decisions = new Map(admitted.people.map((person) => [person.sourceIdentity, person]));
   const policy = targetVisibility(target);
   const requested = body.targetRepoVisibility ?? policy.preselected;
   const repositories = probes.map((probe) => {

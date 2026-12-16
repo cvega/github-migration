@@ -32,7 +32,12 @@ import { profileSelectionError } from "$lib/server/profile/selection";
 import { sourceEditionLabel } from "$lib/source/editions";
 import { supportsGroupedImports } from "$lib/source-provider";
 import { type OperationResult, operationResult } from "../operation-result";
-import { assignedDryRunScope, assignedLaunch, assignedPreview } from "./assigned-batch";
+import {
+  assignedDryRunScope,
+  assignedLaunch,
+  assignedPreview,
+  checkedSelection,
+} from "./assigned-batch";
 import { repositoryReadiness } from "./dry-run";
 import { profileDecisions } from "./profile-decisions";
 
@@ -97,8 +102,36 @@ async function prepareBatch(input: Record<string, unknown>) {
   return { body };
 }
 
-export function previewAssignedBatch(userId: string, input: Record<string, unknown>) {
-  return assignedPreview(userId, input, dependencies.targetAdministrationError);
+export async function previewAssignedBatch(locals: App.Locals, input: Record<string, unknown>) {
+  const userId = locals.user!.id;
+  const check = dependencies.targetAdministrationError;
+  if (!("resultId" in input)) return assignedPreview(userId, input, check);
+  try {
+    const { resultId, ...fields } = input;
+    if (
+      typeof resultId !== "string" ||
+      Object.keys(fields).some((k) => !["review", "reviewId", "person"].includes(k))
+    )
+      throw new Error("Invalid review");
+    const { scope, context } = resultContext(resultId, locals);
+    const { selection } = scope;
+    if (!("projects" in selection)) throw new Error("Invalid selection");
+    const preview = await assignedPreview(userId, { ...selection, ...fields }, check, context);
+    if (!("reviewId" in preview.data) || !preview.data.reviewId) return preview;
+    const { saved, approvals, revalidate } = checkedSelection(
+      userId,
+      { ...selection, reviewId: preview.data.reviewId },
+      context,
+    );
+    if (!saved) throw new Error("Review unavailable");
+    const observations = await probeSelection(scope, revalidate, approvals);
+    revalidate();
+    if (!("repositories" in observations.data)) throw new Error("Checks unavailable");
+    saved.repositories = observations.data.repositories;
+    return operationResult({ ...preview.data, result: sizedResult(scope, saved.repositories) });
+  } catch {
+    return operationResult({ error: "Review mappings again." }, { status: 403 });
+  }
 }
 
 export async function previewBatch(input: Record<string, unknown>) {
@@ -143,6 +176,7 @@ async function admitBatch(
   locals: App.Locals,
   input: Record<string, unknown>,
   resultAdmission?: {
+    id: string;
     validate(): void;
     readSize: NonNullable<Parameters<typeof planGhesImports>[1]>;
   },
@@ -152,7 +186,7 @@ async function admitBatch(
       locals.user.id,
       input,
       dependencies.targetAdministrationError,
-      resultAdmission?.validate,
+      resultAdmission,
     );
   const prepared = await prepareBatch(input);
   if ("failure" in prepared) return prepared.failure;
@@ -230,7 +264,7 @@ function dryRunScope(input: Record<string, unknown>, operator?: string) {
   return { body, runs: body.profileRunId, binding: JSON.stringify(body), selection };
 }
 
-function resultRoute(body: BatchMigrationRequest) {
+function resultRoute({ body, runs, selection }: StoredScope) {
   const target = requireMigrationTargetProfile(body.targetProfileId);
   if (targetListError(target, body.targetOrg)) throw new Error("Target unavailable");
   return JSON.stringify([
@@ -240,6 +274,10 @@ function resultRoute(body: BatchMigrationRequest) {
     target.apiUrl,
     target.id,
     body.targetOrg,
+    // Assigned projects resolve to the current profile. Never substitute a newer run for a saved result.
+    ...(runs instanceof Map
+      ? [Bun.SHA256.hash(JSON.stringify([selection, [...runs]]), "hex")]
+      : []),
   ]);
 }
 
@@ -249,7 +287,7 @@ function storedSelection(id: string, locals: App.Locals) {
     saved.selection,
     locals?.user?.role === "operator" ? locals.user.id : undefined,
   );
-  if ("failure" in scope || saved.route !== resultRoute(scope.body))
+  if ("failure" in scope || saved.route !== resultRoute(scope))
     throw new Error("Selection changed");
   const items = normalizedBatchRequests(scope.body);
   if (
@@ -264,7 +302,7 @@ function storedSelection(id: string, locals: App.Locals) {
   return { scope, repositories: saved.repositories };
 }
 
-type StoredScope = ReturnType<typeof storedSelection>["scope"];
+type StoredScope = Exclude<ReturnType<typeof dryRunScope>, { failure: unknown }>;
 
 function boundSize(runs: StoredScope["runs"]): NonNullable<Parameters<typeof planGhesImports>[1]> {
   return (provider, api, path) =>
@@ -327,49 +365,90 @@ function launchEvidence(scope: StoredScope) {
   ]);
 }
 
-async function launchDryRun(input: Record<string, unknown>, locals: App.Locals) {
-  const denied = () =>
-    operationResult(
-      { error: "Migration unavailable for this dry run. Check access and run the checks again." },
-      { status: 403 },
-    );
-  const { resultId, migrate } = input;
+function resultContext(id: string, locals: App.Locals) {
+  const initial = storedSelection(id, locals);
+  const evidence = ({ scope, repositories }: typeof initial) =>
+    JSON.stringify([scope.selection, repositories, launchEvidence(scope)]);
+  const binding = evidence(initial);
+  const validate = () => {
+    if (evidence(storedSelection(id, locals)) !== binding)
+      throw new Error("Dry run selection changed");
+  };
+  return { ...initial, context: { id, validate } };
+}
+
+function probeSelection(
+  scope: StoredScope,
+  revalidate: () => void,
+  approvals?: Map<string, string>,
+) {
+  const { body, runs } = scope;
+  return repositoryReadiness(
+    body,
+    requireMigrationTargetProfile(body.targetProfileId),
+    resolveEffectiveSourceApiUrl(body),
+    runs,
+    revalidate,
+    approvals,
+  );
+}
+
+function reviewedResult(
+  operator: string | undefined,
+  scope: StoredScope,
+  reviewId: unknown,
+  context: ReturnType<typeof resultContext>["context"],
+) {
+  if (!operator || typeof reviewId !== "string" || !("projects" in scope.selection))
+    throw new Error("Invalid review");
+  const review = checkedSelection(operator, { ...scope.selection, reviewId }, context);
+  if (!review.saved?.repositories) throw new Error("Refresh review");
+  return {
+    rows: review.saved.repositories,
+    approvals: review.approvals,
+    context: { id: context.id, validate: review.revalidate },
+  };
+}
+
+function launchSelection(input: Record<string, unknown>, locals: App.Locals) {
+  const { resultId, migrate, reviewId } = input;
   if (
     typeof resultId !== "string" ||
     (migrate !== "ready" && migrate !== "all") ||
-    Object.keys(input).length !== 3
+    Object.keys(input).some((k) => !["resultId", "migrate", "selectionKey", "reviewId"].includes(k))
   )
-    return denied();
+    throw new Error("Invalid launch");
+  const { scope, repositories: saved, context } = resultContext(resultId, locals);
+  const operator = locals?.user?.role === "operator" ? locals.user.id : undefined;
+  // A reviewed subset uses the refreshed observations but must pass its own mapping checks.
+  const review =
+    "reviewId" in input ? reviewedResult(operator, scope, reviewId, context) : undefined;
+  const rows = review?.rows ?? saved;
+  const approvals = migrate === "all" ? review?.approvals : undefined;
+  const { repositories, selectionKey } = sizedResult(scope, rows);
+  if (input.selectionKey !== selectionKey) throw new Error("Selection changed");
+  const ready = new Set(repositories.filter((r) => r.status === "ready").map((r) => r.targetRepo));
+  if (!ready.size || (migrate === "all" && ready.size !== repositories.length))
+    throw new Error("Not ready");
+  const selection = readySelection(scope, ready);
+  const subset = dryRunScope(selection, operator);
+  if ("failure" in subset) throw new Error("Invalid subset");
+  return {
+    subset,
+    selection: { ...selection, ...(approvals && { reviewId }) },
+    context: review?.context ?? context,
+    approvals,
+  };
+}
+
+async function launchDryRun(input: Record<string, unknown>, locals: App.Locals) {
   try {
-    const resolve = () => storedSelection(resultId, locals);
-    const { scope, repositories: saved } = resolve();
-    const { repositories, selectionKey } = sizedResult(scope, saved);
-    if (input.selectionKey !== selectionKey) return denied();
-    const ready = new Set(
-      repositories.filter((r) => r.status === "ready").map((r) => r.targetRepo),
-    );
-    if (!ready.size || (migrate === "all" && ready.size !== repositories.length)) return denied();
-    const selection = readySelection(scope, ready);
-    const binding = launchEvidence(scope);
-    const validate = () => {
-      if (launchEvidence(resolve().scope) !== binding) throw new Error("Dry run selection changed");
-    };
-    const operator = locals?.user?.role === "operator" ? locals.user.id : undefined;
-    const subset = dryRunScope(selection, operator);
-    if ("failure" in subset || (await dependencies.targetAdministrationError(subset.body)))
-      return denied();
-    validate();
-    const { body, runs } = subset;
-    const checks = await repositoryReadiness(
-      body,
-      requireMigrationTargetProfile(body.targetProfileId),
-      resolveEffectiveSourceApiUrl(body),
-      runs,
-      () => {
-        if (resolve().scope.binding !== scope.binding) throw new Error("Dry run selection changed");
-      },
-    );
-    validate();
+    const { subset, selection, context, approvals } = launchSelection(input, locals);
+    if (await dependencies.targetAdministrationError(subset.body))
+      throw new Error("Target unavailable");
+    context.validate();
+    const checks = await probeSelection(subset, context.validate, approvals);
+    context.validate();
     if (
       !("repositories" in checks.data) ||
       checks.data.repositories.some((r) => r.status !== "ready")
@@ -378,12 +457,12 @@ async function launchDryRun(input: Record<string, unknown>, locals: App.Locals) 
         { error: "Readiness changed. Run the dry run again." },
         { status: 409 },
       );
-    return await admitBatch(locals, selection, {
-      validate,
-      readSize: boundSize(runs),
-    });
+    return await admitBatch(locals, selection, { ...context, readSize: boundSize(subset.runs) });
   } catch {
-    return denied();
+    return operationResult(
+      { error: "Migration unavailable for this dry run. Check access and run the checks again." },
+      { status: 403 },
+    );
   }
 }
 
@@ -412,7 +491,21 @@ export function loadDryRun(id: string, locals: App.Locals) {
     imports =
       plan?.imports.map((group) => group.repositories.map((row) => row.targetRepo!)) ?? null;
   }
-  return { id, repositories, selectionKey, source, targetOrg, imports };
+  return {
+    id,
+    repositories,
+    selectionKey,
+    source,
+    targetOrg,
+    imports,
+    assignedPath:
+      "target" in scope
+        ? {
+            source: `${source} · ${new URL(sourceApiUrl).host}`,
+            destination: `${new URL(scope.target.webUrl).hostname} / ${targetOrg}`,
+          }
+        : undefined,
+  };
 }
 
 export async function dryRunBatch(input: Record<string, unknown>, locals: App.Locals) {
@@ -429,22 +522,16 @@ export async function dryRunBatch(input: Record<string, unknown>, locals: App.Lo
         : dryRunScope(input, operator);
     const scope = resolve();
     if ("failure" in scope) return scope.failure;
-    const { body, runs, binding, selection } = scope;
-    const target = requireMigrationTargetProfile(body.targetProfileId);
-    const api = resolveEffectiveSourceApiUrl(body);
-    const route = resultRoute(body);
+    const { body, binding, selection } = scope;
+    const route = resultRoute(scope);
     const revalidate = () => {
       const current = resolve();
-      if (
-        "failure" in current ||
-        current.binding !== binding ||
-        resultRoute(current.body) !== route
-      )
+      if ("failure" in current || current.binding !== binding || resultRoute(current) !== route)
         throw new Error("Dry run selection changed");
     };
     if (await dependencies.targetAdministrationError(body)) return denied();
     revalidate();
-    const result = await repositoryReadiness(body, target, api, runs, revalidate);
+    const result = await probeSelection(scope, revalidate);
     revalidate();
     if (!("repositories" in result.data)) return result;
     const id = saveDryRun(locals?.user?.id ?? null, selection, route, result.data.repositories);

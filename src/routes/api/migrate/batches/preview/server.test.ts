@@ -1480,3 +1480,138 @@ test.each(["map", "create", "at-least", "unavailable"] as const)(
     expect(safe.people[0].editable).toBe(true);
   },
 );
+
+async function resultReview() {
+  const { projects, reviewId: wizard } = await openReview();
+  getDb().run(
+    "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility','private')",
+  );
+  const { id: resultId, repositories } = await (
+    await dryRun(event({ projects }, "operator"))
+  ).json();
+  expect(repositories[0].people.missing).toBe(1);
+  const response = await preview(event({ resultId, review: true }, "operator"));
+  expect(response.status).toBe(200);
+  const { reviewId, people } = await response.json();
+  expect(people[0].editable).toBe(true);
+  return { resultId, reviewId, projects, wizard };
+}
+
+test("dry run review only admits the owned, refreshed full selection through assigned launch", async () => {
+  using _directory = reviewDirectory();
+  using source = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+  using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+  const { resultId, reviewId, projects, wizard } = await resultReview();
+  const review = { resultId, reviewId };
+  const repeated = await (await dryRun(event({ resultId }, "operator"))).json();
+  for (const selection of [
+    { ...review, projects },
+    { projects, reviewId },
+    { resultId, reviewId: wizard },
+    { ...review, resultId: repeated.id },
+  ]) {
+    expect((await preview(event({ ...selection, person }, "operator"))).status).toBe(403);
+  }
+  expect((await preview(event({ ...review, person }, "operator", "other"))).status).toBe(403);
+  expect((await preview(event({ ...review, person }, "operator"))).status).toBe(200);
+  const refresh = async () => (await (await preview(event(review, "operator"))).json()).result;
+  source.mockResolvedValueOnce("unreadable");
+  const partial = await refresh();
+  expect(partial.repositories.map((r: { status: string }) => r.status)).toEqual([
+    "blocked",
+    "ready",
+  ]);
+  const launch = (input: object) =>
+    start(event({ ...review, migrate: "all", ...input }, "operator"));
+  expect((await launch({ selectionKey: partial.selectionKey, migrate: "ready" })).ok).toBe(false);
+  const { selectionKey, repositories } = await refresh();
+  expect(repositories.every((r: { status: string }) => r.status === "ready")).toBe(true);
+  expect(savedDryRun(resultId, "operator").repositories[0]?.people.missing).toBe(1);
+  expect((await launch({ resultId: repeated.id, selectionKey })).status).toBe(403);
+  expect((await launch({ selectionKey, reviewId: wizard })).status).toBe(403);
+  expect((await launch({ selectionKey, migrate: "ready" })).ok).toBe(false);
+  source.mockResolvedValueOnce("unreadable");
+  expect((await launch({ selectionKey })).ok).toBe(false);
+  expect(getDb().query("SELECT id FROM migrations").all()).toEqual([]);
+  configureOperatorJobPolicy();
+  const executor = getRegisteredMigrationExecutor({ ...request, targetPlatform: "ghes" });
+  using run = spyOn(executor, "run").mockImplementation(async ({ id }) => ({
+    ...getMigration(id!)!,
+    state: "succeeded",
+  }));
+  expect((await launch({ selectionKey })).status).toBe(201);
+  await Bun.sleep(0);
+  expect(run).toHaveBeenCalledTimes(1);
+  const jobs = getDb().query<{ id: string }, []>("SELECT id FROM migrations").all();
+  expect(jobs).toHaveLength(2);
+  for (const { id } of jobs)
+    expect(JSON.parse(getMigration(id)!.requestOptions!)).toMatchObject({
+      assignedPeople: [[sourceIdentity, "Elsewhere"]],
+    });
+  expect((await launch({ selectionKey })).status).toBe(403);
+});
+
+test("dry run approval rechecks result ownership inside account lookup", async () => {
+  using _source = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+  using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+  let move = false;
+  using _directory = reviewDirectory((login) => {
+    if (move) getDb().run("UPDATE dry_run_results SET owner='other'");
+    return login;
+  });
+  const { resultId, reviewId } = await resultReview();
+  move = true;
+  expect((await preview(event({ resultId, reviewId, person }, "operator"))).status).toBe(403);
+  expect(
+    getDb().query("SELECT id FROM audit_events WHERE action='operator.person.approved'").all(),
+  ).toEqual([]);
+});
+
+test("dry run review keeps team and suspended-account blockers visible", async () => {
+  using _source = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+  using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+  using _lookup = emptyDirectory();
+  const projects = assignedProjects();
+  savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "suspended");
+  getDb().run(
+    "UPDATE profile_source_inventory_projects SET identities=json_set(identities,'$.teams.records',json(?))",
+    [
+      JSON.stringify([
+        { sourceIdentity: mappingKey(request.sourceApiUrl, "team"), displayName: "team" },
+      ]),
+    ],
+  );
+  const { id: resultId } = await (await dryRun(event({ projects }, "operator"))).json();
+  const { reviewId, people, result } = await (
+    await preview(event({ resultId, review: true }, "operator"))
+  ).json();
+  expect(people).toMatchObject([{ editable: false, result: "needs-suspended-account" }]);
+  expect(result.repositories[0]).toMatchObject({
+    status: "blocked",
+    teams: { missing: 1 },
+    people: { missing: 1 },
+  });
+  expect((await preview(event({ resultId, reviewId, person }, "operator"))).status).toBe(403);
+});
+
+test("dry run approval defers to admin mappings and refuses replaced profile runs", async () => {
+  using _source = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+  using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+  using _directory = reviewDirectory();
+  const { resultId, reviewId } = await resultReview();
+  const review = { resultId, reviewId };
+  expect((await preview(event({ ...review, person }, "operator"))).status).toBe(200);
+  saveApprovedMapping({
+    targetApiUrl: "https://ghes.example.com/api/v3",
+    targetOrg: "other",
+    sourceKind: "ghe-migrator:gitlab",
+    sourceIdentity,
+    targetLogin: "adminChoice",
+  });
+  expect(await (await preview(event(review, "operator"))).json()).toMatchObject({
+    people: [{ result: "approved", editable: false, targetLogin: "adminChoice" }],
+  });
+  evidence("zzz", request.repos[0], "active");
+  expect((await preview(event(review, "operator"))).status).toBe(403);
+  expect((await preview(event({ resultId, review: true }, "operator"))).status).toBe(403);
+});

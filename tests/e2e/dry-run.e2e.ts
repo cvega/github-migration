@@ -21,7 +21,7 @@ for (const width of [1280, 390]) {
 		await page.route("**/dry-run/__data.json*", async (route) => {
 			const url = route.request().url();
 			const id = url.includes("/second/") ? "second" : "first";
-			const data = { id, selectionKey: id, source: "Bitbucket Data Center", targetOrg: "engineering", imports: [[names[0]], [names[1]], names.slice(2)],
+			const data = { assignedPath: id === "first" ? { source: "Bitbucket Data Center · bitbucket.example", destination: "ghes.example / engineering" } : undefined, id, selectionKey: id, source: "Bitbucket Data Center", targetOrg: "engineering", imports: [[names[0]], [names[1]], names.slice(2)],
 				repositories: id === "first" ? repositories : repositories.map(row => ({ ...row, ...ready })),
 			};
 			const response = await route.fetch();
@@ -55,6 +55,50 @@ for (const width of [1280, 390]) {
 		await expand.focus();
 		await page.keyboard.press("Enter");
 		await expect(page.getByText("PLATFORM/billing-ui")).toBeVisible();
+		const review = page.getByRole("button", { name: "Review mappings" });
+		const person = { sourceIdentity: "identity", login: "source", editable: true, result: "needs-choice" };
+		let approved = false;
+		const refreshed = repositories.map(row => ({ ...row, ...ready }));
+		await page.route("**/api/migrate/batches/preview", async route => {
+			const body = route.request().postDataJSON();
+			expect(body.resultId).toBe("first");
+			expect(body.projects).toBeUndefined();
+			if (body.review) expect(body.reviewId).toBeUndefined();
+			else expect(body.reviewId).toBe("review");
+			if (body.person) {
+				expect(body.person.login).toBe("existing");
+				approved = body.person.action === "approve";
+				return route.fulfill({ json: { candidate: { login: "existing" } } });
+			}
+			await route.fulfill({ json: {
+				reviewId: "review", decisions: { message: approved ? null : "1 person needs a decision" },
+				people: [approved ? { ...person, result: "assigned", targetLogin: "existing" } : person],
+				result: { repositories: approved ? refreshed : repositories, selectionKey: "changed" },
+			} });
+		});
+		await review.focus();
+		await page.keyboard.press("Enter");
+		const dialog = page.getByRole("dialog");
+		await expect(dialog.getByText(/ghes.example/)).toBeVisible();
+		await dialog.getByText("Selected repositories (4)").click();
+		await expect(dialog.getByText(/internal-platform/)).toBeVisible();
+		await dialog.getByRole("button", { name: "Change" }).click();
+		await dialog.getByLabel("Existing GHES login").fill("existing");
+		await page.keyboard.press("Enter");
+		await expect(dialog.getByText("Map to @existing")).toBeVisible();
+		expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+		if (process.env.IMPORTS_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.IMPORTS_SCREENSHOT_DIR}/review-${width}.png` });
+		await dialog.getByRole("button", { name: "Approve for this migration" }).click();
+		await expect(page.getByText("4 of 4 repositories are ready")).toBeVisible();
+		await expect(review).toBeFocused();
+		if (process.env.IMPORTS_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.IMPORTS_SCREENSHOT_DIR}/approved-${width}.png`, fullPage: true });
+		await page.route("**/api/migrate/batches", async route => {
+			expect(route.request().postDataJSON()).toEqual({ resultId: "first", selectionKey: "changed", reviewId: "review", migrate: "all" });
+			await route.fulfill({ status: 403 });
+		});
+		await page.getByRole("button", { name: "Migrate all 4" }).click();
+		await expect(page.getByRole("button", { name: "Review mappings again" })).toBeVisible();
+		await expect(page.getByText("2 of 4 repositories are ready")).toBeVisible();
 		const rerun = page.getByRole("button", { name: "Dry run again" });
 		await page.route("**/api/migrate/batches/dry-run", route => route.fulfill({ status: 403 }));
 		await rerun.click();
@@ -65,6 +109,7 @@ for (const width of [1280, 390]) {
 		});
 		await rerun.click();
 		await expect(page).toHaveURL(/\/second\/dry-run$/);
+		await expect(review).toHaveCount(0);
 		await expect(page.getByText("4 of 4 repositories are ready")).toBeVisible();
 		await page.route("**/api/migrate/batches", async route => {
 			expect(route.request().postDataJSON()).toEqual({ resultId: "second", migrate: "all", selectionKey: "second" });
