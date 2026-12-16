@@ -238,6 +238,27 @@ describe("profile source inventories", () => {
     });
   });
 
+  test("rejects GitLab share evidence on a Bitbucket profile", () => {
+    const provider = "bitbucket-server";
+    const sourceApiUrl = "https://bb.example.com/rest/api/1.0";
+    createProfileRun({ id: "bb", org: "PC", sourceProvider: provider, sourceApiUrl });
+    const project = { ...inventory().projects[0]!, provider, path: "PC/api" } as const;
+    const record: RepositoryIdentities = {
+      people: unavailable,
+      teams: unavailable,
+      gitLabProjectShares: { levels: [30], overlays: unavailable },
+    };
+    expect(() =>
+      saveProfileInventory(
+        "bb",
+        inventory({ provider, sourceApiUrl, namespace: "PC", projects: [project] }),
+        undefined,
+        new Map([[project.sourceId, record]]),
+      ),
+    ).toThrow("gitLabProjectShares");
+    expect(getProfileRepositoryIdentities("bb")).toEqual([]);
+  });
+
   test("keeps team grants in private repository records and validates their stored permission", () => {
     const provider = "bitbucket-server";
     const sourceApiUrl = "https://bb.example.com/rest/api/1.0";

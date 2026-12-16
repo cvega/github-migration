@@ -254,6 +254,10 @@ test("makes exhausted evidence unavailable and stops network requests at the cei
   expect(records).toEqual({
     people: { kind: "unavailable", reason: "forbidden" },
     teams: { kind: "unavailable", reason: "request-budget" },
+    gitLabProjectShares: {
+      levels: null,
+      overlays: { kind: "unavailable", reason: "request-budget" },
+    },
   });
 });
 
@@ -332,3 +336,111 @@ test.each([
     });
   },
 );
+
+const sharedProject = {
+  ...project,
+  issues_enabled: false,
+  merge_requests_enabled: false,
+  shared_with_groups: [{ group_access_level: 30 }],
+};
+
+test.each([
+  ["missing", undefined, "not-reported"],
+  ["malformed", [{}], "malformed"],
+] as const)(
+  "keeps %s share metadata separate from identity coverage",
+  async (_, shared_with_groups, reason) => {
+    const { records, calls } = await collect((path) => {
+      if (path === "/user") return Response.json(account("exporter"));
+      if (path === "/projects/7") return Response.json({ ...sharedProject, shared_with_groups });
+      return Response.json([]);
+    });
+    expect(records?.gitLabProjectShares).toEqual({
+      levels: null,
+      overlays: { kind: "unavailable", reason },
+    });
+    expect(records?.teams.kind).toBe("exact");
+    expect(records?.people.kind).toBe("exact");
+    expect(calls.some((url) => url.pathname.endsWith("/projects/7/members/all"))).toBeFalse();
+  },
+);
+
+test.each(["/projects/7/members", "/groups/org%2Fdev/members/all", "/projects/7/members/all"])(
+  "does not infer a zero or an overlay when %s is forbidden",
+  async (denied) => {
+    const { records } = await collect((path) => {
+      if (path === "/user") return Response.json(account("exporter"));
+      if (path === "/projects/7") return Response.json(sharedProject);
+      if (path === denied) return new Response(null, { status: 403 });
+      if (path === "/projects/7/members/all")
+        return Response.json([{ username: "reader", access_level: 30 }]);
+      return Response.json([]);
+    });
+    expect(records?.gitLabProjectShares).toEqual({
+      levels: [30],
+      overlays: { kind: "unavailable", reason: "forbidden" },
+    });
+    if (denied === "/projects/7/members/all") {
+      expect(records?.people.kind).toBe("exact");
+      expect(records?.teams.kind).toBe("exact");
+    }
+  },
+);
+
+test("keeps only visible increases over the strongest baseline on incomplete effective pages", async () => {
+  const { records } = await collect((path, page) => {
+    if (path === "/user") return Response.json(account("exporter"));
+    if (path === "/projects/7") return Response.json(sharedProject);
+    if (path === "/projects/7/members")
+      return Response.json([{ username: "direct", access_level: 30 }]);
+    if (path.startsWith("/groups/"))
+      return Response.json([{ username: "direct", state: "active", access_level: 20 }]);
+    if (path === "/projects/7/members/all")
+      return page === "1"
+        ? Response.json(
+            [
+              { username: "direct", access_level: 30 },
+              { username: "shared", access_level: 20 },
+            ],
+            { headers: { "X-Next-Page": "2" } },
+          )
+        : new Response(null, { status: 403 });
+    return Response.json([]);
+  });
+  expect(records?.gitLabProjectShares).toEqual({
+    levels: [30],
+    overlays: {
+      kind: "at-least",
+      records: [
+        {
+          sourceIdentity: mappingKey("https://gitlab.com/api/v4", "shared"),
+          baseline: 0,
+          effective: 20,
+        },
+      ],
+    },
+  });
+  expect(records?.people).toMatchObject({
+    kind: "exact",
+    records: [{ login: "direct" }, { login: "exporter" }],
+  });
+});
+
+test("exhaustion after identity collection leaves known share levels with unknown impact", async () => {
+  const { records, calls } = await collect(
+    (path) => {
+      if (path === "/user") return Response.json(account("exporter"));
+      if (path === "/projects/7") return Response.json(sharedProject);
+      return Response.json([]);
+    },
+    undefined,
+    5,
+  );
+  expect(calls).toHaveLength(5);
+  expect(records?.people.kind).toBe("exact");
+  expect(records?.teams.kind).toBe("exact");
+  expect(records?.gitLabProjectShares).toEqual({
+    levels: [30],
+    overlays: { kind: "unavailable", reason: "request-budget" },
+  });
+});

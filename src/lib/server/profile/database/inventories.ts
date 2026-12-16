@@ -25,7 +25,7 @@ import {
 import { withIdentityCounts } from "../collection/identity-counts";
 import {
   type RepositoryIdentities,
-  repositoryIdentitiesSchema,
+  repositoryIdentitySchemas,
 } from "../collection/identity-records";
 import { repositoryNamespace } from "./namespace";
 import { failProfileRun, getProfileRun, setProfileRunApiCalls } from "./runs";
@@ -185,7 +185,9 @@ function replaceInventoryProjects(
     if (providerDetails !== project.providerDetails) project.providerDetails = providerDetails;
     const records = identities?.get(project.sourceId);
     insertProject.run({
-      $identities: records ? JSON.stringify(repositoryIdentitiesSchema.parse(records)) : null,
+      $identities: records
+        ? JSON.stringify(repositoryIdentitySchemas[parsed.provider].parse(records))
+        : null,
       $run_id: runId,
       $position: position,
       $source_id: project.sourceId,
@@ -241,7 +243,7 @@ export function profiledTeamGrants(
     `${project}/${repo}`,
   );
   return row?.identities
-    ? repositoryIdentitiesSchema.parse(JSON.parse(row.identities)).teamGrants
+    ? repositoryIdentitySchemas["bitbucket-server"].parse(JSON.parse(row.identities)).teamGrants
     : undefined;
 }
 
@@ -290,12 +292,16 @@ export function selectedRepositoryProfiles(
   ).map(({ identities, ...row }) => ({
     ...row,
     identities:
-      identities === null ? null : repositoryIdentitiesSchema.parse(JSON.parse(identities)),
+      identities === null
+        ? null
+        : repositoryIdentitySchemas[provider].parse(JSON.parse(identities)),
   }));
 }
 
 /** Read private identity observations for server-side mapping. A namespace selects direct repositories only. */
 export function getProfileRepositoryIdentities(runId: string, namespace?: string) {
+  const run = getProfileRun(runId);
+  if (!run) return [];
   const scope = repositoryNamespace("path", namespace);
   return queryAll(
     getDb().query(`SELECT path, identities FROM profile_source_inventory_projects
@@ -309,7 +315,7 @@ export function getProfileRepositoryIdentities(runId: string, namespace?: string
           people: { kind: "unavailable", reason: "not-reported" },
           teams: { kind: "unavailable", reason: "not-reported" },
         } as const)
-      : repositoryIdentitiesSchema.parse(JSON.parse(row.identities))),
+      : repositoryIdentitySchemas[run.sourceProvider].parse(JSON.parse(row.identities))),
   }));
 }
 

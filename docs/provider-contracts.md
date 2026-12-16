@@ -55,6 +55,14 @@ paid-tier endpoint can leave one metric unmeasured while the profile continues.
 | Mirrors and deploy keys | Enabled push mirrors, separate pull state, and read-only or push-capable deploy key counts. |
 | Registries | Visible default-status package entries by ecosystem and container repositories with reported tag totals. Missing tag counts affect tag coverage independently. |
 
+For GitLab projects with visible group shares, the profiler privately records
+share access levels and users whose visible effective project role exceeds
+their strongest direct or namespace role. It reads effective members after
+identity collection using the remaining profile budget. Missing share metadata
+or incomplete baseline membership prevents a reliable comparison. A partial
+effective list retains confirmed increases as a lower bound. These observations
+do not change mapping coverage, predict archive contents or grant access.
+
 Namespace rollups describe captured projects. Group-specific reads stay within
 the selected namespace. A group observation can apply to several projects,
 so summing repeated group counts would overstate the number of distinct hooks

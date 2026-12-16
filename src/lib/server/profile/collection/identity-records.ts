@@ -2,6 +2,7 @@ import { z } from "zod";
 import { mappingParts } from "$lib/source/mapping-key";
 import { OBSERVATION_UNAVAILABLE_REASONS } from "$lib/source/numeric-observation";
 import { SOURCE_PERSON_STATES } from "$lib/source/person-state";
+import type { SourceProvider } from "$lib/source-provider";
 
 const sourceIdentity = z.string().refine((key) => mappingParts(key) !== null);
 const account = z.object({ sourceIdentity, displayName: z.string().min(1) }).strict();
@@ -43,11 +44,37 @@ const teamGrants = z.discriminatedUnion("kind", [
   unavailable,
 ]);
 
-export const repositoryIdentitiesSchema = z
+const access = z.int().nonnegative();
+const gitLabProjectShares = z.union([
+  z.strictObject({ levels: z.null(), overlays: unavailable }),
+  z.strictObject({
+    levels: z.array(access),
+    overlays: z.discriminatedUnion("kind", [
+      unavailable,
+      z.strictObject({
+        kind: z.enum(["exact", "at-least"]),
+        records: z.array(
+          z
+            .strictObject({ sourceIdentity, baseline: access, effective: access })
+            .refine((row) => row.effective > row.baseline),
+        ),
+      }),
+    ]),
+  }),
+]);
+
+const repositoryIdentitiesSchema = z
   .object({
     people: collection(person),
     teams: collection(account),
     teamGrants: teamGrants.optional(),
+    gitLabProjectShares: gitLabProjectShares.optional(),
   })
   .strict();
 export type RepositoryIdentities = z.infer<typeof repositoryIdentitiesSchema>;
+
+export const repositoryIdentitySchemas: Record<SourceProvider, z.ZodType<RepositoryIdentities>> = {
+  github: repositoryIdentitiesSchema.omit({ gitLabProjectShares: true, teamGrants: true }),
+  gitlab: repositoryIdentitiesSchema.omit({ teamGrants: true }),
+  "bitbucket-server": repositoryIdentitiesSchema.omit({ gitLabProjectShares: true }),
+};
