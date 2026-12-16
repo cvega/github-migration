@@ -8,6 +8,10 @@ export class CollectionEvidence {
 
   constructor(private readonly unavailable: (error: unknown) => Unavailable) {}
 
+  get failure() {
+    return this.#failure;
+  }
+
   markIncomplete(): void {
     this.#incomplete = true;
   }

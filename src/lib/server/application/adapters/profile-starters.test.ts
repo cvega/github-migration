@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { closeStore, initStore } from "$lib/server/core/db";
+import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import {
+  getProfileInventory,
   getProfileInventorySummary,
   getProfileRepositoryIdentities,
+  selectedRepositoryProfiles,
 } from "$lib/server/profile/database/inventories";
 import { countProfileRuns, getProfileRun } from "$lib/server/profile/database/runs";
 import { profileStore } from "$lib/server/profile/database/schema";
@@ -10,12 +12,17 @@ import {
   runBitbucketInventoryProfile,
   runGitLabInventoryProfile,
 } from "$lib/server/profile/inventory-runner";
-import { startBitbucketServerProfile, startGitLabProfile } from "$lib/server/profile/service";
+import {
+  getProfileDetail,
+  startBitbucketServerProfile,
+  startGitLabProfile,
+} from "$lib/server/profile/service";
 import { BitbucketServerClient } from "$lib/server/source/bitbucket/client";
 import { discoverBitbucketInventory } from "$lib/server/source/bitbucket/inventory";
 import { collectBitbucketProfileEnrichment } from "$lib/server/source/bitbucket/profile";
 import { GitLabClient } from "$lib/server/source/gitlab/client";
 import { collectGitLabProfileEnrichment } from "$lib/server/source/gitlab/profile";
+import { mappingKey } from "$lib/source/mapping-key";
 import type { SourceNamespaceInventory } from "$lib/source/types";
 import { gitLabProfileRunnerDeps, profileStarters } from "./profile-starters";
 
@@ -442,4 +449,88 @@ describe("gitlab optional statistics cutoff and shared budget", () => {
       expect(metric).toEqual({ kind: "unavailable", reason: "request-budget" });
     }
   });
+});
+
+test("only the shared project records the effective Developer overlay privately", async () => {
+  const reporter = { username: "reader", state: "active", access_level: 20 };
+  const requests: string[] = [];
+  const client = new GitLabClient({
+    baseUrl: "https://gitlab.example.com",
+    token: "fixture",
+    fetch: async (url) => {
+      const path = new URL(url.toString()).pathname.slice("/api/v4".length);
+      requests.push(path);
+      if (path === "/groups/platform/projects")
+        return Response.json(
+          [1, 2].map((id) => ({
+            id,
+            name: `api-${id}`,
+            path_with_namespace: `platform/api-${id}`,
+            visibility: "private",
+            archived: false,
+            default_branch: "main",
+            last_activity_at: null,
+          })),
+        );
+      if (path === "/user") return Response.json({ username: "collector" });
+      if (path === "/groups/platform/members/all") return Response.json([reporter]);
+      if (path === "/projects/1" || path === "/projects/2")
+        return Response.json({
+          namespace: { kind: "group", full_path: "platform" },
+          shared_with_groups: path.endsWith("/1") ? [{ group_access_level: 30 }] : [],
+          issues_enabled: false,
+          merge_requests_enabled: false,
+        });
+      if (path === "/projects/1/members/all")
+        return Response.json([{ ...reporter, access_level: 30 }]);
+      if (path === "/projects/2/members/all") return Response.json([reporter]);
+      return Response.json([]);
+    },
+  });
+  const { discover, collectIdentities } = gitLabProfileRunnerDeps(client, 20, {
+    optionalStatisticsRequests: 0,
+  });
+  const run = await runGitLabInventoryProfile(
+    client,
+    { id: "run", namespace: "platform" },
+    undefined,
+    { discover, collectIdentities },
+  );
+  expect(run).toMatchObject({ state: "completed", apiCalls: requests.length });
+  const [shared, sibling] = getProfileRepositoryIdentities("run");
+  expect(shared?.path).toBe("platform/api-1");
+  expect(sibling?.path).toBe("platform/api-2");
+  expect(shared?.people).toEqual(sibling?.people);
+  expect(shared?.teams).toEqual(sibling?.teams);
+  expect(sibling?.teams).toMatchObject({
+    kind: "exact",
+    records: [{ displayName: "platform Triage Access" }],
+  });
+  const rows = selectedRepositoryProfiles(
+    "gitlab",
+    client.apiUrl,
+    ["platform/api-1", "platform/api-2"],
+    "run",
+  );
+  const shares = new Map(rows.map((row) => [row.path, row.identities?.gitLabProjectShares]));
+  expect(shares.get("platform/api-1")).toEqual({
+    levels: [30],
+    overlays: {
+      kind: "at-least",
+      records: [
+        { sourceIdentity: mappingKey(client.apiUrl, "reader"), baseline: 20, effective: 30 },
+      ],
+    },
+  });
+  expect(shares.get("platform/api-2")).toEqual({
+    levels: [],
+    overlays: { kind: "at-least", records: [] },
+  });
+  expect(requests.at(-1)).toBe("/projects/1/members/all");
+  expect(JSON.stringify(getProfileDetail("run"))).not.toContain("gitLabProjectShares");
+  expect(JSON.stringify(getProfileInventory("run"))).not.toContain("gitLabProjectShares");
+  getDb().run(
+    "UPDATE profile_source_inventory_projects SET identities = json_set(identities, '$.gitLabProjectShares.overlays.records[0].effective', 'invalid') WHERE source_id='1'",
+  );
+  expect(() => getProfileRepositoryIdentities("run")).toThrow();
 });

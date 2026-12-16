@@ -30,11 +30,19 @@ const project = z.object({
       .string()
       .refine((path) => path.split("/").every((part) => segment.safeParse(part).success)),
   }),
+  shared_with_groups: z.unknown().optional(),
   owner: user.nullish(),
   issues_enabled: z.boolean().optional(),
   merge_requests_enabled: z.boolean().optional(),
 });
-const projectMember = user.extend({ access_level: z.number().int() });
+const access = z.int().nonnegative();
+const projectMember = user.extend({ access_level: access });
+const shares = z.array(z.object({ group_access_level: access }));
+type Levels = Map<string, number>;
+
+function recordLevel(levels: Levels, member: z.infer<typeof projectMember>) {
+  levels.set(member.username, Math.max(levels.get(member.username) ?? 0, member.access_level));
+}
 const groupMember = projectMember.extend({
   membership_state: z.string().optional(),
 });
@@ -127,6 +135,7 @@ async function collectTeams(
   client: GitLabClient,
   options: Options,
   projectPath: string,
+  levels: Levels,
   people: CollectionEvidence,
   addPerson: AddPerson,
 ) {
@@ -148,6 +157,7 @@ async function collectTeams(
       `/groups/${encodeURIComponent(groupPath)}/members/all`,
       (entry) => {
         const member = groupMember.parse(entry);
+        recordLevel(levels, member);
         if (member.membership_state !== "active" && member.state !== "active") return;
         addPerson(member);
         const permission = permissionLabels.get(member.access_level);
@@ -163,7 +173,7 @@ async function collectTeams(
   const observed = evidence.observation(teams);
   if (observed.kind === "unavailable") people.recordUnavailable(observed);
   if (observed.kind === "at-least") people.markIncomplete();
-  return { details, teams: observed };
+  return { details, teams: observed, groupFailure: evidence.failure };
 }
 
 function collectCommitComments(
@@ -182,6 +192,49 @@ function collectCommitComments(
       if (author) add(author);
     });
   });
+}
+
+type Overlay = { sourceIdentity: string; baseline: number; effective: number };
+
+// A share cap alone says nothing about which visible users gained access.
+// Compare GitLab levels within this project only, independently of exporter output.
+async function projectShares(
+  client: GitLabClient,
+  path: string,
+  options: Options,
+  raw: unknown,
+  baseline: Levels,
+  incomplete?: Unavailable,
+) {
+  const parsed = shares.safeParse(raw);
+  if (!parsed.success) {
+    const overlays: Unavailable =
+      raw === undefined
+        ? (incomplete ?? { kind: "unavailable", reason: "not-reported" })
+        : { kind: "unavailable", reason: "malformed" };
+    return { levels: null, overlays };
+  }
+  const levels = parsed.data.map((row) => row.group_access_level);
+  // Missing baseline rows can make ordinary inherited access look like an overlay.
+  if (incomplete) return { levels, overlays: incomplete };
+  const evidence = new CollectionEvidence(unavailable);
+  // Neither an empty share list nor is_admin proves visibility of all invited groups.
+  // Even a complete traversal can only establish a lower bound.
+  evidence.markIncomplete();
+  const overlays = new Map<string, Overlay>();
+  if (!levels.length) return { levels, overlays: evidence.observation(overlays) };
+  await collectList(client, options, evidence, `${path}/members/all`, (entry) => {
+    const member = projectMember.parse(entry);
+    const previous = baseline.get(member.username) ?? 0;
+    if (member.access_level <= previous) return;
+    const sourceIdentity = mappingKey(client.apiUrl, member.username);
+    overlays.set(sourceIdentity, {
+      sourceIdentity,
+      baseline: previous,
+      effective: member.access_level,
+    });
+  });
+  return { levels, overlays: evidence.observation(overlays) };
 }
 
 async function projectIdentities(
@@ -205,11 +258,25 @@ async function projectIdentities(
       displayName: user.name || previous?.displayName || record.displayName,
     });
   }
+  const levels: Levels = new Map();
   await collectList(client, options, evidence, `${path}/members`, (entry) => {
     const member = projectMember.parse(entry);
+    recordLevel(levels, member);
     if (permissionLabels.has(member.access_level)) addPerson(member);
   });
-  const { details, teams } = await collectTeams(client, options, path, evidence, addPerson);
+  const directFailure = evidence.failure;
+  const { details, teams, groupFailure } = await collectTeams(
+    client,
+    options,
+    path,
+    levels,
+    evidence,
+    addPerson,
+  );
+  const raw = details?.shared_with_groups;
+  if (!Array.isArray(raw) || !raw.length) levels.clear();
+  const readShares = () =>
+    projectShares(client, path, options, raw, levels, groupFailure ?? directFailure);
   if (details?.issues_enabled !== false) {
     await collectWorkItems(client, path, "issues", options, evidence, addPerson);
   }
@@ -220,7 +287,7 @@ async function projectIdentities(
   else evidence.recordUnavailable(account);
 
   await collectCommitComments(client, path, options, evidence, addPerson);
-  return { people: evidence.observation(people), teams };
+  return { people: evidence.observation(people), teams, readShares };
 }
 
 async function configuredAccount(client: GitLabClient, options: Options) {
@@ -237,15 +304,27 @@ export async function collectGitLabIdentities(
   inventory: { projects: readonly { sourceId: string }[] },
   options: Options,
 ) {
-  const result = new Map<string, Awaited<ReturnType<typeof projectIdentities>>>();
+  type Collected = Awaited<ReturnType<typeof projectIdentities>>;
+  const pending = new Map<string, Collected>();
+  const result = new Map<
+    string,
+    Omit<Collected, "readShares"> & {
+      gitLabProjectShares: Awaited<ReturnType<typeof projectShares>>;
+    }
+  >();
   if (inventory.projects.length === 0) return result;
   const account = await configuredAccount(client, options);
   for (const project of inventory.projects) {
     options.signal?.throwIfAborted();
-    result.set(
+    pending.set(
       project.sourceId,
       await projectIdentities(client, project.sourceId, account, options),
     );
+  }
+  // Preserve the shared request budget for all existing identity reads first.
+  for (const [id, { readShares, ...records }] of pending) {
+    options.signal?.throwIfAborted();
+    result.set(id, { ...records, gitLabProjectShares: await readShares() });
   }
   return result;
 }
