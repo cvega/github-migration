@@ -19,6 +19,7 @@ import {
   getGhesTargetConfigIssues,
 } from "$lib/server/core/ghes-target";
 import { normalizeGitHubApiUrl } from "$lib/server/core/github";
+import type { RepositoryIdentities } from "$lib/server/profile/collection/identity-records";
 import { getBitbucketSftpIssues } from "$lib/server/source/bitbucket/archive";
 import {
   encodeBitbucketSegment,
@@ -46,6 +47,7 @@ interface GhecArchiveTransport {
 }
 
 export interface ServerSourceProviderAdapter {
+  requiresProjectShareCheck?: boolean;
   branchesReadable?(
     hosting: Hosting,
     namespace: string,
@@ -89,6 +91,7 @@ const github: ServerSourceProviderAdapter = {
 };
 
 const gitlab: ServerSourceProviderAdapter = {
+  requiresProjectShareCheck: true,
   async branchesReadable(hosting, namespace, name, signal) {
     const { data } = await getGitLabSourceClient(hosting).get<unknown>(
       `/projects/${encodeGitLabPath(`${namespace}/${name}`)}/repository/branches`,
@@ -185,4 +188,16 @@ export function migrationConnectionError(provider: SourceProvider, apiUrl: strin
   return connection.apiUrl === apiUrl && connection.authAvailable
     ? null
     : missingSourceConnection(provider, edition.hosting, "migration").message;
+}
+
+export function projectShareAccess(
+  provider: SourceProvider,
+  identities?: RepositoryIdentities | null,
+) {
+  if (!getServerSourceProviderAdapter(provider).requiresProjectShareCheck) return;
+  const overlays = identities?.gitLabProjectShares?.overlays;
+  if (!overlays || overlays.kind === "unavailable") return "unavailable";
+  if (overlays.records.length) return "unsupported";
+  // Even a successful traversal cannot rule out groups hidden from the credential.
+  if (overlays.kind === "at-least") return "limited";
 }

@@ -15,6 +15,7 @@ const observations = z
       visibility: z.enum(["allowed", "disallowed", "unavailable"]),
       people: count.extend({ lookupUnavailable: z.boolean() }),
       teams: count,
+      shareAccess: z.enum(["limited", "unavailable", "unsupported"]).optional(),
       status: z.enum(["blocked", "unavailable", "ready"]),
     }),
   )

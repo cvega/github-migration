@@ -34,6 +34,7 @@ const request = {
   targetOrg: "dest",
   repos: ["acme/z/two", "acme/a/one", "acme/a/one"],
 } as const;
+const limitedShares = { levels: [], overlays: { kind: "at-least", records: [] } };
 const settings = {
   GITLAB_SOURCE_URL: request.sourceApiUrl,
   GITLAB_SOURCE_TOKEN: "synthetic-gitlab",
@@ -84,6 +85,8 @@ function event(body: unknown, role = "admin", id = role === "operator" ? role : 
 }
 
 test("preview matches the admitted grouped order and removes duplicate selections before planning", async () => {
+  for (const [i, path] of request.repos.slice(0, 2).entries())
+    evidence(String(i), path, "active", "unavailable", "unavailable");
   using sizes = spyOn(sourceRuntime, "profiledExportBytes").mockReturnValue(4096);
   const response = await preview(event(request));
   expect(response.status).toBe(200);
@@ -153,12 +156,14 @@ test("admin preview requires administration of the target organization", async (
 });
 
 test("disabling grouping skips the planner while preserving the normalized count", async () => {
+  for (const [i, path] of request.repos.slice(0, 2).entries())
+    evidence(String(i), path, "active", "unavailable", "unavailable");
   using sizes = spyOn(sourceRuntime, "profiledExportBytes").mockReturnValue(null);
   const response = await preview(event({ ...request, groupRepositories: false }));
   expect(await response.json()).toEqual({
     repositoryCount: 2,
     imports: [],
-    decisions: { complete: false, message: null },
+    decisions: { complete: false, message: null, shareAccess: "limited" },
   });
   expect(sizes).not.toHaveBeenCalled();
   const grouped = await preview(event(request));
@@ -189,6 +194,7 @@ test.each(["exact", "at-least"] as const)(
         i,
         JSON.stringify({
           people: { kind, records: [identity(i === 2 ? "outside" : "alice")] },
+          gitLabProjectShares: limitedShares,
           teams: { kind: "exact", records: [identity("ops")] },
         }),
         String(i),
@@ -198,7 +204,11 @@ test.each(["exact", "at-least"] as const)(
     const body = { ...request, groupRepositories: false };
     const decisions = async () => (await (await preview(event(body))).json()).decisions;
     const message = "1 person and 1 team in this batch need a decision";
-    expect(await decisions()).toEqual({ message, complete: kind === "exact" });
+    expect(await decisions()).toEqual({
+      message,
+      shareAccess: "limited",
+      complete: kind === "exact",
+    });
     using administration = spyOn(
       targetOrganizations,
       "targetAdministrationError",
@@ -229,7 +239,11 @@ test.each(["exact", "at-least"] as const)(
     saveApprovedMapping(team);
     expect((await decisions()).message).toBe("0 people and 1 team in this batch need a decision");
     saveApprovedMapping({ ...team, targetOrg: request.targetOrg });
-    expect(await decisions()).toEqual({ message: null, complete: kind === "exact" });
+    expect(await decisions()).toEqual({
+      message: null,
+      shareAccess: "limited",
+      complete: kind === "exact",
+    });
   },
 );
 
@@ -262,6 +276,7 @@ test("launch blocks unset policy and readiness lists only missing suspended acco
   getDb().run("INSERT INTO profile_source_inventory_projects VALUES ('profile',?,?,?,?,?)", [
     0,
     JSON.stringify({
+      gitLabProjectShares: limitedShares,
       people: { kind: "exact", records: [person] },
       teams: { kind: "exact", records: [] },
     }),
@@ -346,6 +361,7 @@ function evidence(
     run,
     JSON.stringify({
       people: people === "unavailable" ? unavailable : { kind: people, records: [person] },
+      gitLabProjectShares: limitedShares,
       teams: teams === "unavailable" ? unavailable : { kind: teams, records: [] },
     }),
     path,
@@ -402,7 +418,7 @@ test("an absent path binding cannot borrow evidence from a completed run", async
   evidence("second", body.repos[1]!, "left");
   const result = await profileDecisions(body, new Map([[body.repos[0]!, "first"]]));
   expect(result?.coverage).toEqual({ people: "unavailable", teams: "at-least" });
-  expect(result?.decisions.message).toBeNull();
+  expect(result?.decisions.message).toContain("Run a new profile");
   expect(lookup).not.toHaveBeenCalled();
 });
 
@@ -458,6 +474,7 @@ test("assigned preview binds group sizes and people to the selected snapshots wi
       },
     ],
     decisions: {
+      shareAccess: "limited",
       complete: true,
       message: null,
       manual: null,
@@ -536,6 +553,7 @@ test("assigned readiness keeps lower-bound people independent of team coverage a
     repositoryCount: 2,
     imports: [],
     decisions: {
+      shareAccess: "limited",
       complete: false,
       message: "1 person and 0 teams in this batch need a decision",
       coverage: { people: "at-least", teams: "exact" },
@@ -586,6 +604,7 @@ test("assigned preview projects the suspended account count without its director
     repositoryCount: 2,
     imports: [],
     decisions: {
+      shareAccess: "limited",
       complete: true,
       coverage: { people: "exact", teams: "exact" },
       manual: null,
@@ -1614,4 +1633,170 @@ test("dry run approval defers to admin mappings and refuses replaced profile run
   evidence("zzz", request.repos[0], "active");
   expect((await preview(event(review, "operator"))).status).toBe(403);
   expect((await preview(event({ resultId, review: true }, "operator"))).status).toBe(403);
+});
+
+test.each(["admin", "operator"])(
+  "GitLab project Developer access blocks only its project for %s",
+  async (role) => {
+    const projects = assignedProjects();
+    using _lookup = emptyDirectory();
+    using _read = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+    using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+    savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
+    const db = getDb();
+    for (const run of ["0", "1"]) {
+      const records =
+        run === "0"
+          ? [
+              {
+                sourceIdentity: mappingKey(request.sourceApiUrl, "private-member"),
+                baseline: 20,
+                effective: 30,
+              },
+            ]
+          : [];
+      db.run(
+        "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility','private'),identities=json_set(identities,'$.gitLabProjectShares',json(?)) WHERE run_id=?",
+        [
+          JSON.stringify({
+            levels: [run === "0" ? 30 : 20],
+            overlays: { kind: "at-least", records },
+          }),
+          run,
+        ],
+      );
+    }
+    const selection = role === "admin" ? request : { projects };
+    const result = await (await dryRun(event(selection, role))).json();
+    expect(result.repositories).toMatchObject(
+      expect.arrayContaining([
+        expect.objectContaining({
+          sourceRepo: "acme/a/one",
+          status: "ready",
+          shareAccess: "limited",
+        }),
+        expect.objectContaining({
+          sourceRepo: "acme/z/two",
+          status: "blocked",
+          shareAccess: "unsupported",
+        }),
+      ]),
+    );
+    const plan = await (await preview(event(selection, role))).json();
+    expect(plan.decisions.shareAccess).toBe("unsupported");
+    const refused = await start(event(selection, role));
+    expect(refused.status).toBe(409);
+    const error = await refused.json();
+    expect(error.error).toContain("cannot preserve extra access");
+    expect(JSON.stringify([result, plan, error])).not.toMatch(/private-member|baseline|effective/);
+    const sibling =
+      role === "admin"
+        ? { ...request, repos: [request.repos[1]] }
+        : { projects: projects.slice(1) };
+    const independent = await (await preview(event(sibling, role))).json();
+    expect(independent.decisions).toMatchObject({ shareAccess: "limited", message: null });
+    expect(JSON.stringify(independent)).not.toContain("acme/z/two");
+    expect(
+      (
+        await start(
+          event({ resultId: result.id, selectionKey: result.selectionKey, migrate: "all" }, role),
+        )
+      ).ok,
+    ).toBe(false);
+    expect(db.query("SELECT count(*) AS n FROM migrations").get()).toEqual({ n: 0 });
+  },
+);
+
+test("single launch requires usable GitLab share evidence even without a preceding dry run", async () => {
+  using _check = spyOn(targetOrganizations, "targetAdministrationError").mockResolvedValue(null);
+  const submit = () =>
+    startSingle(event({ ...request, repos: undefined, sourceRepo: request.repos[0] }));
+  const db = getDb();
+  const unavailable = async () => {
+    const response = await submit();
+    expect(response.status).toBe(409);
+    expect((await response.json()).error).toContain("Run a new profile");
+  };
+  await unavailable();
+  evidence("first", request.repos[0], "left", "unavailable");
+  db.run(
+    "UPDATE profile_source_inventory_projects SET identities=json_remove(identities,'$.gitLabProjectShares')",
+  );
+  await unavailable();
+  const setShares = (shares: unknown) =>
+    db.run(
+      "UPDATE profile_source_inventory_projects SET identities=json_set(identities,'$.gitLabProjectShares',json(?))",
+      [JSON.stringify(shares)],
+    );
+  setShares({ levels: null, overlays: { kind: "unavailable", reason: "not-reported" } });
+  await unavailable();
+  setShares({
+    levels: [30],
+    overlays: {
+      kind: "at-least",
+      records: [
+        { sourceIdentity: mappingKey(request.sourceApiUrl, "hidden"), baseline: 20, effective: 30 },
+      ],
+    },
+  });
+  const response = await submit();
+  expect(response.status).toBe(409);
+  expect((await response.json()).error).toContain("cannot preserve extra access");
+  expect(db.query("SELECT count(*) AS n FROM migrations").get()).toEqual({ n: 0 });
+});
+
+test("a saved ready selection cannot enqueue after project share evidence changes", async () => {
+  assignedProjects();
+  using _lookup = emptyDirectory();
+  using _read = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+  using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+  savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
+  const db = getDb();
+  db.run(
+    "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility','private')",
+  );
+  const { id, selectionKey, repositories } = await (await dryRun(event(request))).json();
+  expect(repositories.map((r: { status: string }) => r.status)).toEqual(["ready", "ready"]);
+  db.run(
+    "UPDATE profile_source_inventory_projects SET identities=json_remove(identities,'$.gitLabProjectShares') WHERE run_id='1'",
+  );
+  const response = await start(event({ resultId: id, selectionKey, migrate: "all" }));
+  expect(response.status).toBe(409);
+  expect(db.query("SELECT count(*) AS n FROM migrations").get()).toEqual({ n: 0 });
+});
+
+test("operator profile submissions require share evidence from the current run", async () => {
+  const [project] = assignedProjects();
+  using _check = spyOn(targetOrganizations, "targetAdministrationError").mockResolvedValue(null);
+  using _lookup = emptyDirectory();
+  savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
+  const { POST } = await import("../../../profile/[id]/+server");
+  const submit = () =>
+    POST({
+      params: { id: "0" },
+      locals: { user: { id: "operator", role: "operator" }, authEnabled: true },
+      request: new Request("http://localhost/api/profile/0", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(project),
+      }),
+    } as never);
+  const db = getDb();
+  db.run(
+    "UPDATE profile_source_inventory_projects SET identities=json_remove(identities,'$.gitLabProjectShares') WHERE run_id='0'",
+  );
+  const absent = await submit();
+  expect(absent.status).toBe(409);
+  expect((await absent.json()).error).toBe(
+    "GitLab project share access is unavailable. Run a new profile before migrating.",
+  );
+  db.run(
+    "UPDATE profile_source_inventory_projects SET identities=json_set(identities,'$.gitLabProjectShares',json(?)) WHERE run_id='0'",
+    [JSON.stringify(limitedShares)],
+  );
+  evidence("zzz", request.repos[0], "left");
+  const stale = await submit();
+  expect(stale.status).toBe(409);
+  expect((await stale.json()).error).toContain("latest profile");
+  expect(db.query("SELECT count(*) AS n FROM migrations").get()).toEqual({ n: 0 });
 });
