@@ -40,6 +40,7 @@ cancel and restart also require ownership and current migration permission.
 | `GET` | `/api/migrate/:id` | Scoped read of the migration record |
 | `DELETE` | `/api/migrate/:id` | Scoped cancellation request |
 | `GET` | `/api/migrate/:id/events` | Scoped event access. Administrators receive SSE and operators receive JSON with recent visible events |
+| `POST` | `/api/migrate/:id/archive-review` | The assigned owner sends `{}` to read unresolved people on a retained pre-upload export. Send the returned `binding` and `person` with `action` (lookup or approve), `sourceIdentity` and `login`. Approval applies only to this import. Continue remains explicit. |
 | `POST` | `/api/migrate/:id/confirm-restart` | Submit `{"confirmation":"targetOrg/targetRepo"}` after review. Returns the migration record or 409 on conflict |
 | `POST` | `/api/migrate/:id/restart` | Restart an eligible migration. Operators submit an empty JSON object and receive `{"status":"restarted"}`. Administrators receive the migration record |
 

@@ -18,7 +18,7 @@ type Person = {
   sourceState: SourcePersonState;
 };
 
-function selectedPeople(
+export function selectedPeople(
   source: Source,
   repositories: ReadonlySet<string>,
   runs: ProfileRunSelection | undefined,

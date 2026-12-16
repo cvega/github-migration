@@ -1541,7 +1541,12 @@ test.each(
     worker.inspect = async (jobId) => ({
       jobId,
       state: "succeeded",
-      archive: { path: archivePath, sha256: "a".repeat(64) },
+      archive: {
+        path: archivePath,
+        sha256: new Bun.CryptoHasher("sha256")
+          .update(await Bun.file(archivePath).bytes())
+          .digest("hex"),
+      },
     });
     h.ssh.repositoryAudit = async () => ({
       stdout:
@@ -3078,3 +3083,14 @@ for (const edition of [EDITIONS[0]!, EDITIONS[2]!]) {
     }
   });
 }
+
+test("a local mapping reader cannot hide a prepared Bitbucket team from a delegated mapping", async () => {
+  const edition = EDITIONS[2]!;
+  const h = harness(edition, "prepared-local", ["user", "team"]);
+  delegatePerson(edition);
+  approve(h, edition, "team", NAME.team);
+  h.source.localMappingRecords = async () =>
+    HEADER + `repository,${edition.repository},,rename\nuser,${edition.user},,exported\n`;
+  expect((await h.run()).failureReason).toContain("administrator");
+  expect(h.calls.some((c) => c.startsWith("ssh.map@") || c.startsWith("ssh.import"))).toBe(false);
+});
