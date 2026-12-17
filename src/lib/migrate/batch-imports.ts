@@ -34,6 +34,12 @@ export type BatchImportRepository = {
   failureMessage?: string;
 };
 
+export type ApplianceWait = {
+  reason: "active" | "unconfirmed";
+  batchId?: string;
+  importNumber?: number;
+};
+
 export type BatchImport = {
   number: number;
   status: ImportStatus;

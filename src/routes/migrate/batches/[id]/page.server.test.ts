@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { Migration } from "$lib/migrate/types";
 import { migrationDetail } from "$lib/server/application/migrations/detail";
 import { authorizedGroupedMember } from "$lib/server/application/migrations/grouped-review";
+import { assignGrant } from "$lib/server/application/self-service/grants";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { saveGroupedImportPlan } from "$lib/server/migrate/database/grouped-imports";
@@ -14,6 +15,7 @@ import {
 } from "$lib/server/migrate/database/saved-destination.fixture";
 import { migrateStore } from "$lib/server/migrate/database/schema";
 import { drainQueue } from "$lib/server/migrate/manager";
+import { activeMigrationRuns } from "$lib/server/migrate/runs/active";
 import { setGroupedMemberPolicy } from "$lib/server/migrate/runs/queue";
 import { actions, load } from "./+page.server";
 
@@ -308,4 +310,140 @@ test("projects administrator archive failures and withholds restart for unknown 
   });
   expect(after?.imports?.[0]?.repositories).toMatchObject([{ migrationId: "one" }]);
   expect(after?.imports?.[0]?.repositories).toHaveLength(1);
+});
+
+function queued(id: string): Migration {
+  return {
+    ...migration(id),
+    sourceProvider: "gitlab",
+    sourceApiUrl: "https://gitlab.example/api/v4",
+    targetPlatform: "ghes",
+    targetProfileId: "enterprise",
+    targetApiUrl: "https://ghes.example/api/v3",
+    state: "queued",
+  };
+}
+
+async function pageFor(id: string, role: "operator" | "admin" = "admin") {
+  return load({
+    params: { id },
+    locals: { authEnabled: true, user: { id: role, role } },
+    url: new URL(`http://localhost/migrate/batches/${id}?limit=1`),
+  } as never);
+}
+
+test("shows the visible import number across pages and clears the wait when work advances", async () => {
+  insertSavedMigration(queued("a"));
+  insertSavedMigration(queued("b"));
+  saveGroupedImportPlan("batch-one", [["b"], ["a"]]);
+  const db = getDb();
+  db.run("UPDATE migrations SET state='running' WHERE id='b'");
+  expect((await pageFor("batch-one"))?.applianceWait).toEqual({
+    reason: "active",
+    importNumber: 1,
+  });
+  db.run("UPDATE migrations SET state='succeeded' WHERE id='b'");
+  db.run("UPDATE migrations SET state='pending' WHERE id='a'");
+  expect((await pageFor("batch-one"))?.applianceWait).toBeNull();
+});
+
+test("a released review stops blocking another batch only after the worker settles", async () => {
+  insertSavedMigration(queued("review"));
+  saveGroupedImportPlan("batch-one", [["review"]]);
+  insertSavedMigration({
+    ...queued("next"),
+    batchId: "next-batch",
+    targetApiUrl: "https://second.example/api/v3",
+  });
+  const db = getDb();
+  db.run(
+    "UPDATE migrations SET state='reconciliation_required', failure_reason='Review mappings' WHERE id='review'",
+  );
+  db.run(`INSERT INTO ghes_import_jobs (id,migration_id,phase,ghes_import_id,archive_path,created_at,updated_at)
+    VALUES ('job','review','mapping_review','guid','/tmp/archive','now','now')`);
+  const wait = async () => (await pageFor("next-batch"))?.applianceWait;
+  expect(await wait()).toEqual({ reason: "unconfirmed", batchId: "batch-one" });
+  const claim = activeMigrationRuns.claim("review")!;
+  try {
+    activeMigrationRuns.attach("review", claim.token, Promise.resolve());
+    seedMappingStop("review", "guid");
+    expect(await wait()).toEqual({ reason: "active", batchId: "batch-one" });
+  } finally {
+    activeMigrationRuns.finish("review", claim.token);
+  }
+  expect(await wait()).toBeNull();
+  const stopped = await pageFor("batch-one");
+  expect(stopped?.applianceWait).toBeNull();
+  expect(stopped?.mappingReviews?.[0]?.status).toBe("Needs review");
+});
+
+test("only an exact current view grant identifies a blocker, even with a visible sibling", async () => {
+  const env = {
+    GHES_TARGET_ID: "enterprise",
+    GHES_TARGET_URL: "https://ghes.example",
+    GHES_TARGET_ORGS: "target",
+    GITLAB_SOURCE_URL: "https://gitlab.example",
+    GITLAB_SOURCE_GROUPS: "source,private-org",
+  };
+  const saved = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  try {
+    const db = getDb();
+    for (const role of ["admin", "operator"])
+      db.run(
+        `INSERT INTO app_users(id,username,password_hash,role,created_at,updated_at)
+        VALUES (?,?,'unused',?,'now','now')`,
+        [role, role, role],
+      );
+    const grant = (namespace: string) =>
+      assignGrant("admin", "operator", {
+        sourceProvider: "gitlab",
+        sourceApiUrl: queued("next").sourceApiUrl,
+        namespace,
+        targetProfileId: "enterprise",
+        targetOrg: "target",
+        canMigrate: false,
+      });
+    grant("source");
+    insertMigration(queued("next"), false);
+    insertMigration(
+      {
+        ...queued("private-id"),
+        sourceOrg: "private-org",
+        sourceRepo: "private-repo",
+        batchId: "private-batch",
+        state: "running",
+      },
+      false,
+    );
+    insertMigration({ ...queued("other"), batchId: "private-batch", state: "succeeded" }, false);
+    const scoped = () => pageFor("batch-one", "operator");
+    const hidden = await scoped();
+    expect(hidden?.applianceWait).toEqual({ reason: "active" });
+    expect(JSON.stringify(hidden)).not.toContain("private-");
+    grant("private-org");
+    expect((await scoped())?.applianceWait).toEqual({ reason: "active", batchId: "private-batch" });
+    db.run(
+      "DELETE FROM self_service_grants WHERE route_id IN (SELECT id FROM self_service_routes WHERE namespace='private-org')",
+    );
+    db.run(
+      "UPDATE migrations SET state='reconciliation_required',target_api_url='https://private-host.example/api/v3' WHERE id='private-id'",
+    );
+    db.run(`INSERT INTO ghes_import_jobs (id,migration_id,phase,created_at,updated_at)
+      VALUES ('job','private-id','importing','now','now')`);
+    const revoked = await scoped();
+    expect(revoked?.applianceWait).toEqual({ reason: "unconfirmed" });
+    expect(JSON.stringify(revoked)).not.toContain("private-");
+    grant("private-org");
+    expect((await scoped())?.applianceWait).toEqual({ reason: "unconfirmed" });
+    expect((await pageFor("batch-one"))?.applianceWait).toEqual({
+      reason: "unconfirmed",
+      batchId: "private-batch",
+    });
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });
