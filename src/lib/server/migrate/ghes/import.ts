@@ -304,6 +304,7 @@ interface StartedImport extends ImportRun {
 }
 
 interface Appliance {
+  preparedGuid?: string;
   ownsUpload: ReturnType<typeof beginApplianceAttempt>["ownsUpload"];
   ssh: GhesImportClient;
   remoteArchivePath: string;
@@ -734,6 +735,7 @@ async function prepareImport(
   announce(run, "preparing", "Preparing archive on GHES");
   const guid = await prepareUploadedArchive(run, appliance, job);
   updateGhesImportJobCheckpoint(job.id, "preparing", { ghesImportId: guid });
+  if (!run.recovering) appliance.preparedGuid = guid;
   run.signal?.throwIfAborted();
   return reloadJob(run.migration.id);
 }
@@ -1046,7 +1048,13 @@ async function applyMappingPass(
     run.reviewStop?.(guid, "map_rejected");
     throw stop;
   }
-  run.signal?.throwIfAborted();
+  // A resolved map confirms exit and channel closure. Nominate only when stopping
+  // here, so no subsequent command can inherit this evidence.
+  if (run.signal?.aborted) {
+    if (appliance.preparedGuid === guid && !isMigrationRetirement(run.signal))
+      run.reviewStop?.(guid, "cancelled_after_map");
+    run.signal.throwIfAborted();
+  }
   announce(run, "mapping", "Checking GHES for remaining conflicts");
   const conflicts = await exactOutput(run, guid, appliance.ssh.conflicts(guid));
   run.signal?.throwIfAborted();

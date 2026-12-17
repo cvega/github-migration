@@ -76,8 +76,11 @@ function storeResult(id: string, result: Migration, current: Migration | null): 
   return result.state;
 }
 
-function settleOwnedResult(id: string, result: Migration): MigrationState {
-  const current = getMigration(id);
+function settleOwnedResult(
+  id: string,
+  result: Migration,
+  current: Migration | null,
+): MigrationState {
   if (current?.state === "cancelling") return settleCancellation(id, result);
   if (current && isTerminalMigrationState(current.state)) {
     if (
@@ -109,9 +112,14 @@ function settleResult(
   }
 
   const state = getDb().transaction(() => {
-    const outcome = settleOwnedResult(id, result);
+    const current = getMigration(id);
+    const outcome = settleOwnedResult(id, result, current);
     if (outcome === "reconciliation_required" && result.state === outcome)
-      releaseReviewedAttempt(id, activeMigrationRuns.signalFor(id, runToken));
+      releaseReviewedAttempt(
+        id,
+        activeMigrationRuns.signalFor(id, runToken),
+        current?.state === "cancelling" ? "cancellation" : "review",
+      );
     return outcome;
   })();
   finish(drainQueue, id, runToken, isTerminalMigrationState(state) ? state : undefined);

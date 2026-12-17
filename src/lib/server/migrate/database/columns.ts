@@ -71,6 +71,7 @@ export const RELEASED_GHES_SLOT_SQL = `COALESCE(job.slot_attempt = job.released_
       AND job.released_profile = migrations.target_profile_id AND job.released_start = migrations.started_at
       AND ((job.phase IN ('mapping', 'mapping_review') AND job.release_evidence IN
         ('mapping_decision','conflicts','map_rejected','mapping_audit'))
+        OR (job.phase = 'mapping' AND job.release_evidence = 'cancelled_after_map')
         OR (job.phase = 'auditing' AND job.release_evidence IN
         ('failed_records','repository_audit','repository_readback','identity_audit','team_readback','permission_readback'))), 0)`;
 
