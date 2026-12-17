@@ -27,6 +27,7 @@
 		watchScopedPage: pollScopedPage,
 	});
 	const batch = $derived(controller.batch);
+	const wait = $derived(data.applianceWait);
 	const showQueuePaused = $derived(controller.queueBlocked && !imports && !data.mappingReviews?.length && (!data.scoped || !batch.groupRepositories));
 	const groupedMembers = $derived(new Set([...(imports ?? []), ...(data.mappingReviews ?? [])].flatMap((entry) => entry.repositories.map((row) => row.migrationId))));
 	const migrationsResult = $derived(controller.migrations);
@@ -98,6 +99,21 @@
 				Queued repositories in this batch are waiting.
 				{#if batch.reconciliationRequiredCount > 0}Review the migrations marked for reconciliation and confirm they are safe to restart.{/if}
 				Restart failed migrations to resume this batch.
+			</p>
+		{:else if wait}
+			<p role="status" class="mt-2 text-sm text-gray-300">
+				{#if wait.reason === "unconfirmed"}
+					<strong class="text-yellow-400">Waiting for appliance verification.</strong>
+					An earlier operation may still be running. This import will start when the appliance is available.
+				{:else}
+					<strong class="text-gray-100">Waiting for the appliance.</strong>
+					This import starts automatically when the appliance is available.
+				{/if}
+				{#if wait.batchId}
+					<a class="text-blue-400 underline" href={`/migrate/batches/${encodeURIComponent(wait.batchId)}`}>View blocking batch</a>
+				{:else if wait.importNumber}
+					See import {wait.importNumber}.
+				{/if}
 			</p>
 		{/if}
 		<div

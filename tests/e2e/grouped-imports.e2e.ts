@@ -1,7 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 import { parse, stringify } from "devalue";
-import type { BatchImport, BatchImportRepository } from "../../src/lib/migrate/batch-imports";
-import type { BatchSummary } from "../../src/lib/migrate/types";
+import type { ApplianceWait, BatchImport, BatchImportRepository } from "../../src/lib/migrate/batch-imports";
+import type { BatchSummary, Migration } from "../../src/lib/migrate/types";
 
 const batchPath = "/migrate/batches/seed-e2e-batch-bitbucket";
 const longName = "platform/shared-infrastructure-and-developer-productivity/".repeat(2) + "build-tools";
@@ -55,7 +55,7 @@ const review = {
 const running = makeImport(3, "Running", { ...uploaded, Map: "Complete", Import: "Running" }, "Importing");
 const waiting = { ...makeImport(4, "Waiting", pending, "Waiting"), waitsFor: 3 };
 
-async function showImports(page: Page, imports: BatchImport[], reviewOnly = false, scoped = false, batch: Partial<BatchSummary> = {}) {
+async function showImports(page: Page, imports: BatchImport[], reviewOnly = false, scoped = false, batch: Partial<BatchSummary> = {}, wait?: () => ApplianceWait | null) {
 	const hydrated = page.waitForRequest("**/api/rate-limits");
 	await page.goto("/migrate");
 	await hydrated;
@@ -63,8 +63,17 @@ async function showImports(page: Page, imports: BatchImport[], reviewOnly = fals
 		const response = await route.fetch();
 		const payload = await response.json();
 		const node = payload.nodes.at(-1);
-		const data: { scoped: boolean; batch: BatchSummary; imports?: BatchImport[]; mappingReviews?: BatchImport[] } = parse(JSON.stringify(node.data));
+		const data: {
+			restartableCount: number;
+			migrations: { data: Migration[]; total: number };
+			applianceWait?: ApplianceWait | null;
+			scoped: boolean;
+			batch: BatchSummary;
+			imports?: BatchImport[];
+			mappingReviews?: BatchImport[];
+		} = parse(JSON.stringify(node.data));
 		data.scoped = scoped;
+		if (wait) data.applianceWait = wait();
 		if (reviewOnly) data.mappingReviews = imports;
 		else if (imports.length) data.imports = imports;
 		else delete data.imports;
@@ -74,6 +83,14 @@ async function showImports(page: Page, imports: BatchImport[], reviewOnly = fals
 		data.batch.pendingCount = imports.length === 4 ? 50 : 0;
 		data.batch.reconciliationRequiredCount = scoped ? data.batch.totalCount : reviewOnly || imports.length === 4 ? 50 : 0;
 		Object.assign(data.batch, batch);
+		if (!imports.length && batch.reconciliationRequiredCount) {
+			const stopped = { ...data.migrations.data[0]!, state: "reconciliation_required" as const, failureReason: null };
+			data.restartableCount = 0;
+			data.migrations.total = 2;
+			data.migrations.data = [stopped, {
+				...stopped, id: "next", sourceRepo: "next", targetRepo: "next", state: "queued", completedAt: null,
+			}];
+		}
 		node.data = JSON.parse(stringify(data));
 		await route.fulfill({ response, json: payload });
 	});
@@ -99,6 +116,75 @@ async function verifyLayout(page: Page, width: number, name: string) {
 }
 
 for (const width of [390, 1440]) {
+	for (const scoped of [false, true]) {
+		test(`prioritizes standalone reconciliation for ${scoped ? "operator" : "admin"} at ${width}px`, async ({ page }) => {
+			await page.setViewportSize({ width, height: 900 });
+			await showImports(page, [], false, scoped, {
+				groupRepositories: false, sourceProvider: "bitbucket-server", targetPlatform: "ghes",
+				mixedRoute: false, totalCount: 2, queuedCount: 1, failedCount: 0, reconciliationRequiredCount: 1,
+			}, () => scoped ? { reason: "active", batchId: "seed-e2e-batch-one" } : { reason: "unconfirmed" });
+			await expect(page.getByText("Queue paused", { exact: true })).toBeVisible();
+			const progress = page.getByRole("region", { name: "Batch progress" });
+			await expect(progress).toContainText("Review the migrations marked for reconciliation");
+			await expect(progress).not.toContainText(/This import (starts automatically|will start)/);
+			await expect(progress.getByRole("link")).toHaveCount(0);
+			await expect(progress.getByRole("button", { name: "Cancel all" })).toHaveCount(scoped ? 0 : 1);
+			await verifyLayout(page, width, scoped ? "operator-reconciliation" : "admin-reconciliation");
+		});
+	}
+
+	test(`refreshes the scoped appliance wait at ${width}px`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		const batch = {
+			runningCount: 0, groupRepositories: true, sourceProvider: "gitlab", targetPlatform: "ghes",
+			mixedRoute: false, queuedCount: 50, reconciliationRequiredCount: 0,
+		} satisfies Partial<BatchSummary>;
+		let wait: ApplianceWait | null = { reason: "active", batchId: "seed-e2e-batch-one" };
+		const entry = { ...makeImport(1, "Waiting", pending, "Waiting"), host: "" };
+		await showImports(page, [entry], false, true, batch, () => wait);
+		const notice = page.getByRole("region", { name: "Batch progress" }).getByRole("status");
+		await expect(notice).toContainText("Waiting for the appliance. This import starts automatically");
+		const link = notice.getByRole("link", { name: "View blocking batch" });
+		await expect(link).toHaveAttribute("href", "/migrate/batches/seed-e2e-batch-one");
+		await link.focus();
+		await expect(link).toBeFocused();
+		await verifyLayout(page, width, "active-appliance");
+
+		wait = { reason: "unconfirmed" };
+		await expect(notice).toHaveText("Waiting for appliance verification. An earlier operation may still be running. This import will start when the appliance is available.", { timeout: 10000 });
+		await expect(notice.getByRole("link")).toHaveCount(0);
+		await expect(page.getByRole("button", { name: /approve|release|restart|continue/i })).toHaveCount(0);
+		await verifyLayout(page, width, "unconfirmed-appliance");
+
+		wait = null;
+		batch.queuedCount = 0;
+		batch.runningCount = 50;
+		Object.assign(entry, { status: "Running" });
+		await expect(notice).toHaveCount(0, { timeout: 10000 });
+		await expect(page.getByRole("article", { name: "Import 1" })).toContainText("Running");
+	});
+
+	test(`keeps the owner's review separate from active appliance work at ${width}px`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		const owned = {
+			...makeImport(1, "Needs review", { ...uploaded, Map: "Needs review" }, "Uploaded"),
+			mappingReview: { message: "Every person and team has a saved mapping decision. Continue the import.", continueMember: "fixture-1" },
+		};
+		const imports = [owned, { ...running, number: 2 }, { ...waiting, number: 3, waitsFor: undefined }];
+		await showImports(page, imports.map((entry) => ({ ...entry, host: "" })), false, true, {
+			groupRepositories: true, sourceProvider: "gitlab", targetPlatform: "ghes", mixedRoute: false,
+			runningCount: 50, queuedCount: 50, reconciliationRequiredCount: 50,
+		}, () => ({ reason: "active", importNumber: 2 }));
+		const progress = page.getByRole("region", { name: "Batch progress" });
+		await expect(progress.getByRole("status")).toContainText("See import 2.");
+		await expect(progress.getByRole("link")).toHaveCount(0);
+		const button = page.getByRole("button", { name: "Continue import" });
+		await expect(button).toBeEnabled();
+		await button.focus();
+		await expect(button).toBeFocused();
+		await verifyLayout(page, width, "review-and-wait");
+	});
+
 	test(`shows owned read-only results at ${width}px`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 900 });
 		const entry = { ...review, failures: undefined, failureMessage: "This import is paused for identity mapping review." };

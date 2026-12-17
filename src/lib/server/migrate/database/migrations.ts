@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   type AuthMode,
+  type BatchListItem,
   type Counts,
   type EventType,
   MIGRATION_PHASES,
@@ -728,7 +729,7 @@ export function searchMigrationsPaginated(
   };
 }
 
-const blockingImportRow = z.object({ id: z.string() }).describe("unreconciled GHES import");
+const blockingImportRow = z.object({ id: z.string() }).describe("GHES queue blocker");
 
 const UNRECONCILED_GHES_IMPORT = `SELECT migrations.id FROM migrations
   JOIN ghes_import_jobs job ON job.migration_id = migrations.id
@@ -802,10 +803,20 @@ export function hasUnreconciledGhesImport(id?: string): boolean {
   return !!getDb().prepare(`${UNRECONCILED_GHES_IMPORT} AND migrations.id = ? LIMIT 1`).get(id);
 }
 
+const ACTIVE_GHES = `SELECT id FROM migrations WHERE target_platform = 'ghes'
+  AND state IN (${migrationStatesSql(CAPACITY_MIGRATION_STATES)})`;
+
+export function persistedGhesBlocker() {
+  const db = getDb();
+  const uncertain = queryOne(db.query(`${UNRECONCILED_GHES_IMPORT} LIMIT 1`), blockingImportRow);
+  if (uncertain) return { id: uncertain.id, reason: "unconfirmed" as const };
+  const active = queryOne(db.query(`${ACTIVE_GHES} LIMIT 1`), blockingImportRow);
+  return active && { id: active.id, reason: "active" as const };
+}
+
 export function isGhesSlotHeld(): boolean {
   return !!getDb()
-    .prepare(`SELECT 1 FROM migrations WHERE target_platform = 'ghes'
-        AND state IN (${migrationStatesSql(CAPACITY_MIGRATION_STATES)})
+    .prepare(`${ACTIVE_GHES}
       UNION ALL ${UNRECONCILED_GHES_IMPORT} LIMIT 1`)
     .get();
 }
@@ -856,6 +867,17 @@ const serializedGhesProviders = SOURCE_PROVIDERS.filter((provider) => {
 const SERIALIZED_GHES_PROVIDER_SQL = serializedGhesProviders
   .map((provider) => `'${provider}'`)
   .join(", ");
+
+// A queued retry changes the order within the batch. Only these stops hold the entire batch.
+export function hasBatchAdmissionHold(
+  batch: Pick<BatchListItem, "id" | "sourceProvider" | "targetPlatform">,
+): boolean {
+  if (batch.targetPlatform !== "ghes" || !serializedGhesProviders.includes(batch.sourceProvider))
+    return false;
+  return !!getDb()
+    .query(`SELECT 1 FROM migrations WHERE batch_id = ? AND ${BLOCKS_BATCH} LIMIT 1`)
+    .get(batch.id);
+}
 
 export function isBatchAdmissionBlocked(
   migration: Pick<Migration, "id" | "batchId" | "sourceProvider" | "targetPlatform" | "state">,

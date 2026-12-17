@@ -1,5 +1,6 @@
+import { z } from "zod";
 import type { CreateMigrationRequest, Migration, MigrationEvent } from "$lib/migrate/types";
-import { getDb } from "$lib/server/core/db";
+import { getDb, queryOne } from "$lib/server/core/db";
 import { hasStepSinceRestart, insertEvent, insertQueuedGhesWaitSteps } from "../database/events";
 import {
   groupedImportMembers,
@@ -13,6 +14,7 @@ import {
   hasUnreconciledGhesImport,
   isBatchAdmissionBlocked,
   isGhesSlotHeld,
+  persistedGhesBlocker,
   undispatchedState,
   updateMigrationState,
 } from "../database/migrations";
@@ -26,17 +28,27 @@ export const MAX_CONCURRENT_MIGRATIONS = 10;
 export type PipelineLauncher = (id: string, request: CreateMigrationRequest) => boolean;
 
 // A terminal row can still own the appliance until its executor settles.
+const SETTLING_GHES = `SELECT id FROM migrations
+    WHERE id IN (SELECT value FROM json_each(?)) AND (target_platform != 'ghec' OR EXISTS (
+      SELECT 1 FROM ghes_import_jobs WHERE migration_id = migrations.id)) LIMIT 1`;
+
 function ghesBusy(): boolean {
   if (isGhesSlotHeld()) return true;
   const ids = [...activeMigrationRuns.activeIds()];
-  return (
-    ids.length > 0 &&
-    !!getDb()
-      .query(`SELECT 1 FROM migrations
-    WHERE id IN (SELECT value FROM json_each(?)) AND (target_platform != 'ghec' OR EXISTS (
-      SELECT 1 FROM ghes_import_jobs WHERE migration_id = migrations.id)) LIMIT 1`)
-      .get(JSON.stringify(ids))
+  return ids.length > 0 && !!getDb().query(SETTLING_GHES).get(JSON.stringify(ids));
+}
+
+export function ghesQueueBlocker() {
+  const blocker = persistedGhesBlocker();
+  if (blocker) return blocker;
+  const ids = [...activeMigrationRuns.activeIds()];
+  if (!ids.length) return null;
+  const settling = queryOne(
+    getDb().query(SETTLING_GHES),
+    z.object({ id: z.string() }),
+    JSON.stringify(ids),
   );
+  return settling && { id: settling.id, reason: "active" as const };
 }
 
 export function shouldQueueMigration(migration: Migration): boolean {

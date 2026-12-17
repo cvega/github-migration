@@ -1,6 +1,7 @@
 import { error } from "@sveltejs/kit";
-import { parsePaginationParams } from "$lib/migrate/types";
-import { visibleBatch } from "$lib/server/application/self-service/visible-jobs";
+import type { ApplianceWait, BatchImport } from "$lib/migrate/batch-imports";
+import { type BatchListItem, parsePaginationParams } from "$lib/migrate/types";
+import { getVisibleJob, visibleBatch } from "$lib/server/application/self-service/visible-jobs";
 import { targetVisibility } from "$lib/server/core/target-visibility";
 import {
   batchHasSavedTlsOverride,
@@ -8,12 +9,34 @@ import {
   getBatchSourceProviderValues,
   getRestartableBatchCount,
 } from "$lib/server/migrate/database/batches";
+import { getMigration, hasBatchAdmissionHold } from "$lib/server/migrate/database/migrations";
 import { getBatchPaginated } from "$lib/server/migrate/manager";
+import { ghesQueueBlocker } from "$lib/server/migrate/runs/queue";
 import { sourceEditionLabel } from "$lib/source/editions";
 import { getSourceProviderAdapter, isSourceProvider } from "$lib/source-provider";
 
 import { groupedImportCards } from "./grouped-import-cards";
 import { mappingReviewCards } from "./grouped-review";
+
+function applianceWait(
+  batch: BatchListItem,
+  cards: BatchImport[],
+  operatorId?: string,
+): ApplianceWait | null {
+  if (!batch.queuedCount || batch.mixedRoute || batch.targetPlatform !== "ghes") return null;
+  const blocker = ghesQueueBlocker();
+  if (!blocker || hasBatchAdmissionHold(batch)) return null;
+
+  // A visible sibling in a partially granted batch does not make the blocker visible.
+  const { id, reason } = blocker;
+  const job = operatorId === undefined ? getMigration(id) : getVisibleJob(operatorId, id);
+  if (!job?.batchId) return { reason };
+  if (job.batchId !== batch.id) return { reason, batchId: job.batchId };
+
+  // Scoped cards are renumbered after hidden imports are removed.
+  const card = cards.find((entry) => entry.repositories.some((row) => row.migrationId === id));
+  return card ? { reason, importNumber: card.number } : { reason };
+}
 
 export function batchDetail(id: string, queryParams: URLSearchParams, locals: App.Locals) {
   const paging = parsePaginationParams(queryParams);
@@ -23,6 +46,7 @@ export function batchDetail(id: string, queryParams: URLSearchParams, locals: Ap
     const imports = groupedImportCards(id, [], locals.user.id);
     return {
       ...(imports.length ? { imports } : {}),
+      applianceWait: applianceWait(result.summary, imports, locals.user.id),
       scoped: true,
       scopedSourcePlatform: getSourceProviderAdapter(result.summary.sourceProvider).sourcePlatform(
         result.summary.sourceApiUrl,
@@ -49,6 +73,7 @@ export function batchDetail(id: string, queryParams: URLSearchParams, locals: Ap
   const mappingReviews = mappingReviewCards(id, locals);
   const imports = groupedImportCards(id, mappingReviews);
   return {
+    applianceWait: applianceWait(result.summary, [...imports, ...mappingReviews]),
     scoped: false,
     mappingReviews,
     ...(imports.length ? { imports } : {}),
