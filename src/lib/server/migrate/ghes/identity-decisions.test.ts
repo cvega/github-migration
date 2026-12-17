@@ -2231,16 +2231,27 @@ describe("shared export restart", () => {
     },
   );
 
-  test.each(["attempt", "guid", "target", "start", "phase", "unchanged"])(
+  test.each(["attempt", "guid", "target", "start", "phase", "unchanged", "permission"])(
     "standalone audit release is idempotent and bound to the saved %s",
     async (change) => {
       const h = harness(EDITIONS[0]!, "single");
       const claim = activeMigrationRuns.claim("single")!;
       const finish = createMigrationRunFinisher(() => {});
-      h.ssh.auditFailures = async () => ({
-        stdout: HEADER + "repository,https://example.org/group/project,,failed_import\n",
-        stderr: "",
-      });
+      const permissionStop = change === "permission";
+      if (permissionStop) {
+        approve(h, EDITIONS[0]!, "user", "Approved");
+        observedRoles("single", 30);
+      } else {
+        h.ssh.auditFailures = async () => ({
+          stdout: HEADER + "repository,https://example.org/group/project,,failed_import\n",
+          stderr: "",
+        });
+      }
+      using permission = permissionReader(() => ({
+        user: { login: "Approved" },
+        role_name: "triage",
+        permission: "read",
+      }));
       const db = getDb();
       const read = () =>
         db.query("SELECT released_at,release_evidence FROM ghes_import_jobs").get();
@@ -2250,12 +2261,17 @@ describe("shared export restart", () => {
           h.source,
         );
         expect(result.state).toBe("reconciliation_required");
+        if (permissionStop) {
+          expect(result.failureReason).toContain("access on target/project");
+          expect(permission).toHaveBeenCalledTimes(1);
+          expect(h.calls.some((call) => call.startsWith("ssh.unlock"))).toBe(false);
+        }
         expect(isGhesSlotHeld()).toBe(true);
         finish.settleResult("single", claim.token, result);
         const proof = read();
         expect(proof).toEqual({
           released_at: expect.any(String),
-          release_evidence: "failed_records",
+          release_evidence: permissionStop ? "permission_readback" : "failed_records",
         });
         expect(isGhesSlotHeld()).toBe(false);
         if (change === "attempt") db.run("UPDATE ghes_import_jobs SET slot_attempt='different'");
@@ -2267,21 +2283,32 @@ describe("shared export restart", () => {
         releaseReviewedAttempt("single", claim.signal);
         finish.settleResult("single", claim.token, result);
         expect(read()).toEqual(proof);
-        expect(isGhesSlotHeld()).toBe(change !== "unchanged");
+        expect(isGhesSlotHeld()).toBe(change !== "unchanged" && !permissionStop);
       } finally {
         activeMigrationRuns.finish("single", claim.token);
       }
     },
   );
 
-  test.each(["destination", "lost audit", "lost API", "busy", "aborted", "restart"])(
+  test.each([
+    "destination",
+    "permission",
+    "permission after reopen",
+    "lost audit",
+    "lost API",
+    "busy",
+    "aborted",
+    "restart",
+  ])(
     "settled shared review admits the next batch only on confirmed mismatch (%s)",
     async (scenario) => {
+      const permissionStop = scenario.startsWith("permission");
+      const reopenStore = scenario === "restart" || scenario === "permission after reopen";
       const reopen = () => {
         closeStore();
         initStore(join(scratch, "queue.db"), [authStore, migrateStore]);
       };
-      if (scenario === "restart") reopen();
+      if (reopenStore) reopen();
       const h = await sharedExecutorFixture();
       h.finish();
       for (const id of ["first", "second"]) updateMigrationState(id, "queued");
@@ -2296,6 +2323,16 @@ describe("shared export restart", () => {
       getDb().run(
         "INSERT OR IGNORE INTO target_organizations VALUES ('ghes','https://ghes.example/api/v3','target'), ('ghes','https://ghes.example/api/v3','another')",
       );
+      if (permissionStop) {
+        approve(h, EDITIONS[0]!, "user", "Approved");
+        observedRoles("first", 20);
+        observedRoles("second", 30);
+      }
+      using permission = permissionReader(() => ({
+        user: { login: "Approved" },
+        role_name: "triage",
+        permission: "read",
+      }));
       const previous = setGroupedMemberPolicy(() => true);
       const starts: string[] = [];
       const writes: string[] = [];
@@ -2315,7 +2352,7 @@ describe("shared export restart", () => {
       h.source.readImportedRepository = async (_config, owner, name) => {
         if (scenario === "lost API") throw new Error("connection lost");
         if (scenario === "aborted") activeMigrationRuns.abort("second");
-        return { owner, name, type: "User" };
+        return { owner, name, type: permissionStop ? "Organization" : "User" };
       };
       const executor = spyOn(getExecutorForMigration(h.record), "run").mockImplementation(
         async (options) => {
@@ -2328,7 +2365,7 @@ describe("shared export restart", () => {
       );
       const drain = () => launchGroupedImport(drain);
       try {
-        launchGroupedImport(scenario === "restart" ? () => {} : drain);
+        launchGroupedImport(reopenStore ? () => {} : drain);
         while (activeMigrationRuns.isActive("first") || activeMigrationRuns.isActive("next"))
           await Bun.sleep(1);
         for (const id of ["first", "second"])
@@ -2337,12 +2374,20 @@ describe("shared export restart", () => {
           phase: "auditing",
           ghesImportId: GUID,
         });
-        expect(starts).toEqual(scenario === "destination" ? ["first", "next"] : ["first"]);
+        if (permissionStop) {
+          expect(getMigration("first")?.failureReason).toContain("access on target/second");
+          expect(permission).toHaveBeenCalled();
+        }
+        expect(starts).toEqual(
+          scenario === "destination" || (permissionStop && !reopenStore)
+            ? ["first", "next"]
+            : ["first"],
+        );
         const history = getEvents("first");
         const checkpoint = getGhesImportJobByMigrationId("first");
-        const released = scenario === "destination" || scenario === "restart";
+        const released = scenario === "destination" || permissionStop || reopenStore;
         for (let i = 0; i < 2; i++) {
-          if (scenario === "restart") reopen();
+          if (reopenStore) reopen();
           else recoverInterruptedMigrations(getDb());
           drain();
           drain();

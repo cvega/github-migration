@@ -72,7 +72,7 @@ export const RELEASED_GHES_SLOT_SQL = `COALESCE(job.slot_attempt = job.released_
       AND ((job.phase IN ('mapping', 'mapping_review') AND job.release_evidence IN
         ('mapping_decision','conflicts','map_rejected','mapping_audit'))
         OR (job.phase = 'auditing' AND job.release_evidence IN
-        ('failed_records','repository_audit','repository_readback','identity_audit','team_readback'))), 0)`;
+        ('failed_records','repository_audit','repository_readback','identity_audit','team_readback','permission_readback'))), 0)`;
 
 // A shared continuation may retain its leader's export step while queued for the same GUID.
 export const GROUP_MAPPING_CHECKPOINT_SQL = `EXISTS (SELECT 1 FROM migration_batch_items member

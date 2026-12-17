@@ -287,6 +287,7 @@ interface ImportRun {
 interface StartedImport extends ImportRun {
   leaderSignal?: AbortSignal;
   reviewStop?: ReturnType<typeof beginApplianceAttempt>;
+  importAcknowledged?: boolean;
   config: GhesTargetConnectionConfig;
   checkedArchive?: CheckedArchive;
   archived: Record<"user" | "team", Set<unknown>>;
@@ -1473,6 +1474,7 @@ async function importArchive(
   });
   announce(run, "importing", "Importing archive into GHES", "IMPORTING_GIT");
   await appliance.ssh.import(appliance.remoteArchivePath, guid);
+  run.importAcknowledged = true;
   updateGhesImportJobCheckpoint(job.id, "auditing");
   run.signal?.throwIfAborted();
   return reloadJob(run.migration.id);
@@ -1639,13 +1641,17 @@ async function unlockGuid(
       run.approvedUsers?.byKey,
       run.signal,
     );
-    if (problem)
+    if (problem) {
+      // A saved auditing phase cannot establish completion in this attempt.
+      if (run.importAcknowledged && !run.recovering && !run.signal?.aborted)
+        run.reviewStop?.(guid, "permission_readback");
       throw new ImportedIdentityUnconfirmed(
         guid,
         `access on ${member.targetOrg}/${member.targetRepo}`,
         problem,
         job.phase === "unlocking",
       );
+    }
   }
   run.signal?.throwIfAborted();
   const grants = recordedGrants(
