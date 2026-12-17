@@ -74,6 +74,22 @@ function runGroup(claims: Claims, authorizeOwned?: OwnedPolicy, authorizeReview?
   });
 }
 
+function releaseMode(claims: Claims, cancelled: boolean) {
+  if (!cancelled) return claims.some((c) => c.signal.aborted) ? undefined : "review";
+
+  const ids = groupedImportMembers(claims[0]!.id);
+  const wholeCancellation =
+    ids.length === claims.length &&
+    claims.every(
+      ({ id, token, signal }, i) =>
+        id === ids[i] &&
+        signal.aborted &&
+        activeMigrationRuns.signalFor(id, token) === signal &&
+        getMigration(id)?.state === "cancelling",
+    );
+  return wholeCancellation ? "cancellation" : undefined;
+}
+
 export function settleGroup(claims: Claims, result?: Migration) {
   if (!claims.every((c) => activeMigrationRuns.owns(c.id, c.token))) return;
   if (
@@ -96,6 +112,7 @@ export function settleGroup(claims: Claims, result?: Migration) {
   const completedAt = new Date().toISOString();
   const events = getDb()
     .transaction(() => {
+      const mode = result?.state === "reconciliation_required" && releaseMode(claims, cancelled);
       const recorded = claims.map(({ id }) => {
         const member = getMigration(id)!;
         // Archive checks already persisted the failing repository's individual diagnostic.
@@ -119,12 +136,7 @@ export function settleGroup(claims: Claims, result?: Migration) {
         event.id = insertEvent(event);
         return event;
       });
-      if (
-        !cancelled &&
-        result?.state === "reconciliation_required" &&
-        !claims.some((c) => c.signal.aborted)
-      )
-        releaseReviewedAttempt(claims[0]!.id, claims[0]!.signal);
+      if (mode) releaseReviewedAttempt(claims[0]!.id, claims[0]!.signal, mode);
       return recorded;
     })
     .immediate();

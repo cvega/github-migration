@@ -14,6 +14,8 @@ export interface GhesCommandResult {
   stderr: string;
 }
 
+type MapCancellationGrace = () => AbortSignal | undefined;
+
 const MAX_COMMAND_OUTPUT = 64 * 1024 * 1024;
 const GUID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{7,127}$/;
 
@@ -250,6 +252,7 @@ export class GhesSshClient {
     config: GhesTargetConnectionConfig,
     client: Client = new Client(),
     deadlineMs = configuredCommandDeadlineMs(),
+    private readonly mapGraceMs = 10_000,
   ) {
     this.#config = config;
     this.#client = client;
@@ -396,8 +399,13 @@ export class GhesSshClient {
       "mapping records",
     );
   }
-  map(guid: string, csv: string): Promise<GhesCommandResult> {
-    return this.#exec(`ghe-migrator map -i /dev/stdin -g ${requireGuid(guid)}`, csv);
+  map(guid: string, csv: string, grace?: MapCancellationGrace): Promise<GhesCommandResult> {
+    return this.#exec(
+      `ghe-migrator map -i /dev/stdin -g ${requireGuid(guid)}`,
+      csv,
+      undefined,
+      grace,
+    );
   }
   import(remotePath: string, guid: string): Promise<GhesCommandResult> {
     return this.#exec(
@@ -427,35 +435,52 @@ export class GhesSshClient {
     command: string,
     input?: string,
     exact?: GhesExactOutput,
+    grace?: MapCancellationGrace,
   ): Promise<GhesCommandResult> {
-    return this.#bounded(async () =>
-      collectChannel(
-        await this.#openChannel(command),
-        () => this.#connected,
-        command,
-        input,
-        exact,
-      ),
+    let submitted = false;
+    return this.#bounded(
+      async () => {
+        const channel = await this.#openChannel(command);
+        this.#signal?.throwIfAborted();
+        const response = collectChannel(channel, () => this.#connected, command, input, exact);
+        submitted = true;
+        return response;
+      },
+      this.#signal,
+      () => (submitted ? grace?.() : undefined),
     );
   }
 
-  async #bounded<T>(operation: () => Promise<T>, signal = this.#signal): Promise<T> {
+  async #bounded<T>(
+    operation: () => Promise<T>,
+    signal = this.#signal,
+    grace?: MapCancellationGrace,
+  ): Promise<T> {
     signal?.throwIfAborted();
-    let abort!: () => void;
-    let timer!: ReturnType<typeof setTimeout>;
-    const interrupted = new Promise<never>((_, reject) => {
-      abort = () => {
-        reject(new Error("GHES SSH command interrupted"));
-        this.#connected = false;
-        this.#client.destroy();
-      };
-      timer = setTimeout(abort, this.#deadlineMs);
-      signal?.addEventListener("abort", abort, { once: true });
-    });
+    const interrupted = Promise.withResolvers<never>();
+    const interrupt = () => {
+      interrupted.reject(new Error("GHES SSH command interrupted"));
+      this.#connected = false;
+      this.#client.destroy();
+    };
+    const deadline = setTimeout(interrupt, this.#deadlineMs);
+    let retirement: AbortSignal | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const abort = () => {
+      retirement = grace?.();
+      if (!retirement || retirement.aborted) return interrupt();
+      // Only drain the submitted map. Neither its original deadline nor shutdown
+      // can be deferred, and the aborted run signal still fences the next command.
+      retirement.addEventListener("abort", interrupt, { once: true });
+      timer = setTimeout(interrupt, this.mapGraceMs);
+    };
+    signal?.addEventListener("abort", abort, { once: true });
     try {
-      return await Promise.race([operation(), interrupted]);
+      return await Promise.race([operation(), interrupted.promise]);
     } finally {
+      clearTimeout(deadline);
       clearTimeout(timer);
+      retirement?.removeEventListener("abort", interrupt);
       signal?.removeEventListener("abort", abort);
     }
   }

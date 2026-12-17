@@ -2,6 +2,7 @@ import type { Migration } from "$lib/migrate/types";
 import { getDb } from "$lib/server/core/db";
 
 type Evidence =
+  | "cancelled_after_map"
   | "mapping_decision"
   | "conflicts"
   | "map_rejected"
@@ -45,17 +46,24 @@ export function beginApplianceAttempt(migration: Migration, jobId: string, owner
   };
 }
 
-export function releaseReviewedAttempt(id: string, owner?: AbortSignal) {
-  if (!owner || owner.aborted) return;
+export function releaseReviewedAttempt(
+  id: string,
+  owner?: AbortSignal,
+  settlement: "review" | "cancellation" = "review",
+) {
+  const cancelling = settlement === "cancellation";
+  if (!owner || owner.aborted !== cancelling) return;
   const stop = stops.get(owner);
   if (!stop || stop.migration.id !== id) return;
   const { migration, attempt, guid, evidence } = stop;
+  if ((evidence === "cancelled_after_map") !== cancelling) return;
   getDb()
     .query(`UPDATE ghes_import_jobs SET released_attempt = slot_attempt,
       released_guid = ghes_import_id, released_phase = phase, released_api_url = $api,
       released_profile = $profile, released_start = $start, release_evidence = $evidence, released_at = $time
     WHERE migration_id = $id AND slot_attempt = $attempt AND released_attempt IS NOT slot_attempt
       AND ghes_import_id = $guid AND phase IN ('mapping','mapping_review','auditing')
+      AND ($evidence != 'cancelled_after_map' OR phase = 'mapping')
       AND EXISTS (SELECT 1 FROM migrations WHERE id = $id
         AND state = 'reconciliation_required' AND target_platform = 'ghes'
         AND target_api_url = $api AND target_profile_id = $profile AND started_at = $start)`)
