@@ -46,6 +46,7 @@ import { createMigrationRunFinisher } from "../runs/finish";
 import { launchGroupedImport, settleGroup } from "../runs/grouped-dispatch";
 import {
   claimNextGroupedImport,
+  prepareRetryPolicy,
   requeueGroupedMapping,
   setGroupedMemberPolicy,
 } from "../runs/queue";
@@ -2178,6 +2179,149 @@ describe("shared export restart", () => {
       else process.env[key] = value;
     }
   });
+
+  test.each([
+    "success",
+    "exhausted",
+    "cancel",
+    "lost reply",
+    "hash mismatch",
+    "denied",
+    "changed attempt",
+    "lost claim",
+  ])(
+    "single busy prepare retains the upload and retries only the rejected command (%s)",
+    async (scenario) => {
+      const h = harness(EDITIONS[0]!, "busy");
+      const claim = activeMigrationRuns.claim(h.record.id)!;
+      getDb().run(
+        "INSERT OR IGNORE INTO target_organizations VALUES ('ghes','https://ghes.example/api/v3','target')",
+      );
+      const previous = setGroupedMemberPolicy(() => scenario !== "denied");
+      const delays: number[] = [];
+      const paths: string[] = [];
+      const worker = h.source.createWorker(h.source.getConfig("ghes", h.record.sourceApiUrl));
+      const submit = spyOn(worker, "submit");
+      h.ssh.prepare = async (path) => {
+        paths.push(path);
+        if (paths.length === 1 || scenario === "exhausted") throw new GhesMigratorBusyError();
+        if (scenario === "lost reply") throw new Error("lost reply");
+        return GUID;
+      };
+      h.ssh.matchesArchive = async (path, hash) =>
+        path === paths[0] && hash === "a".repeat(64) && scenario !== "hash mismatch";
+      h.source.wait = async (ms, signal) => {
+        delays.push(ms);
+        if (scenario === "cancel") activeMigrationRuns.abort(h.record.id);
+        if (scenario === "lost claim") activeMigrationRuns.finish(h.record.id, claim.token);
+        if (scenario === "changed attempt")
+          getDb().run("UPDATE ghes_import_jobs SET slot_attempt='new'");
+        signal?.throwIfAborted();
+      };
+      try {
+        const result = await runExporterGhesMigration(
+          {
+            id: h.record.id,
+            sourceProvider: h.record.sourceProvider,
+            emit: insertEvent,
+            signal: claim.signal,
+            prepareRetry: prepareRetryPolicy(
+              [{ id: h.record.id, ...claim }],
+              [getMigration(h.record.id)!],
+              false,
+            ),
+          },
+          h.source,
+        );
+        const success = scenario === "success";
+        const lost = scenario === "lost reply";
+        const exhausted = scenario === "exhausted";
+        const uncertain = lost || scenario === "lost claim" || scenario === "changed attempt";
+        expect(delays).toEqual(exhausted ? [5000, 10000, 20000, 40000] : [5000]);
+        expect(paths).toEqual(
+          Array(exhausted ? 5 : success || lost ? 2 : 1).fill("/remote/archive.tar.gz"),
+        );
+        expect(submit).toHaveBeenCalledTimes(1);
+        expect(h.calls.filter((x) => x.startsWith("ssh.upload"))).toHaveLength(1);
+        expect(h.calls.filter((x) => x.startsWith("ssh.import"))).toHaveLength(success ? 1 : 0);
+        expect(result.state).toBe(
+          success
+            ? "succeeded"
+            : uncertain
+              ? "reconciliation_required"
+              : scenario === "cancel"
+                ? "cancelled"
+                : "failed",
+        );
+        expect(getGhesImportJobByMigrationId(h.record.id)).toMatchObject({
+          phase: uncertain ? "preparing" : result.state,
+          ghesImportId: success ? GUID : null,
+          archivePath: expect.stringContaining("busy.tar.gz"),
+        });
+        if (exhausted) expect(result.failureReason).toContain("5 attempts");
+        if (lost) expect(result.failureReason).not.toContain("busy");
+      } finally {
+        activeMigrationRuns.finish(h.record.id, claim.token);
+        submit.mockRestore();
+        setGroupedMemberPolicy(previous);
+      }
+    },
+  );
+
+  test.each(["success", "revoked", "lost reply", "cancel", "exhausted"])(
+    "shared busy prepare keeps one claim for all members (%s)",
+    async (scenario) => {
+      const h = await sharedExecutorFixture();
+      h.finish();
+      for (const id of ["first", "second"]) updateMigrationState(id, "queued");
+      getDb().run(
+        "INSERT OR IGNORE INTO target_organizations VALUES ('ghes','https://ghes.example/api/v3','target')",
+      );
+      let waits = 0;
+      let attempts = 0;
+      const previous = setGroupedMemberPolicy(
+        (m) => !(waits && scenario === "revoked" && m.id === "second"),
+      );
+      h.ssh.prepare = async () => {
+        if (++attempts === 1 || scenario === "exhausted") throw new GhesMigratorBusyError();
+        if (scenario === "lost reply") throw new Error("lost");
+        return GUID;
+      };
+      h.ssh.matchesArchive = async () => true;
+      h.source.wait = async () => {
+        waits++;
+        if (scenario === "cancel") cancel("second");
+      };
+      const executor = spyOn(getExecutorForMigration(h.record), "run").mockImplementation(
+        (options) => runExporterGhesMigration(options, h.source),
+      );
+      try {
+        launchGroupedImport(() => {});
+        while (activeMigrationRuns.isActive("first")) await Bun.sleep(1);
+        expect(waits).toBe(scenario === "exhausted" ? 4 : 1);
+        const success = scenario === "success";
+        const lost = scenario === "lost reply";
+        expect(attempts).toBe(scenario === "exhausted" ? 5 : success || lost ? 2 : 1);
+        expect(executor).toHaveBeenCalledTimes(1);
+        expect(h.calls.filter((x) => x.startsWith("ssh.upload"))).toHaveLength(1);
+        expect(h.calls.filter((x) => x.startsWith("ssh.import"))).toHaveLength(success ? 1 : 0);
+        for (const id of ["first", "second"])
+          expect(getMigration(id)?.state).toBe(
+            success
+              ? "succeeded"
+              : lost
+                ? "reconciliation_required"
+                : scenario === "cancel"
+                  ? "cancelled"
+                  : "failed",
+          );
+        expect(isGhesSlotHeld()).toBe(lost);
+      } finally {
+        executor.mockRestore();
+        setGroupedMemberPolicy(previous);
+      }
+    },
+  );
 
   test.each(["lost audit", "rejected", "lost map", "aborted", "unsettled"])(
     "mapping review requires settlement and a confirmed command (%s)",

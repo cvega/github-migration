@@ -140,3 +140,76 @@ test.each([
     expect(commands).toEqual(["LC_ALL=C df -B1 --output=avail -- '/data/user/tmp'"]);
   },
 );
+
+const guard = "ghe-migrator already running, please wait\n";
+test.each([
+  ["missing exit", "", guard, null],
+  ["unrelated exit", "", guard, 127],
+  ["prefix", "", "Error: " + guard, 1],
+  ["partial", guard.slice(0, -1), "", 0],
+  ["other error", "fatal", guard, 1],
+  ["duplicate", guard, guard, 0],
+  ["GUID", "Migration GUID: migration-guid-123\n", guard, 0],
+  ["mixed", guard + "Migration GUID: migration-guid-123\n", "", 0],
+] as const)(
+  "ambiguous prepare cannot confirm rejection or success (%s)",
+  async (_, out, err, exit) => {
+    const client = new GhesSshClient(
+      config,
+      byteConnection(() => ({
+        stdout: [utf8(out)],
+        stderr: [utf8(err)],
+        exit,
+      })) as never,
+    );
+    await client.connect();
+    const result = await client.prepare("/remote/archive").catch((error: unknown) => error);
+    expect(result).toBeInstanceOf(Error);
+    expect(result).not.toBeInstanceOf(GhesMigratorBusyError);
+  },
+);
+
+test("accepts the complete guard split across stdout chunks", async () => {
+  const client = new GhesSshClient(
+    config,
+    byteConnection(() => ({
+      stdout: [utf8(guard.slice(0, 4)), utf8(guard.slice(4))],
+    })) as never,
+  );
+  await client.connect();
+  await expect(client.prepare("/remote/archive")).rejects.toThrow(GhesMigratorBusyError);
+});
+
+test("a connection lost after exit cannot confirm a prepare rejection during channel cleanup", async () => {
+  const connection = byteConnection(() => ({ stdout: [] }));
+  connection.exec = (_, callback) => {
+    const channel = Object.assign(new EventEmitter(), {
+      stderr: new EventEmitter(),
+      end() {
+        channel.emit("data", Buffer.from(guard));
+        channel.emit("exit", 0);
+        connection.emit("close");
+        channel.emit("close");
+      },
+    });
+    callback(null, channel);
+  };
+  const client = new GhesSshClient(config, connection as never);
+  await client.connect();
+  const result = await client.prepare("/remote/archive").catch((error: unknown) => error);
+  expect(result).toBeInstanceOf(Error);
+  expect(result).not.toBeInstanceOf(GhesMigratorBusyError);
+});
+
+test("checks the remote upload against the saved SHA-256", async () => {
+  const commands: string[] = [];
+  const digest = "a".repeat(64);
+  const client = new GhesSshClient(
+    config,
+    byteConnection(() => ({ stdout: [utf8(digest + "  -\n")] }), commands) as never,
+  );
+  await client.connect();
+  expect(await client.matchesArchive("/remote/archive", digest)).toBe(true);
+  expect(await client.matchesArchive("/remote/archive", "b".repeat(64))).toBe(false);
+  expect(commands[0]).toBe("sha256sum < '/remote/archive'");
+});

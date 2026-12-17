@@ -1,7 +1,7 @@
 import type { CreateMigrationRequest, Migration } from "$lib/migrate/types";
 import { getMigrationExecutor, type MigrationExecutor } from "$lib/source-provider";
 import type { MigrationEventEmitter } from "../github/monitor";
-import type { Claims } from "../runs/active";
+import type { Claims, PrepareRetryPolicy } from "../runs/active";
 import { cloudToGhec } from "./bitbucket-cloud-to-ghec";
 import { cloudToGhes } from "./bitbucket-cloud-to-ghes";
 import { resumeBitbucketToGhecMigration, runBitbucketToGhecMigration } from "./bitbucket-to-ghec";
@@ -12,6 +12,7 @@ import { resumeGitLabToGhesMigration, runGitLabToGhesMigration } from "./gitlab-
 
 interface MigrationExecutionOptions extends CreateMigrationRequest {
   claims?: Claims;
+  prepareRetry?: PrepareRetryPolicy;
   id?: string;
   signal?: AbortSignal;
   emit: MigrationEventEmitter;

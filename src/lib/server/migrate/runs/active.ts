@@ -8,6 +8,11 @@ export interface RunRegistration {
 
 export type Claims = readonly ({ id: string } & RunRegistration)[];
 
+export interface PrepareRetryPolicy {
+  ownsClaim(): boolean;
+  authorized(): boolean;
+}
+
 export class ActiveMigrationRuns {
   readonly #controllers = new Map<string, AbortController>();
   readonly #runTokens = new Map<string, symbol>();
