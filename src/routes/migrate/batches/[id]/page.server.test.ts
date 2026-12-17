@@ -447,3 +447,25 @@ test("only an exact current view grant identifies a blocker, even with a visible
     }
   }
 });
+
+test.each([false, true])(
+  "local reconciliation takes precedence over external and internal appliance work (grouped=%s)",
+  async (grouped) => {
+    insertMigration(queued("next"), grouped);
+    insertMigration(queued("stopped"), grouped);
+    if (grouped) saveGroupedImportPlan("batch-one", [["stopped"], ["next"]]);
+    insertMigration({ ...queued("external"), batchId: "another", state: "running" });
+    const db = getDb();
+    const wait = async () => (await pageFor("batch-one"))?.applianceWait;
+    db.run("UPDATE migrations SET state='reconciliation_required' WHERE id='stopped'");
+    expect(await wait()).toBeNull();
+    db.run("UPDATE migrations SET state='succeeded' WHERE id='external'");
+    db.run(`INSERT INTO ghes_import_jobs (id,migration_id,phase,ghes_import_id,archive_path,created_at,updated_at)
+      VALUES ('job','stopped','importing','guid','/tmp/archive','now','now')`);
+    expect(await wait()).toBeNull();
+    db.run("UPDATE ghes_import_jobs SET phase='mapping_review'");
+    seedMappingStop("stopped", "guid");
+    db.run("UPDATE migrations SET state='running' WHERE id='external'");
+    expect(await wait()).toEqual(grouped ? { reason: "active", batchId: "another" } : null);
+  },
+);

@@ -9,7 +9,7 @@ import {
   getBatchSourceProviderValues,
   getRestartableBatchCount,
 } from "$lib/server/migrate/database/batches";
-import { getMigration } from "$lib/server/migrate/database/migrations";
+import { getMigration, hasBatchAdmissionHold } from "$lib/server/migrate/database/migrations";
 import { getBatchPaginated } from "$lib/server/migrate/manager";
 import { ghesQueueBlocker } from "$lib/server/migrate/runs/queue";
 import { sourceEditionLabel } from "$lib/source/editions";
@@ -25,7 +25,7 @@ function applianceWait(
 ): ApplianceWait | null {
   if (!batch.queuedCount || batch.mixedRoute || batch.targetPlatform !== "ghes") return null;
   const blocker = ghesQueueBlocker();
-  if (!blocker) return null;
+  if (!blocker || hasBatchAdmissionHold(batch)) return null;
 
   // A visible sibling in a partially granted batch does not make the blocker visible.
   const { id, reason } = blocker;

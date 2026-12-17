@@ -1,7 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 import { parse, stringify } from "devalue";
 import type { ApplianceWait, BatchImport, BatchImportRepository } from "../../src/lib/migrate/batch-imports";
-import type { BatchSummary } from "../../src/lib/migrate/types";
+import type { BatchSummary, Migration } from "../../src/lib/migrate/types";
 
 const batchPath = "/migrate/batches/seed-e2e-batch-bitbucket";
 const longName = "platform/shared-infrastructure-and-developer-productivity/".repeat(2) + "build-tools";
@@ -63,7 +63,15 @@ async function showImports(page: Page, imports: BatchImport[], reviewOnly = fals
 		const response = await route.fetch();
 		const payload = await response.json();
 		const node = payload.nodes.at(-1);
-		const data: { applianceWait?: ApplianceWait | null; scoped: boolean; batch: BatchSummary; imports?: BatchImport[]; mappingReviews?: BatchImport[] } = parse(JSON.stringify(node.data));
+		const data: {
+			restartableCount: number;
+			migrations: { data: Migration[]; total: number };
+			applianceWait?: ApplianceWait | null;
+			scoped: boolean;
+			batch: BatchSummary;
+			imports?: BatchImport[];
+			mappingReviews?: BatchImport[];
+		} = parse(JSON.stringify(node.data));
 		data.scoped = scoped;
 		if (wait) data.applianceWait = wait();
 		if (reviewOnly) data.mappingReviews = imports;
@@ -75,6 +83,14 @@ async function showImports(page: Page, imports: BatchImport[], reviewOnly = fals
 		data.batch.pendingCount = imports.length === 4 ? 50 : 0;
 		data.batch.reconciliationRequiredCount = scoped ? data.batch.totalCount : reviewOnly || imports.length === 4 ? 50 : 0;
 		Object.assign(data.batch, batch);
+		if (!imports.length && batch.reconciliationRequiredCount) {
+			const stopped = { ...data.migrations.data[0]!, state: "reconciliation_required" as const, failureReason: null };
+			data.restartableCount = 0;
+			data.migrations.total = 2;
+			data.migrations.data = [stopped, {
+				...stopped, id: "next", sourceRepo: "next", targetRepo: "next", state: "queued", completedAt: null,
+			}];
+		}
 		node.data = JSON.parse(stringify(data));
 		await route.fulfill({ response, json: payload });
 	});
@@ -100,6 +116,23 @@ async function verifyLayout(page: Page, width: number, name: string) {
 }
 
 for (const width of [390, 1440]) {
+	for (const scoped of [false, true]) {
+		test(`prioritizes standalone reconciliation for ${scoped ? "operator" : "admin"} at ${width}px`, async ({ page }) => {
+			await page.setViewportSize({ width, height: 900 });
+			await showImports(page, [], false, scoped, {
+				groupRepositories: false, sourceProvider: "bitbucket-server", targetPlatform: "ghes",
+				mixedRoute: false, totalCount: 2, queuedCount: 1, failedCount: 0, reconciliationRequiredCount: 1,
+			}, () => scoped ? { reason: "active", batchId: "seed-e2e-batch-one" } : { reason: "unconfirmed" });
+			await expect(page.getByText("Queue paused", { exact: true })).toBeVisible();
+			const progress = page.getByRole("region", { name: "Batch progress" });
+			await expect(progress).toContainText("Review the migrations marked for reconciliation");
+			await expect(progress).not.toContainText(/This import (starts automatically|will start)/);
+			await expect(progress.getByRole("link")).toHaveCount(0);
+			await expect(progress.getByRole("button", { name: "Cancel all" })).toHaveCount(scoped ? 0 : 1);
+			await verifyLayout(page, width, scoped ? "operator-reconciliation" : "admin-reconciliation");
+		});
+	}
+
 	test(`refreshes the scoped appliance wait at ${width}px`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 900 });
 		const batch = {

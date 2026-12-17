@@ -28,7 +28,7 @@
 	});
 	const batch = $derived(controller.batch);
 	const wait = $derived(data.applianceWait);
-	const showQueuePaused = $derived(controller.queueBlocked && (!wait || batch.failedCount > 0) && !imports && !data.mappingReviews?.length && (!data.scoped || !batch.groupRepositories));
+	const showQueuePaused = $derived(controller.queueBlocked && !imports && !data.mappingReviews?.length && (!data.scoped || !batch.groupRepositories));
 	const groupedMembers = $derived(new Set([...(imports ?? []), ...(data.mappingReviews ?? [])].flatMap((entry) => entry.repositories.map((row) => row.migrationId))));
 	const migrationsResult = $derived(controller.migrations);
 	const restartableCount = $derived(controller.restartableCount);

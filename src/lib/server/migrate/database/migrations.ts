@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   type AuthMode,
+  type BatchListItem,
   type Counts,
   type EventType,
   MIGRATION_PHASES,
@@ -866,6 +867,17 @@ const serializedGhesProviders = SOURCE_PROVIDERS.filter((provider) => {
 const SERIALIZED_GHES_PROVIDER_SQL = serializedGhesProviders
   .map((provider) => `'${provider}'`)
   .join(", ");
+
+// A queued retry changes the order within the batch. Only these stops hold the entire batch.
+export function hasBatchAdmissionHold(
+  batch: Pick<BatchListItem, "id" | "sourceProvider" | "targetPlatform">,
+): boolean {
+  if (batch.targetPlatform !== "ghes" || !serializedGhesProviders.includes(batch.sourceProvider))
+    return false;
+  return !!getDb()
+    .query(`SELECT 1 FROM migrations WHERE batch_id = ? AND ${BLOCKS_BATCH} LIMIT 1`)
+    .get(batch.id);
+}
 
 export function isBatchAdmissionBlocked(
   migration: Pick<Migration, "id" | "batchId" | "sourceProvider" | "targetPlatform" | "state">,
