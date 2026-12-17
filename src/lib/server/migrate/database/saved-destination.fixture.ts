@@ -50,6 +50,6 @@ export function insertSavedMigration(migration: Migration): void {
 export function seedMappingStop(id: string, guid: string) {
   const { signal } = new AbortController();
   const job = getGhesImportJobByMigrationId(id)!;
-  beginApplianceAttempt(getMigration(id)!, job.id, signal)(guid, "mapping_decision");
+  beginApplianceAttempt(getMigration(id)!, job.id, signal).reviewStop(guid, "mapping_decision");
   releaseReviewedAttempt(id, signal);
 }

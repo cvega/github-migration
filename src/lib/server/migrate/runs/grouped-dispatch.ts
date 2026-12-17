@@ -18,7 +18,7 @@ import {
   emitGroupedStep,
   insertLifecycleStep,
 } from "./events";
-import { authorizeGroupedMember, claimNextGroupedImport } from "./queue";
+import { authorizeGroupedMember, claimNextGroupedImport, prepareRetryPolicy } from "./queue";
 
 type OwnedPolicy = (member: Migration) => CreateMigrationRequest;
 
@@ -69,6 +69,7 @@ function runGroup(claims: Claims, authorizeOwned?: OwnedPolicy, authorizeReview?
     ...requestForMigration(migration),
     id: migration.id,
     claims,
+    prepareRetry: prepareRetryPolicy(claims, members, true, authorizeOwned),
     emit: (event) => emitGroupedStep(claims, event),
   });
 }

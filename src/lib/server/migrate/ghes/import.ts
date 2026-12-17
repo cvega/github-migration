@@ -41,7 +41,7 @@ import {
   submitExporterArchive,
 } from "../exporters/worker";
 import type { MigrationEventEmitter } from "../github/monitor";
-import type { Claims } from "../runs/active";
+import type { Claims, PrepareRetryPolicy } from "../runs/active";
 import { isMigrationRetirement } from "../runs/retirement";
 import { reportedKey, sourceIdentityText } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
@@ -236,7 +236,8 @@ export type GhesImportClient = Pick<
   | "auditFailures"
   | "unlock"
   | "removeArchive"
->;
+> &
+  Partial<Pick<GhesSshClient, "matchesArchive">>;
 
 export interface ExporterGhesSourceAdapter {
   provider: ExporterSourceProvider;
@@ -265,6 +266,7 @@ export interface ExporterGhesSourceAdapter {
 
 export interface GhesMigrationOptions {
   claims?: Claims;
+  prepareRetry?: PrepareRetryPolicy;
   id?: string;
   signal?: AbortSignal;
   emit: MigrationEventEmitter;
@@ -273,6 +275,7 @@ export interface GhesMigrationOptions {
 
 /** What settlement and cleanup need, whether or not the import got started. */
 interface ImportRun {
+  prepareRetry?: PrepareRetryPolicy;
   migration: Migration;
   source: ExporterGhesSourceAdapter;
   emit: MigrationEventEmitter;
@@ -286,7 +289,7 @@ interface ImportRun {
 /** A run whose target configuration and source were validated. */
 interface StartedImport extends ImportRun {
   leaderSignal?: AbortSignal;
-  reviewStop?: ReturnType<typeof beginApplianceAttempt>;
+  reviewStop?: ReturnType<typeof beginApplianceAttempt>["reviewStop"];
   importAcknowledged?: boolean;
   config: GhesTargetConnectionConfig;
   checkedArchive?: CheckedArchive;
@@ -301,6 +304,7 @@ interface StartedImport extends ImportRun {
 }
 
 interface Appliance {
+  ownsUpload: ReturnType<typeof beginApplianceAttempt>["ownsUpload"];
   ssh: GhesImportClient;
   remoteArchivePath: string;
 }
@@ -606,11 +610,16 @@ async function awaitArchive(run: StartedImport, shared = false): Promise<GhesImp
 // ── Appliance phases ───────────────────────────────────────────────────────
 
 async function connectAppliance(run: StartedImport, job: GhesImportJob): Promise<Appliance> {
-  run.reviewStop = beginApplianceAttempt(run.migration, job.id, run.leaderSignal ?? run.signal);
+  const { reviewStop, ownsUpload } = beginApplianceAttempt(
+    run.migration,
+    job.id,
+    run.leaderSignal ?? run.signal,
+  );
+  run.reviewStop = reviewStop;
   const ssh = run.source.createSshClient(run.config);
   run.ssh = ssh;
   await ssh.connect(run.signal);
-  return { ssh, remoteArchivePath: ssh.remoteArchivePath(job.archivePath!) };
+  return { ssh, ownsUpload, remoteArchivePath: ssh.remoteArchivePath(job.archivePath!) };
 }
 
 async function scanBeforeUpload(run: StartedImport, job: GhesImportJob) {
@@ -656,6 +665,66 @@ async function transferArchive(
   return true;
 }
 
+const PREPARE_DELAYS_MS = [5000, 10000, 20000, 40000];
+class RejectedPrepare extends GhesImportDiagnostic {}
+class SupersededUpload extends Error {}
+
+// Only the native guard proves this invocation did not dispatch. Keep the
+// preparing checkpoint throughout the wait so a crash never replays prepare.
+async function prepareUploadedArchive(
+  run: StartedImport,
+  appliance: Appliance,
+  job: GhesImportJob,
+) {
+  const { ssh, remoteArchivePath } = appliance;
+  for (let retry = 0; ; retry++) {
+    try {
+      return await ssh.prepare(remoteArchivePath);
+    } catch (error) {
+      if (!(error instanceof GhesMigratorBusyError)) throw error;
+    }
+    const delay = PREPARE_DELAYS_MS[retry];
+    if (!run.prepareRetry)
+      throw new RejectedPrepare(
+        "GHES was busy and rejected prepare. Ask an administrator to check the retained upload.",
+      );
+    if (!delay)
+      throw new RejectedPrepare(
+        `GHES was busy and rejected all ${retry + 1} attempts to prepare the archive. Nothing was imported. Ask an administrator to check the retained upload before starting again.`,
+      );
+    let verified = false;
+    try {
+      run.signal?.throwIfAborted();
+      announce(
+        run,
+        "preparing",
+        `GHES is busy. Retrying prepare in ${delay / 1000} seconds (retry ${retry + 1} of ${PREPARE_DELAYS_MS.length}).`,
+      );
+      await run.source.wait(delay, run.signal);
+      run.signal?.throwIfAborted();
+      verified =
+        !!job.archiveSha256 &&
+        !!(await ssh.matchesArchive?.(remoteArchivePath, job.archiveSha256)) &&
+        run.prepareRetry.authorized();
+    } catch {
+      // No prepare in flight. A failed read or denied grant cannot authorize a retry.
+    }
+    if (
+      !run.prepareRetry.ownsClaim() ||
+      !job.archivePath ||
+      !job.archiveSha256 ||
+      !appliance.ownsUpload(job.archivePath, job.archiveSha256)
+    )
+      throw new SupersededUpload();
+    if (!verified || run.signal?.aborted)
+      throw new RejectedPrepare(
+        run.signal?.aborted
+          ? "Cancelled while GHES was busy. Nothing was imported. The upload was retained."
+          : "GHES rejected prepare as busy. Could not verify the upload or authorization for retry. Ask an administrator to check the retained upload.",
+      );
+  }
+}
+
 async function prepareImport(
   run: StartedImport,
   appliance: Appliance,
@@ -663,7 +732,7 @@ async function prepareImport(
 ): Promise<GhesImportJob> {
   updateGhesImportJobCheckpoint(job.id, "preparing");
   announce(run, "preparing", "Preparing archive on GHES");
-  const guid = await appliance.ssh.prepare(appliance.remoteArchivePath);
+  const guid = await prepareUploadedArchive(run, appliance, job);
   updateGhesImportJobCheckpoint(job.id, "preparing", { ghesImportId: guid });
   run.signal?.throwIfAborted();
   return reloadJob(run.migration.id);
@@ -1348,6 +1417,7 @@ export async function runGroupedGhesImport(
   base: string,
   source: ExporterGhesSourceAdapter,
   emit: MigrationEventEmitter,
+  prepareRetry?: PrepareRetryPolicy,
 ) {
   const members = claimedGroupMembers(claims, source.provider);
   const migration = members[0]!;
@@ -1368,6 +1438,7 @@ export async function runGroupedGhesImport(
   )
     throw new GhesImportDiagnostic("Shared exports cannot lock source repositories");
   const run = startImport({
+    prepareRetry,
     migration,
     source,
     emit,
@@ -1844,9 +1915,7 @@ function uncertainApplianceStep(error: unknown, current: GhesImportJob | null): 
   if (!phase) return false;
   if (AFTER_IMPORT_PHASES.includes(phase) || phase === "mapping" || phase === "importing")
     return true;
-  return (
-    phase === "preparing" && !current.ghesImportId && !(error instanceof GhesMigratorBusyError)
-  );
+  return phase === "preparing" && !current.ghesImportId && !(error instanceof RejectedPrepare);
 }
 
 /**
@@ -1944,6 +2013,14 @@ async function stopCancelledExporter(
 }
 
 async function settleInterruptedImport(run: ImportRun, error: unknown): Promise<Migration> {
+  if (error instanceof SupersededUpload) {
+    run.sourceUnlockRequired = false;
+    return settled(
+      run.migration,
+      "reconciliation_required",
+      "GHES upload checkpoint changed before retry.",
+    );
+  }
   if (isMigrationRetirement(run.signal)) {
     // This process is only detaching (server retirement). The exporter, its
     // source lock, and every checkpoint stay exactly as saved so recovery
@@ -2016,7 +2093,7 @@ async function finishSucceededCheckpoint(run: StartedImport): Promise<Migration>
 
 async function execute(
   migration: Migration,
-  options: Pick<GhesMigrationOptions, "signal" | "emit">,
+  options: Pick<GhesMigrationOptions, "signal" | "emit" | "prepareRetry">,
   recovering: boolean,
   source: ExporterGhesSourceAdapter,
 ): Promise<Migration> {
@@ -2026,6 +2103,7 @@ async function execute(
   const run: ImportRun = {
     migration,
     source,
+    prepareRetry: options.prepareRetry,
     emit: options.emit,
     signal: options.signal,
     recovering,
@@ -2094,6 +2172,7 @@ export async function runExporterGhesMigration(
       getSourceProviderAdapter(source.provider).ghes.archiveBase!(migration.sourceApiUrl),
       source,
       options.emit,
+      options.prepareRetry,
     );
   return execute(migration, options, false, source);
 }

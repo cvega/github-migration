@@ -31,8 +31,17 @@ export function beginApplianceAttempt(migration: Migration, jobId: string, owner
     .query("UPDATE ghes_import_jobs SET slot_attempt = ? WHERE id = ? AND migration_id = ?")
     .run(attempt, jobId, migration.id);
   if (claimed.changes !== 1) throw new Error("GHES import checkpoint changed");
-  return (guid: string, evidence: Evidence) => {
+  const reviewStop = (guid: string, evidence: Evidence) => {
     if (owner) stops.set(owner, { attempt, guid, evidence, migration });
+  };
+  return {
+    reviewStop,
+    ownsUpload: (path: string, sha: string) =>
+      !!getDb()
+        .query(`SELECT 1 FROM ghes_import_jobs WHERE id = ? AND migration_id = ?
+      AND slot_attempt = ? AND phase = 'preparing' AND ghes_import_id IS NULL
+      AND archive_path = ? AND archive_sha256 = ?`)
+        .get(jobId, migration.id, attempt, path, sha),
   };
 }
 

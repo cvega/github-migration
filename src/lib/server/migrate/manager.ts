@@ -78,6 +78,7 @@ import {
   authorizeGroupedMember,
   drainMigrationQueue,
   launchClaimedMigration,
+  prepareRetryPolicy,
   recordGhesQueueHold,
   shouldQueueMigration,
 } from "./runs/queue";
@@ -188,6 +189,10 @@ function launchPipeline(id: string, request: CreateMigrationRequest): boolean {
       if (error) throw new Error(error);
       return executor.run({
         ...effective,
+        prepareRetry:
+          migration.targetPlatform === "ghes"
+            ? prepareRetryPolicy([{ id, ...registration }], [migration], false, ownedRequest)
+            : undefined,
         id,
         signal: registration.signal,
         emit: createMigrationEventHandler(id, registration.token),

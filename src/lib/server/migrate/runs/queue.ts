@@ -1,15 +1,21 @@
 import { z } from "zod";
 import type { CreateMigrationRequest, Migration, MigrationEvent } from "$lib/migrate/types";
 import { getDb, queryOne } from "$lib/server/core/db";
+import { targetListError } from "$lib/server/core/target-list";
+import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { hasStepSinceRestart, insertEvent, insertQueuedGhesWaitSteps } from "../database/events";
 import {
   groupedImportMembers,
+  hasAdmittedImportMembership,
   hasGroupedMappingCheckpoint,
+  isGroupedImportMember,
   localReviewDecisions,
+  ownedImportDigest,
 } from "../database/grouped-imports";
 import {
   getMigration,
   getNextQueuedMigration,
+  hasContradictoryRouteEvidence,
   hasSavedRemoteWork,
   hasUnreconciledGhesImport,
   isBatchAdmissionBlocked,
@@ -19,7 +25,12 @@ import {
   updateMigrationState,
 } from "../database/migrations";
 import { getActiveMigrationCount } from "../database/stats";
-import { activeMigrationRuns, type RunRegistration } from "./active";
+import {
+  activeMigrationRuns,
+  type Claims,
+  type PrepareRetryPolicy,
+  type RunRegistration,
+} from "./active";
 import { guardDispatch } from "./dispatch-guard";
 import { broadcastMigrationEvent, closeMigrationEventStream, insertLifecycleStep } from "./events";
 
@@ -168,6 +179,48 @@ export function setGroupedMemberPolicy(policy: GroupMemberPolicy) {
   const previous = authorizeGroupedMember;
   authorizeGroupedMember = policy;
   return previous;
+}
+
+// Recheck the original admission in place. A fresh dispatch would reject the
+// preparing checkpoint, and must never be used to replay it after recovery.
+export function prepareRetryPolicy(
+  claims: Claims,
+  admitted: Migration[],
+  grouped: boolean,
+  authorizeOwned?: (member: Migration) => CreateMigrationRequest,
+): PrepareRetryPolicy {
+  const digest = ownedImportDigest(admitted);
+  const leader = admitted[0]!;
+  return {
+    ownsClaim: () => claims.every(({ id, token }) => activeMigrationRuns.owns(id, token)),
+    authorized() {
+      const current = claims.map(({ id }) => getMigration(id)!);
+      if (
+        ownedImportDigest(current) !== digest ||
+        targetListError(requireMigrationTargetProfile(leader.targetProfileId), leader.targetOrg)
+      )
+        return false;
+      if (grouped) {
+        const ids = groupedImportMembers(leader.id);
+        if (
+          ids.length !== claims.length ||
+          ids.some((id, i) => claims[i]!.id !== id) ||
+          !hasAdmittedImportMembership(current)
+        )
+          return false;
+      } else if (isGroupedImportMember(leader.id)) return false;
+      return current.every(
+        (member, i) =>
+          member.startedAt === admitted[i]!.startedAt &&
+          ["pending", "running"].includes(member.state) &&
+          !hasContradictoryRouteEvidence(member.id) &&
+          (i === 0 || !hasSavedRemoteWork(member.id)) &&
+          (member.ownerUserId !== undefined
+            ? !!authorizeOwned?.(member)
+            : authorizeGroupedMember(member)),
+      );
+    },
+  };
 }
 
 export function claimNextGroupedImport() {

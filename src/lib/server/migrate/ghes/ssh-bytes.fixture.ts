@@ -7,7 +7,7 @@ import { EventEmitter } from "node:events";
 export interface ByteOutput {
   stdout: readonly Uint8Array[];
   stderr?: readonly Uint8Array[];
-  exit?: number;
+  exit?: number | null;
 }
 
 const encoder = new TextEncoder();
@@ -42,7 +42,7 @@ export function byteChannel(output: ByteOutput): EventEmitter {
       queueMicrotask(() => {
         for (const chunk of output.stdout) channel.emit("data", Buffer.from(chunk));
         for (const chunk of output.stderr ?? []) stderr.emit("data", Buffer.from(chunk));
-        channel.emit("exit", output.exit ?? 0);
+        if (output.exit !== null) channel.emit("exit", output.exit ?? 0);
         channel.emit("close");
       }),
   });

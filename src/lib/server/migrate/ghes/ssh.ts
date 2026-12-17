@@ -72,6 +72,22 @@ function decodeOutput(chunks: readonly Buffer[], exact?: GhesExactOutput): strin
   }
 }
 
+// GHES 3.22.5 prints both lines before dispatch when its native flock fails.
+const PREPARE_GUARD =
+  "unable to lock /tmp/migrator-lockfile\n\nghe-migrator already running, please wait for it to complete before continuing\n";
+
+function checkBusy(command: string, exit: number | null, stdout: string, stderr: string) {
+  if (exit === null || !command.startsWith("ghe-migrator ")) return;
+  const output = `${stdout}\n${stderr}`;
+  const busy = /ghe-migrator already running\b/i.test(output);
+  if (command.startsWith("ghe-migrator prepare ")) {
+    if (exit === 0 && stdout === PREPARE_GUARD && stderr === "") throw new GhesMigratorBusyError();
+    // A partial guard alongside a GUID cannot confirm success either.
+    if (busy || output.includes("unable to lock /tmp/migrator-lockfile"))
+      throw new Error("Ambiguous ghe-migrator prepare output");
+  } else if (busy) throw new GhesMigratorBusyError();
+}
+
 /** The result of a closed channel, or the error its exit status and output name. */
 function channelResult(
   command: string,
@@ -82,13 +98,7 @@ function channelResult(
 ): GhesCommandResult {
   const stdout = decodeOutput(stdoutChunks);
   const stderr = decodeOutput(stderrChunks);
-  if (
-    exitCode !== null &&
-    command.startsWith("ghe-migrator ") &&
-    /ghe-migrator already running\b/i.test(`${stdout}\n${stderr}`)
-  ) {
-    throw new GhesMigratorBusyError();
-  }
+  checkBusy(command, exitCode, stdout, stderr);
   if (exitCode !== null && command.startsWith("ghe-migrator map ")) {
     const rejected = stderr.split("\n").filter((line) => /couldn't map/i.test(line));
     if (rejected.length)
@@ -104,6 +114,7 @@ function channelResult(
 
 function collectChannel(
   channel: ClientChannel,
+  connected: () => boolean,
   command: string,
   input?: string,
   exact?: GhesExactOutput,
@@ -116,8 +127,8 @@ function collectChannel(
     const append = (chunks: Buffer[], chunk: Buffer): void => {
       bytes += chunk.byteLength;
       if (bytes > MAX_COMMAND_OUTPUT) {
-        channel.close();
         reject(new Error(`GHES command output exceeded ${MAX_COMMAND_OUTPUT} bytes`));
+        channel.close();
         return;
       }
       chunks.push(chunk);
@@ -128,8 +139,11 @@ function collectChannel(
       exitCode = code;
     });
     channel.on("error", reject);
+    channel.stderr.on("error", reject);
     channel.on("close", () => {
       try {
+        // ssh2 also closes channels when cleaning up a lost connection.
+        if (!connected()) throw new Error("GHES SSH connection lost before command close");
         resolve(channelResult(command, exitCode, stdout, stderr, exact));
       } catch (error) {
         reject(error);
@@ -270,7 +284,11 @@ export class GhesSshClient {
           this.#connected = true;
           resolve();
         })
+        .once("close", () => {
+          this.#connected = false;
+        })
         .once("error", (error) => {
+          this.#connected = false;
           signal?.removeEventListener("abort", abort);
           reject(error);
         })
@@ -353,6 +371,11 @@ export class GhesSshClient {
     }
   }
 
+  async matchesArchive(remotePath: string, sha256: string): Promise<boolean> {
+    const result = await this.#exec(`sha256sum < ${quote(remotePath)}`);
+    return !result.stderr && result.stdout === `${sha256}  -\n`;
+  }
+
   async prepare(remotePath: string): Promise<string> {
     const result = await this.#exec(`ghe-migrator prepare ${quote(remotePath)}`);
     const match = result.stdout.match(/Migration GUID:\s*([A-Za-z0-9][A-Za-z0-9-]{7,127})/i);
@@ -406,7 +429,13 @@ export class GhesSshClient {
     exact?: GhesExactOutput,
   ): Promise<GhesCommandResult> {
     return this.#bounded(async () =>
-      collectChannel(await this.#openChannel(command), command, input, exact),
+      collectChannel(
+        await this.#openChannel(command),
+        () => this.#connected,
+        command,
+        input,
+        exact,
+      ),
     );
   }
 
