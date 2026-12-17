@@ -41,7 +41,7 @@ import {
   submitExporterArchive,
 } from "../exporters/worker";
 import type { MigrationEventEmitter } from "../github/monitor";
-import type { Claims, PrepareRetryPolicy } from "../runs/active";
+import { activeMigrationRuns, type Claims, type PrepareRetryPolicy } from "../runs/active";
 import { isMigrationRetirement } from "../runs/retirement";
 import { reportedKey, sourceIdentityText } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
@@ -1029,6 +1029,16 @@ function reportedIdentities(
   ]);
 }
 
+function mapCancellationGrace(run: StartedImport) {
+  if (isMigrationRetirement(run.signal)) return;
+  try {
+    if (getMigration(run.migration.id)?.state === "cancelling")
+      return activeMigrationRuns.retirementSignal;
+  } catch {
+    // An unreadable cancellation claim cannot justify waiting on an aborted command.
+  }
+}
+
 /** Applies one mapping CSV and returns the conflicts GHES reports afterwards. */
 async function applyMappingPass(
   run: StartedImport,
@@ -1040,9 +1050,11 @@ async function applyMappingPass(
 ): Promise<string> {
   updateGhesImportJobCheckpoint(job.id, "mapping");
   announce(run, "mapping", "Applying mappings on GHES for this repository's import");
+  const fresh = appliance.preparedGuid === guid;
   try {
-    await appliance.ssh.map(guid, mapping);
+    await appliance.ssh.map(guid, mapping, fresh ? () => mapCancellationGrace(run) : undefined);
   } catch (error) {
+    run.signal?.throwIfAborted();
     if (!(error instanceof RejectedGhesMapRows)) throw error;
     const stop = new MappingAuditStop(guid, rejectedMappingRows(error.rowNumbers, mapping, name));
     run.reviewStop?.(guid, "map_rejected");
@@ -1051,8 +1063,7 @@ async function applyMappingPass(
   // A resolved map confirms exit and channel closure. Nominate only when stopping
   // here, so no subsequent command can inherit this evidence.
   if (run.signal?.aborted) {
-    if (appliance.preparedGuid === guid && !isMigrationRetirement(run.signal))
-      run.reviewStop?.(guid, "cancelled_after_map");
+    if (fresh && !isMigrationRetirement(run.signal)) run.reviewStop?.(guid, "cancelled_after_map");
     run.signal.throwIfAborted();
   }
   announce(run, "mapping", "Checking GHES for remaining conflicts");

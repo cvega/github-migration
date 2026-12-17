@@ -19,11 +19,16 @@ export class ActiveMigrationRuns {
   readonly #activePromises = new Map<string, Promise<void>>();
   readonly #queuedRequests = new Map<string, CreateMigrationRequest>();
   readonly #retiredTokens = new Set<symbol>();
-  #retiring = false;
+  #retirement = new AbortController();
+
+  // An operator may already have aborted the run signal when shutdown begins.
+  get retirementSignal(): AbortSignal {
+    return this.#retirement.signal;
+  }
 
   /** True once admission is fenced for shutdown or reload. */
   get retiring(): boolean {
-    return this.#retiring;
+    return this.retirementSignal.aborted;
   }
 
   /** True when this run was aborted by retirement, not by an operator. */
@@ -37,7 +42,7 @@ export class ActiveMigrationRuns {
    * deadline; the caller must then not hand the data directory over.
    */
   async retire(timeoutMs: number): Promise<boolean> {
-    this.#retiring = true;
+    this.#retirement.abort();
     for (const [id, controller] of this.#controllers) {
       const token = this.#runTokens.get(id);
       if (!token || controller.signal.aborted) continue;
@@ -60,7 +65,7 @@ export class ActiveMigrationRuns {
 
   /** Reopen admission for a successor instance that shares this module. */
   reopen(): void {
-    this.#retiring = false;
+    if (this.retiring) this.#retirement = new AbortController();
   }
 
   activeIds(): IterableIterator<string> {
@@ -76,7 +81,7 @@ export class ActiveMigrationRuns {
   }
 
   claim(id: string, abortImmediately = false): RunRegistration | null {
-    if (this.#retiring || this.hasClaim(id)) return null;
+    if (this.retiring || this.hasClaim(id)) return null;
     const controller = new AbortController();
     if (abortImmediately) controller.abort();
     const token = Symbol(id);

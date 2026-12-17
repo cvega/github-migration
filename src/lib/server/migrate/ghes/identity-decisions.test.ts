@@ -4,6 +4,7 @@
 // re-reads conflicts. Every GHES edition sends approved mappings upfront. Every remote
 // collaborator is an in-process fake; nothing reaches a provider.
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -2437,9 +2438,64 @@ describe("shared export restart", () => {
     },
   );
 
+  // Run the actual SSH command. Cancellation arrives in a different turn from both
+  // submission and the channel response, as it would over HTTP.
+  function mapOverSsh(h: Harness, id: string, scenario: string, writes: string[]) {
+    const connection = byteConnection(() => ({ stdout: [] }));
+    const commands: string[] = [];
+    let destroyed = false;
+    connection.destroy = () => {
+      destroyed = true;
+    };
+    connection.exec = (command, callback) => {
+      commands.push(command);
+      const channel = Object.assign(new EventEmitter(), {
+        stderr: new EventEmitter(),
+        end() {
+          writes.push("map");
+          setTimeout(() => {
+            if (scenario === "abort only") activeMigrationRuns.abort(id);
+            else if (scenario === "retired") void activeMigrationRuns.retire(10);
+            else if (scenario !== "later command") cancel(id);
+            if (scenario === "retire during grace") void activeMigrationRuns.retire(10);
+            if (destroyed || scenario === "deadline") return;
+            if (scenario === "no close") {
+              channel.emit("exit", 0);
+              return;
+            }
+            setTimeout(() => {
+              if (scenario === "rejected")
+                channel.stderr.emit("data", Buffer.from("row 2: couldn't map"));
+              if (scenario !== "missing exit") channel.emit("exit", scenario === "failed" ? 1 : 0);
+              if (scenario === "lost reply") connection.emit("close");
+              channel.emit("close");
+            }, 1);
+          }, 1);
+        },
+      });
+      callback(null, channel);
+    };
+    const client = new GhesSshClient(
+      { remoteDirectory: "/remote" } as never,
+      connection as never,
+      scenario === "deadline" ? 60 : undefined,
+      scenario === "no close" ? 60 : undefined,
+    );
+    h.source.createSshClient = () => h.ssh;
+    h.ssh.connect = client.connect.bind(client);
+    h.ssh.map = client.map.bind(client);
+    h.ssh.disconnect = client.disconnect.bind(client);
+    return { commands, destroyed: () => destroyed };
+  }
+
   test.each([
     "acknowledged",
     "missing exit",
+    "failed",
+    "no close",
+    "deadline",
+    "retire during grace",
+    "retained guid",
     "abort only",
     "new attempt",
     "new guid",
@@ -2450,25 +2506,23 @@ describe("shared export restart", () => {
     async (scenario) => {
       const h = harness(EDITIONS[0]!, "single");
       const lock = withGitLabLock(h, false);
+      if (scenario === "retained guid") {
+        insertGhesImportJob({
+          id: "retained",
+          migrationId: "single",
+          phase: "mapping",
+          ghesImportId: GUID,
+          archivePath: join(scratch, "single.tar.gz"),
+          archiveSha256: "a".repeat(64),
+          exporterJobId: "export",
+          sourceWasArchived: false,
+          failureReason: null,
+          createdAt: h.record.startedAt,
+          updatedAt: h.record.startedAt,
+        });
+      }
       const claim = activeMigrationRuns.claim("single")!;
-      const commands: string[] = [];
-      const client = new GhesSshClient(
-        { remoteDirectory: "/remote" } as never,
-        byteConnection(
-          () => ({ stdout: [], exit: scenario === "missing exit" ? null : 0 }),
-          commands,
-        ) as never,
-      );
-      await client.connect(claim.signal);
-      h.ssh.map = async (guid, csv) => {
-        try {
-          return await client.map(guid, csv);
-        } finally {
-          if (scenario === "abort only") activeMigrationRuns.abort("single");
-          else if (scenario === "retired") await activeMigrationRuns.retire(10);
-          else cancel("single");
-        }
-      };
+      const { commands, destroyed } = mapOverSsh(h, "single", scenario, []);
       const finish = createMigrationRunFinisher(() => {});
       try {
         const result = await runExporterGhesMigration(
@@ -2476,8 +2530,18 @@ describe("shared export restart", () => {
           h.source,
         );
         expect(commands).toEqual([`ghe-migrator map -i /dev/stdin -g ${GUID}`]);
+        expect(destroyed()).toBe(
+          [
+            "retired",
+            "retire during grace",
+            "retained guid",
+            "abort only",
+            "no close",
+            "deadline",
+          ].includes(scenario),
+        );
         expect(result.state).toBe("reconciliation_required");
-        expect(lock).toEqual(["observe"]);
+        expect(lock).toEqual(scenario === "retained guid" ? [] : ["observe"]);
         expect(h.calls.some((call) => /^ssh\.(conflicts|import)/.test(call))).toBe(false);
         expect(getGhesImportJobByMigrationId("single")).toMatchObject({
           phase: "mapping",
@@ -2504,7 +2568,6 @@ describe("shared export restart", () => {
       } finally {
         activeMigrationRuns.finish("single", claim.token);
         activeMigrationRuns.reopen();
-        client.disconnect();
       }
     },
   );
@@ -2513,11 +2576,7 @@ describe("shared export restart", () => {
     "shared map cancellation retains the hold on %s",
     async (scenario) => {
       const h = await sharedExecutorFixture();
-      h.ssh.map = async () => {
-        cancel("second");
-        if (scenario === "rejected") throw new RejectedGhesMapRows([2]);
-        return EMPTY;
-      };
+      mapOverSsh(h, "second", scenario, []);
       try {
         const result = await h.run();
         expect(result.state).toBe("reconciliation_required");
@@ -2598,12 +2657,7 @@ describe("shared export restart", () => {
       const reopenStore = scenario !== "acknowledged";
       const { h, starts, writes, reopen, drain, restore } = await queuedSharedBatches(reopenStore);
       const conflicts = h.ssh.conflicts;
-      h.ssh.map = async () => {
-        writes.push("map");
-        if (scenario !== "later command") cancel("second");
-        if (scenario === "lost reply") throw new Error("connection lost");
-        return EMPTY;
-      };
+      mapOverSsh(h, "second", scenario, writes);
       h.ssh.conflicts = async (guid) => {
         if (writes.includes("map")) {
           writes.push("conflicts");

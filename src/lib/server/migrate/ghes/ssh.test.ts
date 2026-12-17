@@ -26,6 +26,46 @@ describe("GHES SSH client", () => {
     expect(() => client.conflicts("bad")).toThrow("Invalid ghe-migrator GUID");
   });
 
+  test.each(["before dispatch", "opening channel", "retained map", "conflicts"])(
+    "interrupts immediately outside a submitted fresh map (%s)",
+    async (scenario) => {
+      const controller = new AbortController();
+      const connection = byteConnection(() => ({ stdout: [] }));
+      let sent = false;
+      let destroyed = false;
+      let opened = false;
+      connection.destroy = () => {
+        destroyed = true;
+      };
+      connection.exec = (_, callback) => {
+        opened = true;
+        if (scenario === "opening channel") controller.abort();
+        callback(
+          null,
+          Object.assign(new EventEmitter(), {
+            stderr: new EventEmitter(),
+            end() {
+              sent = true;
+              setTimeout(() => controller.abort(), 1);
+            },
+          }),
+        );
+      };
+      const client = new GhesSshClient(config, connection as never);
+      await client.connect(controller.signal);
+      if (scenario === "before dispatch") controller.abort();
+      const guid = "migration-guid-123";
+      const grace = scenario === "retained map" ? undefined : () => new AbortController().signal;
+      const result =
+        scenario === "conflicts" ? client.conflicts(guid) : client.map(guid, "csv", grace);
+      await expect(result).rejects.toThrow();
+      expect(opened).toBe(scenario !== "before dispatch");
+      expect(sent).toBe(scenario === "retained map" || scenario === "conflicts");
+      expect(destroyed).toBe(opened);
+      client.disconnect();
+    },
+  );
+
   test.each([
     ["ack", "abort"],
     ["ack", "deadline"],
