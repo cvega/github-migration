@@ -10,7 +10,8 @@ type Evidence =
   | "repository_audit"
   | "repository_readback"
   | "identity_audit"
-  | "team_readback";
+  | "team_readback"
+  | "permission_readback";
 
 interface ReviewStop {
   attempt: string;
