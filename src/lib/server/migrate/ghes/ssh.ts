@@ -72,22 +72,20 @@ function decodeOutput(chunks: readonly Buffer[], exact?: GhesExactOutput): strin
   }
 }
 
-const PREPARE_GUARD = "ghe-migrator already running, please wait\n";
+// GHES 3.22.5 prints both lines before dispatch when its native flock fails.
+const PREPARE_GUARD =
+  "unable to lock /tmp/migrator-lockfile\n\nghe-migrator already running, please wait for it to complete before continuing\n";
 
 function checkBusy(command: string, exit: number | null, stdout: string, stderr: string) {
   if (exit === null || !command.startsWith("ghe-migrator ")) return;
-  if (!/ghe-migrator already running\b/i.test(`${stdout}\n${stderr}`)) return;
-  // Other commands retain their diagnostics. Only a complete guard line on
-  // one stream with no other output proves prepare never entered dispatch.
-  if (
-    command.startsWith("ghe-migrator prepare ") &&
-    !(
-      (exit === 0 || exit === 1) &&
-      ((stdout === PREPARE_GUARD && !stderr) || (stderr === PREPARE_GUARD && !stdout))
-    )
-  )
-    throw new Error("Ambiguous ghe-migrator prepare output");
-  throw new GhesMigratorBusyError();
+  const output = `${stdout}\n${stderr}`;
+  const busy = /ghe-migrator already running\b/i.test(output);
+  if (command.startsWith("ghe-migrator prepare ")) {
+    if (exit === 0 && stdout === PREPARE_GUARD && stderr === "") throw new GhesMigratorBusyError();
+    // A partial guard alongside a GUID cannot confirm success either.
+    if (busy || output.includes("unable to lock /tmp/migrator-lockfile"))
+      throw new Error("Ambiguous ghe-migrator prepare output");
+  } else if (busy) throw new GhesMigratorBusyError();
 }
 
 /** The result of a closed channel, or the error its exit status and output name. */
