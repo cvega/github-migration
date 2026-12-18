@@ -486,9 +486,11 @@ test("restoring both runner stores before dispatch cannot resend an independentl
   renameSync(`${target}.receipts.backup`, `${target}.receipts`);
   const recovered = new OfflineGhesRunner(target, claimPath, 5);
   try {
-    expect(() => recovered.status(attempt)).toThrow("claim mismatch");
-    expect(() => recovered.fenceBeforeStart(attempt)).toThrow("claim mismatch");
-    await expect(recovered.publishPending(attempt)).rejects.toThrow("claim mismatch");
+    const held = { state: "held", reason: "claim_mismatch", receiptPending: false } as const;
+    expect(recovered.status(attempt)).toEqual(held);
+    expect(recovered.fenceBeforeStart(attempt)).toEqual(held);
+    expect(recovered.submit(attempt)).toEqual(held);
+    expect(await recovered.publishPending(attempt)).toEqual(held);
     await expect(
       recovered.execute(
         attempt,
@@ -497,11 +499,72 @@ test("restoring both runner stores before dispatch cannot resend an independentl
           return exit(0);
         }),
       ),
-    ).rejects.toThrow("claim mismatch");
+    ).resolves.toEqual(held);
     recovered.submit(next);
     expect((await recovered.execute(next, transport(unexpected)))?.state).toBe("queued");
     expect(sends).toBe(1);
   } finally {
     recovered.close();
   }
+});
+
+test.each(["status", "publishPending"] as const)(
+  "%s waits for a concurrent claim to commit before reporting a mismatch",
+  async (operation) => {
+    runner.submit(attempt);
+    const waitingObserver = new OfflineGhesRunner(path, claimStore(path), 2000);
+    const source = `
+      import { Database } from "bun:sqlite";
+      const ledger = new Database(${JSON.stringify(path)});
+      const claims = new Database(${JSON.stringify(claimStore(path))});
+      const { id, appliance } = ${JSON.stringify(attempt)};
+      const nonce = crypto.randomUUID();
+      ledger.exec("BEGIN IMMEDIATE");
+      ledger.query("UPDATE attempts SET state = 'dispatched', claim_nonce = ? WHERE id = ?").run(nonce, id);
+      claims.query("INSERT INTO claims (id, appliance, nonce, held) VALUES (?, ?, ?, 1)").run(id, appliance, nonce);
+      console.log("staged");
+      await Bun.stdin.stream().getReader().read();
+      await Bun.sleep(100);
+      ledger.exec("COMMIT");
+    `;
+    const child = Bun.spawn([process.execPath, "--no-env-file", "-e", source], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    try {
+      const message = await child.stdout.getReader().read();
+      expect(new TextDecoder().decode(message.value).trim()).toBe("staged");
+      child.stdin.write("commit");
+      child.stdin.end();
+      expect(await waitingObserver[operation](attempt)).toMatchObject({
+        state: "dispatched",
+        receiptPending: false,
+      });
+      expect(await child.exited).toBe(0);
+    } finally {
+      child.kill();
+      await child.exited;
+      waitingObserver.close();
+    }
+  },
+);
+
+test("an orphaned claim with no ledger row is visible and keeps its appliance held", async () => {
+  const claims = new Database(claimStore(path));
+  try {
+    claims
+      .query("INSERT INTO claims (id, appliance, nonce, held) VALUES (?, ?, ?, 1)")
+      .run(attempt.id, attempt.appliance, crypto.randomUUID());
+  } finally {
+    claims.close();
+  }
+  const held = { state: "held", reason: "claim_mismatch", receiptPending: false } as const;
+  expect(observer.status(attempt)).toEqual(held);
+  expect(observer.fenceBeforeStart(attempt)).toEqual(held);
+  expect(await observer.publishPending(attempt)).toEqual(held);
+  expect(await observer.execute(attempt, transport(unexpected))).toEqual(held);
+
+  observer.submit(next);
+  expect((await observer.execute(next, transport(unexpected)))?.state).toBe("queued");
 });

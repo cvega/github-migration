@@ -165,6 +165,10 @@ function openPairId(path: string, receiptPath: string, claimPath: string, fresh:
   return pin.data;
 }
 
+function heldClaim() {
+  return { state: "held", reason: "claim_mismatch", receiptPending: false } as const;
+}
+
 export class OfflineGhesRunner {
   readonly #db: Database;
   readonly #receipts: Database;
@@ -264,9 +268,15 @@ export class OfflineGhesRunner {
     const row = readBoundRow(raw, attempt);
     const witness = this.#claims.query("SELECT nonce FROM claims WHERE id = ?").get(attempt.id);
     const nonce = witness === null ? null : z.object({ nonce: z.uuid() }).parse(witness).nonce;
-    if ((row?.claimNonce ?? null) !== nonce)
-      throw new Error("Offline runner claim mismatch; appliance remains held");
-    return row;
+    return (row?.claimNonce ?? null) !== nonce ? heldClaim() : row;
+  }
+
+  #observe(attempt: CommandAttempt) {
+    const initial = this.#read(attempt);
+    if (initial?.state !== "held") return initial;
+    // Claim writers hold the ledger lock while committing the independent witness.
+    // An unlocked read can see that witness before the matching ledger commit.
+    return this.#db.transaction(() => this.#read(attempt)).immediate();
   }
 
   #readReceipt(attempt: CommandAttempt, claimNonce: string) {
@@ -280,7 +290,8 @@ export class OfflineGhesRunner {
   }
 
   status(attempt: CommandAttempt) {
-    const row = this.#read(attempt);
+    const row = this.#observe(attempt);
+    if (row?.state === "held") return row;
     return (
       row && {
         ...row,
@@ -362,7 +373,8 @@ export class OfflineGhesRunner {
   // Safe to retry on reconnect. This path never calls the transport.
   async publishPending(attempt: CommandAttempt) {
     const binding = { ...attempt };
-    const claim = this.#read(binding);
+    const claim = this.#observe(binding);
+    if (claim?.state === "held") return claim;
     if (claim?.state !== "dispatched" || claim.claimNonce === null) return this.status(binding);
     const receipt = this.#readReceipt(binding, claim.claimNonce);
     if (!receipt) return this.status(binding);
