@@ -106,7 +106,7 @@ async function writeWithBusyRetry(write: () => void): Promise<boolean> {
   return false;
 }
 
-type StoreRole = "ledger" | "journal";
+type StoreRole = "ledger" | "journal" | "claims";
 
 function readStoreId(db: Database, role: StoreRole) {
   const table = db
@@ -147,16 +147,17 @@ function writePairPin(pinPath: string) {
   }
 }
 
-function openPairId(path: string, receiptPath: string, fresh: boolean): string {
+function openPairId(path: string, receiptPath: string, claimPath: string, fresh: boolean): string {
   const pinPath = `${path}.identity`;
   if (fresh) {
-    if ([pinPath, path, receiptPath].some(existsSync))
+    if ([pinPath, path, receiptPath, claimPath].some(existsSync))
       throw new Error("Offline runner store pair already exists or is incomplete");
     writePairPin(pinPath);
     closeSync(openSync(path, "wx", 0o600));
     closeSync(openSync(receiptPath, "wx", 0o600));
+    closeSync(openSync(claimPath, "wx", 0o600));
   }
-  if (![pinPath, path, receiptPath].every(existsSync))
+  if (![pinPath, path, receiptPath, claimPath].every(existsSync))
     throw new Error("Offline runner store pair is incomplete");
 
   const pin = z.uuid().safeParse(readFileSync(pinPath, "utf8"));
@@ -167,47 +168,53 @@ function openPairId(path: string, receiptPath: string, fresh: boolean): string {
 export class OfflineGhesRunner {
   readonly #db: Database;
   readonly #receipts: Database;
+  readonly #claims: Database;
   readonly pairId: string;
 
-  static provision(path: string, busyTimeoutMs = 5000) {
-    return new OfflineGhesRunner(path, busyTimeoutMs, provision);
+  static provision(path: string, claimPath: string, busyTimeoutMs = 5000) {
+    return new OfflineGhesRunner(path, claimPath, busyTimeoutMs, provision);
   }
 
-  constructor(path: string, busyTimeoutMs = 5000, mode?: typeof provision) {
+  constructor(path: string, claimPath: string, busyTimeoutMs = 5000, mode?: typeof provision) {
     if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0 || busyTimeoutMs > 5000)
       throw new RangeError("Invalid SQLite busy timeout");
     const receiptPath = `${path}.receipts`;
     const fresh = mode === provision;
-    this.pairId = openPairId(path, receiptPath, fresh);
+    this.pairId = openPairId(path, receiptPath, claimPath, fresh);
     const ledger = new Database(path, { strict: true, create: false });
     let journal: Database | undefined;
+    let claims: Database | undefined;
     try {
       journal = new Database(receiptPath, { strict: true, create: false });
+      claims = new Database(claimPath, { strict: true, create: false });
       if (!fresh) {
         if (
           readStoreId(ledger, "ledger") !== this.pairId ||
-          readStoreId(journal, "journal") !== this.pairId
+          readStoreId(journal, "journal") !== this.pairId ||
+          readStoreId(claims, "claims") !== this.pairId
         )
           throw new Error("Offline runner store pair does not match its pinned identity");
       }
-      for (const db of [ledger, journal]) {
+      for (const db of [ledger, journal, claims]) {
         db.exec(`
           PRAGMA busy_timeout = ${busyTimeoutMs};
           PRAGMA journal_mode = WAL;
           PRAGMA synchronous = FULL;
         `);
       }
-      if (fresh) this.#initializeStores(ledger, journal);
+      if (fresh) this.#initializeStores(ledger, journal, claims);
       this.#db = ledger;
       this.#receipts = journal;
+      this.#claims = claims;
     } catch (error) {
+      claims?.close();
       journal?.close();
       ledger.close();
       throw error;
     }
   }
 
-  #initializeStores(ledger: Database, journal: Database) {
+  #initializeStores(ledger: Database, journal: Database, claims: Database) {
     ledger.exec(`
       CREATE TABLE IF NOT EXISTS attempts (
         id TEXT PRIMARY KEY, appliance TEXT NOT NULL, command TEXT NOT NULL,
@@ -230,11 +237,20 @@ export class OfflineGhesRunner {
         CHECK ((state = 'finished') = (exit_code IS NOT NULL))
       ) STRICT;
     `);
+    claims.exec(`
+      CREATE TABLE claims (
+        id TEXT PRIMARY KEY, appliance TEXT NOT NULL, nonce TEXT NOT NULL UNIQUE,
+        held INTEGER NOT NULL CHECK (held IN (0, 1))
+      ) STRICT;
+      CREATE UNIQUE INDEX outstanding_claim ON claims (appliance) WHERE held = 1;
+    `);
+    writeStoreId(claims, this.pairId, "claims");
     writeStoreId(ledger, this.pairId, "ledger");
     writeStoreId(journal, this.pairId, "journal");
   }
 
   close() {
+    this.#claims.close();
     this.#receipts.close();
     this.#db.close();
   }
@@ -245,7 +261,12 @@ export class OfflineGhesRunner {
         "SELECT id, appliance, command, fingerprint, state, exit_code AS exitCode, claim_nonce AS claimNonce FROM attempts WHERE id = ?",
       )
       .get(attempt.id);
-    return readBoundRow(raw, attempt);
+    const row = readBoundRow(raw, attempt);
+    const witness = this.#claims.query("SELECT nonce FROM claims WHERE id = ?").get(attempt.id);
+    const nonce = witness === null ? null : z.object({ nonce: z.uuid() }).parse(witness).nonce;
+    if ((row?.claimNonce ?? null) !== nonce)
+      throw new Error("Offline runner claim mismatch; appliance remains held");
+    return row;
   }
 
   #readReceipt(attempt: CommandAttempt, claimNonce: string) {
@@ -315,7 +336,25 @@ export class OfflineGhesRunner {
             )
         `)
             .run(nonce, attempt.id, attempt.appliance).changes === 1;
-        return claimed ? nonce : null;
+        if (!claimed) return null;
+        // Commit this fence before committing the dispatch in the runner ledger.
+        // A crash between the writes can hold capacity but cannot allow a resend.
+        const recorded =
+          this.#claims
+            .query(`
+          INSERT INTO claims (id, appliance, nonce, held)
+          SELECT ?, ?, ?, 1 WHERE NOT EXISTS (
+            SELECT 1 FROM claims WHERE appliance = ? AND held = 1
+          )
+        `)
+            .run(attempt.id, attempt.appliance, nonce, attempt.appliance).changes === 1;
+        if (!recorded) {
+          this.#db
+            .query("UPDATE attempts SET state = 'queued', claim_nonce = NULL WHERE id = ?")
+            .run(attempt.id);
+          return null;
+        }
+        return nonce;
       })
       .immediate();
   }
@@ -329,20 +368,32 @@ export class OfflineGhesRunner {
     if (!receipt) return this.status(binding);
     await writeWithBusyRetry(() => {
       this.#db
-        .query(`
+        .transaction(() => {
+          const published =
+            this.#db
+              .query(`
         UPDATE attempts SET state = ?, exit_code = ?
         WHERE id = ? AND appliance = ? AND command = ? AND fingerprint = ?
           AND claim_nonce = ? AND state = 'dispatched'
       `)
-        .run(
-          receipt.state,
-          receipt.exitCode,
-          receipt.id,
-          receipt.appliance,
-          receipt.command,
-          receipt.fingerprint,
-          receipt.claimNonce,
-        );
+              .run(
+                receipt.state,
+                receipt.exitCode,
+                receipt.id,
+                receipt.appliance,
+                receipt.command,
+                receipt.fingerprint,
+                receipt.claimNonce,
+              ).changes === 1;
+          if (published && receipt.state !== "unconfirmed") {
+            const released =
+              this.#claims
+                .query("UPDATE claims SET held = 0 WHERE id = ? AND appliance = ? AND nonce = ?")
+                .run(receipt.id, receipt.appliance, receipt.claimNonce).changes === 1;
+            if (!released) throw new Error("Offline runner claim mismatch; appliance remains held");
+          }
+        })
+        .immediate();
     });
     return this.status(binding);
   }
