@@ -1,8 +1,9 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CommandAttempt, OfflineGhesRunner } from "./ghes-runner";
+import { type CommandAttempt, OfflineGhesRunner, type TransportResult } from "./ghes-runner";
 
 let directory: string;
 let path: string;
@@ -17,7 +18,17 @@ const attempt = {
 } satisfies CommandAttempt;
 
 const next = { ...attempt, id: "attempt-2" };
-const exit = (exitCode: number) => ({ kind: "closed" as const, exitCode });
+const exit = (exitCode: number, binding: CommandAttempt = attempt) => ({
+  kind: "closed" as const,
+  exitCode,
+  proof: {
+    attempt: binding,
+    boundary: "map-ended" as const,
+    guardReleased: true,
+    pendingWork: false,
+  },
+});
+const transport = (send: () => Promise<TransportResult>) => ({ connect: async () => send });
 const unexpected = () => {
   throw new Error("Transport was called");
 };
@@ -25,8 +36,8 @@ const unexpected = () => {
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "ghes-runner-"));
   path = join(directory, "attempts.sqlite");
-  runner = new OfflineGhesRunner(path);
-  observer = new OfflineGhesRunner(path);
+  runner = new OfflineGhesRunner(path, 5);
+  observer = new OfflineGhesRunner(path, 5);
 });
 
 afterEach(() => {
@@ -38,19 +49,29 @@ afterEach(() => {
 test("deduplicates dispatch and lets a returning dashboard observe the terminal receipt", async () => {
   runner.submit(attempt);
   const response = Promise.withResolvers<ReturnType<typeof exit>>();
-  const running = runner.execute(attempt, () => response.promise);
+  const running = runner.execute(
+    attempt,
+    transport(() => response.promise),
+  );
   expect(observer.submit(attempt).state).toBe("dispatched");
-  expect((await observer.execute(attempt, unexpected))?.state).toBe("dispatched");
+  expect((await observer.execute(attempt, transport(unexpected)))?.state).toBe("dispatched");
   expect(observer.fenceBeforeStart(attempt).state).toBe("dispatched");
   observer.submit(next);
-  expect((await observer.execute(next, unexpected))?.state).toBe("queued");
+  expect((await observer.execute(next, transport(unexpected)))?.state).toBe("queued");
   observer.close();
-  observer = new OfflineGhesRunner(path);
+  observer = new OfflineGhesRunner(path, 5);
   response.resolve(exit(1));
   await running;
   expect(observer.status(attempt)).toMatchObject({ state: "finished", exitCode: 1 });
-  expect((await observer.execute(attempt, unexpected))?.state).toBe("finished");
-  expect((await observer.execute(next, async () => exit(0)))?.state).toBe("finished");
+  expect((await observer.execute(attempt, transport(unexpected)))?.state).toBe("finished");
+  expect(
+    (
+      await observer.execute(
+        next,
+        transport(async () => exit(0, next)),
+      )
+    )?.state,
+  ).toBe("finished");
 });
 
 test("fences delayed submissions before admission or after admission but before dispatch", async () => {
@@ -58,24 +79,34 @@ test("fences delayed submissions before admission or after admission but before 
   for (const candidate of [attempt, next]) {
     expect(observer.fenceBeforeStart(candidate).state).toBe("never_started");
     expect(runner.submit(candidate).state).toBe("never_started");
-    expect((await runner.execute(candidate, unexpected))?.state).toBe("never_started");
+    expect((await runner.execute(candidate, transport(unexpected)))?.state).toBe("never_started");
   }
 });
 
 test("a lost SSH reply blocks only that appliance and cannot be fenced as never started", async () => {
   runner.submit(attempt);
-  expect((await runner.execute(attempt, unexpected))?.state).toBe("unconfirmed");
+  expect((await runner.execute(attempt, transport(unexpected)))?.state).toBe("unconfirmed");
   expect(observer.fenceBeforeStart(attempt).state).toBe("unconfirmed");
   observer.submit(next);
-  expect((await observer.execute(next, unexpected))?.state).toBe("queued");
+  expect((await observer.execute(next, transport(unexpected)))?.state).toBe("queued");
   const independent = { ...next, id: "attempt-3", appliance: "other-fixture" };
   observer.submit(independent);
-  expect((await observer.execute(independent, async () => exit(0)))?.state).toBe("finished");
+  expect(
+    (
+      await observer.execute(
+        independent,
+        transport(async () => exit(0, independent)),
+      )
+    )?.state,
+  ).toBe("finished");
 });
 
 test("rejects mismatched attempt bindings even when a receipt exists", async () => {
   runner.submit(attempt);
-  await runner.execute(attempt, async () => exit(0));
+  await runner.execute(
+    attempt,
+    transport(async () => exit(0)),
+  );
   for (const different of [
     { ...attempt, appliance: "other-fixture" },
     { ...attempt, command: "unlock" as const },
@@ -93,19 +124,112 @@ test.each(["before receipt", "after receipt"])("survives runner exit %s", async 
     const runner = new OfflineGhesRunner(${JSON.stringify(path)});
     const attempt = ${JSON.stringify(attempt)};
     runner.submit(attempt);
-    await runner.execute(attempt, async () => {
+    await runner.execute(attempt, { connect: async () => async () => {
       if (${JSON.stringify(boundary)} === "before receipt") process.exit(17);
-      return { kind: "closed", exitCode: 0 };
-    });
+      return ${JSON.stringify(exit(0))};
+    } });
     process.exit(17);
   `;
   const child = Bun.spawnSync([process.execPath, "--no-env-file", "-e", source]);
   expect(child.exitCode).toBe(17);
   const state = boundary === "before receipt" ? "dispatched" : "finished";
   expect(observer.status(attempt)?.state).toBe(state);
-  expect((await observer.execute(attempt, unexpected))?.state).toBe(state);
+  expect((await observer.execute(attempt, transport(unexpected)))?.state).toBe(state);
   observer.submit(next);
-  expect((await observer.execute(next, async () => exit(0)))?.state).toBe(
-    boundary === "before receipt" ? "queued" : "finished",
+  expect(
+    (
+      await observer.execute(
+        next,
+        transport(async () => exit(0, next)),
+      )
+    )?.state,
+  ).toBe(boundary === "before receipt" ? "queued" : "finished");
+});
+
+test("a connect failure records that nothing was sent and frees capacity", async () => {
+  runner.submit(attempt);
+  const receipt = await runner.execute(attempt, { connect: async () => unexpected() });
+  expect(receipt).toMatchObject({ state: "never_started", exitCode: null });
+  expect(observer.submit(attempt).state).toBe("never_started");
+  expect((await observer.execute(attempt, transport(unexpected)))?.state).toBe("never_started");
+  observer.submit(next);
+  expect(
+    (
+      await observer.execute(
+        next,
+        transport(async () => exit(0, next)),
+      )
+    )?.state,
+  ).toBe("finished");
+});
+
+test("retains a completion across SQLite contention without calling transport again", async () => {
+  runner.submit(attempt);
+  const response = Promise.withResolvers<ReturnType<typeof exit>>();
+  let sends = 0;
+  const execution = runner.execute(
+    attempt,
+    transport(() => {
+      sends++;
+      return response.promise;
+    }),
   );
+  const writer = new Database(path);
+  try {
+    writer.exec("BEGIN IMMEDIATE");
+    response.resolve(exit(0));
+    await Bun.sleep(80);
+    expect(observer.status(attempt)?.state).toBe("dispatched");
+    expect(sends).toBe(1);
+  } finally {
+    writer.close();
+  }
+  expect(await execution).toMatchObject({ state: "finished", exitCode: 0 });
+  expect(observer.status(attempt)?.state).toBe("finished");
+  expect(sends).toBe(1);
+});
+
+test.each([
+  { kind: "closed", exitCode: 0 },
+  { ...exit(0), proof: { ...exit(0).proof, boundary: "prepare-ended" } },
+  { ...exit(0), proof: { ...exit(0).proof, guardReleased: false } },
+  { ...exit(0), proof: { ...exit(0).proof, pendingWork: true } },
+  { ...exit(0), proof: { ...exit(0).proof, attempt: next } },
+] satisfies TransportResult[])(
+  "holds on incomplete or mismatched completion evidence %#",
+  async (result) => {
+    runner.submit(attempt);
+    expect(
+      await runner.execute(
+        attempt,
+        transport(async () => result),
+      ),
+    ).toMatchObject({
+      state: "unconfirmed",
+      exitCode: null,
+    });
+    observer.submit(next);
+    expect((await observer.execute(next, transport(unexpected)))?.state).toBe("queued");
+  },
+);
+
+test.each([
+  ["prepare", "prepare-ended"],
+  ["map", "map-ended"],
+  ["import", "import-ended"],
+  ["audit", "audit-ended"],
+  ["unlock", "unlock-ended"],
+] as const)("accepts the simulated terminal boundary for %s", async (command, boundary) => {
+  const binding = { ...attempt, command };
+  runner.submit(binding);
+  const result = { ...exit(0, binding), proof: { ...exit(0, binding).proof, boundary } };
+  expect(
+    await runner.execute(
+      binding,
+      transport(async () => result),
+    ),
+  ).toMatchObject({
+    state: "finished",
+    exitCode: 0,
+  });
 });

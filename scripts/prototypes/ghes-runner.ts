@@ -8,8 +8,48 @@ export interface CommandAttempt {
   fingerprint: string;
 }
 
-/** A fake transport supplies this only after validated exit and clean channel close. */
-export type TransportResult = { kind: "closed"; exitCode: number } | { kind: "unconfirmed" };
+// These are simulated supervisor receipts, not markers parsed from GHES output.
+const endBoundary = {
+  prepare: "prepare-ended",
+  map: "map-ended",
+  import: "import-ended",
+  audit: "audit-ended",
+  unlock: "unlock-ended",
+} as const;
+
+export type TransportResult =
+  | {
+      kind: "closed";
+      exitCode: number;
+      proof?: {
+        attempt: CommandAttempt;
+        boundary: (typeof endBoundary)[CommandAttempt["command"]];
+        guardReleased: boolean;
+        pendingWork: boolean;
+      };
+    }
+  | { kind: "unconfirmed" };
+
+export interface OfflineTransport {
+  // Connecting must not submit the command. Only the returned function can send it.
+  connect(): Promise<() => Promise<TransportResult>>;
+}
+
+function verifiedExit(attempt: CommandAttempt, result: TransportResult): number | null {
+  if (result.kind !== "closed" || !Number.isSafeInteger(result.exitCode)) return null;
+  const proof = result.proof;
+  if (
+    proof?.guardReleased !== true ||
+    proof.pendingWork !== false ||
+    proof.boundary !== endBoundary[attempt.command] ||
+    proof.attempt.id !== attempt.id ||
+    proof.attempt.appliance !== attempt.appliance ||
+    proof.attempt.command !== attempt.command ||
+    proof.attempt.fingerprint !== attempt.fingerprint
+  )
+    return null;
+  return result.exitCode;
+}
 
 const rowSchema = z.object({
   id: z.string(),
@@ -23,10 +63,12 @@ const rowSchema = z.object({
 export class OfflineGhesRunner {
   readonly #db: Database;
 
-  constructor(path: string) {
+  constructor(path: string, busyTimeoutMs = 5000) {
+    if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0 || busyTimeoutMs > 5000)
+      throw new RangeError("Invalid SQLite busy timeout");
     this.#db = new Database(path, { strict: true });
     this.#db.exec(`
-      PRAGMA busy_timeout = 5000;
+      PRAGMA busy_timeout = ${busyTimeoutMs};
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
       CREATE TABLE IF NOT EXISTS attempts (
@@ -113,21 +155,44 @@ export class OfflineGhesRunner {
       .immediate();
   }
 
-  async execute(request: CommandAttempt, transport: () => Promise<TransportResult>) {
+  async #publish(
+    attempt: CommandAttempt,
+    state: "finished" | "never_started" | "unconfirmed",
+    exitCode: number | null,
+  ) {
+    const update = this.#db.query(
+      "UPDATE attempts SET state = ?, exit_code = ? WHERE id = ? AND state = 'dispatched'",
+    );
+    for (;;) {
+      try {
+        update.run(state, exitCode, attempt.id);
+        return this.status(attempt);
+      } catch (error) {
+        if (!(error instanceof Error) || !("code" in error) || error.code !== "SQLITE_BUSY")
+          throw error;
+        // Retry only the ledger write. The attempt remains held until it commits.
+        await Bun.sleep(25);
+      }
+    }
+  }
+
+  async execute(request: CommandAttempt, transport: OfflineTransport) {
     const attempt = { ...request };
     if (!this.#claim(attempt)) return this.status(attempt);
 
-    // Once the claim commits, a crash before or after sending looks the same.
-    // A reopened runner must never repeat the transport call for this attempt.
+    let send: () => Promise<TransportResult>;
+    try {
+      send = await transport.connect();
+    } catch {
+      return this.#publish(attempt, "never_started", null);
+    }
+
+    // Crashing after claim and before receipt is ambiguous. A reopened runner
+    // must never repeat a transport call for this attempt.
     const outcome = await Promise.resolve()
-      .then(transport)
+      .then(send)
       .catch(() => ({ kind: "unconfirmed" as const }));
-    const closed = outcome.kind === "closed" && Number.isSafeInteger(outcome.exitCode);
-    this.#db
-      .query(`
-      UPDATE attempts SET state = ?, exit_code = ? WHERE id = ? AND state = 'dispatched'
-    `)
-      .run(closed ? "finished" : "unconfirmed", closed ? outcome.exitCode : null, attempt.id);
-    return this.status(attempt);
+    const exit = verifiedExit(attempt, outcome);
+    return this.#publish(attempt, exit === null ? "unconfirmed" : "finished", exit);
   }
 }
