@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, unlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, renameSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -317,9 +317,18 @@ test.each(["lost reply", "fresh receipt"] as const)(
 
     observer.close();
     runner.close();
-    unlinkSync(path);
+    const oldJournal = `${path}.receipts`;
+    path = join(directory, "recreated.sqlite");
     runner = new OfflineGhesRunner(path, 5);
     observer = new OfflineGhesRunner(path, 5);
+    // Simulate stale receipt rows inside a valid pair without defeating the startup check.
+    const journal = new Database(`${path}.receipts`);
+    try {
+      journal.query("ATTACH DATABASE ? AS old_journal").run(oldJournal);
+      journal.exec("INSERT INTO receipts SELECT * FROM old_journal.receipts");
+    } finally {
+      journal.close();
+    }
     runner.submit(attempt);
     const reply = Promise.withResolvers<TransportResult>();
     const execution = runner.execute(
@@ -356,3 +365,40 @@ test.each(["lost reply", "fresh receipt"] as const)(
     ).toBe(outcome === "lost reply" ? "queued" : "finished");
   },
 );
+
+test.each(["ledger", "journal"] as const)("refuses startup with a missing %s", (missing) => {
+  const target = join(directory, "missing.sqlite");
+  new OfflineGhesRunner(target, 5).close();
+  const removed = missing === "ledger" ? target : `${target}.receipts`;
+  unlinkSync(removed);
+  expect(() => new OfflineGhesRunner(target, 5).close()).toThrow("store pair");
+  expect(existsSync(removed)).toBe(false);
+});
+
+test("refuses a journal from a different initialized pair", () => {
+  const first = join(directory, "first.sqlite");
+  const second = join(directory, "second.sqlite");
+  new OfflineGhesRunner(first, 5).close();
+  new OfflineGhesRunner(second, 5).close();
+  renameSync(`${second}.receipts`, `${first}.receipts`);
+  expect(() => new OfflineGhesRunner(first, 5).close()).toThrow("store pair");
+});
+
+test("refuses a partially initialized pair", () => {
+  const target = join(directory, "partial.sqlite");
+  new OfflineGhesRunner(target, 5).close();
+  const journal = new Database(`${target}.receipts`);
+  journal.exec("DELETE FROM store_pair");
+  journal.close();
+  expect(() => new OfflineGhesRunner(target, 5).close()).toThrow("store pair");
+});
+
+test("refuses a matching pair opened with the ledger and journal swapped", () => {
+  const target = join(directory, "swapped.sqlite");
+  const temporary = join(directory, "swap.sqlite");
+  new OfflineGhesRunner(target, 5).close();
+  renameSync(target, temporary);
+  renameSync(`${target}.receipts`, target);
+  renameSync(temporary, `${target}.receipts`);
+  expect(() => new OfflineGhesRunner(target, 5).close()).toThrow("store pair");
+});

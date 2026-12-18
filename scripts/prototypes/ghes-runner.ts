@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { closeSync, existsSync, openSync } from "node:fs";
 import { z } from "zod";
 
 export interface CommandAttempt {
@@ -104,6 +105,40 @@ async function writeWithBusyRetry(write: () => void): Promise<boolean> {
   return false;
 }
 
+type StoreRole = "ledger" | "journal";
+
+function readStoreId(db: Database, role: StoreRole) {
+  const table = db
+    .query("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'store_pair'")
+    .get();
+  if (!table) return null;
+  const row = db.query("SELECT id, role FROM store_pair WHERE singleton = 1").get();
+  const parsed = z.object({ id: z.uuid(), role: z.literal(role) }).safeParse(row);
+  return parsed.success ? parsed.data.id : null;
+}
+
+function writeStoreId(db: Database, id: string, role: StoreRole) {
+  db.transaction(() => {
+    db.exec(
+      "CREATE TABLE store_pair (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), id TEXT NOT NULL, role TEXT NOT NULL) STRICT",
+    );
+    db.query("INSERT INTO store_pair (singleton, id, role) VALUES (1, ?, ?)").run(id, role);
+  }).immediate();
+}
+
+function reservePair(path: string, receiptPath: string) {
+  const ledgerExists = existsSync(path);
+  if (ledgerExists !== existsSync(receiptPath))
+    throw new Error("Offline runner store pair is incomplete");
+  if (ledgerExists) return false;
+
+  // Exclusive creation prevents concurrent initializers from choosing different IDs.
+  // An interrupted initialization remains incomplete and is refused on startup.
+  closeSync(openSync(path, "wx", 0o600));
+  closeSync(openSync(receiptPath, "wx", 0o600));
+  return true;
+}
+
 export class OfflineGhesRunner {
   readonly #db: Database;
   readonly #receipts: Database;
@@ -111,11 +146,36 @@ export class OfflineGhesRunner {
   constructor(path: string, busyTimeoutMs = 5000) {
     if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0 || busyTimeoutMs > 5000)
       throw new RangeError("Invalid SQLite busy timeout");
-    this.#db = new Database(path, { strict: true });
-    this.#db.exec(`
-      PRAGMA busy_timeout = ${busyTimeoutMs};
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
+    const receiptPath = `${path}.receipts`;
+    const fresh = reservePair(path, receiptPath);
+    const ledger = new Database(path, { strict: true, create: false });
+    let journal: Database | undefined;
+    try {
+      journal = new Database(receiptPath, { strict: true, create: false });
+      if (!fresh) {
+        const id = readStoreId(ledger, "ledger");
+        if (!id || id !== readStoreId(journal, "journal"))
+          throw new Error("Offline runner store pair identity mismatch; use a fresh pair");
+      }
+      for (const db of [ledger, journal]) {
+        db.exec(`
+          PRAGMA busy_timeout = ${busyTimeoutMs};
+          PRAGMA journal_mode = WAL;
+          PRAGMA synchronous = FULL;
+        `);
+      }
+      if (fresh) this.#initializeStores(ledger, journal);
+      this.#db = ledger;
+      this.#receipts = journal;
+    } catch (error) {
+      journal?.close();
+      ledger.close();
+      throw error;
+    }
+  }
+
+  #initializeStores(ledger: Database, journal: Database) {
+    ledger.exec(`
       CREATE TABLE IF NOT EXISTS attempts (
         id TEXT PRIMARY KEY, appliance TEXT NOT NULL, command TEXT NOT NULL,
         fingerprint TEXT NOT NULL, state TEXT NOT NULL
@@ -128,11 +188,7 @@ export class OfflineGhesRunner {
         WHERE state IN ('dispatched', 'unconfirmed');
     `);
     // A writer holding the attempt ledger cannot block this receipt journal.
-    this.#receipts = new Database(`${path}.receipts`, { strict: true });
-    this.#receipts.exec(`
-      PRAGMA busy_timeout = ${busyTimeoutMs};
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
+    journal.exec(`
       CREATE TABLE IF NOT EXISTS receipts (
         claim_nonce TEXT PRIMARY KEY, id TEXT NOT NULL, appliance TEXT NOT NULL, command TEXT NOT NULL,
         fingerprint TEXT NOT NULL, state TEXT NOT NULL
@@ -141,6 +197,9 @@ export class OfflineGhesRunner {
         CHECK ((state = 'finished') = (exit_code IS NOT NULL))
       ) STRICT;
     `);
+    const id = crypto.randomUUID();
+    writeStoreId(ledger, id, "ledger");
+    writeStoreId(journal, id, "journal");
   }
 
   close() {
