@@ -58,11 +58,13 @@ const rowSchema = z.object({
   fingerprint: z.string(),
   state: z.enum(["queued", "dispatched", "finished", "never_started", "unconfirmed"]),
   exitCode: z.number().int().nullable(),
+  claimNonce: z.string().nullable(),
 });
 
 const receiptSchema = rowSchema
   .extend({
     state: z.enum(["finished", "never_started", "unconfirmed"]),
+    claimNonce: z.string(),
   })
   .refine(({ state, exitCode }) => (state === "finished") === (exitCode !== null));
 
@@ -118,7 +120,8 @@ export class OfflineGhesRunner {
         id TEXT PRIMARY KEY, appliance TEXT NOT NULL, command TEXT NOT NULL,
         fingerprint TEXT NOT NULL, state TEXT NOT NULL
           CHECK (state IN ('queued','dispatched','finished','never_started','unconfirmed')),
-        exit_code INTEGER,
+        exit_code INTEGER, claim_nonce TEXT UNIQUE,
+        CHECK (state != 'dispatched' OR claim_nonce IS NOT NULL),
         CHECK ((state = 'finished') = (exit_code IS NOT NULL))
       ) STRICT;
       CREATE UNIQUE INDEX IF NOT EXISTS appliance_in_flight ON attempts (appliance)
@@ -131,7 +134,7 @@ export class OfflineGhesRunner {
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
       CREATE TABLE IF NOT EXISTS receipts (
-        id TEXT PRIMARY KEY, appliance TEXT NOT NULL, command TEXT NOT NULL,
+        claim_nonce TEXT PRIMARY KEY, id TEXT NOT NULL, appliance TEXT NOT NULL, command TEXT NOT NULL,
         fingerprint TEXT NOT NULL, state TEXT NOT NULL
           CHECK (state IN ('finished','never_started','unconfirmed')),
         exit_code INTEGER,
@@ -148,18 +151,18 @@ export class OfflineGhesRunner {
   #read(attempt: CommandAttempt) {
     const raw = this.#db
       .query(
-        "SELECT id, appliance, command, fingerprint, state, exit_code AS exitCode FROM attempts WHERE id = ?",
+        "SELECT id, appliance, command, fingerprint, state, exit_code AS exitCode, claim_nonce AS claimNonce FROM attempts WHERE id = ?",
       )
       .get(attempt.id);
     return readBoundRow(raw, attempt);
   }
 
-  #readReceipt(attempt: CommandAttempt) {
+  #readReceipt(attempt: CommandAttempt, claimNonce: string) {
     const raw = this.#receipts
       .query(
-        "SELECT id, appliance, command, fingerprint, state, exit_code AS exitCode FROM receipts WHERE id = ?",
+        "SELECT id, appliance, command, fingerprint, state, exit_code AS exitCode, claim_nonce AS claimNonce FROM receipts WHERE claim_nonce = ?",
       )
-      .get(attempt.id);
+      .get(claimNonce);
     const row = readBoundRow(raw, attempt);
     return row ? receiptSchema.parse(row) : null;
   }
@@ -169,7 +172,10 @@ export class OfflineGhesRunner {
     return (
       row && {
         ...row,
-        receiptPending: row.state === "dispatched" && this.#readReceipt(attempt) !== null,
+        receiptPending:
+          row.state === "dispatched" &&
+          row.claimNonce !== null &&
+          this.#readReceipt(attempt, row.claimNonce) !== null,
       }
     );
   }
@@ -205,18 +211,20 @@ export class OfflineGhesRunner {
   #claim(attempt: CommandAttempt) {
     return this.#db
       .transaction(() => {
-        if (this.#read(attempt)?.state !== "queued") return false;
-        return (
+        if (this.#read(attempt)?.state !== "queued") return null;
+        // The attempt ID can recur in a recreated ledger, but each dispatch owns a new nonce.
+        const nonce = crypto.randomUUID();
+        const claimed =
           this.#db
             .query(`
-        UPDATE attempts SET state = 'dispatched' WHERE id = ?
-          AND NOT EXISTS (
-            SELECT 1 FROM attempts WHERE appliance = ?
-              AND state IN ('dispatched','unconfirmed')
-          )
-      `)
-            .run(attempt.id, attempt.appliance).changes === 1
-        );
+          UPDATE attempts SET state = 'dispatched', claim_nonce = ? WHERE id = ?
+            AND NOT EXISTS (
+              SELECT 1 FROM attempts WHERE appliance = ?
+                AND state IN ('dispatched','unconfirmed')
+            )
+        `)
+            .run(nonce, attempt.id, attempt.appliance).changes === 1;
+        return claimed ? nonce : null;
       })
       .immediate();
   }
@@ -224,14 +232,16 @@ export class OfflineGhesRunner {
   // Safe to retry on reconnect. This path never calls the transport.
   async publishPending(attempt: CommandAttempt) {
     const binding = { ...attempt };
-    if (this.#read(binding)?.state !== "dispatched") return this.status(binding);
-    const receipt = this.#readReceipt(binding);
+    const claim = this.#read(binding);
+    if (claim?.state !== "dispatched" || claim.claimNonce === null) return this.status(binding);
+    const receipt = this.#readReceipt(binding, claim.claimNonce);
     if (!receipt) return this.status(binding);
     await writeWithBusyRetry(() => {
       this.#db
         .query(`
         UPDATE attempts SET state = ?, exit_code = ?
-        WHERE id = ? AND appliance = ? AND command = ? AND fingerprint = ? AND state = 'dispatched'
+        WHERE id = ? AND appliance = ? AND command = ? AND fingerprint = ?
+          AND claim_nonce = ? AND state = 'dispatched'
       `)
         .run(
           receipt.state,
@@ -240,6 +250,7 @@ export class OfflineGhesRunner {
           receipt.appliance,
           receipt.command,
           receipt.fingerprint,
+          receipt.claimNonce,
         );
     });
     return this.status(binding);
@@ -247,15 +258,24 @@ export class OfflineGhesRunner {
 
   async #record(
     attempt: CommandAttempt,
+    claimNonce: string,
     state: "finished" | "never_started" | "unconfirmed",
     exitCode: number | null,
   ) {
     const stored = await writeWithBusyRetry(() => {
       this.#receipts
         .query(
-          "INSERT INTO receipts (id, appliance, command, fingerprint, state, exit_code) VALUES (?, ?, ?, ?, ?, ?)",
+          "INSERT INTO receipts (claim_nonce, id, appliance, command, fingerprint, state, exit_code) VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
-        .run(attempt.id, attempt.appliance, attempt.command, attempt.fingerprint, state, exitCode);
+        .run(
+          claimNonce,
+          attempt.id,
+          attempt.appliance,
+          attempt.command,
+          attempt.fingerprint,
+          state,
+          exitCode,
+        );
     });
     if (!stored) throw new Error("Receipt journal is busy; attempt remains held");
     return this.publishPending(attempt);
@@ -263,13 +283,14 @@ export class OfflineGhesRunner {
 
   async execute(request: CommandAttempt, transport: OfflineTransport) {
     const attempt = { ...request };
-    if (!this.#claim(attempt)) return this.status(attempt);
+    const claimNonce = this.#claim(attempt);
+    if (!claimNonce) return this.status(attempt);
 
     let send: () => Promise<TransportResult>;
     try {
       send = await transport.connect();
     } catch {
-      return this.#record(attempt, "never_started", null);
+      return this.#record(attempt, claimNonce, "never_started", null);
     }
 
     // Crashing after claim and before receipt is ambiguous. A reopened runner
@@ -278,6 +299,6 @@ export class OfflineGhesRunner {
       .then(send)
       .catch(() => ({ kind: "unconfirmed" as const }));
     const exit = verifiedExit(attempt, outcome);
-    return this.#record(attempt, exit === null ? "unconfirmed" : "finished", exit);
+    return this.#record(attempt, claimNonce, exit === null ? "unconfirmed" : "finished", exit);
   }
 }

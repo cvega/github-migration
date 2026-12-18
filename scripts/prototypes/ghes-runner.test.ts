@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -300,3 +300,59 @@ test("a receipt stays pending after bounded retries and publishes after process 
     )?.state,
   ).toBe("finished");
 });
+
+test.each(["lost reply", "fresh receipt"] as const)(
+  "a surviving journal cannot release a recreated claim with %s",
+  async (outcome) => {
+    runner.submit(attempt);
+    expect(
+      await runner.execute(
+        attempt,
+        transport(async () => exit(0)),
+      ),
+    ).toMatchObject({
+      state: "finished",
+      exitCode: 0,
+    });
+
+    observer.close();
+    runner.close();
+    unlinkSync(path);
+    runner = new OfflineGhesRunner(path, 5);
+    observer = new OfflineGhesRunner(path, 5);
+    runner.submit(attempt);
+    const reply = Promise.withResolvers<TransportResult>();
+    const execution = runner.execute(
+      attempt,
+      transport(() => reply.promise),
+    );
+    try {
+      expect(observer.status(attempt)).toMatchObject({
+        state: "dispatched",
+        receiptPending: false,
+      });
+      expect(await observer.publishPending(attempt)).toMatchObject({
+        state: "dispatched",
+        receiptPending: false,
+      });
+      observer.submit(next);
+      expect((await observer.execute(next, transport(unexpected)))?.state).toBe("queued");
+    } finally {
+      reply.resolve(outcome === "lost reply" ? { kind: "unconfirmed" } : exit(7));
+      await execution;
+    }
+    expect(await execution).toMatchObject(
+      outcome === "lost reply"
+        ? { state: "unconfirmed", exitCode: null }
+        : { state: "finished", exitCode: 7 },
+    );
+    expect(
+      (
+        await observer.execute(
+          next,
+          transport(async () => exit(0, next)),
+        )
+      )?.state,
+    ).toBe(outcome === "lost reply" ? "queued" : "finished");
+  },
+);
