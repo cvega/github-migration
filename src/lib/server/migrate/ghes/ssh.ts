@@ -30,7 +30,10 @@ function requireGuid(value: string): string {
 
 /** A completed map can reject individual CSV rows even when its exit status is zero. */
 export class RejectedGhesMapRows extends Error {
-  constructor(readonly rowNumbers: number[]) {
+  constructor(
+    readonly rowNumbers: number[],
+    readonly exitCode = 0,
+  ) {
     super("GHES rejected mapping rows");
   }
 }
@@ -106,6 +109,7 @@ function channelResult(
     if (rejected.length)
       throw new RejectedGhesMapRows(
         rejected.map((line) => Number(/\brow (\d+):/i.exec(line)?.[1])),
+        exitCode,
       );
   }
   if (exitCode !== 0)
@@ -146,6 +150,7 @@ function collectChannel(
       try {
         // ssh2 also closes channels when cleaning up a lost connection.
         if (!connected()) throw new Error("GHES SSH connection lost before command close");
+        if (!Number.isSafeInteger(exitCode)) throw new Error("Missing GHES SSH exit status");
         resolve(channelResult(command, exitCode, stdout, stderr, exact));
       } catch (error) {
         reject(error);
@@ -287,8 +292,13 @@ export class GhesSshClient {
           this.#connected = true;
           resolve();
         })
+        .once("end", () => {
+          this.#connected = false;
+        })
         .once("close", () => {
           this.#connected = false;
+          signal?.removeEventListener("abort", abort);
+          reject(new Error("GHES SSH connection closed before ready"));
         })
         .once("error", (error) => {
           this.#connected = false;

@@ -12,17 +12,50 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import {
-  type CommandAttempt,
-  isSqliteBusy,
-  OfflineGhesRunner,
-  type TransportResult,
-} from "./ghes-runner";
+import { type CommandAttempt, isSqliteBusy, RunnerLedger } from "./ledger";
+
+// These are simulated supervisor receipts, not markers parsed from GHES output.
+const endBoundary = {
+  prepare: "prepare-ended",
+  map: "map-ended",
+  import: "import-ended",
+  audit: "audit-ended",
+  unlock: "unlock-ended",
+} as const;
+
+type TransportResult =
+  | {
+      kind: "closed";
+      exitCode: number;
+      proof?: {
+        attempt: CommandAttempt;
+        boundary: (typeof endBoundary)[CommandAttempt["command"]];
+        guardReleased: boolean;
+        pendingWork: boolean;
+      };
+    }
+  | { kind: "unconfirmed" };
+
+function verifiedExit(attempt: CommandAttempt, result: TransportResult): number | null {
+  if (result.kind !== "closed" || !Number.isSafeInteger(result.exitCode)) return null;
+  const proof = result.proof;
+  if (
+    proof?.guardReleased !== true ||
+    proof.pendingWork !== false ||
+    proof.boundary !== endBoundary[attempt.command] ||
+    proof.attempt.id !== attempt.id ||
+    proof.attempt.appliance !== attempt.appliance ||
+    proof.attempt.command !== attempt.command ||
+    proof.attempt.fingerprint !== attempt.fingerprint
+  )
+    return null;
+  return result.exitCode;
+}
 
 let directory: string;
 let path: string;
-let runner: OfflineGhesRunner;
-let observer: OfflineGhesRunner;
+let runner: RunnerLedger;
+let observer: RunnerLedger;
 
 const attempt = {
   id: "attempt-1",
@@ -42,7 +75,9 @@ const exit = (exitCode: number, binding: CommandAttempt = attempt) => ({
     pendingWork: false,
   },
 });
-const transport = (send: () => Promise<TransportResult>) => ({ connect: async () => send });
+const transport = (send: () => Promise<TransportResult>) => ({
+  connect: async (binding: CommandAttempt) => async () => verifiedExit(binding, await send()),
+});
 const unexpected = () => {
   throw new Error("Transport was called");
 };
@@ -53,8 +88,8 @@ beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "ghes-runner-"));
   mkdirSync(join(directory, "independent"));
   path = join(directory, "attempts.sqlite");
-  runner = OfflineGhesRunner.provision(path, claimStore(path), 5);
-  observer = new OfflineGhesRunner(path, claimStore(path), 5);
+  runner = RunnerLedger.provision(path, claimStore(path), 5);
+  observer = new RunnerLedger(path, claimStore(path), 5);
 });
 
 afterEach(() => {
@@ -76,7 +111,7 @@ test("deduplicates dispatch and lets a returning dashboard observe the terminal 
   observer.submit(next);
   expect((await observer.execute(next, transport(unexpected)))?.state).toBe("queued");
   observer.close();
-  observer = new OfflineGhesRunner(path, claimStore(path), 5);
+  observer = new RunnerLedger(path, claimStore(path), 5);
   response.resolve(exit(1));
   await running;
   expect(observer.status(attempt)).toMatchObject({ state: "finished", exitCode: 1 });
@@ -137,13 +172,13 @@ test("rejects mismatched attempt bindings even when a receipt exists", async () 
 
 test.each(["before receipt", "after receipt"])("survives runner exit %s", async (boundary) => {
   const source = `
-    import { OfflineGhesRunner } from ${JSON.stringify(import.meta.resolve("./ghes-runner"))};
-    const runner = new OfflineGhesRunner(${JSON.stringify(path)}, ${JSON.stringify(claimStore(path))});
+    import { RunnerLedger } from ${JSON.stringify(import.meta.resolve("./ledger"))};
+    const runner = new RunnerLedger(${JSON.stringify(path)}, ${JSON.stringify(claimStore(path))});
     const attempt = ${JSON.stringify(attempt)};
     runner.submit(attempt);
     await runner.execute(attempt, { connect: async () => async () => {
       if (${JSON.stringify(boundary)} === "before receipt") process.exit(17);
-      return ${JSON.stringify(exit(0))};
+      return 0;
     } });
     process.exit(17);
   `;
@@ -277,15 +312,15 @@ test("recognizes a real extended SQLite busy result", () => {
 test("a receipt stays pending after bounded retries and publishes after process exit", async () => {
   const source = `
     import { Database } from "bun:sqlite";
-    import { OfflineGhesRunner } from ${JSON.stringify(import.meta.resolve("./ghes-runner"))};
+    import { RunnerLedger } from ${JSON.stringify(import.meta.resolve("./ledger"))};
     const path = ${JSON.stringify(path)};
-    const runner = new OfflineGhesRunner(path, ${JSON.stringify(claimStore(path))}, 5);
+    const runner = new RunnerLedger(path, ${JSON.stringify(claimStore(path))}, 5);
     const attempt = ${JSON.stringify(attempt)};
     runner.submit(attempt);
     const locker = new Database(path);
     const snapshot = await runner.execute(attempt, { connect: async () => async () => {
       locker.exec("BEGIN IMMEDIATE");
-      return ${JSON.stringify(exit(0))};
+      return 0;
     }});
     if (snapshot?.state !== "dispatched" || !snapshot.receiptPending) process.exit(2);
     process.exit(17);
@@ -331,8 +366,8 @@ test.each(["lost reply", "fresh receipt"] as const)(
     runner.close();
     const oldJournal = `${path}.receipts`;
     path = join(directory, "recreated.sqlite");
-    runner = OfflineGhesRunner.provision(path, claimStore(path), 5);
-    observer = new OfflineGhesRunner(path, claimStore(path), 5);
+    runner = RunnerLedger.provision(path, claimStore(path), 5);
+    observer = new RunnerLedger(path, claimStore(path), 5);
     // Simulate stale receipt rows inside a valid pair without defeating the startup check.
     const journal = new Database(`${path}.receipts`);
     try {
@@ -380,44 +415,44 @@ test.each(["lost reply", "fresh receipt"] as const)(
 
 test.each(["ledger", "journal"] as const)("refuses startup with a missing %s", (missing) => {
   const target = join(directory, "missing.sqlite");
-  OfflineGhesRunner.provision(target, claimStore(target), 5).close();
+  RunnerLedger.provision(target, claimStore(target), 5).close();
   const removed = missing === "ledger" ? target : `${target}.receipts`;
   unlinkSync(removed);
-  expect(() => new OfflineGhesRunner(target, claimStore(target), 5).close()).toThrow("store pair");
+  expect(() => new RunnerLedger(target, claimStore(target), 5).close()).toThrow("store pair");
   expect(existsSync(removed)).toBe(false);
 });
 
 test("refuses a journal from a different initialized pair", () => {
   const first = join(directory, "first.sqlite");
   const second = join(directory, "second.sqlite");
-  OfflineGhesRunner.provision(first, claimStore(first), 5).close();
-  OfflineGhesRunner.provision(second, claimStore(second), 5).close();
+  RunnerLedger.provision(first, claimStore(first), 5).close();
+  RunnerLedger.provision(second, claimStore(second), 5).close();
   renameSync(`${second}.receipts`, `${first}.receipts`);
-  expect(() => new OfflineGhesRunner(first, claimStore(first), 5).close()).toThrow("store pair");
+  expect(() => new RunnerLedger(first, claimStore(first), 5).close()).toThrow("store pair");
 });
 
 test("refuses a partially initialized pair", () => {
   const target = join(directory, "partial.sqlite");
-  OfflineGhesRunner.provision(target, claimStore(target), 5).close();
+  RunnerLedger.provision(target, claimStore(target), 5).close();
   const journal = new Database(`${target}.receipts`);
   journal.exec("DELETE FROM store_pair");
   journal.close();
-  expect(() => new OfflineGhesRunner(target, claimStore(target), 5).close()).toThrow("store pair");
+  expect(() => new RunnerLedger(target, claimStore(target), 5).close()).toThrow("store pair");
 });
 
 test("refuses a matching pair opened with the ledger and journal swapped", () => {
   const target = join(directory, "swapped.sqlite");
   const temporary = join(directory, "swap.sqlite");
-  OfflineGhesRunner.provision(target, claimStore(target), 5).close();
+  RunnerLedger.provision(target, claimStore(target), 5).close();
   renameSync(target, temporary);
   renameSync(`${target}.receipts`, target);
   renameSync(temporary, `${target}.receipts`);
-  expect(() => new OfflineGhesRunner(target, claimStore(target), 5).close()).toThrow("store pair");
+  expect(() => new RunnerLedger(target, claimStore(target), 5).close()).toThrow("store pair");
 });
 
 test("losing both stores refuses startup while the independently pinned hold remains", async () => {
   const target = join(directory, "lost.sqlite");
-  const original = OfflineGhesRunner.provision(target, claimStore(target), 5);
+  const original = RunnerLedger.provision(target, claimStore(target), 5);
   const pairId = original.pairId;
   original.submit(attempt);
   expect(await original.execute(attempt, transport(unexpected))).toMatchObject({
@@ -428,27 +463,23 @@ test("losing both stores refuses startup while the independently pinned hold rem
   copyFileSync(`${target}.receipts`, `${target}.receipts.backup`);
   unlinkSync(target);
   unlinkSync(`${target}.receipts`);
-  expect(() => new OfflineGhesRunner(target, claimStore(target), 5).close()).toThrow("store pair");
+  expect(() => new RunnerLedger(target, claimStore(target), 5).close()).toThrow("store pair");
   expect(existsSync(target)).toBe(false);
   expect(existsSync(`${target}.receipts`)).toBe(false);
   expect(readFileSync(`${target}.identity`, "utf8")).toBe(pairId);
-  expect(() => OfflineGhesRunner.provision(target, claimStore(target), 5).close()).toThrow(
-    "store pair",
-  );
+  expect(() => RunnerLedger.provision(target, claimStore(target), 5).close()).toThrow("store pair");
 
   const replacement = join(directory, "replacement.sqlite");
-  const fresh = OfflineGhesRunner.provision(replacement, claimStore(replacement), 5);
+  const fresh = RunnerLedger.provision(replacement, claimStore(replacement), 5);
   expect(fresh.pairId).not.toBe(pairId);
   fresh.close();
   renameSync(replacement, target);
   renameSync(`${replacement}.receipts`, `${target}.receipts`);
-  expect(() => new OfflineGhesRunner(target, claimStore(target), 5).close()).toThrow(
-    "pinned identity",
-  );
+  expect(() => new RunnerLedger(target, claimStore(target), 5).close()).toThrow("pinned identity");
 
   renameSync(`${target}.backup`, target);
   renameSync(`${target}.receipts.backup`, `${target}.receipts`);
-  const recovered = new OfflineGhesRunner(target, claimStore(target), 5);
+  const recovered = new RunnerLedger(target, claimStore(target), 5);
   try {
     expect(recovered.pairId).toBe(pairId);
     expect(recovered.fenceBeforeStart(attempt).state).toBe("unconfirmed");
@@ -463,13 +494,13 @@ test("losing both stores refuses startup while the independently pinned hold rem
 test("restoring both runner stores before dispatch cannot resend an independently recorded claim", async () => {
   const target = join(directory, "rollback.sqlite");
   const claimPath = claimStore(target);
-  const original = OfflineGhesRunner.provision(target, claimPath, 5);
+  const original = RunnerLedger.provision(target, claimPath, 5);
   original.submit(attempt);
   original.close();
   copyFileSync(target, `${target}.backup`);
   copyFileSync(`${target}.receipts`, `${target}.receipts.backup`);
 
-  const executing = new OfflineGhesRunner(target, claimPath, 5);
+  const executing = new RunnerLedger(target, claimPath, 5);
   let sends = 0;
   expect(
     await executing.execute(
@@ -484,7 +515,7 @@ test("restoring both runner stores before dispatch cannot resend an independentl
 
   renameSync(`${target}.backup`, target);
   renameSync(`${target}.receipts.backup`, `${target}.receipts`);
-  const recovered = new OfflineGhesRunner(target, claimPath, 5);
+  const recovered = new RunnerLedger(target, claimPath, 5);
   try {
     const held = { state: "held", reason: "claim_mismatch", receiptPending: false } as const;
     expect(recovered.status(attempt)).toEqual(held);
@@ -512,7 +543,7 @@ test.each(["status", "publishPending"] as const)(
   "%s waits for a concurrent claim to commit before reporting a mismatch",
   async (operation) => {
     runner.submit(attempt);
-    const waitingObserver = new OfflineGhesRunner(path, claimStore(path), 2000);
+    const waitingObserver = new RunnerLedger(path, claimStore(path), 2000);
     const source = `
       import { Database } from "bun:sqlite";
       const ledger = new Database(${JSON.stringify(path)});

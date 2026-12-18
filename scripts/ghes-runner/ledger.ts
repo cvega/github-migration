@@ -3,70 +3,29 @@ import { closeSync, existsSync, fsyncSync, openSync, readFileSync, writeFileSync
 import { dirname } from "node:path";
 import { z } from "zod";
 
-export interface CommandAttempt {
-  id: string;
-  appliance: string;
-  command: "prepare" | "map" | "import" | "audit" | "unlock";
-  fingerprint: string;
-}
-
-// These are simulated supervisor receipts, not markers parsed from GHES output.
-const endBoundary = {
-  prepare: "prepare-ended",
-  map: "map-ended",
-  import: "import-ended",
-  audit: "audit-ended",
-  unlock: "unlock-ended",
-} as const;
-
-export type TransportResult =
-  | {
-      kind: "closed";
-      exitCode: number;
-      proof?: {
-        attempt: CommandAttempt;
-        boundary: (typeof endBoundary)[CommandAttempt["command"]];
-        guardReleased: boolean;
-        pendingWork: boolean;
-      };
-    }
-  | { kind: "unconfirmed" };
-
-export interface OfflineTransport {
-  // Connecting must not submit the command. Only the returned function can send it.
-  connect(): Promise<() => Promise<TransportResult>>;
-}
-
-function verifiedExit(attempt: CommandAttempt, result: TransportResult): number | null {
-  if (result.kind !== "closed" || !Number.isSafeInteger(result.exitCode)) return null;
-  const proof = result.proof;
-  if (
-    proof?.guardReleased !== true ||
-    proof.pendingWork !== false ||
-    proof.boundary !== endBoundary[attempt.command] ||
-    proof.attempt.id !== attempt.id ||
-    proof.attempt.appliance !== attempt.appliance ||
-    proof.attempt.command !== attempt.command ||
-    proof.attempt.fingerprint !== attempt.fingerprint
-  )
-    return null;
-  return result.exitCode;
-}
-
-const rowSchema = z.object({
+const attemptSchema = z.object({
   id: z.string(),
   appliance: z.string(),
-  command: z.string(),
+  command: z.enum(["prepare", "map", "import", "audit", "unlock"]),
   fingerprint: z.string(),
+});
+export type CommandAttempt = z.infer<typeof attemptSchema>;
+
+interface CommandTransport {
+  // Only the returned function can send. Return an exit only after command-specific validation.
+  connect(binding: CommandAttempt): Promise<() => Promise<number | null>>;
+}
+
+const rowSchema = attemptSchema.extend({
   state: z.enum(["queued", "dispatched", "finished", "never_started", "unconfirmed"]),
   exitCode: z.number().int().nullable(),
-  claimNonce: z.string().nullable(),
+  claimNonce: z.uuid().nullable(),
 });
 
 const receiptSchema = rowSchema
   .extend({
     state: z.enum(["finished", "never_started", "unconfirmed"]),
-    claimNonce: z.string(),
+    claimNonce: z.uuid(),
   })
   .refine(({ state, exitCode }) => (state === "finished") === (exitCode !== null));
 
@@ -151,17 +110,17 @@ function openPairId(path: string, receiptPath: string, claimPath: string, fresh:
   const pinPath = `${path}.identity`;
   if (fresh) {
     if ([pinPath, path, receiptPath, claimPath].some(existsSync))
-      throw new Error("Offline runner store pair already exists or is incomplete");
+      throw new Error("GHES runner store pair already exists or is incomplete");
     writePairPin(pinPath);
     closeSync(openSync(path, "wx", 0o600));
     closeSync(openSync(receiptPath, "wx", 0o600));
     closeSync(openSync(claimPath, "wx", 0o600));
   }
   if (![pinPath, path, receiptPath, claimPath].every(existsSync))
-    throw new Error("Offline runner store pair is incomplete");
+    throw new Error("GHES runner store pair is incomplete");
 
   const pin = z.uuid().safeParse(readFileSync(pinPath, "utf8"));
-  if (!pin.success) throw new Error("Offline runner store pair identity is invalid");
+  if (!pin.success) throw new Error("GHES runner store pair identity is invalid");
   return pin.data;
 }
 
@@ -178,14 +137,14 @@ function holdOnBusy<T>(operation: () => T) {
   }
 }
 
-export class OfflineGhesRunner {
+export class RunnerLedger {
   readonly #db: Database;
   readonly #receipts: Database;
   readonly #claims: Database;
   readonly pairId: string;
 
   static provision(path: string, claimPath: string, busyTimeoutMs = 5000) {
-    return new OfflineGhesRunner(path, claimPath, busyTimeoutMs, provision);
+    return new RunnerLedger(path, claimPath, busyTimeoutMs, provision);
   }
 
   constructor(path: string, claimPath: string, busyTimeoutMs = 5000, mode?: typeof provision) {
@@ -206,7 +165,7 @@ export class OfflineGhesRunner {
           readStoreId(journal, "journal") !== this.pairId ||
           readStoreId(claims, "claims") !== this.pairId
         )
-          throw new Error("Offline runner store pair does not match its pinned identity");
+          throw new Error("GHES runner store pair does not match its pinned identity");
       }
       for (const db of [ledger, journal, claims]) {
         db.exec(`
@@ -275,9 +234,21 @@ export class OfflineGhesRunner {
       )
       .get(attempt.id);
     const row = readBoundRow(raw, attempt);
-    const witness = this.#claims.query("SELECT nonce FROM claims WHERE id = ?").get(attempt.id);
-    const nonce = witness === null ? null : z.object({ nonce: z.uuid() }).parse(witness).nonce;
-    return (row?.claimNonce ?? null) !== nonce ? heldClaim() : row;
+    const witness = this.#claims
+      .query("SELECT nonce, appliance, held FROM claims WHERE id = ?")
+      .get(attempt.id);
+    if (!witness) {
+      if (row?.claimNonce || row?.state === "finished") return heldClaim();
+      return row;
+    }
+    const claim = z
+      .object({ nonce: z.uuid(), appliance: z.string(), held: z.int() })
+      .parse(witness);
+    if (row?.claimNonce !== claim.nonce || claim.appliance !== attempt.appliance)
+      return heldClaim();
+    if (claim.held && (row.state === "finished" || row.state === "never_started"))
+      return heldClaim();
+    return row;
   }
 
   #observe(attempt: CommandAttempt) {
@@ -344,12 +315,12 @@ export class OfflineGhesRunner {
     return this.#register(attempt, "never_started");
   }
 
-  #claim(attempt: CommandAttempt) {
+  #claim(attempt: CommandAttempt, nonce: string) {
     return this.#db
       .transaction(() => {
         if (this.#read(attempt)?.state !== "queued") return null;
-        // The attempt ID can recur in a recreated ledger, but each dispatch owns a new nonce.
-        const nonce = crypto.randomUUID();
+        // A caller-supplied nonce must never adopt an old journal entry.
+        if (this.#readReceipt(attempt, nonce)) throw new Error("Claim nonce already used");
         const claimed =
           this.#db
             .query(`
@@ -381,6 +352,15 @@ export class OfflineGhesRunner {
         return nonce;
       })
       .immediate();
+  }
+
+  async recoverReceipts() {
+    const pending = this.#db
+      .query("SELECT id, appliance, command, fingerprint FROM attempts WHERE state = 'dispatched'")
+      .all();
+    for (const raw of pending) {
+      await this.publishPending(attemptSchema.parse(raw));
+    }
   }
 
   // Safe to retry on reconnect. This path never calls the transport.
@@ -415,7 +395,7 @@ export class OfflineGhesRunner {
               this.#claims
                 .query("UPDATE claims SET held = 0 WHERE id = ? AND appliance = ? AND nonce = ?")
                 .run(receipt.id, receipt.appliance, receipt.claimNonce).changes === 1;
-            if (!released) throw new Error("Offline runner claim mismatch; appliance remains held");
+            if (!released) throw new Error("GHES runner claim mismatch; appliance remains held");
           }
         })
         .immediate();
@@ -448,15 +428,19 @@ export class OfflineGhesRunner {
     return this.publishPending(attempt);
   }
 
-  async execute(request: CommandAttempt, transport: OfflineTransport) {
+  async execute(
+    request: CommandAttempt,
+    transport: CommandTransport,
+    nonce: string = crypto.randomUUID(),
+  ) {
     const attempt = { ...request };
-    const claimNonce = holdOnBusy(() => this.#claim(attempt));
+    const claimNonce = holdOnBusy(() => this.#claim(attempt, nonce));
     if (claimNonce === null) return this.status(attempt);
     if (typeof claimNonce !== "string") return claimNonce;
 
-    let send: () => Promise<TransportResult>;
+    let send: () => Promise<number | null>;
     try {
-      send = await transport.connect();
+      send = await transport.connect({ ...attempt });
     } catch {
       return this.#record(attempt, claimNonce, "never_started", null);
     }
@@ -465,8 +449,8 @@ export class OfflineGhesRunner {
     // must never repeat a transport call for this attempt.
     const outcome = await Promise.resolve()
       .then(send)
-      .catch(() => ({ kind: "unconfirmed" as const }));
-    const exit = verifiedExit(attempt, outcome);
+      .catch(() => null);
+    const exit = Number.isSafeInteger(outcome) ? outcome : null;
     return this.#record(attempt, claimNonce, exit === null ? "unconfirmed" : "finished", exit);
   }
 }
