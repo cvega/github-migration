@@ -17,7 +17,14 @@ interface CommandTransport {
 }
 
 const rowSchema = attemptSchema.extend({
-  state: z.enum(["queued", "dispatched", "finished", "never_started", "unconfirmed"]),
+  state: z.enum([
+    "queued",
+    "dispatched",
+    "finished",
+    "never_started",
+    "unconfirmed",
+    "operator_confirmed_inactive",
+  ]),
   exitCode: z.number().int().nullable(),
   claimNonce: z.uuid().nullable(),
 });
@@ -191,7 +198,7 @@ export class RunnerLedger {
       CREATE TABLE IF NOT EXISTS attempts (
         id TEXT PRIMARY KEY, appliance TEXT NOT NULL, command TEXT NOT NULL,
         fingerprint TEXT NOT NULL, state TEXT NOT NULL
-          CHECK (state IN ('queued','dispatched','finished','never_started','unconfirmed')),
+          CHECK (state IN ('queued','dispatched','finished','never_started','unconfirmed','operator_confirmed_inactive')),
         exit_code INTEGER, claim_nonce TEXT UNIQUE,
         CHECK (state != 'dispatched' OR claim_nonce IS NOT NULL),
         CHECK ((state = 'finished') = (exit_code IS NOT NULL))
@@ -211,7 +218,7 @@ export class RunnerLedger {
     `);
     claims.exec(`
       CREATE TABLE claims (
-        id TEXT PRIMARY KEY, appliance TEXT NOT NULL, nonce TEXT NOT NULL UNIQUE,
+        id TEXT PRIMARY KEY, appliance TEXT NOT NULL, nonce TEXT NOT NULL UNIQUE, fingerprint TEXT NOT NULL,
         held INTEGER NOT NULL CHECK (held IN (0, 1))
       ) STRICT;
       CREATE UNIQUE INDEX outstanding_claim ON claims (appliance) WHERE held = 1;
@@ -227,26 +234,49 @@ export class RunnerLedger {
     this.#db.close();
   }
 
-  #read(attempt: CommandAttempt) {
+  #readAttempt(attempt: CommandAttempt) {
     const raw = this.#db
       .query(
         "SELECT id, appliance, command, fingerprint, state, exit_code AS exitCode, claim_nonce AS claimNonce FROM attempts WHERE id = ?",
       )
       .get(attempt.id);
-    const row = readBoundRow(raw, attempt);
+    return readBoundRow(raw, attempt);
+  }
+
+  #readClaim(attempt: CommandAttempt) {
     const witness = this.#claims
-      .query("SELECT nonce, appliance, held FROM claims WHERE id = ?")
+      .query("SELECT nonce, appliance, held, fingerprint FROM claims WHERE id = ?")
       .get(attempt.id);
-    if (!witness) {
-      if (row?.claimNonce || row?.state === "finished") return heldClaim();
+    return z
+      .object({ nonce: z.uuid(), appliance: z.string(), held: z.int(), fingerprint: z.string() })
+      .nullable()
+      .parse(witness);
+  }
+
+  #read(attempt: CommandAttempt) {
+    const row = this.#readAttempt(attempt);
+    const claim = this.#readClaim(attempt);
+    if (!claim) {
+      if (
+        row?.claimNonce ||
+        row?.state === "finished" ||
+        row?.state === "operator_confirmed_inactive"
+      )
+        return heldClaim();
       return row;
     }
-    const claim = z
-      .object({ nonce: z.uuid(), appliance: z.string(), held: z.int() })
-      .parse(witness);
-    if (row?.claimNonce !== claim.nonce || claim.appliance !== attempt.appliance)
+    if (
+      row?.claimNonce !== claim.nonce ||
+      claim.appliance !== attempt.appliance ||
+      claim.fingerprint !== attempt.fingerprint
+    )
       return heldClaim();
-    if (claim.held && (row.state === "finished" || row.state === "never_started"))
+    if (
+      claim.held &&
+      (row.state === "finished" ||
+        row.state === "never_started" ||
+        row.state === "operator_confirmed_inactive")
+    )
       return heldClaim();
     return row;
   }
@@ -337,12 +367,13 @@ export class RunnerLedger {
         const recorded =
           this.#claims
             .query(`
-          INSERT INTO claims (id, appliance, nonce, held)
-          SELECT ?, ?, ?, 1 WHERE NOT EXISTS (
+          INSERT INTO claims (id, appliance, nonce, fingerprint, held)
+          SELECT ?, ?, ?, ?, 1 WHERE NOT EXISTS (
             SELECT 1 FROM claims WHERE appliance = ? AND held = 1
           )
         `)
-            .run(attempt.id, attempt.appliance, nonce, attempt.appliance).changes === 1;
+            .run(attempt.id, attempt.appliance, nonce, attempt.fingerprint, attempt.appliance)
+            .changes === 1;
         if (!recorded) {
           this.#db
             .query("UPDATE attempts SET state = 'queued', claim_nonce = NULL WHERE id = ?")
@@ -352,6 +383,47 @@ export class RunnerLedger {
         return nonce;
       })
       .immediate();
+  }
+
+  // Offline only, under the daemon's exclusive directory lock. The independent
+  // witness binds even a missing or rolled-back attempt to its original input.
+  confirmInactive(attempt: CommandAttempt, nonce: string) {
+    this.#db
+      .transaction(() => {
+        const claim = this.#readClaim(attempt);
+        const row = this.#readAttempt(attempt);
+        const receipt = this.#readReceipt(attempt, nonce);
+        if (
+          claim?.held !== 1 ||
+          claim.nonce !== nonce ||
+          claim.appliance !== attempt.appliance ||
+          claim.fingerprint !== attempt.fingerprint ||
+          (row?.claimNonce && row.claimNonce !== nonce) ||
+          row?.state === "finished" ||
+          row?.state === "never_started" ||
+          (receipt && receipt.state !== "unconfirmed")
+        )
+          throw new Error("No matching unresolved GHES claim");
+
+        this.#db
+          .query(`
+        INSERT INTO attempts (id, appliance, command, fingerprint, state, claim_nonce)
+        VALUES (?, ?, ?, ?, 'operator_confirmed_inactive', ?)
+        ON CONFLICT(id) DO UPDATE SET state = excluded.state, claim_nonce = excluded.claim_nonce
+      `)
+          .run(attempt.id, attempt.appliance, attempt.command, attempt.fingerprint, nonce);
+      })
+      .immediate();
+
+    // Commit the replay fence first. A crash here still blocks other work
+    // and hides the inactive result until the administrator repeats recovery.
+    const released = this.#claims
+      .query(`
+      UPDATE claims SET held = 0
+      WHERE id = ? AND appliance = ? AND nonce = ? AND fingerprint = ? AND held = 1
+    `)
+      .run(attempt.id, attempt.appliance, nonce, attempt.fingerprint);
+    if (released.changes !== 1) throw new Error("GHES runner claim mismatch");
   }
 
   async recoverReceipts() {

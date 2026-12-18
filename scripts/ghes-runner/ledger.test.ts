@@ -171,6 +171,7 @@ test("rejects mismatched attempt bindings even when a receipt exists", async () 
 });
 
 test.each(["before receipt", "after receipt"])("survives runner exit %s", async (boundary) => {
+  const nonce = crypto.randomUUID();
   const source = `
     import { RunnerLedger } from ${JSON.stringify(import.meta.resolve("./ledger"))};
     const runner = new RunnerLedger(${JSON.stringify(path)}, ${JSON.stringify(claimStore(path))});
@@ -179,7 +180,7 @@ test.each(["before receipt", "after receipt"])("survives runner exit %s", async 
     await runner.execute(attempt, { connect: async () => async () => {
       if (${JSON.stringify(boundary)} === "before receipt") process.exit(17);
       return 0;
-    } });
+    } }, ${JSON.stringify(nonce)});
     process.exit(17);
   `;
   const child = Bun.spawnSync([process.execPath, "--no-env-file", "-e", source]);
@@ -196,6 +197,12 @@ test.each(["before receipt", "after receipt"])("survives runner exit %s", async 
       )
     )?.state,
   ).toBe(boundary === "before receipt" ? "queued" : "finished");
+  if (boundary === "before receipt") {
+    observer.confirmInactive(attempt, nonce);
+    expect((await observer.execute(attempt, transport(unexpected)))?.state).toBe(
+      "operator_confirmed_inactive",
+    );
+  } else expect(() => observer.confirmInactive(attempt, nonce)).toThrow();
 });
 
 test("a connect failure records that nothing was sent and frees capacity", async () => {
@@ -548,11 +555,11 @@ test.each(["status", "publishPending"] as const)(
       import { Database } from "bun:sqlite";
       const ledger = new Database(${JSON.stringify(path)});
       const claims = new Database(${JSON.stringify(claimStore(path))});
-      const { id, appliance } = ${JSON.stringify(attempt)};
+      const { id, appliance, fingerprint } = ${JSON.stringify(attempt)};
       const nonce = crypto.randomUUID();
       ledger.exec("BEGIN IMMEDIATE");
       ledger.query("UPDATE attempts SET state = 'dispatched', claim_nonce = ? WHERE id = ?").run(nonce, id);
-      claims.query("INSERT INTO claims (id, appliance, nonce, held) VALUES (?, ?, ?, 1)").run(id, appliance, nonce);
+      claims.query("INSERT INTO claims (id, appliance, nonce, fingerprint, held) VALUES (?, ?, ?, ?, 1)").run(id, appliance, nonce, fingerprint);
       console.log("staged");
       await Bun.stdin.stream().getReader().read();
       await Bun.sleep(100);
@@ -582,11 +589,12 @@ test.each(["status", "publishPending"] as const)(
 );
 
 test("an orphaned claim with no ledger row is visible and keeps its appliance held", async () => {
+  const nonce = crypto.randomUUID();
   const claims = new Database(claimStore(path));
   try {
     claims
-      .query("INSERT INTO claims (id, appliance, nonce, held) VALUES (?, ?, ?, 1)")
-      .run(attempt.id, attempt.appliance, crypto.randomUUID());
+      .query("INSERT INTO claims (id, appliance, nonce, fingerprint, held) VALUES (?, ?, ?, ?, 1)")
+      .run(attempt.id, attempt.appliance, nonce, attempt.fingerprint);
   } finally {
     claims.close();
   }
@@ -598,6 +606,18 @@ test("an orphaned claim with no ledger row is visible and keeps its appliance he
 
   observer.submit(next);
   expect((await observer.execute(next, transport(unexpected)))?.state).toBe("queued");
+  expect(() => observer.confirmInactive({ ...attempt, fingerprint: "different" }, nonce)).toThrow();
+  expect(() => observer.confirmInactive(attempt, crypto.randomUUID())).toThrow();
+  observer.confirmInactive(attempt, nonce);
+  expect(observer.submit(attempt).state).toBe("operator_confirmed_inactive");
+  expect(
+    (
+      await observer.execute(
+        next,
+        transport(async () => exit(0, next)),
+      )
+    )?.state,
+  ).toBe("finished");
 });
 
 test("SQLite timeout leaves an orphan held across status, publication, and dispatch", async () => {
@@ -614,8 +634,8 @@ test("SQLite timeout leaves an orphan held across status, publication, and dispa
   observer.submit(next);
   try {
     claims
-      .query("INSERT INTO claims (id, appliance, nonce, held) VALUES (?, ?, ?, 1)")
-      .run(attempt.id, attempt.appliance, nonce);
+      .query("INSERT INTO claims (id, appliance, nonce, fingerprint, held) VALUES (?, ?, ?, ?, 1)")
+      .run(attempt.id, attempt.appliance, nonce, attempt.fingerprint);
     locker.exec("BEGIN IMMEDIATE");
     const busy = { state: "held", reason: "database_busy", receiptPending: false } as const;
     expect(observer.status(attempt)).toEqual(busy);
@@ -635,4 +655,51 @@ test("SQLite timeout leaves an orphan held across status, publication, and dispa
   }
   expect(observer.status(attempt)).toMatchObject({ state: "held", reason: "claim_mismatch" });
   expect((await observer.execute(next, transport(unexpected)))?.state).toBe("queued");
+});
+
+test("interrupted offline release stays held until exact recovery completes", async () => {
+  const nonce = crypto.randomUUID();
+  runner.submit(attempt);
+  await runner.execute(
+    attempt,
+    transport(async () => ({ kind: "unconfirmed" })),
+    nonce,
+  );
+  const writer = new Database(claimStore(path));
+  try {
+    writer.exec("BEGIN IMMEDIATE");
+    expect(() => runner.confirmInactive(attempt, nonce)).toThrow();
+    const ledger = new Database(path);
+    try {
+      expect(ledger.query("SELECT state FROM attempts").get()).toEqual({
+        state: "operator_confirmed_inactive",
+      });
+    } finally {
+      ledger.close();
+    }
+  } finally {
+    writer.close();
+  }
+  await observer.recoverReceipts();
+  expect(observer.status(attempt)?.state).toBe("held");
+  observer.submit(next);
+  expect((await observer.execute(next, transport(unexpected)))?.state).toBe("queued");
+  expect(() => observer.confirmInactive(attempt, crypto.randomUUID())).toThrow();
+  observer.confirmInactive(attempt, nonce);
+  expect(await runner.publishPending(attempt)).toMatchObject({
+    state: "operator_confirmed_inactive",
+    exitCode: null,
+    receiptPending: false,
+  });
+  expect((await runner.execute(attempt, transport(unexpected)))?.state).toBe(
+    "operator_confirmed_inactive",
+  );
+  expect(
+    (
+      await runner.execute(
+        next,
+        transport(async () => exit(0, next)),
+      )
+    )?.state,
+  ).toBe("finished");
 });

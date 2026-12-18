@@ -2,9 +2,9 @@
 
 This standalone Bun process owns one configured GHES target. The dashboard is
 not wired to it yet. Use two existing owner-only directories under trusted
-parents. Keep the claim database on independent storage that cannot roll back
-with the runner ledger. Access to the socket authorizes appliance commands,
-so only the runner and trusted dashboard should run as this user.
+parents, neither inside the other. Keep the claim database on independent
+storage that cannot roll back with the runner ledger. Access to the socket
+authorizes appliance commands, so only the runner and trusted dashboard should run as this user.
 
 ```sh
 bun scripts/ghes-runner/service.ts provision "$runner_dir" "$claim_dir"
@@ -31,9 +31,33 @@ sequence numbers and matching the response binding to the current checkpoint.
 - `{action: "fence", binding}` prevents a delayed submission from starting
   if the attempt is missing or queued. It cannot stop a dispatched command.
 
-Only matching `never_started` and `finished` observations establish inactivity
-for this invocation. A finished command can have rejected rows, a busy prepare
-or a failed audit. Never advance a migration from a receipt or exit code alone.
+Matching `never_started`, `finished` and `operator_confirmed_inactive`
+observations establish inactivity for this invocation. A finished command
+can have rejected rows, a busy prepare or a failed audit.
+A connected nonzero exit with a clean channel close returns
+`{kind: "failed", exitCode}` unless a more specific result or ambiguous output
+applies. Later lookups omit the result. Never advance or retry a migration
+from a receipt or exit code alone.
 Keep the hold on all other states, errors and binding mismatches. SSH loss,
 runner death before journal commit or sustained journal contention can leave
 the attempt held indefinitely.
+
+## Recover an unresolved hold offline
+
+Stop the runner and prevent automatic restarts. A GHES administrator must
+verify on the appliance that this exact invocation has ended and no work
+from it remains active or pending. If uncertain, keep the hold. Obtain the
+original full binding JSON from the saved dashboard checkpoint. Use the same
+runner account, target configuration and pinned stores.
+
+```sh
+bun scripts/ghes-runner/service.ts recover "$runner_dir" "$claim_dir" --confirmed-inactive < binding.json
+```
+
+The command takes the daemon lock and checks the independent claim against
+the binding. It records inactivity before freeing capacity. If interrupted,
+check status after restarting the daemon. If still held, stop it and repeat
+the verification and recovery. Never change the binding or delete stores.
+After recovery the same binding returns `operator_confirmed_inactive` with
+a null exit code, no pending receipt and no result. Reconcile appliance
+changes separately. Recovery never sends a command or confirms success.

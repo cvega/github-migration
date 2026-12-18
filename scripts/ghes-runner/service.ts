@@ -1,5 +1,5 @@
-// bun scripts/ghes-runner/service.ts provision|serve <private directory> <independent claim directory>
-import { lstatSync, unlinkSync } from "node:fs";
+// bun scripts/ghes-runner/service.ts provision|serve|recover <private directory> <independent claim directory>
+import { lstatSync, realpathSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   type GhesTargetConnectionConfig,
@@ -8,6 +8,7 @@ import {
 import { acquireInstanceLock } from "$lib/server/core/instance-lock";
 import { countGhesAuditFailures } from "$lib/server/migrate/ghes/mapping";
 import {
+  GhesCommandFailed,
   GhesMigratorBusyError,
   GhesSshClient,
   RejectedGhesMapRows,
@@ -44,6 +45,8 @@ async function runCommand(ssh: GhesSshClient, op: Operation) {
       return { kind: "busy" } as const;
     if (op.command === "map" && error instanceof RejectedGhesMapRows)
       return { kind: "rejected", rows: error.rowNumbers, exitCode: error.exitCode } as const;
+    if (error instanceof GhesCommandFailed)
+      return { kind: "failed", exitCode: error.exitCode } as const;
     throw error;
   }
 }
@@ -72,7 +75,7 @@ async function handleCommand(
             await ssh.connect();
             return async () => {
               result = await runCommand(ssh, operation);
-              return result.kind === "rejected" ? result.exitCode : 0;
+              return result.exitCode ?? 0;
             };
           },
         },
@@ -106,23 +109,42 @@ function privateDirectory(path: string) {
   const stat = lstatSync(directory);
   if (!stat.isDirectory() || stat.uid !== process.geteuid?.() || stat.mode & 0o077)
     throw new Error("Expected an owner-only directory");
-  return directory;
+  return realpathSync(directory);
 }
 
-async function startRunner(directory: string, independent: string, mode: string) {
+async function startRunner(directory: string, independent: string, mode: string, flags: string[]) {
   const root = privateDirectory(directory);
   const ledger = join(root, "attempts.sqlite");
-  const claims = join(privateDirectory(independent), "claims.sqlite");
-  if (root === resolve(independent)) throw new Error("Separate claims storage required");
+  const claimRoot = privateDirectory(independent);
+  const claims = join(claimRoot, "claims.sqlite");
+  if (root === claimRoot || claimRoot.startsWith(`${root}/`) || root.startsWith(`${claimRoot}/`))
+    throw new Error("Separate claims storage required");
   if (mode === "provision") {
     const runner = RunnerLedger.provision(ledger, claims);
     runner.close();
     return runner.pairId;
   }
-  if (mode !== "serve") throw new Error("Invalid runner mode");
+  if (mode !== "serve" && mode !== "recover") throw new Error("Invalid runner mode");
   const target = getGhesTargetConnectionConfig();
   // Only the process holding the directory lock may replace a crashed listener.
   process.once("exit", acquireInstanceLock(root).release);
+  if (mode === "recover") {
+    if (flags.length !== 1 || flags[0] !== "--confirmed-inactive") throw new Error();
+    const request = requestSchema.parse({
+      action: "status",
+      binding: JSON.parse(await Bun.stdin.text()),
+    });
+    const runner = new RunnerLedger(ledger, claims, 50);
+    try {
+      runner.confirmInactive(
+        commandAttempt(target, runner.pairId, request),
+        request.binding.claimNonce,
+      );
+      return "operator_confirmed_inactive";
+    } finally {
+      runner.close();
+    }
+  }
   const unix = join(root, "runner.sock");
   if (lstatSync(unix, { throwIfNoEntry: false })?.isSocket()) unlinkSync(unix);
   const runner = new RunnerLedger(ledger, claims, 50);
@@ -143,12 +165,12 @@ async function startRunner(directory: string, independent: string, mode: string)
 }
 
 if (import.meta.main) {
-  const [, , mode, root, claims] = process.argv;
+  const [, , mode, root, claims, ...flags] = process.argv;
   try {
     if (!mode || !root || !claims) throw new Error();
-    console.log(await startRunner(root, claims, mode));
+    console.log(await startRunner(root, claims, mode, flags));
   } catch {
-    console.error("GHES runner startup failed");
+    console.error("GHES runner operation failed");
     process.exitCode = 1;
   }
 }

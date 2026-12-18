@@ -38,6 +38,13 @@ export class RejectedGhesMapRows extends Error {
   }
 }
 
+/** Only emitted after a connected close with a definite nonzero status. */
+export class GhesCommandFailed extends Error {
+  constructor(readonly exitCode: number) {
+    super(`GHES command exited ${exitCode}`);
+  }
+}
+
 export class GhesMigratorBusyError extends Error {
   constructor() {
     super("ghe-migrator is already running on GHES; retry after it finishes");
@@ -111,6 +118,11 @@ function channelResult(
         rejected.map((line) => Number(/\brow (\d+):/i.exec(line)?.[1])),
         exitCode,
       );
+  }
+  if (exitCode !== null && exitCode !== 0 && !exact && command.startsWith("ghe-migrator ")) {
+    if (command.startsWith("ghe-migrator prepare ") && /Migration GUID:/i.test(stdout))
+      throw new Error("Ambiguous ghe-migrator prepare output");
+    throw new GhesCommandFailed(exitCode);
   }
   if (exitCode !== 0)
     throw new Error(stderr.trim() || stdout.trim() || `GHES command exited ${exitCode}`);

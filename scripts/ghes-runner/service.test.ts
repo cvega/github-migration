@@ -54,8 +54,7 @@ async function stop() {
 
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "runner-"));
-  independent = join(root, "independent");
-  mkdirSync(independent, { mode: 0o700 });
+  independent = mkdtempSync(join(tmpdir(), "claims-"));
   unix = join(root, "runner.sock");
   commands = [];
   respond = (channel) => channel.close();
@@ -119,6 +118,7 @@ afterEach(async () => {
       }
   } finally {
     appliance.close();
+    rmSync(independent, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -192,7 +192,7 @@ test("dashboard process exits during SSH, one execution survives and remains que
   }
 });
 
-test.each(["lost", "missing", "timeout", "invalid", "nonzero"])(
+test.each(["lost", "missing", "timeout", "invalid", "nonzero", "partial guard", "lost nonzero"])(
   "keeps the appliance held after %s",
   async (failure) => {
     if (failure === "timeout") {
@@ -203,9 +203,12 @@ test.each(["lost", "missing", "timeout", "invalid", "nonzero"])(
     respond = (channel, client) => {
       channel.stderr.write(marker);
       if (failure === "timeout") return;
-      if (failure !== "invalid") channel.write(`Migration GUID: ${guid}`);
-      if (failure !== "missing") channel.exit(failure === "nonzero" ? 1 : 0);
-      if (failure === "lost") client.end();
+      if (failure === "partial guard") channel.write("ghe-migrator already running");
+      else if (failure !== "invalid" && failure !== "lost nonzero")
+        channel.write(`Migration GUID: ${guid}`);
+      if (failure !== "missing")
+        channel.exit(failure.includes("nonzero") || failure === "partial guard" ? 1 : 0);
+      if (failure.startsWith("lost")) client.end();
       else channel.close();
     };
     const binding = bindOperation(target, pairId, 1, prepare);
@@ -367,4 +370,86 @@ test("a mismatched appliance in the claim witness cannot confirm an otherwise va
   expect((await call(binding, "status")).state).toBe("held");
   expect((await call(binding, "submit", prepare)).state).toBe("held");
   expect(commands).toEqual(["prepare"]);
+});
+
+test("a connected failure frees capacity without replay or an inferred result", async () => {
+  respond = (channel) => {
+    channel.stderr.write(marker);
+    finish(channel, marker, 23);
+  };
+  for (const operation of [prepare, { command: "import", archive, guid }] as const) {
+    const binding = bindOperation(target, pairId, 1, operation);
+    const receipt = { binding, state: "finished", exitCode: 23, receiptPending: false };
+    expect(await call(binding, "submit", operation)).toEqual({
+      ...receipt,
+      result: { kind: "failed", exitCode: 23 },
+    });
+    expect(await call(binding, "submit", operation)).toEqual(receipt);
+    expect(await call(binding, "status")).toEqual(receipt);
+  }
+  expect(commands).toEqual(["prepare", "import"]);
+});
+
+function recover(binding: Binding, flag = "--confirmed-inactive") {
+  const child = Bun.spawn(
+    [process.execPath, "--no-env-file", service, "recover", root, independent, flag],
+    {
+      env,
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  child.stdin.write(JSON.stringify(binding));
+  child.stdin.end();
+  return child.exited;
+}
+
+test("only an offline administrator can attest to the exact inactive command", async () => {
+  const binding = bindOperation(target, pairId, 1, prepare);
+  expect((await call(binding, "submit", prepare)).state).toBe("unconfirmed");
+  expect(await recover(binding)).toBe(1);
+  expect((await post({ action: "recover", binding })).status).toBe(400);
+  await stop();
+  expect(await recover(binding, "--force")).toBe(1);
+  for (const change of [
+    { pairId: crypto.randomUUID() },
+    { id: crypto.randomUUID() },
+    { claimNonce: crypto.randomUUID() },
+    { ordinal: 2 },
+    { inputHash: "0".repeat(64) },
+  ])
+    expect(await recover({ ...binding, ...change })).toBe(1);
+  await start();
+  expect((await call(binding, "status")).state).toBe("unconfirmed");
+  await stop();
+  expect(await recover(binding)).toBe(0);
+  await start();
+  const receipt = {
+    binding,
+    state: "operator_confirmed_inactive",
+    exitCode: null,
+    receiptPending: false,
+  };
+  expect(await call(binding, "status")).toEqual(receipt);
+  expect(await call(binding, "submit", prepare)).toEqual(receipt);
+  expect(await call(binding, "fence")).toEqual(receipt);
+  respond = (channel) => finish(channel, `Migration GUID: ${guid}`);
+  expect((await call(bindOperation(target, pairId, 2, prepare), "submit", prepare)).state).toBe(
+    "finished",
+  );
+  expect(commands).toEqual(["prepare", "prepare"]);
+});
+
+test("rejects nested claims before provisioning", async () => {
+  const dir = join(root, "fresh");
+  const nested = join(dir, "nested");
+  mkdirSync(nested, { recursive: true, mode: 0o700 });
+  const child = Bun.spawn([process.execPath, "--no-env-file", service, "provision", dir, nested], {
+    env,
+    stderr: "pipe",
+    stdout: "pipe",
+  });
+  expect(await child.exited).toBe(1);
+  expect(readdirSync(nested)).toEqual([]);
 });
