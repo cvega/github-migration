@@ -15,6 +15,11 @@ Provision once and pin the printed pair UUID outside the runner stores.
 Serving uses the normal GHES target configuration, including its SSH key and
 host key pin. Never provision a replacement to clear an outstanding claim.
 
+If you tried the initial offline runner (`7ca5d89a`), its claims lack the
+fingerprint required by this version. Settle every hold using the old stores
+before provisioning a fresh runner ledger and claim store. Keep the old pair
+for history. Never replace stores to clear a hold.
+
 ## Command contract
 
 Use `bindOperation(target, pairId, ordinal, operation)` from `contract.ts`
@@ -84,9 +89,18 @@ prepare, map, import, failed-record audit and unlock go through the runner.
 Keep direct access for SCP, archive checks, conflicts, mapping and repository
 audits, API calls and cleanup. A disconnected command never falls back to SSH.
 The dashboard fences the exact attempt on recovery and retries unavailable
-observations with backoff. Only an exact terminal receipt frees capacity for
-other batches. The interrupted migration stays in review with its saved phase
-and GUID. Check the actual repository lock state if unlock may have started.
+observations with backoff.
+
+A matching terminal receipt frees capacity for independent batches. The
+affected import stays in `reconciliation_required` with its saved phase and
+any known GUID. Remaining queued work in the same serialized batch may stay
+paused. Neither Continue nor restart can replay the import. An administrator
+must reconcile the affected migration on GHES before creating replacement work.
+
+Manual reconciliation is also required if the dashboard consumes a connected
+result but crashes before advancing past `preparing`, `auditing` or `unlocking`.
+Do not repeat the command. Check the repository lock state on GHES if unlock
+may have started.
 
 For offline recovery, first stop the dashboard and runner and independently
 verify that the exact command is inactive on the appliance. An administrator

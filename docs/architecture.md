@@ -175,6 +175,16 @@ can free the slot. The dashboard never infers success, repeats the command or
 advances the checkpoint from that receipt. Dashboard review actions cannot
 override this hold. Lost runner SSH replies require independent verification.
 
+Releasing capacity lets independent batches run while the affected import
+stays in `reconciliation_required`. Queued work in the same serialized batch
+may remain paused. Neither Continue nor restart can replay the import.
+An administrator must reconcile it on GHES before creating replacement work.
+
+If the dashboard consumes a connected runner result and crashes with the
+checkpoint still at `preparing`, `auditing` or `unlocking`, recovery also
+requires manual reconciliation. The dashboard cannot replay the command
+from the saved phase or GUID.
+
 ## Real-time progress
 
 Migration events persist in SQLite. Administrator SSE clients replay from a
