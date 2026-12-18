@@ -568,3 +568,40 @@ test("an orphaned claim with no ledger row is visible and keeps its appliance he
   observer.submit(next);
   expect((await observer.execute(next, transport(unexpected)))?.state).toBe("queued");
 });
+
+test("SQLite timeout leaves an orphan held across status, publication, and dispatch", async () => {
+  const claims = new Database(claimStore(path));
+  const locker = new Database(path);
+  const nonce = crypto.randomUUID();
+  let connects = 0;
+  const shouldNotConnect = {
+    connect: async () => {
+      connects++;
+      return unexpected;
+    },
+  };
+  observer.submit(next);
+  try {
+    claims
+      .query("INSERT INTO claims (id, appliance, nonce, held) VALUES (?, ?, ?, 1)")
+      .run(attempt.id, attempt.appliance, nonce);
+    locker.exec("BEGIN IMMEDIATE");
+    const busy = { state: "held", reason: "database_busy", receiptPending: false } as const;
+    expect(observer.status(attempt)).toEqual(busy);
+    expect(await observer.publishPending(attempt)).toEqual(busy);
+    expect(await observer.execute(attempt, shouldNotConnect)).toEqual(busy);
+    expect(await observer.execute(next, shouldNotConnect)).toEqual(busy);
+    expect(connects).toBe(0);
+    expect(observer.submit(attempt)).toEqual(busy);
+    expect(observer.fenceBeforeStart(attempt)).toEqual(busy);
+    expect(claims.query("SELECT nonce, held FROM claims WHERE id = ?").get(attempt.id)).toEqual({
+      nonce,
+      held: 1,
+    });
+  } finally {
+    locker.close();
+    claims.close();
+  }
+  expect(observer.status(attempt)).toMatchObject({ state: "held", reason: "claim_mismatch" });
+  expect((await observer.execute(next, transport(unexpected)))?.state).toBe("queued");
+});

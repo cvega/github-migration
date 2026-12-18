@@ -165,8 +165,17 @@ function openPairId(path: string, receiptPath: string, claimPath: string, fresh:
   return pin.data;
 }
 
-function heldClaim() {
-  return { state: "held", reason: "claim_mismatch", receiptPending: false } as const;
+function heldClaim(reason: "claim_mismatch" | "database_busy" = "claim_mismatch") {
+  return { state: "held", reason, receiptPending: false } as const;
+}
+
+function holdOnBusy<T>(operation: () => T) {
+  try {
+    return operation();
+  } catch (error) {
+    if (!isSqliteBusy(error)) throw error;
+    return heldClaim("database_busy");
+  }
 }
 
 export class OfflineGhesRunner {
@@ -272,11 +281,13 @@ export class OfflineGhesRunner {
   }
 
   #observe(attempt: CommandAttempt) {
-    const initial = this.#read(attempt);
-    if (initial?.state !== "held") return initial;
-    // Claim writers hold the ledger lock while committing the independent witness.
-    // An unlocked read can see that witness before the matching ledger commit.
-    return this.#db.transaction(() => this.#read(attempt)).immediate();
+    return holdOnBusy(() => {
+      const initial = this.#read(attempt);
+      if (initial?.state !== "held") return initial;
+      // Claim writers hold the ledger lock while committing the independent witness.
+      // An unlocked read can see that witness before the matching ledger commit.
+      return this.#db.transaction(() => this.#read(attempt)).immediate();
+    });
   }
 
   #readReceipt(attempt: CommandAttempt, claimNonce: string) {
@@ -304,23 +315,25 @@ export class OfflineGhesRunner {
   }
 
   #register(attempt: CommandAttempt, state: "queued" | "never_started") {
-    return this.#db
-      .transaction(() => {
-        const current = this.#read(attempt);
-        if (!current) {
-          this.#db
-            .query(
-              "INSERT INTO attempts (id, appliance, command, fingerprint, state) VALUES (?, ?, ?, ?, ?)",
-            )
-            .run(attempt.id, attempt.appliance, attempt.command, attempt.fingerprint, state);
-        } else if (state === "never_started" && current.state === "queued") {
-          this.#db
-            .query("UPDATE attempts SET state = 'never_started' WHERE id = ?")
-            .run(attempt.id);
-        }
-        return this.#read(attempt)!;
-      })
-      .immediate();
+    return holdOnBusy(() =>
+      this.#db
+        .transaction(() => {
+          const current = this.#read(attempt);
+          if (!current) {
+            this.#db
+              .query(
+                "INSERT INTO attempts (id, appliance, command, fingerprint, state) VALUES (?, ?, ?, ?, ?)",
+              )
+              .run(attempt.id, attempt.appliance, attempt.command, attempt.fingerprint, state);
+          } else if (state === "never_started" && current.state === "queued") {
+            this.#db
+              .query("UPDATE attempts SET state = 'never_started' WHERE id = ?")
+              .run(attempt.id);
+          }
+          return this.#read(attempt)!;
+        })
+        .immediate(),
+    );
   }
 
   submit(attempt: CommandAttempt) {
@@ -437,8 +450,9 @@ export class OfflineGhesRunner {
 
   async execute(request: CommandAttempt, transport: OfflineTransport) {
     const attempt = { ...request };
-    const claimNonce = this.#claim(attempt);
-    if (!claimNonce) return this.status(attempt);
+    const claimNonce = holdOnBusy(() => this.#claim(attempt));
+    if (claimNonce === null) return this.status(attempt);
+    if (typeof claimNonce !== "string") return claimNonce;
 
     let send: () => Promise<TransportResult>;
     try {
