@@ -1,6 +1,14 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, renameSync, rmSync, unlinkSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -41,7 +49,7 @@ const unexpected = () => {
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "ghes-runner-"));
   path = join(directory, "attempts.sqlite");
-  runner = new OfflineGhesRunner(path, 5);
+  runner = OfflineGhesRunner.provision(path, 5);
   observer = new OfflineGhesRunner(path, 5);
 });
 
@@ -319,7 +327,7 @@ test.each(["lost reply", "fresh receipt"] as const)(
     runner.close();
     const oldJournal = `${path}.receipts`;
     path = join(directory, "recreated.sqlite");
-    runner = new OfflineGhesRunner(path, 5);
+    runner = OfflineGhesRunner.provision(path, 5);
     observer = new OfflineGhesRunner(path, 5);
     // Simulate stale receipt rows inside a valid pair without defeating the startup check.
     const journal = new Database(`${path}.receipts`);
@@ -368,7 +376,7 @@ test.each(["lost reply", "fresh receipt"] as const)(
 
 test.each(["ledger", "journal"] as const)("refuses startup with a missing %s", (missing) => {
   const target = join(directory, "missing.sqlite");
-  new OfflineGhesRunner(target, 5).close();
+  OfflineGhesRunner.provision(target, 5).close();
   const removed = missing === "ledger" ? target : `${target}.receipts`;
   unlinkSync(removed);
   expect(() => new OfflineGhesRunner(target, 5).close()).toThrow("store pair");
@@ -378,15 +386,15 @@ test.each(["ledger", "journal"] as const)("refuses startup with a missing %s", (
 test("refuses a journal from a different initialized pair", () => {
   const first = join(directory, "first.sqlite");
   const second = join(directory, "second.sqlite");
-  new OfflineGhesRunner(first, 5).close();
-  new OfflineGhesRunner(second, 5).close();
+  OfflineGhesRunner.provision(first, 5).close();
+  OfflineGhesRunner.provision(second, 5).close();
   renameSync(`${second}.receipts`, `${first}.receipts`);
   expect(() => new OfflineGhesRunner(first, 5).close()).toThrow("store pair");
 });
 
 test("refuses a partially initialized pair", () => {
   const target = join(directory, "partial.sqlite");
-  new OfflineGhesRunner(target, 5).close();
+  OfflineGhesRunner.provision(target, 5).close();
   const journal = new Database(`${target}.receipts`);
   journal.exec("DELETE FROM store_pair");
   journal.close();
@@ -396,9 +404,50 @@ test("refuses a partially initialized pair", () => {
 test("refuses a matching pair opened with the ledger and journal swapped", () => {
   const target = join(directory, "swapped.sqlite");
   const temporary = join(directory, "swap.sqlite");
-  new OfflineGhesRunner(target, 5).close();
+  OfflineGhesRunner.provision(target, 5).close();
   renameSync(target, temporary);
   renameSync(`${target}.receipts`, target);
   renameSync(temporary, `${target}.receipts`);
   expect(() => new OfflineGhesRunner(target, 5).close()).toThrow("store pair");
+});
+
+test("losing both stores refuses startup while the independently pinned hold remains", async () => {
+  const target = join(directory, "lost.sqlite");
+  const original = OfflineGhesRunner.provision(target, 5);
+  const pairId = original.pairId;
+  original.submit(attempt);
+  expect(await original.execute(attempt, transport(unexpected))).toMatchObject({
+    state: "unconfirmed",
+  });
+  original.close();
+  copyFileSync(target, `${target}.backup`);
+  copyFileSync(`${target}.receipts`, `${target}.receipts.backup`);
+  unlinkSync(target);
+  unlinkSync(`${target}.receipts`);
+  expect(() => new OfflineGhesRunner(target, 5).close()).toThrow("store pair");
+  expect(existsSync(target)).toBe(false);
+  expect(existsSync(`${target}.receipts`)).toBe(false);
+  expect(readFileSync(`${target}.identity`, "utf8")).toBe(pairId);
+  expect(() => OfflineGhesRunner.provision(target, 5).close()).toThrow("store pair");
+
+  const replacement = join(directory, "replacement.sqlite");
+  const fresh = OfflineGhesRunner.provision(replacement, 5);
+  expect(fresh.pairId).not.toBe(pairId);
+  fresh.close();
+  renameSync(replacement, target);
+  renameSync(`${replacement}.receipts`, `${target}.receipts`);
+  expect(() => new OfflineGhesRunner(target, 5).close()).toThrow("pinned identity");
+
+  renameSync(`${target}.backup`, target);
+  renameSync(`${target}.receipts.backup`, `${target}.receipts`);
+  const recovered = new OfflineGhesRunner(target, 5);
+  try {
+    expect(recovered.pairId).toBe(pairId);
+    expect(recovered.fenceBeforeStart(attempt).state).toBe("unconfirmed");
+    expect((await recovered.publishPending(attempt))?.state).toBe("unconfirmed");
+    recovered.submit(next);
+    expect((await recovered.execute(next, transport(unexpected)))?.state).toBe("queued");
+  } finally {
+    recovered.close();
+  }
 });

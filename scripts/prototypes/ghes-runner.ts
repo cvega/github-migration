@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
-import { closeSync, existsSync, openSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { z } from "zod";
 
 export interface CommandAttempt {
@@ -126,36 +127,68 @@ function writeStoreId(db: Database, id: string, role: StoreRole) {
   }).immediate();
 }
 
-function reservePair(path: string, receiptPath: string) {
-  const ledgerExists = existsSync(path);
-  if (ledgerExists !== existsSync(receiptPath))
-    throw new Error("Offline runner store pair is incomplete");
-  if (ledgerExists) return false;
+const provision = Symbol("provision store pair");
 
-  // Exclusive creation prevents concurrent initializers from choosing different IDs.
-  // An interrupted initialization remains incomplete and is refused on startup.
-  closeSync(openSync(path, "wx", 0o600));
-  closeSync(openSync(receiptPath, "wx", 0o600));
-  return true;
+function writePairPin(pinPath: string) {
+  // The pin must survive independently of either database. Reserve it before
+  // creating the stores so an interrupted provision cannot be retried silently.
+  const fd = openSync(pinPath, "wx", 0o600);
+  try {
+    writeFileSync(fd, crypto.randomUUID());
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  const directory = openSync(dirname(pinPath), "r");
+  try {
+    fsyncSync(directory);
+  } finally {
+    closeSync(directory);
+  }
+}
+
+function openPairId(path: string, receiptPath: string, fresh: boolean): string {
+  const pinPath = `${path}.identity`;
+  if (fresh) {
+    if ([pinPath, path, receiptPath].some(existsSync))
+      throw new Error("Offline runner store pair already exists or is incomplete");
+    writePairPin(pinPath);
+    closeSync(openSync(path, "wx", 0o600));
+    closeSync(openSync(receiptPath, "wx", 0o600));
+  }
+  if (![pinPath, path, receiptPath].every(existsSync))
+    throw new Error("Offline runner store pair is incomplete");
+
+  const pin = z.uuid().safeParse(readFileSync(pinPath, "utf8"));
+  if (!pin.success) throw new Error("Offline runner store pair identity is invalid");
+  return pin.data;
 }
 
 export class OfflineGhesRunner {
   readonly #db: Database;
   readonly #receipts: Database;
+  readonly pairId: string;
 
-  constructor(path: string, busyTimeoutMs = 5000) {
+  static provision(path: string, busyTimeoutMs = 5000) {
+    return new OfflineGhesRunner(path, busyTimeoutMs, provision);
+  }
+
+  constructor(path: string, busyTimeoutMs = 5000, mode?: typeof provision) {
     if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0 || busyTimeoutMs > 5000)
       throw new RangeError("Invalid SQLite busy timeout");
     const receiptPath = `${path}.receipts`;
-    const fresh = reservePair(path, receiptPath);
+    const fresh = mode === provision;
+    this.pairId = openPairId(path, receiptPath, fresh);
     const ledger = new Database(path, { strict: true, create: false });
     let journal: Database | undefined;
     try {
       journal = new Database(receiptPath, { strict: true, create: false });
       if (!fresh) {
-        const id = readStoreId(ledger, "ledger");
-        if (!id || id !== readStoreId(journal, "journal"))
-          throw new Error("Offline runner store pair identity mismatch; use a fresh pair");
+        if (
+          readStoreId(ledger, "ledger") !== this.pairId ||
+          readStoreId(journal, "journal") !== this.pairId
+        )
+          throw new Error("Offline runner store pair does not match its pinned identity");
       }
       for (const db of [ledger, journal]) {
         db.exec(`
@@ -197,9 +230,8 @@ export class OfflineGhesRunner {
         CHECK ((state = 'finished') = (exit_code IS NOT NULL))
       ) STRICT;
     `);
-    const id = crypto.randomUUID();
-    writeStoreId(ledger, id, "ledger");
-    writeStoreId(journal, id, "journal");
+    writeStoreId(ledger, this.pairId, "ledger");
+    writeStoreId(journal, this.pairId, "journal");
   }
 
   close() {
