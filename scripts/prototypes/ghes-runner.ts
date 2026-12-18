@@ -60,8 +60,51 @@ const rowSchema = z.object({
   exitCode: z.number().int().nullable(),
 });
 
+const receiptSchema = rowSchema
+  .extend({
+    state: z.enum(["finished", "never_started", "unconfirmed"]),
+  })
+  .refine(({ state, exitCode }) => (state === "finished") === (exitCode !== null));
+
+function readBoundRow(raw: unknown, attempt: CommandAttempt) {
+  if (raw === null) return null;
+  const row = rowSchema.parse(raw);
+  if (
+    row.id !== attempt.id ||
+    row.appliance !== attempt.appliance ||
+    row.command !== attempt.command ||
+    row.fingerprint !== attempt.fingerprint
+  )
+    throw new Error("Attempt ID already bound to different work");
+  return row;
+}
+
+export function isSqliteBusy(error: unknown): boolean {
+  // Extended SQLite result codes keep the primary result in the low byte.
+  return (
+    error instanceof Error &&
+    "errno" in error &&
+    typeof error.errno === "number" &&
+    (error.errno & 0xff) === 5
+  );
+}
+
+async function writeWithBusyRetry(write: () => void): Promise<boolean> {
+  for (let retry = 0; retry <= 5; retry++) {
+    try {
+      write();
+      return true;
+    } catch (error) {
+      if (!isSqliteBusy(error)) throw error;
+      if (retry < 5) await Bun.sleep(25);
+    }
+  }
+  return false;
+}
+
 export class OfflineGhesRunner {
   readonly #db: Database;
+  readonly #receipts: Database;
 
   constructor(path: string, busyTimeoutMs = 5000) {
     if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0 || busyTimeoutMs > 5000)
@@ -81,9 +124,24 @@ export class OfflineGhesRunner {
       CREATE UNIQUE INDEX IF NOT EXISTS appliance_in_flight ON attempts (appliance)
         WHERE state IN ('dispatched', 'unconfirmed');
     `);
+    // A writer holding the attempt ledger cannot block this receipt journal.
+    this.#receipts = new Database(`${path}.receipts`, { strict: true });
+    this.#receipts.exec(`
+      PRAGMA busy_timeout = ${busyTimeoutMs};
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = FULL;
+      CREATE TABLE IF NOT EXISTS receipts (
+        id TEXT PRIMARY KEY, appliance TEXT NOT NULL, command TEXT NOT NULL,
+        fingerprint TEXT NOT NULL, state TEXT NOT NULL
+          CHECK (state IN ('finished','never_started','unconfirmed')),
+        exit_code INTEGER,
+        CHECK ((state = 'finished') = (exit_code IS NOT NULL))
+      ) STRICT;
+    `);
   }
 
   close() {
+    this.#receipts.close();
     this.#db.close();
   }
 
@@ -93,19 +151,27 @@ export class OfflineGhesRunner {
         "SELECT id, appliance, command, fingerprint, state, exit_code AS exitCode FROM attempts WHERE id = ?",
       )
       .get(attempt.id);
-    if (raw === null) return null;
-    const row = rowSchema.parse(raw);
-    if (
-      row.appliance !== attempt.appliance ||
-      row.command !== attempt.command ||
-      row.fingerprint !== attempt.fingerprint
-    )
-      throw new Error("Attempt ID already bound to different work");
-    return row;
+    return readBoundRow(raw, attempt);
+  }
+
+  #readReceipt(attempt: CommandAttempt) {
+    const raw = this.#receipts
+      .query(
+        "SELECT id, appliance, command, fingerprint, state, exit_code AS exitCode FROM receipts WHERE id = ?",
+      )
+      .get(attempt.id);
+    const row = readBoundRow(raw, attempt);
+    return row ? receiptSchema.parse(row) : null;
   }
 
   status(attempt: CommandAttempt) {
-    return this.#read(attempt);
+    const row = this.#read(attempt);
+    return (
+      row && {
+        ...row,
+        receiptPending: row.state === "dispatched" && this.#readReceipt(attempt) !== null,
+      }
+    );
   }
 
   #register(attempt: CommandAttempt, state: "queued" | "never_started") {
@@ -155,25 +221,44 @@ export class OfflineGhesRunner {
       .immediate();
   }
 
-  async #publish(
+  // Safe to retry on reconnect. This path never calls the transport.
+  async publishPending(attempt: CommandAttempt) {
+    const binding = { ...attempt };
+    if (this.#read(binding)?.state !== "dispatched") return this.status(binding);
+    const receipt = this.#readReceipt(binding);
+    if (!receipt) return this.status(binding);
+    await writeWithBusyRetry(() => {
+      this.#db
+        .query(`
+        UPDATE attempts SET state = ?, exit_code = ?
+        WHERE id = ? AND appliance = ? AND command = ? AND fingerprint = ? AND state = 'dispatched'
+      `)
+        .run(
+          receipt.state,
+          receipt.exitCode,
+          receipt.id,
+          receipt.appliance,
+          receipt.command,
+          receipt.fingerprint,
+        );
+    });
+    return this.status(binding);
+  }
+
+  async #record(
     attempt: CommandAttempt,
     state: "finished" | "never_started" | "unconfirmed",
     exitCode: number | null,
   ) {
-    const update = this.#db.query(
-      "UPDATE attempts SET state = ?, exit_code = ? WHERE id = ? AND state = 'dispatched'",
-    );
-    for (;;) {
-      try {
-        update.run(state, exitCode, attempt.id);
-        return this.status(attempt);
-      } catch (error) {
-        if (!(error instanceof Error) || !("code" in error) || error.code !== "SQLITE_BUSY")
-          throw error;
-        // Retry only the ledger write. The attempt remains held until it commits.
-        await Bun.sleep(25);
-      }
-    }
+    const stored = await writeWithBusyRetry(() => {
+      this.#receipts
+        .query(
+          "INSERT INTO receipts (id, appliance, command, fingerprint, state, exit_code) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .run(attempt.id, attempt.appliance, attempt.command, attempt.fingerprint, state, exitCode);
+    });
+    if (!stored) throw new Error("Receipt journal is busy; attempt remains held");
+    return this.publishPending(attempt);
   }
 
   async execute(request: CommandAttempt, transport: OfflineTransport) {
@@ -184,7 +269,7 @@ export class OfflineGhesRunner {
     try {
       send = await transport.connect();
     } catch {
-      return this.#publish(attempt, "never_started", null);
+      return this.#record(attempt, "never_started", null);
     }
 
     // Crashing after claim and before receipt is ambiguous. A reopened runner
@@ -193,6 +278,6 @@ export class OfflineGhesRunner {
       .then(send)
       .catch(() => ({ kind: "unconfirmed" as const }));
     const exit = verifiedExit(attempt, outcome);
-    return this.#publish(attempt, exit === null ? "unconfirmed" : "finished", exit);
+    return this.#record(attempt, exit === null ? "unconfirmed" : "finished", exit);
   }
 }

@@ -3,7 +3,12 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CommandAttempt, OfflineGhesRunner, type TransportResult } from "./ghes-runner";
+import {
+  type CommandAttempt,
+  isSqliteBusy,
+  OfflineGhesRunner,
+  type TransportResult,
+} from "./ghes-runner";
 
 let directory: string;
 let path: string;
@@ -195,6 +200,9 @@ test.each([
   { ...exit(0), proof: { ...exit(0).proof, guardReleased: false } },
   { ...exit(0), proof: { ...exit(0).proof, pendingWork: true } },
   { ...exit(0), proof: { ...exit(0).proof, attempt: next } },
+  { ...exit(0), proof: { ...exit(0).proof, attempt: { ...attempt, appliance: "other" } } },
+  { ...exit(0), proof: { ...exit(0).proof, attempt: { ...attempt, command: "audit" } } },
+  { ...exit(0), proof: { ...exit(0).proof, attempt: { ...attempt, fingerprint: "stale" } } },
 ] satisfies TransportResult[])(
   "holds on incomplete or mismatched completion evidence %#",
   async (result) => {
@@ -232,4 +240,63 @@ test.each([
     state: "finished",
     exitCode: 0,
   });
+});
+
+test("recognizes a real extended SQLite busy result", () => {
+  const reader = new Database(path);
+  try {
+    reader.exec("BEGIN");
+    reader.query("SELECT count(*) FROM attempts").get();
+    runner.submit(attempt);
+    let busy: unknown;
+    try {
+      reader.exec("UPDATE attempts SET state = 'never_started'");
+    } catch (error) {
+      busy = error;
+    }
+    expect(busy).toMatchObject({ code: "SQLITE_BUSY_SNAPSHOT", errno: 517 });
+    expect(isSqliteBusy(busy)).toBe(true);
+    expect(isSqliteBusy(Object.assign(new Error("locked"), { errno: 6 }))).toBe(false);
+  } finally {
+    reader.close();
+  }
+});
+
+test("a receipt stays pending after bounded retries and publishes after process exit", async () => {
+  const source = `
+    import { Database } from "bun:sqlite";
+    import { OfflineGhesRunner } from ${JSON.stringify(import.meta.resolve("./ghes-runner"))};
+    const path = ${JSON.stringify(path)};
+    const runner = new OfflineGhesRunner(path, 5);
+    const attempt = ${JSON.stringify(attempt)};
+    runner.submit(attempt);
+    const locker = new Database(path);
+    const snapshot = await runner.execute(attempt, { connect: async () => async () => {
+      locker.exec("BEGIN IMMEDIATE");
+      return ${JSON.stringify(exit(0))};
+    }});
+    if (snapshot?.state !== "dispatched" || !snapshot.receiptPending) process.exit(2);
+    process.exit(17);
+  `;
+  const child = Bun.spawnSync([process.execPath, "--no-env-file", "-e", source], { timeout: 3000 });
+  expect(child.exitCode).toBe(17);
+  expect(observer.status(attempt)).toMatchObject({ state: "dispatched", receiptPending: true });
+  expect(observer.fenceBeforeStart(attempt).state).toBe("dispatched");
+  observer.submit(next);
+  expect((await observer.execute(next, transport(unexpected)))?.state).toBe("queued");
+  for (const result of await Promise.all([
+    runner.publishPending(attempt),
+    observer.publishPending(attempt),
+  ])) {
+    expect(result).toMatchObject({ state: "finished", receiptPending: false, exitCode: 0 });
+  }
+  expect((await observer.execute(attempt, transport(unexpected)))?.state).toBe("finished");
+  expect(
+    (
+      await observer.execute(
+        next,
+        transport(async () => exit(0, next)),
+      )
+    )?.state,
+  ).toBe("finished");
 });
