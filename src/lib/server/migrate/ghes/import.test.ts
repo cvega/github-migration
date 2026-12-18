@@ -4,13 +4,21 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Counts, Migration, MigrationEvent } from "$lib/migrate/types";
-import { closeStore, initStore } from "$lib/server/core/db";
+import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import { getGhesTargetConnectionConfig } from "$lib/server/core/ghes-target";
 import { mappingKey } from "$lib/source/mapping-key";
+import { requestSchema } from "../../../../../scripts/ghes-runner/contract";
 import { getEvents, insertEvent } from "../database/events";
 import { listIdentityMappings } from "../database/identity-mappings";
 import { saveApprovedMapping } from "../database/identity-mappings.fixture";
 import { getGhesImportJobByMigrationId, insertGhesImportJob } from "../database/import-jobs";
-import { getMigration, isGhesSlotHeld, updateMigrationState } from "../database/migrations";
+import {
+  getMigration,
+  hasUnexpectedDispatchCheckpoint,
+  isGhesSlotHeld,
+  requiresManualImportReview,
+  updateMigrationState,
+} from "../database/migrations";
 import { insertSavedMigration as insertMigration } from "../database/saved-destination.fixture";
 import { migrateStore } from "../database/schema";
 import { ExporterOwnershipError, type ExporterWorker, exporterFailures } from "../exporters/worker";
@@ -19,6 +27,7 @@ import { activeMigrationRuns } from "../runs/active";
 import { createMigrationRunFinisher } from "../runs/finish";
 import { drainMigrationQueue, shouldQueueMigration } from "../runs/queue";
 import { MigrationRetired } from "../runs/retirement";
+import { reconcileRunnerReceipt, watchRunnerReceipts } from "../runs/runner-recovery";
 import { importedRepository, ownedArchive, privateArchive } from "./archive.fixture";
 import {
   defaultGhesWait,
@@ -1190,5 +1199,257 @@ describe("GHES import execution", () => {
 
     // Recovery reconnected to the same exporter twice and never touched it.
     expect(calls).toEqual(["inspect saved-export", "inspect saved-export"]);
+  });
+});
+
+describe("dashboard command runner", () => {
+  let unix: string;
+  const saved = new Map<string, string | undefined>();
+  beforeEach(() => {
+    closeStore();
+    initStore(join(scratch, "dashboard.db"), [migrateStore]);
+    unix = join(scratch, "runner.sock");
+    for (const [key, value] of Object.entries({
+      GHES_RUNNER_SOCKET: unix,
+      GHES_RUNNER_PAIR_ID: crypto.randomUUID(),
+      GHES_TARGET_USERNAME: "fixture",
+      GHES_TARGET_TOKEN: "inert",
+      GHES_TARGET_SSH_PRIVATE_KEY: "-----BEGIN fixture",
+      GHES_TARGET_SSH_HOST_KEY_SHA256: "fixture-fingerprint",
+    })) {
+      saved.set(key, process.env[key]);
+      process.env[key] = value;
+    }
+  });
+  afterEach(() => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  test.each([
+    "prepare",
+    "map",
+    "import",
+    "audit",
+    "unlock",
+    "cancel",
+    "busy",
+    "direct",
+    "failed",
+  ] as const)("binds before submit and never replays after %s", async (mode) => {
+    const record = {
+      ...migration("runner"),
+      sourceProvider: "bitbucket-server" as const,
+      batchId: "first",
+    };
+    insertMigration(record);
+    insertMigration({ ...migration("next"), batchId: "second", state: "queued" });
+    const source = adapter({
+      submit: async () => ({ jobId: "export" }),
+      inspect: async (jobId) => ({
+        jobId,
+        state: "succeeded",
+        archive: { path: archivePath, sha256: "a".repeat(64) },
+      }),
+      cancel: async () => {},
+    });
+    source.provider = record.sourceProvider;
+    source.getConfig = getGhesTargetConnectionConfig;
+    source.localMappingRecords = async () =>
+      "model_name,source_url,target_url,state\nrepository,https://gitlab.example/group/project,,exported\n";
+    const ssh = source.createSshClient({} as never);
+    source.createSshClient = () => ssh;
+    const direct: string[] = [];
+    for (const method of ["prepare", "map", "import", "auditFailures", "unlock"] as const)
+      ssh[method] = async () => {
+        direct.push(method);
+        throw new Error("direct fallback");
+      };
+    const pending = () =>
+      getDb()
+        .query("SELECT runner_binding FROM ghes_import_jobs WHERE runner_binding IS NOT NULL")
+        .get();
+    ssh.matchesArchive = async (_, sha) => {
+      direct.push("verify");
+      return !pending() && sha === "a".repeat(64);
+    };
+    if (mode === "direct")
+      ssh.repositoryAudit = async () => {
+        direct.push("read");
+        expect(pending()).toBeNull();
+        throw new Error("lost read");
+      };
+    const controller = new AbortController();
+    const commands: string[] = [];
+    const guid = "migration-guid-123";
+    const observations: string[] = [];
+    let state = "unconfirmed";
+    const serve = () =>
+      Bun.serve({
+        unix,
+        development: false,
+        async fetch(req, server) {
+          const input = requestSchema.parse(await req.json());
+          const { binding } = input;
+          const finished = { binding, state: "finished", exitCode: 0, receiptPending: false };
+          if (input.action !== "submit") {
+            observations.push(input.action);
+            if (state === "stale")
+              return Response.json({
+                ...finished,
+                binding: { ...binding, claimNonce: crypto.randomUUID() },
+              });
+            if (state === "race") getDb().run("UPDATE ghes_import_jobs SET slot_attempt='changed'");
+            if (state === "race") return Response.json(finished);
+            return Response.json({ ...finished, state, exitCode: state === "finished" ? 0 : null });
+          }
+          commands.push(binding.command);
+          expect(binding.ordinal).toBe(commands.length);
+          expect(pending()).toEqual({ runner_binding: JSON.stringify(binding) });
+          if (binding.command === mode) {
+            void server.stop(true);
+            return new Response(null);
+          }
+          if (mode === "cancel" && binding.command === "import") controller.abort();
+          if (mode === "failed")
+            return Response.json({
+              ...finished,
+              exitCode: 2,
+              result: { kind: "failed", exitCode: 2 },
+            });
+          const result =
+            mode === "busy" && commands.length === 1
+              ? { kind: "busy" }
+              : binding.command === "prepare"
+                ? { kind: "prepared", guid }
+                : binding.command === "audit"
+                  ? { kind: "audited", failures: 0 }
+                  : { kind: "acknowledged" };
+          return Response.json({ ...finished, result });
+        },
+      });
+    let server = serve();
+    try {
+      const result = await runExporterGhesMigration(
+        {
+          id: record.id,
+          sourceProvider: record.sourceProvider,
+          signal: controller.signal,
+          emit: insertEvent,
+          prepareRetry: { authorized: () => true, ownsClaim: () => true },
+        },
+        source,
+      );
+      if (mode === "busy") {
+        expect(commands).toEqual(["prepare", "prepare", "map", "import", "audit", "unlock"]);
+        expect(direct).toEqual(["verify"]);
+        expect(result.state).toBe("succeeded");
+        expect(pending()).toBeNull();
+        return;
+      }
+      expect(result.state).toBe("reconciliation_required");
+      expect(direct).toEqual(mode === "direct" ? ["read"] : []);
+      const phase =
+        mode === "prepare" || mode === "failed"
+          ? "preparing"
+          : mode === "map"
+            ? "mapping"
+            : mode === "unlock"
+              ? "unlocking"
+              : mode === "audit" || mode === "direct"
+                ? "auditing"
+                : "importing";
+      const checkpoint = { phase, ghesImportId: phase === "preparing" ? null : guid };
+      expect(getGhesImportJobByMigrationId(record.id)).toMatchObject(checkpoint);
+      if (mode === "import") updateMigrationState(record.id, result.state);
+      else {
+        closeStore();
+        initStore(join(scratch, "dashboard.db"), [migrateStore]);
+      }
+      expect(getMigration(record.id)?.state).toBe("reconciliation_required");
+      expect(hasUnexpectedDispatchCheckpoint(record.id, "recovery")).toBe(true);
+      expect(isGhesSlotHeld()).toBe(true);
+      if (mode === "direct") {
+        expect(pending()).toBeNull();
+        expect(await reconcileRunnerReceipt(new AbortController().signal)).toBeUndefined();
+        return;
+      }
+      expect(requiresManualImportReview(record.id)).toBeTrue();
+      expect(() => confirmRestart(record.id, "target/project")).toThrow();
+      if (mode === "cancel") expect(commands).toEqual(["prepare", "map", "import"]);
+      const reconcile = () => reconcileRunnerReceipt(new AbortController().signal);
+      if (commands.at(-1) === mode) {
+        await server.stop(true);
+        rmSync(unix, { force: true });
+        await expect(reconcile()).rejects.toThrow();
+        expect(isGhesSlotHeld()).toBeTrue();
+        server = serve();
+      }
+      const pair = process.env.GHES_RUNNER_PAIR_ID!;
+      const socket = process.env.GHES_RUNNER_SOCKET!;
+      delete process.env.GHES_RUNNER_PAIR_ID;
+      delete process.env.GHES_RUNNER_SOCKET;
+      expect(await reconcile()).toBeUndefined();
+      expect(isGhesSlotHeld()).toBeTrue();
+      process.env.GHES_RUNNER_SOCKET = socket;
+      process.env.GHES_RUNNER_PAIR_ID = crypto.randomUUID();
+      expect(await reconcile()).toBeFalse();
+      process.env.GHES_RUNNER_PAIR_ID = pair;
+      const active = activeMigrationRuns.claim(record.id)!;
+      try {
+        expect(await reconcile()).toBeFalse();
+      } finally {
+        activeMigrationRuns.finish(record.id, active.token);
+      }
+      for (state of ["unconfirmed", "dispatched", "missing", "stale"]) {
+        await reconcile().catch(() => false);
+        expect(isGhesSlotHeld()).toBeTrue();
+      }
+      if (mode === "audit") {
+        state = "race";
+        expect(await reconcile()).toBeFalse();
+        expect(isGhesSlotHeld()).toBeTrue();
+        return;
+      }
+      state =
+        mode === "prepare"
+          ? "never_started"
+          : mode === "failed"
+            ? "operator_confirmed_inactive"
+            : "finished";
+      const launched: string[] = [];
+      activeMigrationRuns.enqueue("next", { sourceRepo: "group/next", targetOrg: "target" });
+      const drain = () =>
+        drainMigrationQueue((id) => {
+          launched.push(id);
+          return true;
+        });
+      drain();
+      expect(launched).toEqual([]);
+      const done = Promise.withResolvers<void>();
+      const release = () => {
+        drain();
+        done.resolve();
+      };
+      watchRunnerReceipts(release);
+      watchRunnerReceipts(release);
+      await done.promise;
+      expect(await reconcile()).toBeUndefined();
+      drain();
+      expect(launched).toEqual(["next"]);
+      expect(observations).toEqual(Array(5).fill("fence"));
+      expect(getDb().query("SELECT release_evidence FROM ghes_import_jobs").get()).toEqual({
+        release_evidence: state,
+      });
+      expect(hasUnexpectedDispatchCheckpoint(record.id, "restart")).toBeTrue();
+      expect(getMigration(record.id)?.state).toBe("reconciliation_required");
+      expect(getGhesImportJobByMigrationId(record.id)).toMatchObject(checkpoint);
+      expect(requiresManualImportReview(record.id)).toBeTrue();
+    } finally {
+      activeMigrationRuns.dropQueued("next");
+      await server.stop(true);
+    }
   });
 });

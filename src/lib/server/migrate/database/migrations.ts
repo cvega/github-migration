@@ -52,6 +52,7 @@ import {
   PRE_IMPORT_EXPORT_SQL,
   RECOVERABLE_CHECKPOINT_SQL,
   RELEASED_GHES_SLOT_SQL,
+  RUNNER_RELEASE_SQL,
   MIGRATION_COLS as STORED_COLS,
   UNRESOLVED_REMOTE_WORK_SQL,
 } from "./columns";
@@ -734,9 +735,10 @@ const blockingImportRow = z.object({ id: z.string() }).describe("GHES queue bloc
 const UNRECONCILED_GHES_IMPORT = `SELECT migrations.id FROM migrations
   JOIN ghes_import_jobs job ON job.migration_id = migrations.id
   WHERE migrations.state = 'reconciliation_required'
-    AND (job.phase IN ('mapping', 'mapping_review', 'importing', 'auditing', 'unlocking', 'restoring_grants')
-      OR (job.ghes_import_id IS NULL AND job.phase = 'preparing'))
-    AND NOT ${RELEASED_GHES_SLOT_SQL}`;
+    AND CASE WHEN job.runner_binding IS NOT NULL THEN NOT ${RUNNER_RELEASE_SQL}
+    ELSE (job.phase IN ('mapping', 'mapping_review', 'importing', 'auditing', 'unlocking', 'restoring_grants')
+      OR ((job.ghes_import_id IS NULL OR job.runner_context IS NOT NULL) AND job.phase = 'preparing'))
+    AND NOT ${RELEASED_GHES_SLOT_SQL} END`;
 
 export function ghesQueueBlockers(
   migration: Pick<Migration, "targetPlatform" | "state">,
@@ -751,6 +753,12 @@ export function hasUnexpectedDispatchCheckpoint(
   id: string,
   entry: "queue" | "recovery" | "restart",
 ): boolean {
+  if (
+    getDb()
+      .query("SELECT 1 FROM ghes_import_jobs WHERE migration_id = ? AND runner_binding IS NOT NULL")
+      .get(id)
+  )
+    return true;
   if (entry === "restart")
     return !!getDb()
       .query(`SELECT 1 FROM migrations WHERE id = ? AND target_platform = 'ghec'
@@ -851,7 +859,9 @@ const BLOCKS_BATCH = `((state = 'reconciliation_required' AND NOT ${GROUP_MAPPIN
 export function markMigrationReviewed(id: string): boolean {
   return (
     getDb()
-      .prepare(`UPDATE migrations SET state = 'failed' WHERE id = ? AND (
+      .prepare(`UPDATE migrations SET state = 'failed' WHERE id = ? AND NOT EXISTS (
+        SELECT 1 FROM ghes_import_jobs job WHERE job.migration_id = migrations.id AND job.runner_binding IS NOT NULL
+      ) AND (
       state = 'reconciliation_required' OR (
         state = 'failed' AND source_provider = 'bitbucket-server' AND ${MANUAL_GHES_IMPORT_SQL}
         AND NOT ${HAS_INACTIVE_CONFIRMATION}

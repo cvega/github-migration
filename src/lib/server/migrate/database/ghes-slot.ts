@@ -29,13 +29,16 @@ export function beginApplianceAttempt(migration: Migration, jobId: string, owner
   const attempt = crypto.randomUUID();
   if (owner) stops.delete(owner);
   const claimed = getDb()
-    .query("UPDATE ghes_import_jobs SET slot_attempt = ? WHERE id = ? AND migration_id = ?")
+    .query(
+      "UPDATE ghes_import_jobs SET slot_attempt = ? WHERE id = ? AND migration_id = ? AND runner_binding IS NULL",
+    )
     .run(attempt, jobId, migration.id);
   if (claimed.changes !== 1) throw new Error("GHES import checkpoint changed");
   const reviewStop = (guid: string, evidence: Evidence) => {
     if (owner) stops.set(owner, { attempt, guid, evidence, migration });
   };
   return {
+    attempt,
     reviewStop,
     ownsUpload: (path: string, sha: string) =>
       !!getDb()

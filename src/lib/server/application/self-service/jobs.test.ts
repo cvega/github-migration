@@ -1325,6 +1325,7 @@ test.each([false, true])(
 
 test.each([
   ...importDenials,
+  ["unresolved runner command", "UPDATE ghes_import_jobs SET runner_binding='pending'", "alice"],
   ["uncertain import", "UPDATE ghes_import_jobs SET phase='importing'", "alice"],
   ["uncertain unlock", "UPDATE ghes_import_jobs SET phase='unlocking'", "alice"],
   ["unconfirmed decisions", "UPDATE ghes_import_jobs SET review_identities=NULL", "alice"],

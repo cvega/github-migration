@@ -75,7 +75,6 @@ import {
   buildGhesMigrationMap,
   checkGhesRows,
   confirmedTeams,
-  countGhesAuditFailures,
   type GhesCsvSource,
   type GhesPendingDecision,
   getGhesIdentityConflicts,
@@ -87,6 +86,7 @@ import {
   unconfirmedMappings,
 } from "./mapping";
 import { type GrantFetch, recordedGrants, restoreTeamGrants } from "./restore-team-grants";
+import { applianceCommands } from "./runner";
 import {
   ChangedArchiveUpload,
   type GhesCommandResult,
@@ -304,6 +304,7 @@ interface StartedImport extends ImportRun {
 }
 
 interface Appliance {
+  commands: ReturnType<typeof applianceCommands>;
   preparedGuid?: string;
   ownsUpload: ReturnType<typeof beginApplianceAttempt>["ownsUpload"];
   ssh: GhesImportClient;
@@ -611,16 +612,17 @@ async function awaitArchive(run: StartedImport, shared = false): Promise<GhesImp
 // ── Appliance phases ───────────────────────────────────────────────────────
 
 async function connectAppliance(run: StartedImport, job: GhesImportJob): Promise<Appliance> {
-  const { reviewStop, ownsUpload } = beginApplianceAttempt(
+  const { attempt, reviewStop, ownsUpload } = beginApplianceAttempt(
     run.migration,
     job.id,
     run.leaderSignal ?? run.signal,
   );
   run.reviewStop = reviewStop;
   const ssh = run.source.createSshClient(run.config);
+  const commands = applianceCommands(ssh, run.config, job.id, attempt, run.signal);
   run.ssh = ssh;
   await ssh.connect(run.signal);
-  return { ssh, ownsUpload, remoteArchivePath: ssh.remoteArchivePath(job.archivePath!) };
+  return { commands, ssh, ownsUpload, remoteArchivePath: ssh.remoteArchivePath(job.archivePath!) };
 }
 
 async function scanBeforeUpload(run: StartedImport, job: GhesImportJob) {
@@ -680,7 +682,7 @@ async function prepareUploadedArchive(
   const { ssh, remoteArchivePath } = appliance;
   for (let retry = 0; ; retry++) {
     try {
-      return await ssh.prepare(remoteArchivePath);
+      return await appliance.commands.prepare(remoteArchivePath);
     } catch (error) {
       if (!(error instanceof GhesMigratorBusyError)) throw error;
     }
@@ -1052,7 +1054,11 @@ async function applyMappingPass(
   announce(run, "mapping", "Applying mappings on GHES for this repository's import");
   const fresh = appliance.preparedGuid === guid;
   try {
-    await appliance.ssh.map(guid, mapping, fresh ? () => mapCancellationGrace(run) : undefined);
+    await appliance.commands.map(
+      guid,
+      mapping,
+      fresh ? () => mapCancellationGrace(run) : undefined,
+    );
   } catch (error) {
     run.signal?.throwIfAborted();
     if (!(error instanceof RejectedGhesMapRows)) throw error;
@@ -1540,7 +1546,7 @@ async function settleShared(run: StartedImport, error: unknown) {
     const reason =
       error instanceof ImportedIdentityUnconfirmed
         ? error.message
-        : `This import stopped after it started on ${host}. Its repositories stay locked there. An administrator needs to check the import on ${host} before it can go further.`;
+        : `This import stopped after it started on ${host}. Check the repository lock state there. An administrator needs to check the import on ${host} before it can go further.`;
     updateGhesImportJobCheckpoint(job.id, job.phase, { failureReason: reason });
     return settled(migration, "reconciliation_required", reason);
   }
@@ -1563,7 +1569,7 @@ async function importArchive(
     requiresIdentityAudit: run.teamBindings.size > 0,
   });
   announce(run, "importing", "Importing archive into GHES", "IMPORTING_GIT");
-  await appliance.ssh.import(appliance.remoteArchivePath, guid);
+  await appliance.commands.import(appliance.remoteArchivePath, guid);
   run.importAcknowledged = true;
   updateGhesImportJobCheckpoint(job.id, "auditing");
   run.signal?.throwIfAborted();
@@ -1576,7 +1582,7 @@ async function auditImport(
   guid: string,
 ): Promise<GhesImportJob> {
   announce(run, "auditing", "Checking for GHES import errors");
-  const failures = countGhesAuditFailures((await appliance.ssh.auditFailures(guid)).stdout);
+  const failures = await appliance.commands.audit(guid);
   if (failures > 0) {
     run.reviewStop?.(guid, "failed_records");
     throw new GhesImportDiagnostic(`GHES import audit found ${failures} failed record(s)`);
@@ -1754,7 +1760,7 @@ async function unlockGuid(
   );
   updateGhesImportJobCheckpoint(job.id, "unlocking");
   announce(run, "unlocking", "Unlocking imported GHES repository");
-  await appliance.ssh.unlock(guid);
+  await appliance.commands.unlock(guid);
   await restoreTeamGrants(job, guid, grants, run.config, claims, run.signal, run.source.grantFetch);
   updateGhesImportJobCheckpoint(job.id, "succeeded");
 }

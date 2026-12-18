@@ -149,6 +149,7 @@ export function getGhesArchiveConfigIssues(profileId: string | undefined): Confi
     ghes.sshPort,
     ghes.sshPrivateKey,
     ghes.sshHostFingerprint,
+    ghes.runner,
     ghes.remoteDirectory,
     config.archive.directory,
   ]);
