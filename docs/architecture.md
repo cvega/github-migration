@@ -137,8 +137,8 @@ and records pending entries in Mappings. After approval, an explicit restart
 rechecks conflicts for the prepared archive. An unresolved conflict after the
 bounded mapping passes also stops import.
 
-After import the executor audits and unlocks the repository. Finalization can
-resume on the saved GUID. A failed count lookup leaves the import successful
+After import the executor audits and unlocks the repository. In direct mode,
+finalization can resume on the saved GUID. A failed count lookup leaves the import successful
 with counts unavailable. A later count read is timestamped separately from the
 completion snapshot.
 
@@ -156,7 +156,8 @@ current operator grant before handing a job to an executor.
 | Acknowledged GHEC import ID | Monitor that import by ID. |
 | GHEC submission started without an acknowledged ID | Require reconciliation before another submission. |
 | GHES prepare, mapping or import with unknown remote outcome | Preserve the GUID when available and require administrator review. |
-| GHES import acknowledged and audit or unlock interrupted | Continue finalization on the same GUID. |
+| Direct GHES import acknowledged and audit or unlock interrupted | Continue finalization on the same GUID when eligible. |
+| Dashboard disconnected from the local GHES runner | Preserve the checkpoint and review state. Recheck the exact command for scheduler capacity only. |
 | Interrupted local work with no resumable credentials or remote work | Record failure. |
 
 **Needs review** is the display name for `reconciliation_required`. A timeout,
@@ -164,6 +165,15 @@ abort or lost response can follow a successful remote write. Administrators
 inspect remote state and confirm inactivity with the exact target organization
 and repository. This can release the appliance hold. If the GHES import outcome
 is still unknown, restart admission continues to refuse resubmission.
+
+When the [local runner](../scripts/ghes-runner/README.md) owns a command, the
+dashboard saves its binding before submission. A connected result consumes
+that binding before a later operation can start. If the dashboard loses the
+result, it asks the runner to fence delayed starts and report the outcome.
+Only a matching completion, fenced non-start or verified offline confirmation
+can free the slot. The dashboard never infers success, repeats the command or
+advances the checkpoint from that receipt. Dashboard review actions cannot
+override this hold. Lost runner SSH replies require independent verification.
 
 ## Real-time progress
 
@@ -210,7 +220,7 @@ dashboard recovers interrupted work and prunes retained history.
 | `dry_run_results` | Completed API-only batch readiness checks | Owner-scoped selections with admitted nonsecret launch options, route and repository observations including project share status for reload and rerun |
 | `migrations` | One row per repository migration, including the admitted membership digest for owned shared imports | Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, configured target auth mode, request options, private GitLab role observations bound to the admitted GHES project and profile run, counts, and timestamps |
 | `events` | Append-only migration event log | Replayed for SSE catch-up |
-| `ghes_import_jobs` | Durable exporter-to-GHES import state | Stores exporter identity, archive path and hash, missing Bitbucket team grants, ghe-migrator GUID, required team audit, source lock state, phase (including a shared import paused for mapping decisions), failure reason, and the appliance attempt and its acknowledged review stop |
+| `ghes_import_jobs` | Durable exporter-to-GHES import state | Stores exporter identity, archive path and hash, missing Bitbucket team grants, ghe-migrator GUID, required team audit, source lock state, phase (including a shared import paused for mapping decisions), failure reason, and the appliance attempt and its acknowledged review stop or detached runner binding, checkpoint and inactivity receipt |
 | `ghes_batch_grouping` | Grouping choice for eligible GHES batches | Saved with the first admitted member and retained until the last member is deleted |
 | `migration_batch_items` | Durable batch membership | Enforces unique source and target identities per batch and records ordered shared GHES import membership and pre-upload archive check results, excluded members, and the prior checkpoint for a fresh export |
 | `migration_identity_mappings` | Approved source-to-target identity decisions | Scoped by source origin, target API, source kind, and source identity, and by organization for team merges and mannequins; a GHES user decision applies to the whole instance. Each decision maps a user or imports a team with exported access or merges it into an existing one. A target organization can have one approval per mannequin login or node ID across source origins. Mannequin mappings added through the panel retain the configured source label. GHEC approvals retain the last reclaim status and observation time |

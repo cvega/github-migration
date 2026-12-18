@@ -166,7 +166,10 @@ export function drainMigrationQueue(launchPipeline: PipelineLauncher): void {
     ) {
       broadcastMigrationEvent(
         claimed.id,
-        insertLifecycleStep(claimed.id, "GHES migration launched after administrator review."),
+        insertLifecycleStep(
+          claimed.id,
+          "GHES migration launched. Earlier imports may still need administrator review.",
+        ),
       );
     }
   }

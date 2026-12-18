@@ -8,6 +8,7 @@ import { isSettingName, type SettingName } from "./setting-names";
  * value, so it is safe for capability reports, setup pages and logs.
  */
 const RULES = {
+  uuid: "must be a UUID",
   required: "is required",
   "absolute-path": "must be an absolute path",
   "pem-bundle": "must name a readable PEM bundle containing at least one certificate",

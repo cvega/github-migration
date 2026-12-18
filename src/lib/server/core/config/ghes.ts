@@ -1,4 +1,5 @@
 import { tmpdir } from "node:os";
+import { z } from "zod";
 import { ConfigIssueError } from "../config-issue";
 import { catalogDefault, type SettingReader } from "./read";
 
@@ -28,6 +29,16 @@ export function ghesTargetSettings(read: SettingReader) {
     },
     sshHostFingerprint: (): string =>
       read.required("GHES_TARGET_SSH_HOST_KEY_SHA256").replace(/^SHA256:/i, ""),
+    runner() {
+      if (!read.trimmed("GHES_RUNNER_SOCKET") && !read.trimmed("GHES_RUNNER_PAIR_ID")) return;
+      const pairId = read.trimmed("GHES_RUNNER_PAIR_ID");
+      if (pairId && !z.uuid().safeParse(pairId).success)
+        throw new ConfigIssueError("GHES_RUNNER_PAIR_ID", "uuid");
+      return {
+        unix: read.localDirectory("GHES_RUNNER_SOCKET"),
+        pairId: read.required("GHES_RUNNER_PAIR_ID"),
+      };
+    },
     remoteDirectory: (): string => read.remoteDirectory("GHES_TARGET_REMOTE_DIR"),
   };
 }

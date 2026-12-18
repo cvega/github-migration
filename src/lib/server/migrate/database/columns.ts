@@ -44,13 +44,22 @@ export const PRE_IMPORT_EXPORT_SQL = `(target_platform = 'ghec' AND source_provi
 export const LOCAL_ARCHIVE_REVIEW_SQL = `(target_platform = 'ghes' AND source_provider IN ('gitlab','bitbucket-server')
   AND pipeline_step IS 'source_export' AND github_migration_id IS NULL AND source_export_id IS NULL
   AND EXISTS (SELECT 1 FROM ghes_import_jobs job WHERE job.migration_id = migrations.id
-    AND job.phase = 'archive_review' AND job.ghes_import_id IS NULL AND job.archive_path IS NOT NULL
+    AND job.runner_binding IS NULL AND job.phase = 'archive_review' AND job.ghes_import_id IS NULL AND job.archive_path IS NOT NULL
     AND job.archive_sha256 IS NOT NULL AND job.review_identities IS NOT NULL))`;
+
+// An orphaned receipt proves inactivity only. Never turn it into a resumable GUID.
+export const RUNNER_CONTEXT_SQL = `json_array(job.id, job.migration_id, job.slot_attempt, job.phase,
+  job.ghes_import_id, migrations.started_at, migrations.target_profile_id, migrations.target_api_url)`;
+export const RUNNER_RELEASE_SQL = `COALESCE(job.runner_context = ${RUNNER_CONTEXT_SQL}
+  AND job.released_at IS NOT NULL AND job.release_evidence IN ('finished','never_started','operator_confirmed_inactive')
+  AND migrations.target_platform = 'ghes' AND job.runner_release = json_array(job.runner_context, job.runner_binding), 0)`;
 
 export const RECOVERABLE_CHECKPOINT_SQL = `(
   NULLIF(github_migration_id, '') IS NOT NULL OR ${PRE_IMPORT_EXPORT_SQL} OR ${LOCAL_ARCHIVE_REVIEW_SQL}
   OR (target_platform = 'ghes' AND EXISTS (
     SELECT 1 FROM ghes_import_jobs job WHERE job.migration_id = migrations.id
+      AND job.runner_binding IS NULL
+      AND (job.runner_context IS NULL OR job.phase NOT IN ('preparing','auditing','unlocking'))
       AND ${RESUMABLE_GHES_JOB_SQL}
   ))
 )`;
@@ -78,7 +87,7 @@ export const RELEASED_GHES_SLOT_SQL = `COALESCE(job.slot_attempt = job.released_
 // A shared continuation may retain its leader's export step while queued for the same GUID.
 export const GROUP_MAPPING_CHECKPOINT_SQL = `EXISTS (SELECT 1 FROM migration_batch_items member
   JOIN ghes_import_jobs job ON job.migration_id = member.migration_id
-  WHERE member.migration_id = migrations.id AND member.import_position = 0
+  WHERE member.migration_id = migrations.id AND member.import_position = 0 AND job.runner_binding IS NULL
     AND job.archive_path IS NOT NULL AND ((job.phase = 'mapping_review' AND ${RELEASED_GHES_SLOT_SQL})
       OR (job.phase = 'archive_review' AND job.ghes_import_id IS NULL AND job.review_identities IS NOT NULL
         AND job.archive_sha256 IS NOT NULL AND migrations.pipeline_step = 'source_export')))`;
@@ -106,7 +115,7 @@ export const CONTRADICTORY_ROUTE_EVIDENCE_REASON =
 
 export const MANUAL_GHES_IMPORT_SQL = `(target_platform = 'ghes' AND EXISTS (
   SELECT 1 FROM ghes_import_jobs job WHERE job.migration_id = migrations.id
-  AND (job.phase IN ('importing', 'restoring_grants')
+  AND (job.runner_binding IS NOT NULL OR job.phase IN ('importing', 'restoring_grants')
     OR (job.phase IN ('mapping', 'auditing', 'unlocking') AND COALESCE(job.ghes_import_id, '') = '')
     OR (job.phase IN ('failed', 'cancelled', 'reconciliation_required') AND COALESCE(job.ghes_import_id, '') != ''))))`;
 

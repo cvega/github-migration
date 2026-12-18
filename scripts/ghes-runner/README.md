@@ -1,7 +1,7 @@
 # Local GHES command runner
 
-This standalone Bun process owns one configured GHES target. The dashboard is
-not wired to it yet. Use two existing owner-only directories under trusted
+This standalone Bun process owns one configured GHES target. The dashboard uses
+it only when configured. Use two existing owner-only directories under trusted
 parents, neither inside the other. Keep the claim database on independent
 storage that cannot roll back with the runner ledger. Access to the socket
 authorizes appliance commands, so only the runner and trusted dashboard should run as this user.
@@ -61,3 +61,44 @@ the verification and recovery. Never change the binding or delete stores.
 After recovery the same binding returns `operator_confirmed_inactive` with
 a null exit code, no pending receipt and no result. Reconcile appliance
 changes separately. Recovery never sends a command or confirms success.
+
+## Dashboard deployment
+
+The dashboard migrate schema v41 requires a fresh data directory. Before
+switching directories, stop new admissions, finish existing GHES activity
+and reconcile every uncertain hold on the old instance. Keep its data
+directory as history. Never use fresh dashboard or runner stores to clear
+an appliance hold.
+
+Use the same effective UID, target profile, SSH settings, staging directory
+and site administrator in both processes. Only the runner needs access to the
+independent claim store. Mount the owner-only socket directory at the dashboard
+and set `GHES_RUNNER_SOCKET` to the absolute path of `runner.sock` and
+`GHES_RUNNER_PAIR_ID` to the provisioned UUID. Protect every parent directory
+from replacement. The socket and pinned pair are the trust boundary. Keep
+other dashboard instances and unrelated appliance writers off this target.
+Run the service under separate supervision so a dashboard restart leaves it alive.
+
+With both settings absent the dashboard uses direct SSH. When enabled,
+prepare, map, import, failed-record audit and unlock go through the runner.
+Keep direct access for SCP, archive checks, conflicts, mapping and repository
+audits, API calls and cleanup. A disconnected command never falls back to SSH.
+The dashboard fences the exact attempt on recovery and retries unavailable
+observations with backoff. Only an exact terminal receipt frees capacity for
+other batches. The interrupted migration stays in review with its saved phase
+and GUID. Check the actual repository lock state if unlock may have started.
+
+For offline recovery, first stop the dashboard and runner and independently
+verify that the exact command is inactive on the appliance. An administrator
+can read the binding in a private terminal from the dashboard data directory.
+Match the migration ID, phase and GUID before using the binding with the
+runner's offline confirmation command.
+
+```sh
+sqlite3 -readonly gh-migrate.db 'SELECT migration_id, phase, ghes_import_id, runner_binding FROM ghes_import_jobs WHERE runner_binding IS NOT NULL AND runner_release IS NULL;'
+```
+
+The last field contains the complete binding JSON, including the input digest.
+It contains no CSV or credentials. Keep it administrator-only. If inactivity
+cannot be established, leave the hold in place. Never edit either database to
+clear a hold or provision another pair to bypass it.

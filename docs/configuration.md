@@ -172,6 +172,8 @@ route uses HTTPS credentials in the exporter and SSH on the GHES side; see
 | `GHES_TARGET_SSH_PRIVATE_KEY` | Administrative SSH private key, PEM or base64 PEM |
 | `GHES_TARGET_SSH_HOST_KEY_SHA256` | Required pinned SHA-256 host key |
 | `GHES_TARGET_REMOTE_DIR` | Remote staging directory. Default `/home/admin` |
+| `GHES_RUNNER_SOCKET` | Optional absolute Unix socket path for the [local GHES runner](../scripts/ghes-runner/README.md). Requires the pair ID. |
+| `GHES_RUNNER_PAIR_ID` | UUID printed at provisioning. Leave both settings unset for direct SSH. |
 
 One GHES target can be configured alongside the built-in GHEC target. GHES
 credentials are never passed to exporters.

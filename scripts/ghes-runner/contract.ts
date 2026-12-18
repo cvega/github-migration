@@ -12,7 +12,7 @@ const operation = z.discriminatedUnion("command", [
 ]);
 export type Operation = z.infer<typeof operation>;
 
-const binding = z.strictObject({
+export const binding = z.strictObject({
   pairId: z.uuid(),
   id: z.uuid(),
   ordinal: z.int().positive(),

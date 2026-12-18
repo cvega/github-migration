@@ -83,6 +83,7 @@ import {
   shouldQueueMigration,
 } from "./runs/queue";
 import { recoverMigrationRuns } from "./runs/recovery";
+import { watchRunnerReceipts } from "./runs/runner-recovery";
 import { auditSourceTlsOverride } from "./runs/source-tls-audit";
 import { SavedDestinationError } from "./saved-destination";
 import {
@@ -98,6 +99,7 @@ export function drainQueue(): void {
   if (activeMigrationRuns.retiring) return;
   launchGroupedImport(drainQueue, ownedRequest, ownedRestartPolicy?.allowsReview);
   drainMigrationQueue(launchPipeline);
+  watchRunnerReceipts(drainQueue);
 }
 
 class MigrationAdmissionClosed extends Error {

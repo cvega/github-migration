@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Connection, Server, type ServerChannel, utils } from "ssh2";
 import type { GhesTargetConnectionConfig } from "$lib/server/core/ghes-target";
+import { runnerReceipt } from "$lib/server/migrate/ghes/runner";
 import { type Binding, bindOperation, type Operation } from "./contract";
 
 const service = join(import.meta.dir, "service.ts");
@@ -161,8 +162,9 @@ test("dashboard process exits during SSH, one execution survives and remains que
     "--no-env-file",
     "-e",
     `
-    await fetch("http://localhost/", {unix:${JSON.stringify(unix)}, method:"POST",
-      body: ${JSON.stringify(JSON.stringify({ action: "submit", binding, operation: prepare }))}});
+    import { runnerReceipt } from "$lib/server/migrate/ghes/runner";
+    await runnerReceipt(${JSON.stringify(unix)}, ${JSON.stringify(binding)},
+      AbortSignal.timeout(5000), ${JSON.stringify(prepare)});
   `,
   ]);
   try {
@@ -183,6 +185,12 @@ test("dashboard process exits during SSH, one execution survives and remains que
     expect(await call(binding, "status")).toMatchObject({ state: "finished", exitCode: 0 });
     await stop();
     await start();
+    expect(await runnerReceipt(unix, binding, AbortSignal.timeout(1000))).toEqual({
+      binding,
+      state: "finished",
+      exitCode: 0,
+      receiptPending: false,
+    });
     const duplicate = await call(binding, "submit", prepare);
     expect(duplicate.state).toBe("finished");
     expect(duplicate.result).toBeUndefined();

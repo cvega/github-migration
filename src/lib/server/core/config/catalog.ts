@@ -120,6 +120,8 @@ export const CONFIG_CATALOG = {
   GHES_TARGET_SSH_USERNAME: { section: "targets.ghes", default: "admin" },
   GHES_TARGET_SSH_PRIVATE_KEY: { section: "targets.ghes", secret: true },
   GHES_TARGET_SSH_HOST_KEY_SHA256: { section: "targets.ghes" },
+  GHES_RUNNER_SOCKET: { section: "targets.ghes" },
+  GHES_RUNNER_PAIR_ID: { section: "targets.ghes" },
   GHES_TARGET_REMOTE_DIR: { section: "targets.ghes", default: "/home/admin" },
 
   EXPORTER_RUNTIME: { section: "exporter", default: "docker" },

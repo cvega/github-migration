@@ -1015,6 +1015,22 @@ describe("interrupted shared imports", () => {
     },
   );
 
+  test("an orphaned runner binding survives shared boot and refuses every restart", () => {
+    seedGroup();
+    seedJob(getMigration("01")!, "unlocking", "saved-guid");
+    getDb().run("UPDATE ghes_import_jobs SET runner_binding='unreadable'");
+    migrateStore.onInit!(getDb());
+    for (const id of ["01", "02"]) {
+      expect(getMigration(id)?.state).toBe("reconciliation_required");
+      expect(() => restart(id, {})).toThrow();
+      expect(() => confirmRestart(id, "acme-cloud/" + id)).toThrow();
+    }
+    expect(isGhesSlotHeld()).toBeTrue();
+    expect(getDb().query("SELECT runner_binding FROM ghes_import_jobs").get()).toEqual({
+      runner_binding: "unreadable",
+    });
+  });
+
   test("an already settled leader retains the only remote checkpoint during follower recovery", () => {
     seedGroup();
     seedJob(getMigration("01")!, "importing", "saved-guid");
