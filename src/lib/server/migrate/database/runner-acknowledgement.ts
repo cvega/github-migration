@@ -46,7 +46,7 @@ function readRelease(batchId: string, leader: string) {
       (m): m is Migration =>
         m !== null && !activeMigrationRuns.hasClaim(m.id) && !hasContradictoryRouteEvidence(m.id),
     ) ||
-    !hasAdmittedImportMembership(members)
+    (parsed.data.runner_group !== null && !hasAdmittedImportMembership(members))
   )
     return null;
   const row = parsed.data;

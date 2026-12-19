@@ -177,6 +177,19 @@ test("the batch shows the ungrouped review on its original row and hides the tok
   expect(load(false)).toMatchObject({ runnerReviews: {} });
 });
 
+test("an administrator can acknowledge an operator-owned ungrouped release", () => {
+  const db = getDb();
+  const { leader } = seedRunnerRelease(db, batchId, 1, false);
+  db.run("UPDATE migrations SET owner_user_id = ? WHERE id = ?", ["operator-1", leader]);
+  const token = reviewToken(leader);
+  expect(acknowledgeBatchRunnerRelease(batchId, leader, token, admin)).toBe(true);
+  expect(hasBatchAdmissionHold(batch)).toBe(false);
+  expect(getMigration(leader)).toMatchObject({
+    ownerUserId: "operator-1",
+    state: "reconciliation_required",
+  });
+});
+
 test("acknowledges only the exact ungrouped release and dispatches the next eligible member", () => {
   const db = getDb();
   const { leader } = seedRunnerRelease(db, batchId, 1, false);
