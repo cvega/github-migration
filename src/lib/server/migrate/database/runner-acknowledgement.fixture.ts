@@ -3,13 +3,13 @@ import { RUNNER_CONTEXT_SQL, RUNNER_GROUP_SQL } from "./columns";
 
 export const longDestination = `engineering/${"shared-infrastructure-and-developer-productivity-".repeat(2)}tools`;
 
-export function seedRunnerGroup(db: Database, batch: string, number = 1) {
+export function seedRunnerRelease(db: Database, batch: string, number = 1, grouped = true) {
   const leader = `${batch}-${number}-leader`;
   const sibling = `${batch}-${number}-sibling`;
   const now = new Date().toISOString();
   db.transaction(() => {
-    db.run("INSERT OR IGNORE INTO ghes_batch_grouping VALUES (?, 1)", [batch]);
-    for (const [position, id] of [leader, sibling].entries()) {
+    db.run("INSERT OR IGNORE INTO ghes_batch_grouping VALUES (?, ?)", [batch, Number(grouped)]);
+    for (const [position, id] of (grouped ? [leader, sibling] : [leader]).entries()) {
       const target = position ? "billing-renamed" : longDestination.split("/")[1]!;
       db.run(
         `INSERT INTO migrations (id, batch_id, source_provider, source_api_url, source_org,
@@ -22,7 +22,7 @@ export function seedRunnerGroup(db: Database, batch: string, number = 1) {
       db.run(
         `INSERT INTO migration_batch_items (batch_id, source_org, source_repo, target_repo,
         migration_id, import_number, import_position) VALUES (?, 'PAY', ?, ?, ?, ?, ?)`,
-        [batch, id, target, id, number, position],
+        [batch, id, target, id, grouped ? number : null, grouped ? position : null],
       );
     }
     const runnerBinding = JSON.stringify({

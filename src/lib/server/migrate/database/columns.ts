@@ -78,7 +78,7 @@ export const RUNNER_GROUP_SQL = `(SELECT json_array(head.batch_id, head.import_n
       AND m.source_org IS item.source_org COLLATE BINARY AND m.source_repo IS item.source_repo COLLATE BINARY
       AND m.target_repo IS item.target_repo COLLATE BINARY))`;
 
-export const GROUP_RUNNER_RELEASE_SQL = `(${RUNNER_RELEASE_SQL} AND job.runner_binding IS NOT NULL
+const GROUP_RUNNER_RELEASE_SQL = `(${RUNNER_RELEASE_SQL} AND job.runner_binding IS NOT NULL
   AND job.slot_attempt IS NOT NULL AND job.runner_group = ${RUNNER_GROUP_SQL}
   AND NOT EXISTS (SELECT 1 FROM migration_batch_items head JOIN migration_batch_items item USING (batch_id, import_number)
     JOIN migrations m ON m.id = item.migration_id
@@ -87,15 +87,39 @@ export const GROUP_RUNNER_RELEASE_SQL = `(${RUNNER_RELEASE_SQL} AND job.runner_b
       OR (m.id != migrations.id AND (m.pipeline_step IS NOT NULL OR EXISTS
         (SELECT 1 FROM ghes_import_jobs sibling WHERE sibling.migration_id = m.id))))))`;
 
-export const GROUP_RUNNER_RECEIPT_SQL =
-  "json_array(job.runner_group, job.runner_release, job.release_evidence, job.released_at)";
+// An ungrouped import has exactly one admitted repository. Use its saved batch
+// item to bind the acknowledgement without deriving or modifying the runner receipt.
+const RUNNER_BATCH_MEMBER_SQL = `(SELECT json_array(item.batch_id, item.migration_id,
+    migrations.owner_user_id, migrations.source_provider, migrations.source_api_url,
+    item.source_org, item.source_repo, migrations.target_org, item.target_repo,
+    migrations.request_options, migrations.pipeline_step)
+  FROM migration_batch_items item JOIN ghes_batch_grouping g ON g.id = item.batch_id AND g.enabled = 0
+  WHERE item.migration_id = migrations.id AND item.batch_id = migrations.batch_id
+    AND item.import_number IS NULL AND item.import_position IS NULL
+    AND migrations.owned_import_digest IS NULL
+    AND migrations.source_org IS item.source_org COLLATE BINARY
+    AND migrations.source_repo IS item.source_repo COLLATE BINARY
+    AND migrations.target_repo IS item.target_repo COLLATE BINARY)`;
 
-export const ACKNOWLEDGED_GROUP_MEMBERS_SQL = `SELECT member.migration_id FROM ghes_import_jobs job
+const BATCH_MEMBER_RUNNER_RELEASE_SQL = `(${RUNNER_RELEASE_SQL} AND job.runner_binding IS NOT NULL
+  AND job.slot_attempt IS NOT NULL AND job.runner_group IS NULL
+  AND migrations.state = 'reconciliation_required' AND migrations.github_migration_id IS NULL
+  AND migrations.source_export_id IS NULL AND ${RUNNER_BATCH_MEMBER_SQL} IS NOT NULL)`;
+
+export const BATCH_RUNNER_RELEASE_SQL = `(${GROUP_RUNNER_RELEASE_SQL} OR ${BATCH_MEMBER_RUNNER_RELEASE_SQL})`;
+
+export const BATCH_RUNNER_RECEIPT_SQL = `json_array(COALESCE(job.runner_group, ${RUNNER_BATCH_MEMBER_SQL}), job.runner_release, job.release_evidence, job.released_at)`;
+
+export const ACKNOWLEDGED_BATCH_MEMBERS_SQL = `SELECT member.migration_id FROM ghes_import_jobs job
   JOIN migrations ON migrations.id = job.migration_id
   JOIN migration_batch_items head ON head.migration_id = migrations.id
   JOIN migration_batch_items member ON (member.batch_id, member.import_number) = (head.batch_id, head.import_number)
-  WHERE job.runner_ack_receipt IS NOT NULL AND job.runner_ack_receipt = ${GROUP_RUNNER_RECEIPT_SQL}
-    AND member.import_position IS NOT NULL AND ${GROUP_RUNNER_RELEASE_SQL}`;
+  WHERE job.runner_ack_receipt IS NOT NULL AND job.runner_ack_receipt = ${BATCH_RUNNER_RECEIPT_SQL}
+    AND member.import_position IS NOT NULL AND ${GROUP_RUNNER_RELEASE_SQL}
+  UNION ALL SELECT migrations.id FROM ghes_import_jobs job
+  JOIN migrations ON migrations.id = job.migration_id
+  WHERE job.runner_ack_receipt IS NOT NULL AND job.runner_ack_receipt = ${BATCH_RUNNER_RECEIPT_SQL}
+    AND ${BATCH_MEMBER_RUNNER_RELEASE_SQL}`;
 
 export const RECOVERABLE_CHECKPOINT_SQL = `(
   NULLIF(github_migration_id, '') IS NOT NULL OR ${PRE_IMPORT_EXPORT_SQL} OR ${LOCAL_ARCHIVE_REVIEW_SQL}

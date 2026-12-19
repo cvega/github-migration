@@ -178,9 +178,10 @@ override this hold. Lost runner SSH replies require independent verification.
 Releasing capacity lets independent batches run while the affected import
 stays in `reconciliation_required`. Queued work in the same serialized batch
 may remain paused. An authenticated administrator can acknowledge the exact
-runner release for a shared import from its batch review card. The confirmation
-lists the affected destinations and records the administrator and time.
-Acknowledgement removes that group's batch hold. The import still requires
+runner release from the shared import card or, when grouping is off, from the
+repository's row in the serialized batch. The confirmation lists the affected
+destinations and records the administrator and time.
+Acknowledgement removes that import's batch hold. The import still requires
 manual reconciliation on GHES, and its checkpoint, history and any existing
 locks remain in place. Any other batch holds still apply.
 
