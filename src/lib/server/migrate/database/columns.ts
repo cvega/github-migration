@@ -54,6 +54,49 @@ export const RUNNER_RELEASE_SQL = `COALESCE(job.runner_context = ${RUNNER_CONTEX
   AND job.released_at IS NOT NULL AND job.release_evidence IN ('finished','never_started','operator_confirmed_inactive')
   AND migrations.target_platform = 'ghes' AND job.runner_release = json_array(job.runner_context, job.runner_binding), 0)`;
 
+// Capture the ordered active membership before submitting the runner command.
+// Excluded repositories retain their history outside the active membership.
+export const RUNNER_GROUP_SQL = `(SELECT json_array(head.batch_id, head.import_number,
+    (SELECT json_group_array(json(identity)) FROM (
+      SELECT json_array(m.id, item.import_position, m.started_at, m.source_org, m.source_repo,
+        m.target_repo, m.request_options, m.owned_import_digest, m.pipeline_step) AS identity
+      FROM migration_batch_items item JOIN migrations m ON m.id = item.migration_id
+      WHERE (item.batch_id, item.import_number) = (head.batch_id, head.import_number)
+        AND item.import_position IS NOT NULL ORDER BY item.import_position)),
+    migrations.owner_user_id, migrations.source_provider, migrations.source_api_url, migrations.target_org)
+  FROM migration_batch_items head JOIN ghes_batch_grouping g ON g.id = head.batch_id AND g.enabled = 1
+  JOIN migration_batch_items item USING (batch_id, import_number)
+  JOIN migrations m ON m.id = item.migration_id
+  WHERE head.migration_id = migrations.id AND head.batch_id = migrations.batch_id
+    AND head.import_position = 0 AND head.import_number > 0 AND item.import_position IS NOT NULL
+  GROUP BY head.migration_id
+  HAVING COUNT(*) = MAX(item.import_position) + 1 AND MIN(item.import_position) = 0
+    AND MIN(m.batch_id IS head.batch_id AND m.owner_user_id IS migrations.owner_user_id
+      AND m.source_provider = migrations.source_provider AND m.source_api_url = migrations.source_api_url
+      AND m.target_platform = migrations.target_platform AND m.target_profile_id = migrations.target_profile_id
+      AND m.target_api_url = migrations.target_api_url AND m.target_org = migrations.target_org
+      AND m.source_org IS item.source_org COLLATE BINARY AND m.source_repo IS item.source_repo COLLATE BINARY
+      AND m.target_repo IS item.target_repo COLLATE BINARY))`;
+
+export const GROUP_RUNNER_RELEASE_SQL = `(${RUNNER_RELEASE_SQL} AND job.runner_binding IS NOT NULL
+  AND job.slot_attempt IS NOT NULL AND job.runner_group = ${RUNNER_GROUP_SQL}
+  AND NOT EXISTS (SELECT 1 FROM migration_batch_items head JOIN migration_batch_items item USING (batch_id, import_number)
+    JOIN migrations m ON m.id = item.migration_id
+    WHERE head.migration_id = migrations.id AND item.import_position IS NOT NULL
+    AND (m.state != 'reconciliation_required' OR m.github_migration_id IS NOT NULL OR m.source_export_id IS NOT NULL
+      OR (m.id != migrations.id AND (m.pipeline_step IS NOT NULL OR EXISTS
+        (SELECT 1 FROM ghes_import_jobs sibling WHERE sibling.migration_id = m.id))))))`;
+
+export const GROUP_RUNNER_RECEIPT_SQL =
+  "json_array(job.runner_group, job.runner_release, job.release_evidence, job.released_at)";
+
+export const ACKNOWLEDGED_GROUP_MEMBERS_SQL = `SELECT member.migration_id FROM ghes_import_jobs job
+  JOIN migrations ON migrations.id = job.migration_id
+  JOIN migration_batch_items head ON head.migration_id = migrations.id
+  JOIN migration_batch_items member ON (member.batch_id, member.import_number) = (head.batch_id, head.import_number)
+  WHERE job.runner_ack_receipt IS NOT NULL AND job.runner_ack_receipt = ${GROUP_RUNNER_RECEIPT_SQL}
+    AND member.import_position IS NOT NULL AND ${GROUP_RUNNER_RELEASE_SQL}`;
+
 export const RECOVERABLE_CHECKPOINT_SQL = `(
   NULLIF(github_migration_id, '') IS NOT NULL OR ${PRE_IMPORT_EXPORT_SQL} OR ${LOCAL_ARCHIVE_REVIEW_SQL}
   OR (target_platform = 'ghes' AND EXISTS (

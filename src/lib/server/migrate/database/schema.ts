@@ -37,7 +37,7 @@ export const MIGRATE_DURABLE_TABLES = [
     name: "ghes_import_jobs",
     purpose: "Durable exporter-to-GHES import state",
     notes:
-      "Stores exporter identity, archive path and hash, missing Bitbucket team grants, ghe-migrator GUID, required team audit, source lock state, phase (including a shared import paused for mapping decisions), failure reason, and the appliance attempt and its acknowledged review stop or detached runner binding, checkpoint and inactivity receipt",
+      "Stores exporter identity, archive path and hash, missing Bitbucket team grants, ghe-migrator GUID, required team audit, source lock state, phase (including a shared import paused for mapping decisions), failure reason, and the appliance attempt and its acknowledged review stop or detached runner binding, checkpoint and inactivity receipt. Shared runner commands capture ordered membership; an administrator acknowledgement records the exact group and release with actor ID, username and time",
   },
   {
     name: "ghes_batch_grouping",
@@ -122,6 +122,11 @@ const MIGRATE_DDL = `
     runner_binding TEXT,
     runner_context TEXT,
     runner_release TEXT,
+    runner_group TEXT,
+    runner_ack_receipt TEXT,
+    runner_ack_actor TEXT,
+    runner_ack_username TEXT,
+    runner_ack_at TEXT,
     released_attempt TEXT,
     released_guid TEXT,
     released_phase TEXT,
@@ -133,7 +138,10 @@ const MIGRATE_DDL = `
     source_was_archived INTEGER,
     failure_reason TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    CHECK (runner_ack_receipt IS NULL OR (COALESCE(length(runner_ack_actor), 0) > 0
+      AND COALESCE(length(runner_ack_username), 0) > 0
+      AND strftime('%Y-%m-%dT%H:%M:%fZ', runner_ack_at) IS runner_ack_at AND runner_ack_at IS NOT NULL))
   );
 
   CREATE TABLE IF NOT EXISTS migration_identity_mappings (
@@ -198,6 +206,7 @@ const MIGRATE_DDL = `
   CREATE INDEX IF NOT EXISTS idx_migrations_started_at ON migrations(started_at DESC);
   CREATE INDEX IF NOT EXISTS idx_migrations_completed_at ON migrations(completed_at DESC);
   CREATE INDEX IF NOT EXISTS idx_ghes_import_jobs_phase ON ghes_import_jobs(phase);
+  CREATE INDEX IF NOT EXISTS idx_ghes_runner_ack ON ghes_import_jobs(migration_id) WHERE runner_ack_receipt IS NOT NULL;
   CREATE INDEX IF NOT EXISTS idx_migrations_owner ON migrations(owner_user_id, started_at DESC) WHERE owner_user_id IS NOT NULL;
 `;
 
@@ -254,7 +263,7 @@ export function pruneTerminalMigrationHistory(
 /** Migrate domain store descriptor — see `$lib/server/schemas`. */
 export const migrateStore: DomainStore = {
   domain: "migrate",
-  version: 41,
+  version: 42,
   tables: MIGRATE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(MIGRATE_DDL)).immediate();

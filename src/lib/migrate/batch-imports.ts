@@ -55,6 +55,9 @@ export type BatchImport = {
     message: string;
     continueMember: string | null;
   };
+  runnerReview?:
+    | { acknowledged: false; token: string; leader: string }
+    | { acknowledged: true; actor?: string; at?: string };
   waitsFor?: number;
   failureMessage?: string;
   actions?: { member: string; canCancel: boolean; canRestart: boolean };

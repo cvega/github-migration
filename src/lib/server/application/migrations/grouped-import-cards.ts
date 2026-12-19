@@ -27,6 +27,7 @@ import {
   hasContradictoryRouteEvidence,
   hasUnresolvedRemoteWork,
 } from "$lib/server/migrate/database/migrations";
+import { groupRunnerReview } from "$lib/server/migrate/database/runner-acknowledgement";
 import type { GhesImportJobPhase } from "$lib/server/migrate/ghes/job";
 import { activeMigrationRuns } from "$lib/server/migrate/runs/active";
 import { archiveReviewBinding } from "./archive-review";
@@ -246,6 +247,7 @@ export function groupedImportCards(
   batchId: string,
   reviews: BatchImport[],
   owner?: string,
+  administrator = false,
 ): BatchImport[] {
   const reviewNumbers = new Set(reviews.map((entry) => entry.number));
   if (owner !== undefined && hasOtherBatchOwner(owner, batchId)) return [];
@@ -257,7 +259,10 @@ export function groupedImportCards(
       if (!first || !members.every((m): m is Migration => m !== null)) return [];
       if (owner !== undefined && !ownsImport(owner, batchId, members)) return [];
       const card = importCard(head, members, first);
-      return owner === undefined ? card : scopedCard(card, head.leader, members);
+      if (owner !== undefined) return scopedCard(card, head.leader, members);
+      if (card.status === "Needs an administrator")
+        card.runnerReview = groupRunnerReview(batchId, head.leader, administrator);
+      return card;
     });
   // A gap in durable import numbers would reveal hidden groups.
   return owner === undefined ? cards : cards.map((card, index) => ({ ...card, number: index + 1 }));

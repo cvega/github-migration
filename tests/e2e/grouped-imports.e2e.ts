@@ -1,7 +1,9 @@
+import { Database } from "bun:sqlite";
 import { expect, type Page, test } from "@playwright/test";
 import { parse, stringify } from "devalue";
 import type { ApplianceWait, BatchImport, BatchImportRepository } from "../../src/lib/migrate/batch-imports";
 import type { BatchSummary, Migration } from "../../src/lib/migrate/types";
+import { longDestination, seedRunnerGroup } from "../../src/lib/server/migrate/database/runner-acknowledgement.fixture";
 
 const batchPath = "/migrate/batches/seed-e2e-batch-bitbucket";
 const longName = "platform/shared-infrastructure-and-developer-productivity/".repeat(2) + "build-tools";
@@ -116,6 +118,60 @@ async function verifyLayout(page: Page, width: number, name: string) {
 }
 
 for (const width of [390, 1440]) {
+	test(`acknowledges an exact runner release at ${width}px`, async ({ page }) => {
+		await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+		const batch = `seed-e2e-runner-release-${width}-${crypto.randomUUID()}`;
+		using db = new Database(".e2e-data/gh-migrate.db");
+		db.run("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON");
+		const { leader } = seedRunnerGroup(db, batch);
+		try {
+			const hydrated = page.waitForRequest("**/api/rate-limits");
+			await page.goto(`/migrate/batches/${batch}`);
+			await hydrated;
+			const card = page.getByRole("article", { name: "Import 1" });
+			const button = card.getByRole("button", { name: "Acknowledge release" });
+			await expect(button).toBeVisible();
+			await expect(card.getByRole("button", { name: /restart|continue|start over/i })).toHaveCount(0);
+			await button.focus();
+			await page.keyboard.press("Enter");
+			const dialog = page.getByRole("dialog");
+			const list = dialog.getByRole("region", { name: "Affected repositories" });
+			await expect(list.getByRole("listitem")).toHaveText([longDestination, "engineering/billing-renamed"]);
+			const submit = dialog.getByRole("button", { name: "Acknowledge", exact: true });
+			await expect(submit).toBeDisabled();
+			await verifyLayout(page, width, "runner-release-confirmation");
+			await page.setViewportSize({ width: width === 390 ? 320 : 1024, height: 844 });
+			await expect(submit).toBeInViewport();
+			expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+			await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+
+			const releasedAt = db.query<{ released_at: string }, [string]>(
+				"SELECT released_at FROM ghes_import_jobs WHERE migration_id = ?",
+			).get(leader)!.released_at;
+			db.run("UPDATE ghes_import_jobs SET released_at = ? WHERE migration_id = ?", ["2026-01-01T00:00:00.000Z", leader]);
+			await dialog.getByRole("textbox").fill("acknowledge");
+			await submit.focus();
+			await page.keyboard.press("Enter");
+			await expect(dialog.getByRole("alert")).toContainText("The saved runner release changed.");
+			await expect(card.getByText(/Runner release acknowledged/)).toHaveCount(0);
+			await verifyLayout(page, width, "runner-release-stale");
+
+			db.run("UPDATE ghes_import_jobs SET released_at = ? WHERE migration_id = ?", [releasedAt, leader]);
+			await submit.click();
+			await expect(dialog).toBeHidden();
+			const status = card.getByRole("status");
+			await expect(status).toContainText("Runner release acknowledged by e2e-admin");
+			await expect(status.locator("time")).toHaveAttribute("datetime", /^\d{4}-\d{2}-\d{2}T/);
+			await expect(card).toContainText("Needs an administrator");
+			await expect(card.getByRole("button", { name: /^Import 1/ })).toBeFocused();
+			await verifyLayout(page, width, "runner-release-acknowledged");
+			await page.reload();
+			await expect(card.getByRole("status")).toContainText("Runner release acknowledged by e2e-admin");
+		} finally {
+			db.run("DELETE FROM migrations WHERE batch_id = ?", [batch]);
+		}
+	});
+
 	for (const scoped of [false, true]) {
 		test(`prioritizes standalone reconciliation for ${scoped ? "operator" : "admin"} at ${width}px`, async ({ page }) => {
 			await page.setViewportSize({ width, height: 900 });
