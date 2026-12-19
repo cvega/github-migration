@@ -2,6 +2,7 @@ import { error } from "@sveltejs/kit";
 import type { ApplianceWait, BatchImport } from "$lib/migrate/batch-imports";
 import { type BatchListItem, parsePaginationParams } from "$lib/migrate/types";
 import { getVisibleJob, visibleBatch } from "$lib/server/application/self-service/visible-jobs";
+import { getDb } from "$lib/server/core/db";
 import { targetVisibility } from "$lib/server/core/target-visibility";
 import {
   batchHasSavedTlsOverride,
@@ -71,7 +72,15 @@ export function batchDetail(id: string, queryParams: URLSearchParams, locals: Ap
   const target = batchRestartTarget(id);
   const providers = getBatchSourceProviderValues(id);
   const mappingReviews = mappingReviewCards(id, locals);
-  const imports = groupedImportCards(id, mappingReviews);
+  // Keep the rendered member list and confirmation token on the same SQLite snapshot.
+  const imports = getDb().transaction(() =>
+    groupedImportCards(
+      id,
+      mappingReviews,
+      undefined,
+      !!locals?.authEnabled && locals.user?.role === "admin",
+    ),
+  )();
   return {
     applianceWait: applianceWait(result.summary, [...imports, ...mappingReviews]),
     scoped: false,

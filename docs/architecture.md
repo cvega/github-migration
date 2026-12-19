@@ -177,8 +177,12 @@ override this hold. Lost runner SSH replies require independent verification.
 
 Releasing capacity lets independent batches run while the affected import
 stays in `reconciliation_required`. Queued work in the same serialized batch
-may remain paused. Neither Continue nor restart can replay the import.
-An administrator must reconcile it on GHES before creating replacement work.
+may remain paused. An authenticated administrator can acknowledge the exact
+runner release for a shared import from its batch review card. The confirmation
+lists the affected destinations and records the administrator and time.
+Acknowledgement removes that group's batch hold. The import still requires
+manual reconciliation on GHES, and its checkpoint, history and any existing
+locks remain in place. Any other batch holds still apply.
 
 If the dashboard consumes a connected runner result and crashes with the
 checkpoint still at `preparing`, `auditing` or `unlocking`, recovery also
@@ -230,7 +234,7 @@ dashboard recovers interrupted work and prunes retained history.
 | `dry_run_results` | Completed API-only batch readiness checks | Owner-scoped selections with admitted nonsecret launch options, route and repository observations including project share status for reload and rerun |
 | `migrations` | One row per repository migration, including the admitted membership digest for owned shared imports | Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, configured target auth mode, request options, private GitLab role observations bound to the admitted GHES project and profile run, counts, and timestamps |
 | `events` | Append-only migration event log | Replayed for SSE catch-up |
-| `ghes_import_jobs` | Durable exporter-to-GHES import state | Stores exporter identity, archive path and hash, missing Bitbucket team grants, ghe-migrator GUID, required team audit, source lock state, phase (including a shared import paused for mapping decisions), failure reason, and the appliance attempt and its acknowledged review stop or detached runner binding, checkpoint and inactivity receipt |
+| `ghes_import_jobs` | Durable exporter-to-GHES import state | Stores exporter identity, archive path and hash, missing Bitbucket team grants, ghe-migrator GUID, required team audit, source lock state, phase (including a shared import paused for mapping decisions), failure reason, and the appliance attempt and its acknowledged review stop or detached runner binding, checkpoint and inactivity receipt. Shared runner commands capture ordered membership; an administrator acknowledgement records the exact group and release with actor ID, username and time |
 | `ghes_batch_grouping` | Grouping choice for eligible GHES batches | Saved with the first admitted member and retained until the last member is deleted |
 | `migration_batch_items` | Durable batch membership | Enforces unique source and target identities per batch and records ordered shared GHES import membership and pre-upload archive check results, excluded members, and the prior checkpoint for a fresh export |
 | `migration_identity_mappings` | Approved source-to-target identity decisions | Scoped by source origin, target API, source kind, and source identity, and by organization for team merges and mannequins; a GHES user decision applies to the whole instance. Each decision maps a user or imports a team with exported access or merges it into an existing one. A target organization can have one approval per mannequin login or node ID across source origins. Mannequin mappings added through the panel retain the configured source label. GHEC approvals retain the last reclaim status and observation time |

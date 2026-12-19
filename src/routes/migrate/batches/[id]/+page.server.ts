@@ -3,6 +3,7 @@ import {
   continueMappingReview,
   continueOwnedMappingReview,
 } from "$lib/server/application/migrations/grouped-review";
+import { acknowledgeRunnerRelease } from "$lib/server/application/migrations/runner-acknowledgement";
 import type { Actions, PageServerLoad } from "./$types";
 
 export const load: PageServerLoad = ({ params, url, locals }) => {
@@ -10,6 +11,8 @@ export const load: PageServerLoad = ({ params, url, locals }) => {
 };
 
 export const actions: Actions = {
+  acknowledgeRunnerRelease: ({ params, request, locals }) =>
+    acknowledgeRunnerRelease(params.id, request, locals),
   continueOwnedImport: ({ params, request, locals }) =>
     continueOwnedMappingReview(params.id, request, locals),
   continueImport: ({ params, request, locals }) =>

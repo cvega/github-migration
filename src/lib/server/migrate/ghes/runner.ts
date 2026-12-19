@@ -10,7 +10,7 @@ import {
   bindOperation,
   type Operation,
 } from "../../../../../scripts/ghes-runner/contract";
-import { RUNNER_CONTEXT_SQL } from "../database/columns";
+import { RUNNER_CONTEXT_SQL, RUNNER_GROUP_SQL } from "../database/columns";
 import { countGhesAuditFailures } from "./mapping";
 import { GhesMigratorBusyError, type GhesSshClient, RejectedGhesMapRows } from "./ssh";
 
@@ -120,7 +120,8 @@ function saveBinding(
   const raw = JSON.stringify(bound);
   const db = getDb();
   const saved = db
-    .query(`UPDATE ghes_import_jobs AS job SET runner_binding = ?, runner_context = ${RUNNER_CONTEXT_SQL}
+    .query(`UPDATE ghes_import_jobs AS job SET runner_binding = ?, runner_context = ${RUNNER_CONTEXT_SQL},
+      runner_group = ${RUNNER_GROUP_SQL}
       FROM migrations WHERE migrations.id = job.migration_id AND job.id = ? AND job.slot_attempt = ?
       AND job.runner_binding IS NULL AND job.ghes_import_id IS ?
       AND migrations.target_platform = 'ghes' AND migrations.target_profile_id = ? AND migrations.target_api_url = ?`)

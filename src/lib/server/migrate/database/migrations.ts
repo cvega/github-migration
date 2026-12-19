@@ -45,6 +45,7 @@ import {
 } from "$lib/source-provider";
 import { logEntrySchema } from "../failure-log";
 import {
+  ACKNOWLEDGED_GROUP_MEMBERS_SQL,
   CONTRADICTORY_ROUTE_EVIDENCE_SQL,
   EVENTS_THIS_ATTEMPT_SQL,
   LOCAL_ARCHIVE_REVIEW_SQL,
@@ -852,8 +853,9 @@ const GROUP_MAPPING_REVIEW = `EXISTS (SELECT 1 FROM migration_batch_items member
   JOIN migration_batch_items leader ON (leader.batch_id, leader.import_number) = (member.batch_id, member.import_number)
     AND leader.import_position = 0
   JOIN ghes_import_jobs job ON job.migration_id = leader.migration_id AND job.phase IN ('mapping_review','archive_review')
-  WHERE member.migration_id = migrations.id)`;
-const BLOCKS_BATCH = `((state = 'reconciliation_required' AND NOT ${GROUP_MAPPING_REVIEW}) OR (state = 'failed' AND NOT EXISTS (SELECT 1 FROM migration_batch_items WHERE migration_id = migrations.id AND import_number IS NOT NULL) AND NOT (
+  WHERE member.migration_id = migrations.id AND job.runner_binding IS NULL)`;
+const BLOCKS_BATCH = `((state = 'reconciliation_required' AND NOT ${GROUP_MAPPING_REVIEW}
+  AND id NOT IN (${ACKNOWLEDGED_GROUP_MEMBERS_SQL})) OR (state = 'failed' AND NOT EXISTS (SELECT 1 FROM migration_batch_items WHERE migration_id = migrations.id AND import_number IS NOT NULL) AND NOT (
   ${MANUAL_GHES_IMPORT_SQL} AND ${HAS_INACTIVE_CONFIRMATION})))`;
 
 export function markMigrationReviewed(id: string): boolean {
