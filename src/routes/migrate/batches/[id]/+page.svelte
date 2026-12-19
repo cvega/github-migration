@@ -16,6 +16,7 @@
 	import type { ActionData, PageData } from "./$types";
 	import { BatchDetailController } from "./batch.svelte";
 	import ImportCard from "./ImportCard.svelte";
+	import RunnerReleaseReview from "./RunnerReleaseReview.svelte";
 
 	let { data, form }: { form?: ActionData; data: PageData & { imports?: readonly BatchImport[] } } = $props();
 	const imports = $derived(data.imports);
@@ -28,7 +29,8 @@
 	});
 	const batch = $derived(controller.batch);
 	const wait = $derived(data.applianceWait);
-	const showQueuePaused = $derived(controller.queueBlocked && !imports && !data.mappingReviews?.length && (!data.scoped || !batch.groupRepositories));
+	const showQueuePaused = $derived((data.batchAdmissionHold ?? controller.queueBlocked) && !imports && !data.mappingReviews?.length && (!data.scoped || !batch.groupRepositories));
+	const hasRunnerAction = $derived(Object.values(data.runnerReviews ?? {}).some((review) => !review.acknowledged));
 	const groupedMembers = $derived(new Set([...(imports ?? []), ...(data.mappingReviews ?? [])].flatMap((entry) => entry.repositories.map((row) => row.migrationId))));
 	const migrationsResult = $derived(controller.migrations);
 	const restartableCount = $derived(controller.restartableCount);
@@ -97,8 +99,12 @@
 		{#if showQueuePaused}
 			<p class="mt-2 text-sm text-yellow-400">
 				Queued repositories in this batch are waiting.
-				{#if batch.reconciliationRequiredCount > 0}Review the migrations marked for reconciliation and confirm they are safe to restart.{/if}
-				Restart failed migrations to resume this batch.
+				{#if hasRunnerAction}
+					Review the saved runner release below to let later imports proceed when eligible.
+				{:else}
+					{#if batch.reconciliationRequiredCount > 0}Review the migrations marked for reconciliation and confirm they are safe to restart.{/if}
+					Restart failed migrations to resume this batch.
+				{/if}
 			</p>
 		{:else if wait}
 			<p role="status" class="mt-2 text-sm text-gray-300">
@@ -180,7 +186,20 @@
 			</div>
 			<div class="space-y-3">
 				{#each controller.sortedMigrations.filter((row) => !imports || !groupedMembers.has(row.id)) as migration (migration.id)}
-					<MigrationCard migration={migration} live={liveById[migration.id]} now={controller.now} />
+					{@const runnerReview = data.runnerReviews?.[migration.id]}
+					<div>
+						<MigrationCard migration={migration} live={liveById[migration.id]} now={controller.now} grouped={!!runnerReview} />
+						{#if runnerReview}
+							<div class="space-y-2 border-b border-gray-700 bg-red-500/10 px-4 py-3 text-sm [overflow-wrap:anywhere]">
+								<p class="font-semibold text-red-300">Needs an administrator</p>
+								<RunnerReleaseReview {runnerReview} repositories={[{
+									migrationId: migration.id,
+									source: `${migration.sourceOrg}/${migration.sourceRepo}`,
+									target: `${migration.targetOrg}/${migration.targetRepo}`,
+								}]} />
+							</div>
+						{/if}
+					</div>
 				{:else}
 					<div class="rounded-md border border-gray-700 bg-gray-900 px-5 py-10 text-center text-sm text-gray-500">No migrations on this page.</div>
 				{/each}

@@ -40,6 +40,10 @@ export type ApplianceWait = {
   importNumber?: number;
 };
 
+export type RunnerReview =
+  | { acknowledged: false; token: string; leader: string }
+  | { acknowledged: true; actor?: string; at?: string };
+
 export type BatchImport = {
   number: number;
   status: ImportStatus;
@@ -55,9 +59,7 @@ export type BatchImport = {
     message: string;
     continueMember: string | null;
   };
-  runnerReview?:
-    | { acknowledged: false; token: string; leader: string }
-    | { acknowledged: true; actor?: string; at?: string };
+  runnerReview?: RunnerReview;
   waitsFor?: number;
   failureMessage?: string;
   actions?: { member: string; canCancel: boolean; canRestart: boolean };

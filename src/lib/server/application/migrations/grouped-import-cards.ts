@@ -27,7 +27,7 @@ import {
   hasContradictoryRouteEvidence,
   hasUnresolvedRemoteWork,
 } from "$lib/server/migrate/database/migrations";
-import { groupRunnerReview } from "$lib/server/migrate/database/runner-acknowledgement";
+import { batchRunnerReview } from "$lib/server/migrate/database/runner-acknowledgement";
 import type { GhesImportJobPhase } from "$lib/server/migrate/ghes/job";
 import { activeMigrationRuns } from "$lib/server/migrate/runs/active";
 import { archiveReviewBinding } from "./archive-review";
@@ -261,7 +261,7 @@ export function groupedImportCards(
       const card = importCard(head, members, first);
       if (owner !== undefined) return scopedCard(card, head.leader, members);
       if (card.status === "Needs an administrator")
-        card.runnerReview = groupRunnerReview(batchId, head.leader, administrator);
+        card.runnerReview = batchRunnerReview(batchId, head.leader, administrator);
       return card;
     });
   // A gap in durable import numbers would reveal hidden groups.

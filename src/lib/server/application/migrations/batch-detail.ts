@@ -11,6 +11,7 @@ import {
   getRestartableBatchCount,
 } from "$lib/server/migrate/database/batches";
 import { getMigration, hasBatchAdmissionHold } from "$lib/server/migrate/database/migrations";
+import { batchRunnerReview } from "$lib/server/migrate/database/runner-acknowledgement";
 import { getBatchPaginated } from "$lib/server/migrate/manager";
 import { ghesQueueBlocker } from "$lib/server/migrate/runs/queue";
 import { sourceEditionLabel } from "$lib/source/editions";
@@ -67,23 +68,42 @@ export function batchDetail(id: string, queryParams: URLSearchParams, locals: Ap
       sourceProvider: null,
     };
   }
+  return getDb().transaction(() => administratorBatchDetail(id, paging, locals))();
+}
+
+function administratorBatchDetail(
+  id: string,
+  paging: ReturnType<typeof parsePaginationParams>,
+  locals: App.Locals,
+) {
   const result = getBatchPaginated(id, paging);
   if (!result) throw error(404, "Batch not found");
   const target = batchRestartTarget(id);
   const providers = getBatchSourceProviderValues(id);
   const mappingReviews = mappingReviewCards(id, locals);
-  // Keep the rendered member list and confirmation token on the same SQLite snapshot.
-  const imports = getDb().transaction(() =>
-    groupedImportCards(
-      id,
-      mappingReviews,
-      undefined,
-      !!locals?.authEnabled && locals.user?.role === "admin",
-    ),
-  )();
+  // The rendered member list and confirmation tokens share this SQLite snapshot.
+  const administrator = !!locals?.authEnabled && locals.user?.role === "admin";
+  const imports = groupedImportCards(id, mappingReviews, undefined, administrator);
+  const ungrouped = result.summary.groupRepositories === false;
+  const runnerReviews = ungrouped
+    ? Object.fromEntries(
+        result.migrations.data
+          .filter((row) => row.state === "reconciliation_required")
+          .flatMap((row) => {
+            const review = batchRunnerReview(id, row.id, administrator);
+            return review ? [[row.id, review] as const] : [];
+          }),
+      )
+    : undefined;
   return {
     applianceWait: applianceWait(result.summary, [...imports, ...mappingReviews]),
     scoped: false,
+    runnerReviews,
+    batchAdmissionHold: ungrouped
+      ? !result.summary.mixedRoute &&
+        result.summary.queuedCount > 0 &&
+        hasBatchAdmissionHold(result.summary)
+      : undefined,
     mappingReviews,
     ...(imports.length ? { imports } : {}),
     visibility: target ? targetVisibility(target) : null,
