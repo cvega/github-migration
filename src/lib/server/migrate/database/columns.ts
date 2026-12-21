@@ -125,7 +125,7 @@ export const RECOVERABLE_CHECKPOINT_SQL = `(
   NULLIF(github_migration_id, '') IS NOT NULL OR ${PRE_IMPORT_EXPORT_SQL} OR ${LOCAL_ARCHIVE_REVIEW_SQL}
   OR (target_platform = 'ghes' AND EXISTS (
     SELECT 1 FROM ghes_import_jobs job WHERE job.migration_id = migrations.id
-      AND job.runner_binding IS NULL
+      AND job.runner_binding IS NULL AND job.verification_unlock_claimed_at IS NULL
       AND (job.runner_context IS NULL OR job.phase NOT IN ('preparing','auditing','unlocking'))
       AND ${RESUMABLE_GHES_JOB_SQL}
   ))
@@ -182,7 +182,7 @@ export const CONTRADICTORY_ROUTE_EVIDENCE_REASON =
 
 export const MANUAL_GHES_IMPORT_SQL = `(target_platform = 'ghes' AND EXISTS (
   SELECT 1 FROM ghes_import_jobs job WHERE job.migration_id = migrations.id
-  AND (job.runner_binding IS NOT NULL OR job.phase IN ('importing', 'restoring_grants')
+  AND (job.verification_hold IS NOT NULL OR job.runner_binding IS NOT NULL OR job.phase IN ('importing', 'restoring_grants')
     OR (job.phase IN ('mapping', 'auditing', 'unlocking') AND COALESCE(job.ghes_import_id, '') = '')
     OR (job.phase IN ('failed', 'cancelled', 'reconciliation_required') AND COALESCE(job.ghes_import_id, '') != ''))))`;
 

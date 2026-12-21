@@ -3,10 +3,16 @@ import {
   migrationDetail,
   refreshCounts,
 } from "$lib/server/application/migrations/detail";
+import { loadMigrationVerification } from "$lib/server/application/migrations/verification";
 import type { Actions, PageServerLoad } from "./$types";
 
 export const load: PageServerLoad = async ({ params, locals }) => {
-  return migrationDetail(params.id, locals);
+  const detail = migrationDetail(params.id, locals);
+  const verification =
+    detail.migration.targetPlatform === "ghes"
+      ? loadMigrationVerification(params.id, locals)
+      : null;
+  return { ...detail, ...(verification && { verification }) };
 };
 
 export const actions: Actions = {

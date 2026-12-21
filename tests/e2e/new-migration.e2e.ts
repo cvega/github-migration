@@ -32,7 +32,7 @@ for (const width of [1440, 390]) {
       const payload = await response.json();
       const assignedProjects = ["PLATFORM", "PLATFORM", "READ-ONLY", "UNPROFILED", "INFRA", "SECOND-SOURCE"].map((namespace, i) => ({
         namespace,
-        assignment: { grantId: String(i), source: i === 5 ? "Bitbucket Data Center · another-bitbucket.test" : "Bitbucket Data Center · bitbucket.test", groups: false, sourceProvider:"bitbucket-server",targetOrg:i === 1 ? "operations" : "engineering",visibility:"internal",groupedImports:true, route: i === 1 ? "alternate" : i === 5 ? "other-source" : "primary", destination: i === 1 ? "github.enterprise.test / operations" : "github.enterprise.test / engineering", canMigrate: i !== 2 },
+        assignment: { grantId: String(i), source: i === 5 ? "Bitbucket Data Center · another-bitbucket.test" : "Bitbucket Data Center · bitbucket.test", groups: false, sourceProvider:"bitbucket-server",targetOrg:i === 1 ? "operations" : "engineering",visibility:"internal",groupedImports:true,verificationHold:true, route: i === 1 ? "alternate" : i === 5 ? "other-source" : "primary", destination: i === 1 ? "github.enterprise.test / operations" : "github.enterprise.test / engineering", canMigrate: i !== 2 },
         profiledAt: i === 3 ? null : "2026-12-01",
         repositories: i === 3 ? [] : [{ path: namespace + (i === 4 ? "/automation" : "/shared-infrastructure-for-enterprise-deployments"), sizeKb: 1024 }],
       }));
@@ -96,16 +96,23 @@ for (const width of [1440, 390]) {
     await back.click();
     await review.click();
     await expect(start).toBeEnabled();
-    await page.screenshot({path:info.outputPath("assigned-readiness.png"),fullPage:true});
+    const hold = page.getByRole("checkbox", { name: "Hold destination for verification" });
+    await expect(hold).not.toBeChecked();
+    const heldPreview = page.waitForRequest(request => request.url().endsWith("/batches/preview") &&
+      request.postDataJSON().holdForVerification === true);
+    await hold.press("Space");
+    await heldPreview;
+    await expect(page.getByText(/destination stays locked until an administrator/)).toBeVisible();
+    await page.screenshot({path:info.outputPath(`verification-assigned-readiness-${width}.png`),fullPage:true});
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await page.getByRole("switch").press("Space");
     await expect(page.getByText("2 repositories in 2 imports")).toBeVisible();
     await page.route("**/api/migrate/batches", async route => {
-      expect(route.request().postDataJSON()).toEqual({projects,groupRepositories:false});
+      expect(route.request().postDataJSON()).toEqual({projects,groupRepositories:false,holdForVerification:true});
       await route.fulfill({json:{id:"seed-ghes-decisions-batch"},status:201});
     });
     if (width === 390) {
-      await checkWizardDryRun(page, { projects, groupRepositories: false });
+      await checkWizardDryRun(page, { projects, groupRepositories: false, holdForVerification: true });
       return;
     }
     await start.click();

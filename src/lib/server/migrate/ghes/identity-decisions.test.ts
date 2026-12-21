@@ -12,6 +12,7 @@ import { describeLogEvent } from "$lib/migrate/event-summary";
 import { exportedTeamSlug } from "$lib/migrate/ghes-decisions";
 import type { Migration, MigrationEvent } from "$lib/migrate/types";
 import { authStore } from "$lib/server/core/auth/schema";
+import { createUser } from "$lib/server/core/auth/users";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import * as github from "$lib/server/core/github";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
@@ -37,6 +38,11 @@ import {
 } from "../database/migrations";
 import { emptyGitLabRoles, insertSavedMigration } from "../database/saved-destination.fixture";
 import { migrateStore } from "../database/schema";
+import {
+  approveVerification,
+  claimVerificationSend,
+  readVerification,
+} from "../database/verification-hold";
 import { getExecutorForMigration } from "../executors/registry";
 import type { ExporterWorker } from "../exporters/worker";
 import { parseIdentityCsv } from "../identity-input";
@@ -1766,7 +1772,11 @@ test("a local shared archive check records missing members together and preserve
   }
 });
 
-async function sharedExecutorFixture(edition = EDITIONS[0]!) {
+async function sharedExecutorFixture(
+  edition = EDITIONS[0]!,
+  holdForVerification?: boolean,
+  nextImport = false,
+) {
   const h = harness(edition, "fixture");
   updateMigrationState("fixture", "succeeded");
   const base = new URL(edition.apiUrl).origin;
@@ -1779,8 +1789,25 @@ async function sharedExecutorFixture(edition = EDITIONS[0]!) {
       targetRepo: id,
       state: "queued",
       batchId: "shared",
+      requestOptions: JSON.stringify({
+        ...JSON.parse(h.record.requestOptions!),
+        holdForVerification,
+      }),
     });
-  saveGroupedImportPlan("shared", [ids]);
+  if (nextImport)
+    insertSavedMigration({
+      ...h.record,
+      id: "next",
+      sourceRepo: "next",
+      targetRepo: "next",
+      batchId: "shared",
+      state: "queued",
+      requestOptions: JSON.stringify({
+        ...JSON.parse(h.record.requestOptions!),
+        holdForVerification,
+      }),
+    });
+  saveGroupedImportPlan("shared", nextImport ? [ids, ["next"]] : [ids]);
   let claims = claimNextGroupedImport()!;
   const finish = () => {
     for (const c of claims) activeMigrationRuns.finish(c.id, c.token);
@@ -1848,9 +1875,53 @@ async function sharedExecutorFixture(edition = EDITIONS[0]!) {
   };
 }
 
+test("a checked shared hold persists every member and lets the next import claim the appliance", async () => {
+  const h = await sharedExecutorFixture(EDITIONS[0]!, true, true);
+  for (const claim of h.claims)
+    activeMigrationRuns.attach(claim.id, claim.token, Promise.resolve());
+  try {
+    const result = await h.run();
+    expect(result.state).toBe("awaiting_verification");
+    expect(claimNextGroupedImport()).toBeNull();
+    h.settle(result);
+    expect(cancel("second")).toBe(false);
+    for (const id of ["first", "second"])
+      expect(getMigration(id)?.state).toBe("awaiting_verification");
+    expect(h.calls.some((call) => /ssh\.(unlock|removeArchive)/.test(call))).toBe(false);
+    h.finish();
+    recoverInterruptedMigrations(getDb());
+    expect(isGhesSlotHeld()).toBe(false);
+    const next = claimNextGroupedImport();
+    try {
+      expect(next?.map(({ id }) => id)).toEqual(["next"]);
+    } finally {
+      for (const c of next ?? []) activeMigrationRuns.finish(c.id, c.token);
+    }
+  } finally {
+    h.finish();
+  }
+});
+
+test("a shared import refuses conflicting hold options before external work", async () => {
+  const h = await sharedExecutorFixture(EDITIONS[0]!, true);
+  getDb().run(
+    "UPDATE migrations SET request_options=json_remove(request_options, '$.holdForVerification') WHERE id='second'",
+  );
+  try {
+    await expect(h.run()).rejects.toThrow("same verification hold policy");
+    expect(h.calls).toEqual([]);
+    expect(getGhesImportJobByMigrationId("first")).toBeNull();
+  } finally {
+    h.finish();
+  }
+});
+
 async function groupedReadersFixture(scenario: string) {
   const edition = EDITIONS[2]!;
-  const h = await sharedExecutorFixture(edition);
+  const h = await sharedExecutorFixture(
+    edition,
+    /verification hold|approved grant/.test(scenario) || undefined,
+  );
   const db = getDb();
   const api = edition.apiUrl;
   const owner = `${new URL(api).origin}/projects/group`;
@@ -1912,6 +1983,8 @@ async function groupedReadersFixture(scenario: string) {
 test.each([
   "restore",
   "restore created",
+  "verification hold",
+  "approved grant readback failed",
   "lost response",
   "wrong readback",
   "unlock failed",
@@ -1920,6 +1993,15 @@ test.each([
   "second outstanding",
 ])("grouped Bitbucket readers after unlock: %s", async (scenario) => {
   const { h, db, owner, team, targetTeam, creating } = await groupedReadersFixture(scenario);
+  const held = /verification hold|approved grant/.test(scenario);
+  const config = h.source.getConfig("ghes", "");
+  Object.assign(config, {
+    sshHost: "ghes.example",
+    sshPort: 122,
+    sshHostFingerprint: "pinned",
+    remoteDirectory: "/remote",
+  });
+  h.source.getConfig = () => config;
   try {
     const records = h.ssh.mappingRecords;
     h.ssh.mappingRecords = async (...args) => {
@@ -1987,17 +2069,93 @@ test.each([
       }
       return Response.json({
         full_name: `target/${repo}`,
-        role_name: scenario === "wrong readback" ? "write" : "read",
+        role_name: /readback/.test(scenario) ? "write" : "read",
         permissions: {
           admin: false,
           maintain: false,
-          push: scenario === "wrong readback",
+          push: /readback/.test(scenario),
           triage: false,
           pull: true,
         },
       });
     };
     const result = await h.run();
+    if (held) {
+      expect(calls).toEqual([]);
+      expect(result.state).toBe("awaiting_verification");
+      const row = db
+        .query<{ verification_hold: string }, []>(
+          "SELECT verification_hold FROM ghes_import_jobs WHERE migration_id = 'first'",
+        )
+        .get()!;
+      expect(JSON.parse(row.verification_hold)).toMatchObject({
+        guid: GUID,
+        target: { profileId: "ghes", apiUrl: h.record.targetApiUrl, org: "target" },
+        members: [
+          { id: "first", targetRepo: "first" },
+          { id: "second", targetRepo: "second" },
+        ],
+        archive: { sha256: expect.stringMatching(/^[a-f0-9]{64}$/) },
+        audit: {
+          failedRecords: 0,
+          checkedTeams: true,
+          mappingSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+        },
+        grants: [{ migrationId: "second", targetTeam, targetRepo: "second", permission: "pull" }],
+      });
+      h.finish();
+      const { user } = await createUser({
+        username: "approver",
+        password: "fixture-password",
+        role: "admin",
+      });
+      const saved = readVerification("second")!;
+      const approve = (allow = (_id: string) => true) =>
+        approveVerification(
+          "second",
+          saved.token,
+          user.id,
+          () => config,
+          (member) => allow(member.id),
+        );
+      expect(approve((id) => id !== "first")).toBe(false);
+      db.run("UPDATE migrations SET started_at = 'different' WHERE id = 'second'");
+      expect(approve()).toBe(false);
+      db.run("UPDATE migrations SET started_at = ? WHERE id = 'second'", [
+        saved.proof.members[1]!.startedAt,
+      ]);
+      db.run("UPDATE ghes_import_jobs SET slot_attempt = 'different' WHERE migration_id = 'first'");
+      expect(approve()).toBe(false);
+      db.run("UPDATE ghes_import_jobs SET slot_attempt = ? WHERE migration_id = 'first'", [
+        saved.proof.attempt,
+      ]);
+      insertSavedMigration({ ...h.record, id: "occupied", batchId: null, state: "running" });
+      expect(approve()).toBe(true);
+      expect(claimNextGroupedImport()).toBeNull();
+      expect(calls).toEqual([]);
+      updateMigrationState("occupied", "succeeded");
+      h.reclaim();
+      expect(h.claims.map((claim) => claim.id)).toEqual(["first", "second"]);
+      const unlocked = await runExporterGhesMigration(
+        {
+          id: "first",
+          sourceProvider: h.source.provider,
+          claims: h.claims,
+          emit: () => {},
+          verification: (connected, send, current) =>
+            claimVerificationSend("first", h.claims, connected, () => true, send, current),
+        },
+        h.source,
+      );
+      settleGroup(h.claims, unlocked, true);
+      expect(calls).toEqual(["unlock", "PUT", "GET"]);
+      expect(getMigration("second")?.state).toBe(
+        scenario === "verification hold" ? "succeeded" : "reconciliation_required",
+      );
+      if (scenario !== "verification hold")
+        expect(unlocked.failureReason).toContain("team grants from the source weren't applied");
+      return;
+    }
     const attempts =
       scenario === "unlock failed" || scenario === "abort after unlock"
         ? []

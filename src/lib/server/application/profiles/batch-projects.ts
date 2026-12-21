@@ -9,6 +9,7 @@ import { iterateRunRepoProfiles } from "$lib/server/profile/database/repos";
 import { getProfileRun, latestSourceReports } from "$lib/server/profile/database/runs";
 import { sourceEditionLabel } from "$lib/source/editions";
 import {
+  getMigrationExecutor,
   getSourceProviderAdapter,
   isNamespaceInScope,
   SOURCE_PROVIDERS,
@@ -121,6 +122,8 @@ export function loadAssignedProjects(userId: string): BatchProject[] {
         targetOrg,
         sourceProvider,
         groupedImports: supportsGroupedImports(sourceProvider, target.platform, sourceApiUrl),
+        ...(target.platform === "ghes" &&
+          getMigrationExecutor(sourceProvider, "ghes", sourceApiUrl) && { verificationHold: true }),
         visibility: targetVisibility(target).preselected,
         canMigrate,
       },

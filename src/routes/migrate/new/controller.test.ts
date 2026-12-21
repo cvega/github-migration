@@ -857,12 +857,14 @@ test("assigned selection goes directly to Target and previews the exact grants u
       grantId: namespace,
       canMigrate: true,
       groupedImports: true,
+      verificationHold: true,
       targetOrg: "eng",
     },
     repositories: [{ path: `${namespace}/${namespace}` }],
   }));
-  const { controller, calls, navigations } = controllerFixture({ assignedProjects }, () =>
-    Response.json({ id: "created" }),
+  const { controller, calls, navigations } = controllerFixture(
+    { assignedProjects, authEnabled: true, currentUser: { role: "operator" } },
+    () => Response.json({ id: "created" }),
   );
   controller.assignedRoute = "route";
   controller.pickedRepos = ["one/one", "two/two"];
@@ -878,15 +880,21 @@ test("assigned selection goes directly to Target and previews the exact grants u
     ],
     groupRepositories: true,
   });
+  expect(controller.supportsVerificationHold).toBe(true);
+  controller.holdForVerification = true;
+  const heldPreview = controller.batchPreviewRequest!;
+  expect(JSON.parse(heldPreview)).toMatchObject({ holdForVerification: true });
   await controller.dryRun();
-  expect(calls.shift()).toMatchObject({ init: { body: preview } });
+  expect(calls.shift()).toMatchObject({ init: { body: heldPreview } });
   expect(navigations.pop()).toBe("/migrate/batches/created/dry-run");
   controller.groupRepositories = false;
-  await controller.launchAssigned(preview);
+  await controller.launchAssigned(heldPreview);
   expect(calls).toHaveLength(0);
   controller.groupRepositories = true;
   await controller.launchAssigned(preview);
-  expect(calls[0]?.init.body).toBe(preview);
+  expect(calls).toHaveLength(0);
+  await controller.launchAssigned(heldPreview);
+  expect(calls[0]?.init.body).toBe(heldPreview);
   expect(navigations).toEqual(["/migrate/batches/created"]);
   controller.goBack();
   expect(controller.configurationStep).toBe("destination");
@@ -897,4 +905,36 @@ test("assigned selection goes directly to Target and previews the exact grants u
   controller.pickedRepos = Array.from({ length: 501 }, (_, i) => `one/repo-${i}`);
   expect(controller.goForward()).toBe(false);
   expect(controller.issues[0]?.message).toMatch(/500/);
+});
+
+test("single migration launch includes a hold only on an authenticated GHES route", async () => {
+  const data = baseData({
+    targetProfiles: [ghesProfile(), ghecProfile()],
+    authEnabled: true,
+    currentUser: { role: "admin" },
+  });
+  const { controller, calls } = controllerFixture(data, () => Response.json({ id: "created" }));
+  controller.selectSourceProvider("gitlab");
+  controller.selectTargetProfile("ghes");
+  controller.mode = "single";
+  controller.sourceRepo = "service";
+  controller.holdForVerification = true;
+  expect(JSON.parse(controller.batchPreviewRequest!)).toMatchObject({
+    holdForVerification: true,
+    groupRepositories: false,
+  });
+  await controller.handleSubmit(submitEvent().event);
+  expect(calls[0]?.url).toBe("/api/migrate");
+  expect(JSON.parse(String(calls[0]?.init.body)).holdForVerification).toBe(true);
+
+  data.authEnabled = false;
+  expect(controller.supportsVerificationHold).toBe(false);
+  await controller.handleSubmit(submitEvent().event);
+  expect(JSON.parse(String(calls[1]?.init.body)).holdForVerification).toBeUndefined();
+
+  data.authEnabled = true;
+  controller.selectTargetProfile("ghec");
+  expect(controller.supportsVerificationHold).toBe(false);
+  await controller.handleSubmit(submitEvent().event);
+  expect(JSON.parse(String(calls[2]?.init.body)).holdForVerification).toBeUndefined();
 });

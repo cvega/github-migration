@@ -95,6 +95,7 @@ export function getStateCounts(): Record<MigrationState, number> {
     failed: 0,
     cancelled: 0,
     reconciliation_required: 0,
+    awaiting_verification: 0,
   };
   const rows = queryAll(
     getDb().prepare(
@@ -114,7 +115,7 @@ function readBatchStats(
   const batchRows = queryAll(
     getDb().prepare(
       `SELECT batch_id, COUNT(*) AS total,
-				SUM(CASE WHEN state IN (${migrationStatesSql(TERMINAL_MIGRATION_STATES)}) THEN 1 ELSE 0 END) AS completed,
+				SUM(CASE WHEN state IN (${migrationStatesSql(TERMINAL_MIGRATION_STATES)}) AND state != 'awaiting_verification' THEN 1 ELSE 0 END) AS completed,
 				SUM(CASE WHEN state = 'succeeded' THEN 1 ELSE 0 END) AS succeeded,
 				SUM(CASE WHEN state = 'failed' THEN 1 ELSE 0 END) AS failed,
 				SUM(CASE WHEN state = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   parseValidatedBody,
+  rejectUnauthenticatedHold,
   validateAuthAvailable,
 } from "$lib/server/application/migration-policy";
 import { parseJsonBody } from "$lib/server/application/request-body";
@@ -34,7 +35,10 @@ export async function restartMigration(locals: App.Locals, id: string, request: 
   if ("failure" in parsed) return parsed.failure;
   if (!existing) return operationResult({ error: "Migration not found" }, { status: 404 });
   const { withoutMissing, ...options } = parsed.body;
-  const authError = validateAuthAvailable(restartValidationInput(existing, options));
+  const input = restartValidationInput(existing, options);
+  const denied = rejectUnauthenticatedHold(locals, input.holdForVerification);
+  if (denied) return denied;
+  const authError = validateAuthAvailable(input);
   if (authError) return operationResult({ error: authError }, { status: 400 });
   try {
     const migration = restart(id, options, locals?.user?.id ?? null, withoutMissing);

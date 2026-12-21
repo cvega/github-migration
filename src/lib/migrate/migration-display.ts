@@ -17,6 +17,7 @@ export const STATE_LABELS: Record<MigrationState, string> = {
   failed: "Failed",
   cancelled: "Cancelled",
   reconciliation_required: "Needs review",
+  awaiting_verification: "Awaiting verification",
 };
 
 /** Tailwind background+text classes for a migration state pill. */
@@ -29,6 +30,7 @@ export const STATE_STYLES: Record<MigrationState, string> = {
   failed: "bg-red-500/15 text-red-400",
   cancelled: "bg-gray-500/15 text-gray-400",
   reconciliation_required: "bg-orange-500/15 text-orange-300",
+  awaiting_verification: "bg-orange-500/15 text-orange-300",
 };
 
 /** Octicon name for a migration state. */
@@ -41,6 +43,7 @@ export const STATE_ICONS: Record<MigrationState, IconName> = {
   failed: "x-circle-fill",
   cancelled: "skip",
   reconciliation_required: "alert",
+  awaiting_verification: "hourglass",
 };
 
 /**

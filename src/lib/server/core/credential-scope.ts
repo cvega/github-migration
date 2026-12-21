@@ -27,6 +27,7 @@ export interface CredentialScopeInput extends SourceUrlInput {
   items?: unknown;
   targetOrg?: unknown;
   noSslVerify?: unknown;
+  holdForVerification?: unknown;
   lockSource?: unknown;
   archiveSource?: unknown;
   directPassthrough?: unknown;

@@ -3,6 +3,7 @@ import { createMigrationForm } from "$lib/migrate/migration-form.svelte";
 import { MAX_PROFILE_PLAN_REPOS } from "$lib/profile/migration-plan";
 import { BITBUCKET_CLOUD_API_URL } from "$lib/source/editions";
 import {
+  getMigrationExecutor,
   getSourceProviderAdapter,
   type SourceProvider,
   type SourceProviderAdapter,
@@ -110,6 +111,7 @@ export class NewMigrationController {
   issues = $state<MigrationFormIssue[]>([]);
   assignedRoute = $state<string>();
   groupRepositories = $state(true);
+  holdForVerification = $state(false);
   mode = $state<"single" | "batch">("batch");
   sourceProvider = $state<SourceProvider | "">("");
   targetProfileId = $state("");
@@ -504,6 +506,7 @@ export class NewMigrationController {
     return {
       projects,
       groupRepositories: !!this.assignedPath?.groupedImports && this.groupRepositories,
+      ...this.verificationOptions,
     };
   }
 
@@ -654,6 +657,26 @@ export class NewMigrationController {
     );
   }
 
+  get supportsVerificationHold(): boolean {
+    if (!this.data.authEnabled || !this.data.currentUser) return false;
+    if (this.assignedProjects) return !!this.assignedPath?.verificationHold;
+    return (
+      this.selectedTargetIsGhes &&
+      !!this.sourceProvider &&
+      !!getMigrationExecutor(
+        this.sourceProvider,
+        "ghes",
+        this.sourceApiUrl || this.defaultSourceApiUrl,
+      )
+    );
+  }
+
+  private get verificationOptions() {
+    return this.supportsVerificationHold && this.holdForVerification
+      ? { holdForVerification: true }
+      : {};
+  }
+
   get batchPreviewRequest(): string | null {
     if (this.assignedProjects) {
       const body = this.assignedBody;
@@ -683,6 +706,7 @@ export class NewMigrationController {
       mode: this.mode,
       commonFields: {
         ...this.form.buildPayload(),
+        ...this.verificationOptions,
         ...(this.canGroupBatch ? { groupRepositories: this.groupRepositories } : {}),
         sourceProvider,
         sourceApiUrl: this.sourceApiUrl || undefined,

@@ -25,7 +25,7 @@ export async function checkWizardDryRun(page: Page, selection: Record<string, un
     const payload = await response.json();
     const data = {
       id: "wizard-result", selectionKey: "fixture", source: "Bitbucket Data Center",
-      targetOrg: "engineering", imports: [["automation"]], repositories: [{
+      targetOrg: "engineering", holdForVerification: selection.holdForVerification === true, imports: [["automation"]], repositories: [{
         sourceRepo: "INFRA/automation", targetRepo: "automation", status: "ready",
         source: "readable", targetName: "available", visibility: "allowed",
         people: { coverage: "exact", missing: 0, lookupUnavailable: false },
@@ -38,5 +38,7 @@ export async function checkWizardDryRun(page: Page, selection: Record<string, un
   await action.press("Enter");
   await expect(page).toHaveURL(/\/wizard-result\/dry-run$/);
   await expect(page.getByText("1 of 1 repository is ready")).toBeVisible();
+  await expect(page.getByText(selection.holdForVerification === true
+    ? /destination stays locked until an administrator/ : /destination unlocks automatically/)).toBeVisible();
   expect(launches).toEqual([]);
 }

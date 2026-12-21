@@ -121,6 +121,7 @@ describe("migration statistics", () => {
       failed: 1,
       cancelled: 1,
       reconciliation_required: 1,
+      awaiting_verification: 0,
     });
     expect(getActiveMigrationCount()).toBe(3);
     expect(getMigrationCount()).toBe(8);

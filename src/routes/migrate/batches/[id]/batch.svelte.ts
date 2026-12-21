@@ -13,6 +13,7 @@ const STATE_SORT_ORDER: Record<Migration["state"], number> = {
   cancelling: 1,
   pending: 2,
   queued: 3,
+  awaiting_verification: 4,
   reconciliation_required: 4,
   failed: 5,
   succeeded: 6,

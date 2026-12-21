@@ -1,6 +1,9 @@
 import type { BatchImportPreview } from "$lib/migrate/batch-import-preview";
 import { type BatchMigrationRequest, parsePaginationParams } from "$lib/migrate/types";
-import { validateAuthAvailable } from "$lib/server/application/migration-policy";
+import {
+  rejectUnauthenticatedHold,
+  validateAuthAvailable,
+} from "$lib/server/application/migration-policy";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { isKnownFailure } from "$lib/server/core/known-failure";
 import { peopleWhoLeftPolicy } from "$lib/server/core/people-who-left";
@@ -181,6 +184,8 @@ async function admitBatch(
     readSize: NonNullable<Parameters<typeof planGhesImports>[1]>;
   },
 ) {
+  const denied = rejectUnauthenticatedHold(locals, input.holdForVerification);
+  if (denied) return denied;
   if (locals?.user?.role === "operator")
     return assignedLaunch(
       locals.user.id,
@@ -251,6 +256,7 @@ function dryRunScope(input: Record<string, unknown>, operator?: string) {
     groupRepositories,
     profileRunId,
     targetRepoVisibility,
+    holdForVerification: body.holdForVerification,
     lockSource: body.lockSource,
     archiveSource: body.archiveSource,
     skipReleases: body.skipReleases,
@@ -445,6 +451,8 @@ function launchSelection(input: Record<string, unknown>, locals: App.Locals) {
 async function launchDryRun(input: Record<string, unknown>, locals: App.Locals) {
   try {
     const { subset, selection, context, approvals } = launchSelection(input, locals);
+    const denied = rejectUnauthenticatedHold(locals, subset.body.holdForVerification);
+    if (denied) return denied;
     if (await dependencies.targetAdministrationError(subset.body))
       throw new Error("Target unavailable");
     context.validate();
@@ -499,6 +507,7 @@ export function loadDryRun(id: string, locals: App.Locals) {
     source,
     targetOrg,
     imports,
+    holdForVerification: !!body.holdForVerification,
     assignedPath:
       "target" in scope
         ? {
@@ -524,6 +533,8 @@ export async function dryRunBatch(input: Record<string, unknown>, locals: App.Lo
     const scope = resolve();
     if ("failure" in scope) return scope.failure;
     const { body, binding, selection } = scope;
+    const holdDenied = rejectUnauthenticatedHold(locals, body.holdForVerification);
+    if (holdDenied) return holdDenied;
     const route = resultRoute(scope);
     const revalidate = () => {
       const current = resolve();

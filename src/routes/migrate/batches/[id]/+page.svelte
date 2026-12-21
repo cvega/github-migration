@@ -7,12 +7,14 @@
 	import MigrationCard from "$lib/components/migrate/MigrationCard.svelte";
 	import MigrationForm from "$lib/components/migrate/MigrationForm.svelte";
 	import MigrationRouteStatus from "$lib/components/migrate/MigrationRouteStatus.svelte";
+	import VerificationReview from "$lib/components/migrate/VerificationReview.svelte";
 	import Octicon from "$lib/components/Octicon.svelte";
 	import Pagination from "$lib/components/Pagination.svelte";
 	import { formatDateTime } from "$lib/format";
 	import type { BatchImport } from "$lib/migrate/batch-imports";
 	import { STATE_LABELS } from "$lib/migrate/migration-display";
 	import { pollScopedPage } from "$lib/migrate/scoped-poll";
+	import { awaitingVerificationCount } from "$lib/migrate/verification";
 	import type { ActionData, PageData } from "./$types";
 	import { BatchDetailController } from "./batch.svelte";
 	import ImportCard from "./ImportCard.svelte";
@@ -35,12 +37,19 @@
 	const migrationsResult = $derived(controller.migrations);
 	const restartableCount = $derived(controller.restartableCount);
 	const activeCount = $derived(controller.activeCount);
+	const heldCount = $derived(awaitingVerificationCount(batch));
 	const sourcePlatform = $derived(controller.sourcePlatform);
 	const targetPlatform = $derived(controller.targetPlatform);
 	const liveById = $derived(controller.liveById);
 
 	onMount(() => controller.mount());
 	$effect(() => controller.scheduleRefreshForLatestEvent());
+	const awaitingApproval = $derived(Object.values(data.verificationReviews ?? {}).some(
+		(review) => review.status === "awaiting_verification" || review.status === "approved",
+	));
+	$effect(() => {
+		if (!data.scoped && awaitingApproval) return pollScopedPage();
+	});
 </script>
 
 <div class="space-y-6">
@@ -63,6 +72,8 @@
 						</span>
 						In Progress
 					</span>
+				{:else if heldCount > 0}
+					<span class="text-xs font-medium text-orange-300">{STATE_LABELS.awaiting_verification}</span>
 				{:else}
 					<span class="inline-flex items-center gap-1 rounded-full bg-gray-500/15 px-2.5 py-0.5 text-xs font-medium text-gray-400">
 						<Octicon name="check-circle" size={12} />Complete
@@ -140,6 +151,7 @@
 				{#if batch.cancellingCount > 0}<span class="inline-flex items-center gap-1.5 text-cyan-400"><Octicon name="stop" size={12} /><strong>{batch.cancellingCount}</strong> {STATE_LABELS.cancelling.toLowerCase()}</span>{/if}
 				{#if batch.pendingCount > 0}<span class="inline-flex items-center gap-1.5 text-yellow-400"><Octicon name="clock" size={12} /><strong>{batch.pendingCount}</strong> {STATE_LABELS.pending.toLowerCase()}</span>{/if}
 				{#if batch.queuedCount > 0}<span class="inline-flex items-center gap-1.5 text-violet-400"><Octicon name="hourglass" size={12} /><strong>{batch.queuedCount}</strong> {STATE_LABELS.queued.toLowerCase()}</span>{/if}
+				{#if heldCount > 0}<span class="inline-flex items-center gap-1.5 text-orange-300"><Octicon name="hourglass" size={12} /><strong>{heldCount}</strong> awaiting verification</span>{/if}
 				{#if batch.failedCount > 0}<span class="inline-flex items-center gap-1.5 text-red-400"><Octicon name="x-circle-fill" size={12} /><strong>{batch.failedCount}</strong> failed</span>{/if}
 				{#if batch.cancelledCount > 0}<span class="inline-flex items-center gap-1.5 text-gray-400"><Octicon name="skip" size={12} /><strong>{batch.cancelledCount}</strong> cancelled</span>{/if}
 				{#if batch.reconciliationRequiredCount > 0}<span class="inline-flex items-center gap-1.5 text-orange-400"><Octicon name="alert" size={12} /><strong>{batch.reconciliationRequiredCount}</strong> review required</span>{/if}
@@ -173,7 +185,7 @@
 			<section aria-labelledby="batch-imports-title" class="space-y-2">
 				<h2 id="batch-imports-title" class="mb-3 text-lg font-semibold text-gray-100">Imports</h2>
 				{#each imports as entry (entry.number)}
-					<ImportCard {entry} scoped={data.scoped} />
+					<ImportCard {entry} scoped={data.scoped} verification={data.verificationReviews?.[entry.repositories[0]?.migrationId ?? ""]} />
 				{/each}
 			</section>
 		{/key}
@@ -187,8 +199,10 @@
 			<div class="space-y-3">
 				{#each controller.sortedMigrations.filter((row) => !imports || !groupedMembers.has(row.id)) as migration (migration.id)}
 					{@const runnerReview = data.runnerReviews?.[migration.id]}
+					{@const receipt = data.verificationReviews?.[migration.id]}
 					<div>
 						<MigrationCard migration={migration} live={liveById[migration.id]} now={controller.now} grouped={!!runnerReview} />
+						{#if receipt}<VerificationReview id={migration.id} review={receipt} />{/if}
 						{#if runnerReview}
 							<div class="space-y-2 border-b border-gray-700 bg-red-500/10 px-4 py-3 text-sm [overflow-wrap:anywhere]">
 								<p class="font-semibold text-red-300">Needs an administrator</p>

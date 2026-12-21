@@ -1170,7 +1170,7 @@ test.each(["admin", "operator"])(
     savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
     const input = role === "admin" ? request : { projects };
     const { id, repositories, selectionKey } = await (
-      await dryRun(event(input, role, role))
+      await dryRun(event({ ...input, holdForVerification: true }, role, role))
     ).json();
     expect(repositories.map((row: { status: string }) => row.status)).toEqual([
       "ready",
@@ -1185,6 +1185,9 @@ test.each(["admin", "operator"])(
     ]);
     const action = { resultId: id, selectionKey, migrate: "ready" };
     const launch = () => start(event(action, role, role));
+    expect((await start(event({ ...action, holdForVerification: false }, role, role))).status).toBe(
+      403,
+    );
     expect((await start(event({ ...action, items: request.repos }, role, role))).status).toBe(403);
     expect((await start(event({ ...action, migrate: "all" }, role, role))).status).toBe(403);
     expect((await start(event(action, role, "other"))).status).toBe(403);
@@ -1207,8 +1210,14 @@ test.each(["admin", "operator"])(
     const previous = setGroupedMemberPolicy(() => true);
     try {
       expect((await launch()).status).toBe(201);
-      expect(db.query("SELECT source_repo,owner_user_id FROM migrations").all()).toEqual([
-        { source_repo: "two", owner_user_id: role === "operator" ? "operator" : null },
+      expect(
+        db
+          .query(
+            "SELECT source_repo,owner_user_id,json_extract(request_options, '$.holdForVerification') AS hold FROM migrations",
+          )
+          .all(),
+      ).toEqual([
+        { source_repo: "two", owner_user_id: role === "operator" ? "operator" : null, hold: 1 },
       ]);
       await Bun.sleep(0);
       expect(run).toHaveBeenCalledTimes(1);
@@ -1905,4 +1914,43 @@ test("operator profile launch stores only the current granted project's source r
       gitlab_roles: JSON.stringify(snapshot("0", request.repos[0], 30)),
     },
   ]);
+});
+
+test("authentication-disabled mode rejects new and saved verification hold requests", async () => {
+  const input = { ...request, holdForVerification: true, groupRepositories: false };
+  const unauthenticated = (body: unknown) =>
+    ({ ...(event(body) as unknown as object), locals: { authEnabled: false } }) as never;
+  for (const [handler, body] of [
+    [startSingle, { ...input, sourceRepo: request.repos[0] }],
+    [start, input],
+    [preview, input],
+    [dryRun, input],
+  ] as const) {
+    const response = await handler(unauthenticated(body));
+    expect(response.status).toBe(403);
+    expect((await response.json()).error).toContain("Sign in");
+  }
+  expect(targetCheck).not.toHaveBeenCalled();
+  expect(getDb().query("SELECT count(*) AS n FROM dry_run_results").get()).toEqual({ n: 0 });
+
+  assignedProjects();
+  using _lookup = emptyDirectory();
+  using source = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+  using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+  getDb().run(
+    "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility','private')",
+  );
+  savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
+  const response = await dryRun(event(input));
+  expect(response.status).toBe(200);
+  const { id, selectionKey } = await response.json();
+  source.mockClear();
+  const rerun = await dryRun(unauthenticated({ resultId: id }));
+  const launch = await start(unauthenticated({ resultId: id, selectionKey, migrate: "all" }));
+  for (const result of [rerun, launch]) {
+    expect(result.status).toBe(403);
+    expect((await result.json()).error).toContain("Sign in");
+  }
+  expect(source).not.toHaveBeenCalled();
+  expect(getDb().query("SELECT count(*) AS n FROM migrations").get()).toEqual({ n: 0 });
 });

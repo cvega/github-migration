@@ -61,6 +61,7 @@ export function countByState(rows: Rows) {
     failed: 0,
     cancelled: 0,
     reconciliation_required: 0,
+    awaiting_verification: 0,
   };
   for (const row of rows) {
     byState[row.state] += 1;

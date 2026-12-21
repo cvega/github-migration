@@ -9,6 +9,7 @@ import {
   hasGroupedMappingCheckpoint,
 } from "../database/grouped-imports";
 import { getMigration, hasSavedRemoteWork, updateMigrationState } from "../database/migrations";
+import { claimVerificationSend } from "../database/verification-hold";
 import { requestForMigration } from "../validate";
 import { activeMigrationRuns, type Claims } from "./active";
 import { guardDispatch } from "./dispatch-guard";
@@ -74,6 +75,30 @@ function runGroup(claims: Claims, authorizeOwned?: OwnedPolicy, authorizeReview?
   });
 }
 
+export function authorizeVerificationMember(member: Migration, authorizeOwned?: OwnedPolicy) {
+  return (
+    guardDispatch(member, "verification").refusal === null &&
+    (member.ownerUserId ? !!authorizeOwned?.(member) : authorizeGroupedMember(member))
+  );
+}
+
+function runVerification(claims: Claims, authorizeOwned?: OwnedPolicy) {
+  const id = claims[0]!.id;
+  const authorize = (member: Migration) => authorizeVerificationMember(member, authorizeOwned);
+  const leader = getMigration(id)!;
+  const guarded = guardDispatch(leader, "verification");
+  if (guarded.refusal !== null || !authorize(leader))
+    throw new Error("Verification authorization changed");
+  return guarded.executor.run({
+    ...requestForMigration(guarded.migration),
+    id,
+    claims,
+    verification: (config, send, current) =>
+      claimVerificationSend(id, claims, config, authorize, send, current),
+    emit: (event) => emitGroupedStep(claims, event),
+  });
+}
+
 function releaseMode(claims: Claims, cancelled: boolean) {
   if (!cancelled) return claims.some((c) => c.signal.aborted) ? undefined : "review";
 
@@ -90,8 +115,27 @@ function releaseMode(claims: Claims, cancelled: boolean) {
   return wholeCancellation ? "cancellation" : undefined;
 }
 
-export function settleGroup(claims: Claims, result?: Migration) {
+function groupSettlementMessage(
+  state: Migration["state"],
+  verification: boolean,
+  result?: Migration,
+) {
+  if (result?.failureReason) return result.failureReason;
+  if (result) return `Shared import ${state}`;
+  return verification
+    ? "Verification authorization or checkpoint changed. Check the saved import before continuing."
+    : "Shared import dispatch stopped. Check the saved destination, authorization and checkpoints.";
+}
+
+export function settleGroup(claims: Claims, result?: Migration, verification = false) {
   if (!claims.every((c) => activeMigrationRuns.owns(c.id, c.token))) return;
+  if (
+    !verification &&
+    claims.every(({ id }) => getMigration(id)?.state === "awaiting_verification")
+  ) {
+    for (const { id } of claims) closeMigrationEventStream(id, "awaiting_verification");
+    return;
+  }
   if (
     result?.state !== "succeeded" &&
     claims.some((c) => activeMigrationRuns.isRetired(c.id, c.token))
@@ -104,11 +148,7 @@ export function settleGroup(claims: Claims, result?: Migration) {
     cancelled && result && result.state !== "cancelled"
       ? "reconciliation_required"
       : (result?.state ?? fallback);
-  const message =
-    result?.failureReason ??
-    (result
-      ? `Shared import ${state}`
-      : "Shared import dispatch stopped. Check the saved destination, authorization and checkpoints.");
+  const message = groupSettlementMessage(state, verification, result);
   const completedAt = new Date().toISOString();
   const events = getDb()
     .transaction(() => {
@@ -123,6 +163,7 @@ export function settleGroup(claims: Claims, result?: Migration) {
           failureReason: state === "succeeded" ? undefined : reason,
           completedAt,
           elapsedSeconds: result?.elapsedSeconds ?? undefined,
+          targetCounts: claims.length === 1 ? (result?.targetCounts ?? undefined) : undefined,
         });
         if (state !== "failed" && state !== "reconciliation_required")
           return insertLifecycleStep(id, message);
@@ -153,11 +194,16 @@ export function launchGroupedImport(
 ) {
   const claims = claimNextGroupedImport();
   if (!claims) return;
+  const verification = getMigration(claims[0]!.id)?.state === "awaiting_verification";
   const promise = Promise.resolve()
-    .then(() => runGroup(claims, authorizeOwned, authorizeReview))
+    .then(() =>
+      verification
+        ? runVerification(claims, authorizeOwned)
+        : runGroup(claims, authorizeOwned, authorizeReview),
+    )
     .then(
-      (result) => settleGroup(claims, result),
-      () => settleGroup(claims),
+      (result) => settleGroup(claims, result, verification),
+      () => settleGroup(claims, undefined, verification),
     )
     .finally(() => {
       for (const claim of claims) activeMigrationRuns.finish(claim.id, claim.token);

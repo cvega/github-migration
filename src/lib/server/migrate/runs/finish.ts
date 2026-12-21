@@ -127,6 +127,10 @@ function settleResult(
 
 function settleError(drainQueue: () => void, id: string, runToken: symbol, error: unknown): void {
   if (!activeMigrationRuns.owns(id, runToken)) return;
+  if (getMigration(id)?.state === "awaiting_verification") {
+    finish(drainQueue, id, runToken, "awaiting_verification");
+    return;
+  }
   if (activeMigrationRuns.isRetired(id, runToken)) {
     activeMigrationRuns.finish(id, runToken);
     return;

@@ -25,6 +25,7 @@ import {
   updateMigrationState,
 } from "../database/migrations";
 import { getActiveMigrationCount } from "../database/stats";
+import { nextVerification, verificationMemberIds } from "../database/verification-hold";
 import {
   activeMigrationRuns,
   type Claims,
@@ -226,6 +227,20 @@ export function prepareRetryPolicy(
   };
 }
 
+function nextApplianceMembers() {
+  for (let verification = nextVerification(); verification; verification = nextVerification()) {
+    const ids = verificationMemberIds(verification);
+    if (ids.length) return { ids, verification };
+  }
+  const candidate = getNextQueuedMigration(false, true);
+  return {
+    ids: candidate?.migration ? groupedImportMembers(candidate.id) : [],
+    verification: undefined,
+  };
+}
+
+// Verification finalization and fresh shared imports compete for the same
+// appliance slot and hold their tokens until settlement.
 export function claimNextGroupedImport() {
   const owned: ({ id: string } & RunRegistration)[] = [];
   let committed = false;
@@ -233,22 +248,26 @@ export function claimNextGroupedImport() {
     committed = getDb()
       .transaction(() => {
         if (ghesBusy() || getCapacityUsage() >= MAX_CONCURRENT_MIGRATIONS) return false;
-        const candidate = getNextQueuedMigration(false, true);
-        if (!candidate?.migration) return false;
-        const ids = groupedImportMembers(candidate.id);
-        if (!ids.length) return false;
+        const { ids, verification } = nextApplianceMembers();
+        if (!ids.length) return true;
         for (const id of ids) {
           const member = getMigration(id);
-          if (member?.state !== "queued" || isBatchAdmissionBlocked(member)) return false;
+          if (
+            !member ||
+            (verification
+              ? member.state !== "awaiting_verification"
+              : member.state !== "queued" || isBatchAdmissionBlocked(member))
+          )
+            return false;
           const run = activeMigrationRuns.claim(id);
           if (!run) return false;
           owned.push({ id, ...run });
         }
-        for (const id of ids) updateMigrationState(id, "pending");
+        if (!verification) for (const id of ids) updateMigrationState(id, "pending");
         return true;
       })
       .immediate();
-    return committed ? owned : null;
+    return committed && owned.length ? owned : null;
   } finally {
     // SQLite rollback cannot release in-memory run tokens.
     if (!committed) for (const member of owned) activeMigrationRuns.finish(member.id, member.token);

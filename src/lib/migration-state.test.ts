@@ -95,6 +95,15 @@ const EXPECTED: Record<
     restartable: true,
     finished: true,
   },
+  awaiting_verification: {
+    active: false,
+    terminal: true,
+    capacity: false,
+    executing: false,
+    cancellable: false,
+    restartable: false,
+    finished: false,
+  },
   reconciliation_required: {
     active: false,
     terminal: true,
@@ -130,6 +139,7 @@ describe("migration state classifications", () => {
       "failed",
       "cancelled",
       "reconciliation_required",
+      "awaiting_verification",
     ]);
     expect(CAPACITY_MIGRATION_STATES).toEqual(["pending", "running", "cancelling"]);
     expect(EXECUTING_MIGRATION_STATES).toEqual(["pending", "running"]);

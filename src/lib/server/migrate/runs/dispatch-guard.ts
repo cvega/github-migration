@@ -8,6 +8,7 @@ import {
   isGroupedImportMember,
 } from "../database/grouped-imports";
 import {
+  hasContradictoryRouteEvidence,
   hasSavedRemoteWork,
   hasUnexpectedDispatchCheckpoint,
   undispatchedState,
@@ -16,7 +17,7 @@ import { getExecutorForMigration, type RegisteredMigrationExecutor } from "../ex
 import { resolveSavedDestination } from "../saved-destination";
 
 /** Where a run is about to start or continue. */
-type DispatchEntry = "queue" | "recovery" | "restart" | "group";
+type DispatchEntry = "queue" | "recovery" | "restart" | "group" | "verification";
 
 type GuardedDispatch =
   | { migration: Migration; executor: RegisteredMigrationExecutor; refusal: null }
@@ -32,6 +33,7 @@ function refusedDispatch(id: string, refusal: string): GuardedDispatch {
 }
 
 function unexpectedCheckpoint(id: string, entry: DispatchEntry) {
+  if (entry === "verification") return hasContradictoryRouteEvidence(id);
   if (entry !== "group") return hasUnexpectedDispatchCheckpoint(id, entry);
   return (
     hasSavedRemoteWork(id) && !hasFreshExportCheckpoint(id) && !hasGroupedMappingCheckpoint(id)
@@ -48,7 +50,7 @@ function unexpectedCheckpoint(id: string, entry: DispatchEntry) {
  * never started fresh. A refusal changes nothing; the caller records the outcome.
  */
 export function guardDispatch(stored: Migration, entry: DispatchEntry): GuardedDispatch {
-  if (isGroupedImportMember(stored.id) !== (entry === "group"))
+  if (entry !== "verification" && isGroupedImportMember(stored.id) !== (entry === "group"))
     return refusedDispatch(stored.id, "Shared import requires a whole-import claim");
   if (
     entry === "group" &&

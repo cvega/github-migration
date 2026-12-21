@@ -16,6 +16,7 @@ const KNOWN_EXECUTOR_PHASES = [
   "preparing",
   "mapping",
   "auditing",
+  "awaiting_verification",
   "unlocking",
 ];
 

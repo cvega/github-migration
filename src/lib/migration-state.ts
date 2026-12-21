@@ -9,6 +9,7 @@ export const ALL_MIGRATION_STATES = [
   "failed",
   "cancelled",
   "reconciliation_required",
+  "awaiting_verification",
 ] as const satisfies readonly MigrationState[];
 
 export const ACTIVE_MIGRATION_STATES = [
@@ -23,6 +24,7 @@ export const TERMINAL_MIGRATION_STATES = [
   "failed",
   "cancelled",
   "reconciliation_required",
+  "awaiting_verification",
 ] as const satisfies readonly MigrationState[];
 
 /** States that consume a GitHub migration slot. Queued work has not started. */

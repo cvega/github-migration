@@ -29,6 +29,12 @@ import {
   updateGhesImportJobCheckpoint,
 } from "../database/import-jobs";
 import { getMigration, updateCheckpoint } from "../database/migrations";
+import {
+  type claimVerificationSend,
+  holdsForVerification,
+  readVerification,
+  saveVerificationHold,
+} from "../database/verification-hold";
 import { type CheckedArchive, ExporterArchiveRefused } from "../exporters/archive-credential";
 import { hashArchive } from "../exporters/docker";
 import { ExporterSourceResolutionError } from "../exporters/source-host";
@@ -42,6 +48,7 @@ import {
 } from "../exporters/worker";
 import type { MigrationEventEmitter } from "../github/monitor";
 import { activeMigrationRuns, type Claims, type PrepareRetryPolicy } from "../runs/active";
+import { broadcastMigrationEvent } from "../runs/events";
 import { isMigrationRetirement } from "../runs/retirement";
 import { reportedKey, sourceIdentityText } from "../source-identity";
 import { fetchMigrationTargetCounts, targetCountFailureReason } from "../target-counts";
@@ -266,6 +273,11 @@ export interface ExporterGhesSourceAdapter {
 
 export interface GhesMigrationOptions {
   claims?: Claims;
+  verification?: (
+    config: GhesTargetConnectionConfig,
+    send: boolean,
+    currentConfig: () => GhesTargetConnectionConfig,
+  ) => ReturnType<typeof claimVerificationSend>;
   prepareRetry?: PrepareRetryPolicy;
   id?: string;
   signal?: AbortSignal;
@@ -297,6 +309,7 @@ interface StartedImport extends ImportRun {
   exportedTeams: Map<unknown, unknown>;
   organizationLogins: Map<unknown, string | null>;
   approvedUsers?: ReturnType<typeof approvedMappings>;
+  verificationMappingSha256?: string;
   teamBindings: Map<string, ApprovedIdentity>;
   sharedSourceWebUrl?: string;
   archiveRows?: ReturnType<typeof archiveDestinationRows>;
@@ -304,6 +317,7 @@ interface StartedImport extends ImportRun {
 }
 
 interface Appliance {
+  attempt: string;
   commands: ReturnType<typeof applianceCommands>;
   preparedGuid?: string;
   ownsUpload: ReturnType<typeof beginApplianceAttempt>["ownsUpload"];
@@ -622,7 +636,13 @@ async function connectAppliance(run: StartedImport, job: GhesImportJob): Promise
   const commands = applianceCommands(ssh, run.config, job.id, attempt, run.signal);
   run.ssh = ssh;
   await ssh.connect(run.signal);
-  return { commands, ssh, ownsUpload, remoteArchivePath: ssh.remoteArchivePath(job.archivePath!) };
+  return {
+    attempt,
+    commands,
+    ssh,
+    ownsUpload,
+    remoteArchivePath: ssh.remoteArchivePath(job.archivePath!),
+  };
 }
 
 async function scanBeforeUpload(run: StartedImport, job: GhesImportJob) {
@@ -1251,6 +1271,11 @@ async function confirmPreparedMappings(
   try {
     const prepared = await appliance.ssh.mappingRecords(guid, true);
     failures = unconfirmedMappings(prepared.stdout, applied, run.archived, name, creates);
+    if (!failures.length && holdsForVerification(run.migration))
+      run.verificationMappingSha256 = Bun.SHA256.hash(
+        JSON.stringify({ maps: [...applied], confirmed: prepared.stdout }),
+        "hex",
+      );
   } catch {
     run.signal?.throwIfAborted();
     throw new MappingAuditStop(guid, ["unavailable GUID audit"]);
@@ -1427,10 +1452,11 @@ async function executeShared(
   if ((await mapShared(run, members, base, appliance, job)) === "needs_review")
     return getMigration(run.migration.id)!;
   run.signal?.throwIfAborted();
-  await importArchive(run, appliance, job, guid);
+  job = await importArchive(run, appliance, job, guid);
   await auditImport(run, appliance, guid);
   await verifyGroup(run, members, appliance, guid);
-  await unlockGuid(run, appliance, job, guid, claims, members);
+  if (await unlockGuid(run, appliance, job, guid, claims, members))
+    return getMigration(run.migration.id)!;
   await removeArchives(appliance, job.archivePath!);
   return settled(run.migration, "succeeded");
 }
@@ -1462,6 +1488,10 @@ export async function runGroupedGhesImport(
     })
   )
     throw new GhesImportDiagnostic("Shared exports cannot lock source repositories");
+  if (members.some((member) => holdsForVerification(member) !== holdsForVerification(migration)))
+    throw new GhesImportDiagnostic(
+      "Shared import members must use the same verification hold policy",
+    );
   const run = startImport({
     prepareRetry,
     migration,
@@ -1567,6 +1597,7 @@ async function importArchive(
 ): Promise<GhesImportJob> {
   updateGhesImportJobCheckpoint(job.id, "importing", {
     requiresIdentityAudit: run.teamBindings.size > 0,
+    verificationMappingSha256: run.verificationMappingSha256,
   });
   announce(run, "importing", "Importing archive into GHES", "IMPORTING_GIT");
   await appliance.commands.import(appliance.remoteArchivePath, guid);
@@ -1576,18 +1607,13 @@ async function importArchive(
   return reloadJob(run.migration.id);
 }
 
-async function auditImport(
-  run: StartedImport,
-  appliance: Appliance,
-  guid: string,
-): Promise<GhesImportJob> {
+async function auditImport(run: StartedImport, appliance: Appliance, guid: string) {
   announce(run, "auditing", "Checking for GHES import errors");
   const failures = await appliance.commands.audit(guid);
   if (failures > 0) {
     run.reviewStop?.(guid, "failed_records");
     throw new GhesImportDiagnostic(`GHES import audit found ${failures} failed record(s)`);
   }
-  return reloadJob(run.migration.id);
 }
 
 async function readImportedRepository(
@@ -1645,14 +1671,14 @@ async function unlockRepository(
   appliance: Appliance,
   job: GhesImportJob,
   guid: string,
-): Promise<void> {
+) {
   if (job.phase !== "unlocking" && job.phase !== "auditing") {
     throw new ReconciliationRequiredError(
       `GHES import job reached unexpected completion phase '${job.phase}'`,
     );
   }
   await confirmImportedOwner(run, appliance.ssh, guid);
-  await unlockGuid(run, appliance, job, guid);
+  return unlockGuid(run, appliance, job, guid);
 }
 
 async function verifyImportedIdentities(run: StartedImport, appliance: Appliance, guid: string) {
@@ -1758,15 +1784,34 @@ async function unlockGuid(
     run.archiveRows ?? [],
     run.config.profile.webUrl,
   );
+  if (holdsForVerification(run.migration)) {
+    if (job.ghesImportId !== guid || (run.prepareRetry && !run.prepareRetry.ownsClaim()))
+      throw new Error("GHES verification claim changed");
+    const events = saveVerificationHold(
+      job,
+      appliance.attempt,
+      run.config,
+      appliance.remoteArchivePath,
+      members,
+      grants,
+    );
+    run.sourceUnlockRequired = false; // Keep any source lock and its attribution for finalization.
+    for (const event of events) broadcastMigrationEvent(event.migrationId, event);
+    return true;
+  }
   updateGhesImportJobCheckpoint(job.id, "unlocking");
   announce(run, "unlocking", "Unlocking imported GHES repository");
   await appliance.commands.unlock(guid);
   await restoreTeamGrants(job, guid, grants, run.config, claims, run.signal, run.source.grantFetch);
   updateGhesImportJobCheckpoint(job.id, "succeeded");
+  return false;
 }
 
 /** Archives are only copies; failing to remove one does not change the import outcome. */
-async function removeArchives(appliance: Appliance, archivePath: string): Promise<void> {
+async function removeArchives(
+  appliance: Pick<Appliance, "ssh" | "remoteArchivePath">,
+  archivePath: string,
+): Promise<void> {
   await appliance.ssh.removeArchive(appliance.remoteArchivePath).catch(() => {});
   await rm(archivePath, { force: true }).catch(() => {});
 }
@@ -1878,7 +1923,7 @@ class SavedArchiveReview extends ReconciliationRequiredError {
 }
 
 /** Runs every phase from the saved checkpoint through unlock; each phase writes its own checkpoint. */
-async function importFromCheckpoint(run: StartedImport, opened: GhesImportJob): Promise<void> {
+async function importFromCheckpoint(run: StartedImport, opened: GhesImportJob) {
   let job = resolveResumePoint(run, opened);
   if (job.phase === "exporting") job = await awaitArchive(run);
   const archivePath = job.archivePath;
@@ -1909,9 +1954,10 @@ async function importFromCheckpoint(run: StartedImport, opened: GhesImportJob): 
     await applyMappings(run, appliance, archivePath, guid, job);
     job = await importArchive(run, appliance, job, guid);
   }
-  if (job.phase === "auditing") job = await auditImport(run, appliance, guid);
-  await unlockRepository(run, appliance, job, guid);
+  if (job.phase === "auditing") await auditImport(run, appliance, guid);
+  if (await unlockRepository(run, appliance, job, guid)) return true;
   await removeArchives(appliance, archivePath);
+  return false;
 }
 
 // ── Settlement ─────────────────────────────────────────────────────────────
@@ -2125,6 +2171,14 @@ async function execute(
   if (migration.sourceProvider !== source.provider) {
     throw new TypeError(`${source.displayName} GHES source adapter does not match the migration`);
   }
+  const held = getMigration(migration.id);
+  if (held?.state === "awaiting_verification") return held;
+  if (readVerification(migration.id))
+    return settled(
+      migration,
+      "reconciliation_required",
+      "The saved GHES verification requires administrator review.",
+    );
   const run: ImportRun = {
     migration,
     source,
@@ -2141,8 +2195,9 @@ async function execute(
     const started = startImport(run);
     const job = await openImportJob(started);
     if (job.phase === "succeeded") return await finishSucceededCheckpoint(started);
-    await importFromCheckpoint(started, job);
-    result = settled(migration, "succeeded");
+    result = (await importFromCheckpoint(started, job))
+      ? getMigration(migration.id)
+      : settled(migration, "succeeded");
   } catch (error) {
     result = await settleInterruptedImport(run, error);
   } finally {
@@ -2176,6 +2231,69 @@ async function completeGhesMigration(
   return result;
 }
 
+function verificationFailure(id: string) {
+  const job = getGhesImportJobByMigrationId(id);
+  if (job?.phase === "restoring_grants") return job.failureReason;
+  if (job?.phase === "unlocking")
+    return "GHES unlock outcome is unconfirmed. Review the saved import on the appliance.";
+  return "GHES verification could not start. Check the saved checkpoint and authorization.";
+}
+
+async function runApprovedUnlock(
+  migration: Migration,
+  options: GhesMigrationOptions,
+  source: ExporterGhesSourceAdapter,
+) {
+  const claims = options.claims!;
+  const signal = AbortSignal.any(claims.map((claim) => claim.signal));
+  const run: ImportRun = {
+    migration,
+    source,
+    emit: options.emit,
+    signal,
+    recovering: false,
+    worker: null,
+    ssh: null,
+    sourceUnlockRequired: false,
+  };
+  let result: Migration;
+  try {
+    const getConfig = () => source.getConfig(migration.targetProfileId, migration.sourceApiUrl);
+    const config = getConfig();
+    options.verification!(config, false, getConfig);
+    source.assertSource(migration);
+    const ssh = source.createSshClient(config);
+    run.ssh = ssh;
+    await ssh.connect(signal);
+    const { job, proof } = options.verification!(config, true, getConfig);
+    const commands = applianceCommands(ssh, config, job.id, proof.attempt, signal);
+    emitImportStep(run.emit, migration.id, "unlocking", "Unlocking verified GHES import");
+    signal.throwIfAborted();
+    await commands.unlock(proof.guid);
+    await restoreTeamGrants(
+      job,
+      proof.guid,
+      proof.grants,
+      config,
+      claims,
+      signal,
+      source.grantFetch,
+    );
+    updateGhesImportJobCheckpoint(job.id, "succeeded");
+    await removeArchives({ ssh, remoteArchivePath: proof.archive.remotePath }, proof.archive.path);
+    run.sourceUnlockRequired = job.sourceWasArchived === false;
+    result = settled(migration, "succeeded");
+  } catch {
+    result = settled(migration, "reconciliation_required", verificationFailure(migration.id));
+  } finally {
+    run.ssh?.disconnect();
+  }
+  result = (await releaseSourceLock(run, result))!;
+  return result.state === "succeeded" && claims.length === 1
+    ? completeGhesMigration(result, source, options.emit)
+    : result;
+}
+
 export async function runExporterGhesMigration(
   options: GhesMigrationOptions,
   source: ExporterGhesSourceAdapter,
@@ -2191,6 +2309,8 @@ export async function runExporterGhesMigration(
   if (migration?.targetPlatform !== "ghes" || migration.sourceProvider !== source.provider) {
     throw new TypeError(`Persisted ${source.displayName} GHES migration was not found`);
   }
+  if (options.verification && options.claims?.length)
+    return runApprovedUnlock(migration, options, source);
   if (options.claims)
     return runGroupedGhesImport(
       options.claims,

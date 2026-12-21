@@ -2,20 +2,23 @@
 	import { tick } from "svelte";
 	import { invalidateAll } from "$app/navigation";
 	import CompactButton from "$lib/components/CompactButton.svelte";
+	import VerificationReview from "$lib/components/migrate/VerificationReview.svelte";
 	import Octicon from "$lib/components/Octicon.svelte";
 	import { formatRepoSize } from "$lib/format";
 	import { type BatchImport, type BatchImportRepository, IMPORT_STEPS, importFailureMessage } from "$lib/migrate/batch-imports";
+	import { type VerificationReview as VerificationReceipt, verificationLabels } from "$lib/migrate/verification";
 	import AssignedReview from "../../new/AssignedReview.svelte";
 
 	import ImportActions from "./ImportActions.svelte";
 	import RunnerReleaseReview from "./RunnerReleaseReview.svelte";
 
-	let { entry, scoped = false }: { entry: BatchImport; scoped?: boolean } = $props();
+	let { entry, scoped = false, verification }: { entry: BatchImport; scoped?: boolean; verification?: VerificationReceipt } = $props();
 	type Filter = "All" | "Failed" | "Problems";
 	const statusColors = {
 		Waiting: "text-violet-400",
 		Running: "text-blue-400",
 		"Needs review": "text-orange-400",
+		"Awaiting verification": "text-orange-400",
 		"Needs an administrator": "text-red-400",
 		Succeeded: "text-green-400",
 		Failed: "text-red-400",
@@ -28,7 +31,7 @@
 	}
 
 	let openOverride = $state<boolean>();
-	const open = $derived(openOverride ?? ["Running", "Failed", "Needs review", "Needs an administrator", "Cancelled"].includes(entry.status));
+	const open = $derived(openOverride ?? ["Running", "Failed", "Needs review", "Awaiting verification", "Needs an administrator", "Cancelled"].includes(entry.status));
 	let selected = $state<Filter>();
 	let showAll = $state(false);
 	const all = $derived(entry.repositories);
@@ -41,6 +44,8 @@
 	const showActions = $derived(!needsAdmin && (entry.actions?.canRestart || entry.actions?.canCancel));
 	const visible = $derived(showAll ? results[filter] : results[filter].slice(0, 5));
 	const color = $derived(statusColors[entry.status]);
+	const status = $derived(verification?.status === "approved" || verification?.status === "unlocking"
+		? verificationLabels[verification.status] : entry.status);
 	const titleId = $props.id();
 	const binding = $derived(scoped ? entry.mappingReview?.archiveBinding : undefined);
 	let reviewing = $state<string>();
@@ -80,7 +85,7 @@
 				<Octicon name={open ? "chevron-down" : "chevron-right"} size={12} />
 				Import {entry.number}
 			</span>
-			<span class="rounded-full border border-current px-2 text-xs font-medium {color}">{entry.status}</span>
+			<span class="rounded-full border border-current px-2 text-xs font-medium {color}">{status}</span>
 			<span class={["text-xs text-gray-400 [overflow-wrap:anywhere]", { "basis-full": open }]}>
 				From {entry.projects.join(", ")} to {entry.targetOrganization}
 				<span aria-hidden="true"> · </span>
@@ -107,6 +112,9 @@
 	</button>
 
 	<div id={`${titleId}-body`} hidden={!open}>
+		{#if verification && all[0]}
+			<VerificationReview id={all[0].migrationId} review={verification} onOpen={() => (openOverride = true)} />
+		{/if}
 		{#if entry.status === "Waiting" && entry.waitsFor !== undefined}
 			<p class="border-t border-gray-700 px-4 py-3 text-sm text-gray-300 [overflow-wrap:anywhere]">
 				Starts when import {entry.waitsFor} finishes. {entry.host} runs one import at a time.
@@ -150,7 +158,7 @@
 		{/if}
 		{#if needsAdmin || entry.failures?.length || entry.mappingReview || entry.failureMessage || showActions}
 			<div class="space-y-2 border-t border-gray-700 px-4 py-3 text-sm [overflow-wrap:anywhere] {entry.status === "Failed" || needsAdmin ? "bg-red-500/10" : "bg-orange-500/10"}">
-				{#if entry.failureMessage}
+				{#if entry.failureMessage && !verification?.grantRestorationFailed}
 					<p class="flex gap-2"><Octicon name="alert" size={16} class="mt-0.5 shrink-0 {color}" /><span>{entry.failureMessage}</span></p>
 				{/if}
 				{#if needsAdmin && runnerReview}
