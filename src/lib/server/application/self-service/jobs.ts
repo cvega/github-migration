@@ -122,6 +122,7 @@ export const ownBatchSelection = z.strictObject({
     .min(1)
     .max(MAX_PROFILE_PLAN_REPOS),
   groupRepositories: z.boolean().optional(),
+  holdForVerification: z.boolean().optional(),
 });
 
 type ProjectSelection = z.infer<typeof ownBatchSelection>;
@@ -184,6 +185,7 @@ export function submitOwnBatch(
   const requests = resolveAssignedRepositories(userId, [selection]).map((request) => ({
     ...request,
     policyPeople,
+    holdForVerification: selection.holdForVerification,
   }));
   const batch = enqueueOwnedBatch(userId, requests, selection.groupRepositories, undefined, roles);
   recordAuditEvent({

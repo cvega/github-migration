@@ -24,10 +24,11 @@ import { profileDecisions } from "./profile-decisions";
 
 const assignedSelection = z.strictObject({
   projects: z
-    .array(ownBatchSelection.omit({ groupRepositories: true }))
+    .array(ownBatchSelection.omit({ groupRepositories: true, holdForVerification: true }))
     .min(1)
     .max(MAX_PROFILE_PLAN_REPOS),
   groupRepositories: z.boolean().optional(),
+  holdForVerification: z.boolean().optional(),
 });
 const launchInput = assignedSelection.extend({ reviewId: z.uuid().optional() });
 const previewInput = launchInput.extend({
@@ -36,11 +37,18 @@ const previewInput = launchInput.extend({
 });
 type Projects = z.infer<typeof assignedSelection>["projects"];
 
-function assignedScope(userId: string, projects: Projects) {
+function assignedScope(userId: string, projects: Projects, holdForVerification?: boolean) {
   const requests = resolveAssignedRepositories(userId, projects);
   const { sourceProvider, sourceApiUrl, targetProfileId, targetOrg } = requests[0]!;
   const items = requests.map(({ sourceRepo, targetRepo }) => ({ sourceRepo, targetRepo }));
-  const body = { sourceProvider, sourceApiUrl, targetProfileId, targetOrg, items };
+  const body = {
+    sourceProvider,
+    sourceApiUrl,
+    targetProfileId,
+    targetOrg,
+    items,
+    holdForVerification,
+  };
   if (!checkMigrationAdmission(body).admitted) throw new Error("Selection unavailable");
   const target = requireMigrationTargetProfile(targetProfileId);
   const runs = new Map(requests.map((r) => [r.sourceRepo, r.profileRunId]));
@@ -55,7 +63,12 @@ function assignedScope(userId: string, projects: Projects) {
       return run ? profiledExportBytes(provider, api, path, run) : null;
     },
     // Include the configured destination and each completed snapshot in the recheck.
-    binding: JSON.stringify([requests, target.platform, target.apiUrl]),
+    binding: JSON.stringify([
+      requests,
+      target.platform,
+      target.apiUrl,
+      holdForVerification ?? false,
+    ]),
   };
 }
 
@@ -142,7 +155,7 @@ export function checkedSelection(
   if (review && reviewId) throw new Error("Invalid review");
   function current() {
     result?.validate();
-    const scope = assignedScope(userId, projects);
+    const scope = assignedScope(userId, projects, input.holdForVerification);
     const { target, body, runs } = scope;
     const policy = target.platform === "ghes" && [
       peopleWhoLeftPolicy(target),
@@ -211,6 +224,7 @@ export async function assignedLaunch(
     }
     const requests = scope.requests.map((request) => ({
       ...request,
+      holdForVerification: scope.body.holdForVerification,
       policyPeople: policy?.policyPeople,
       assignedPeople: policy?.assignedPeople,
     }));
@@ -246,7 +260,7 @@ export async function assignedLaunch(
 
 export function assignedDryRunScope(userId: string, input: Record<string, unknown>) {
   const selection = assignedSelection.parse(input);
-  const scope = assignedScope(userId, selection.projects);
+  const scope = assignedScope(userId, selection.projects, selection.holdForVerification);
   return {
     ...scope,
     body: { ...scope.body, groupRepositories: selection.groupRepositories },

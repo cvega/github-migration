@@ -18,6 +18,7 @@ export interface BatchProject {
     sourceProvider: SourceProvider;
     visibility: Visibility;
     groupedImports: boolean;
+    verificationHold?: boolean;
     canMigrate: boolean;
   };
   namespace: string;

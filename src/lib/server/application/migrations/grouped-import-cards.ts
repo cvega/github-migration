@@ -51,6 +51,7 @@ function readHeads(batchId: string) {
 }
 
 function importStatus(members: Migration[]): BatchImport["status"] {
+  if (members.every((m) => m.state === "awaiting_verification")) return "Awaiting verification";
   if (members.every((m) => m.state === "succeeded")) return "Succeeded";
   if (members.some((m) => m.state === "reconciliation_required")) return "Needs review";
   if (members.some((m) => isExecutingMigrationState(m.state) || m.state === "cancelling"))
@@ -66,6 +67,7 @@ function repositoryStatus(
 ): BatchImportRepository["status"] {
   if (check?.missing) return "Missing from export";
   if (check) return check.problem ? "Failed" : "In export";
+  if (member.state === "awaiting_verification") return "Awaiting verification";
   if (member.state === "queued") return "Waiting";
   if (member.state === "succeeded") return "Succeeded";
   if (member.state === "cancelled") return "Cancelled";
@@ -74,14 +76,15 @@ function repositoryStatus(
 }
 
 function importSteps(status: BatchImport["status"], checked: boolean): BatchImport["steps"] {
-  const step = status === "Succeeded" ? "Complete" : "Pending";
+  const held = status === "Awaiting verification";
+  const step = status === "Succeeded" || held ? "Complete" : "Pending";
   return {
     Export: checked ? "Complete" : step,
     Check: checked ? "Failed" : step,
     Upload: step,
     Map: step,
     Import: step,
-    Unlock: step,
+    Unlock: held ? "Pending" : step,
   };
 }
 

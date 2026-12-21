@@ -99,6 +99,7 @@ export const savedDestinationSchema = z.object(destinationFields).required();
 export const createMigrationSchema = z
   .object({
     ...optionFields,
+    holdForVerification: z.boolean().optional(),
     sourceProvider: z.enum(SOURCE_PROVIDERS).optional(),
     sourceApiUrl: boundedString().optional(),
     sourceRepo: repository,
@@ -127,6 +128,7 @@ export const batchMigrationSchema = z
   .object({
     groupRepositories: z.boolean().optional(),
     ...optionFields,
+    holdForVerification: z.boolean().optional(),
     profileRunId: boundedString().optional(),
     sourceProvider: z.enum(SOURCE_PROVIDERS).optional(),
     sourceApiUrl: boundedString().optional(),

@@ -49,6 +49,7 @@
 		failed: "text-red-400",
 		cancelled: "text-gray-400",
 		reconciliation_required: "text-orange-300",
+		awaiting_verification: "text-orange-300",
 	};
 
 	const liveElapsed = $derived(

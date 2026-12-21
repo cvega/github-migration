@@ -27,13 +27,14 @@ const appliance = {
   mapping: "review",
   importing: "review",
   auditing: "guid",
+  awaiting_verification: "held",
   unlocking: "guid",
   restoring_grants: "review",
   succeeded: "guid",
   failed: "review",
   cancelled: "review",
   reconciliation_required: "review",
-} satisfies Record<GhesImportJobPhase, "exporter" | "guid" | "review">;
+} satisfies Record<GhesImportJobPhase, "exporter" | "guid" | "review" | "held">;
 
 function keysWithValue<T>(steps: Record<string, T>, value: T): string {
   return Object.entries(steps)

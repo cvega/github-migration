@@ -64,9 +64,9 @@ for (const width of [1440, 390]) {
 				if (refuse) return route.fulfill({ status: 400, json: { error: "Export size is unknown" } });
 				return route.fulfill({ json: { repositoryCount: count, imports: body.groupRepositories ? imports : [] } });
 			});
-			let launched: boolean | undefined;
+			let launched: { groupRepositories?: boolean; holdForVerification?: boolean } | undefined;
 			await page.route("**/api/migrate/batches", async route => {
-				launched = route.request().postDataJSON().groupRepositories;
+				launched = route.request().postDataJSON();
 				await route.fulfill({ status: 409, json: { error: "Fixture stopped launch" } });
 			});
 			await openWorkflow(page);
@@ -83,6 +83,9 @@ for (const width of [1440, 390]) {
 				await page.getByRole("button", { name: "Continue to readiness" }).click();
 			}
 			const grouping = page.getByRole("switch", { name: "Group repositories into shared imports" });
+			const hold = page.getByRole("checkbox", { name: "Hold destination for verification" });
+			await expect(hold).not.toBeChecked();
+			await expect(page.getByText(/destination unlocks automatically/)).toBeVisible();
 			const table = page.getByRole("table");
 			await expect(grouping).toBeChecked();
 			await expect(page.getByText(`${count} repositories in ${count / 50} ${count === 50 ? "import" : "imports"}`)).toBeVisible();
@@ -104,10 +107,20 @@ for (const width of [1440, 390]) {
 			await page.getByRole("button", { name: "Back", exact: true }).click();
 			await page.getByRole("button", { name: "Continue to readiness" }).click();
 			await expect(grouping).not.toBeChecked();
+			if (count === 50) {
+				const previewRequest = page.waitForRequest(request => request.url().endsWith("/batches/preview") &&
+					request.postDataJSON().holdForVerification === true);
+				await hold.press("Space");
+				expect((await previewRequest).postDataJSON()).toMatchObject({ groupRepositories: false, holdForVerification: true });
+				await expect(page.getByText(/destination stays locked until an administrator/)).toBeVisible();
+				await page.screenshot({ path: info.outputPath(`verification-readiness-${width}.png`), fullPage: true });
+			}
+			await expect(launch).toBeEnabled();
 			await launch.click();
 			await expect(page.getByRole("alert")).toContainText("Fixture stopped launch");
-			expect(launched).toBe(false);
-			await checkWizardDryRun(page, { repos, groupRepositories: false });
+			expect(launched?.groupRepositories).toBe(false);
+			expect(launched?.holdForVerification).toBe(count === 50 ? true : undefined);
+			await checkWizardDryRun(page, { repos, groupRepositories: false, ...(count === 50 && { holdForVerification: true }) });
 		});
 	}
 }

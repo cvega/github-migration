@@ -7,6 +7,9 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Migration } from "$lib/migrate/types";
+import { listAuditEvents } from "$lib/server/core/auth/audit";
+import { authStore } from "$lib/server/core/auth/schema";
+import { createUser } from "$lib/server/core/auth/users";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { KnownFailure } from "$lib/server/core/known-failure";
 import { mappingKey } from "$lib/source/mapping-key";
@@ -16,13 +19,29 @@ import {
   getGhesImportJobByMigrationId,
   insertGhesImportJob,
 } from "../database/import-jobs";
-import { insertMigration, resetMigration, updateMigrationState } from "../database/migrations";
+import {
+  getMigration,
+  insertMigration,
+  isGhesSlotHeld,
+  resetMigration,
+  updateMigrationState,
+} from "../database/migrations";
 import { emptyGitLabRoles } from "../database/saved-destination.fixture";
-import { migrateStore } from "../database/schema";
+import { migrateStore, pruneTerminalMigrationHistory } from "../database/schema";
+import {
+  approveVerification,
+  claimVerificationSend,
+  readVerification,
+  verificationReview,
+} from "../database/verification-hold";
 import { exporterHostOverride } from "../exporters/source-host";
 import { ExporterOwnershipError, type ExporterWorker } from "../exporters/worker";
-import { confirmRestart } from "../manager";
+import { cancel, confirmRestart, restart } from "../manager";
+import { activeMigrationRuns } from "../runs/active";
+import { settleGroup } from "../runs/grouped-dispatch";
+import { claimNextGroupedImport } from "../runs/queue";
 import { MigrationRetired } from "../runs/retirement";
+import { recoverInterruptedMigrations } from "../runs/startup-recovery";
 import { importedRepository, privateArchive } from "./archive.fixture";
 import {
   type ExporterGhesSourceAdapter,
@@ -881,8 +900,201 @@ describe("GHES import uncertain writes and reconciliation", () => {
     expect(imports).toBe(1);
   });
 
+  test("holds an audited import and its owned source lock across recovery", async () => {
+    const database = join(scratch, "held.db");
+    closeStore();
+    initStore(database, [migrateStore]);
+    const h = harness("verification", { holdForVerification: true });
+    withSourceUnlock(h);
+    expect((await h.run()).state).toBe("awaiting_verification");
+    expect(job(h)).toMatchObject({
+      phase: "awaiting_verification",
+      ghesImportId: GUID,
+      archivePath: h.archivePath,
+      sourceWasArchived: false,
+    });
+    expect(existsSync(h.archivePath)).toBe(true);
+    expect(isGhesSlotHeld()).toBe(false);
+    expect(cancel(h.record.id)).toBe(false);
+    expect(() => restart(h.record.id, {})).toThrow("awaiting_verification");
+    expect(() => confirmRestart(h.record.id, "target/project")).toThrow("awaiting_verification");
+
+    const calls = [...h.calls];
+    closeStore();
+    initStore(database, [migrateStore]);
+    recoverInterruptedMigrations(getDb());
+    expect(pruneTerminalMigrationHistory(getDb(), { nowMs: Date.now() + 200 * 86_400_000 })).toBe(
+      0,
+    );
+    expect(getMigration(h.record.id)?.state).toBe("awaiting_verification");
+    expect((await h.resume()).state).toBe("awaiting_verification");
+    expect((await h.run()).state).toBe("awaiting_verification");
+    expect(h.calls).toEqual(calls);
+    expect(calls.some((call) => /ssh\.(unlock|removeArchive)|source\.unlock/.test(call))).toBe(
+      false,
+    );
+  });
+
+  test.each([
+    "success",
+    "lost direct",
+    "lost runner",
+    "changed target",
+    "revoked approver",
+  ] as const)("approved verification finalizes the exact checkpoint: %s", async (scenario) => {
+    const database = join(scratch, "approved.db");
+    closeStore();
+    initStore(database, [migrateStore, authStore]);
+    const h = harness("approved", { holdForVerification: true });
+    withSourceUnlock(h);
+    const config = h.source.getConfig("ghes", "");
+    config.profile.id = h.record.targetProfileId;
+    Object.assign(config, {
+      sshHost: "ghes.example",
+      sshPort: 122,
+      sshHostFingerprint: "pinned",
+      remoteDirectory: "/remote",
+    });
+    h.source.getConfig = () => config;
+    expect((await h.run()).state).toBe("awaiting_verification");
+    const { user } = await createUser({
+      username: "approver",
+      password: "fixture-password",
+      role: "admin",
+    });
+    const saved = readVerification(h.record.id)!;
+    expect(verificationReview(saved, false)).toMatchObject({
+      status: "awaiting_verification",
+      guid: GUID,
+      token: null,
+      approval: null,
+    });
+    expect(JSON.stringify(verificationReview(saved, true))).not.toContain(h.archivePath);
+
+    const approve = () =>
+      approveVerification(
+        h.record.id,
+        saved.token,
+        user.id,
+        () => config,
+        () => true,
+      );
+    expect(
+      approveVerification(
+        h.record.id,
+        "stale-token",
+        user.id,
+        () => config,
+        () => true,
+      ),
+    ).toBe(false);
+    expect(approve()).toBe(true);
+    expect(approve()).toBe(false);
+    expect(listAuditEvents()).toMatchObject([
+      { action: "migration.verification.approved", actorUsername: user.username },
+    ]);
+
+    closeStore();
+    initStore(database, [migrateStore, authStore]);
+    expect(readVerification(h.record.id)?.approval?.actorUserId).toBe(user.id);
+    const claims = claimNextGroupedImport()!;
+    const state = scenario === "success" ? "succeeded" : "reconciliation_required";
+    const lost = scenario.startsWith("lost");
+    let unlocks = 0;
+    const original = h.ssh.unlock;
+    const connect = h.ssh.connect;
+    h.ssh.connect = async (signal) => {
+      await connect(signal);
+      if (scenario === "changed target")
+        h.source.getConfig = () => ({ ...config, sshHostFingerprint: "different" });
+      if (scenario === "revoked approver")
+        getDb().run("UPDATE app_users SET is_active = 0 WHERE id = ?", [user.id]);
+    };
+    h.ssh.unlock = async (guid) => {
+      expect(guid).toBe(GUID);
+      unlocks++;
+      await original(guid);
+      if (scenario === "lost direct") throw new Error("private transport error");
+      return EMPTY;
+    };
+    const socket = process.env.GHES_RUNNER_SOCKET;
+    const pair = process.env.GHES_RUNNER_PAIR_ID;
+    const unix = join(scratch, "verification.sock");
+    const server =
+      scenario === "lost runner"
+        ? Bun.serve({
+            unix,
+            async fetch(request) {
+              expect(await request.json()).toMatchObject({
+                action: "submit",
+                operation: { command: "unlock", guid: GUID },
+              });
+              expect(readVerification(h.record.id)?.row.runner_binding).toEqual(expect.any(String));
+              unlocks++;
+              return Response.json({ error: "lost acknowledgement" }, { status: 503 });
+            },
+          })
+        : null;
+    if (server) {
+      process.env.GHES_RUNNER_SOCKET = unix;
+      process.env.GHES_RUNNER_PAIR_ID = crypto.randomUUID();
+    }
+    try {
+      const result = await runExporterGhesMigration(
+        {
+          id: h.record.id,
+          sourceProvider: "gitlab",
+          claims,
+          emit: () => {},
+          verification: (settings, send, current) =>
+            claimVerificationSend(h.record.id, claims, settings, () => true, send, current),
+        },
+        h.source,
+      );
+      expect(result.state).toBe(state);
+      if (!lost) settleGroup(claims, result, true);
+    } finally {
+      for (const c of claims) activeMigrationRuns.finish(c.id, c.token);
+      if (server) {
+        await server.stop(true);
+        if (socket === undefined) delete process.env.GHES_RUNNER_SOCKET;
+        else process.env.GHES_RUNNER_SOCKET = socket;
+        if (pair === undefined) delete process.env.GHES_RUNNER_PAIR_ID;
+        else process.env.GHES_RUNNER_PAIR_ID = pair;
+      }
+    }
+
+    closeStore();
+    initStore(database, [migrateStore, authStore]);
+    expect(getMigration(h.record.id)?.state).toBe(state);
+    expect(claimNextGroupedImport()).toBeNull();
+    if (lost) expect((await h.resume()).state).toBe("reconciliation_required");
+    expect(unlocks).toBe(scenario === "success" || lost ? 1 : 0);
+    expect(h.calls.filter((call) => call.startsWith("ssh.import"))).toHaveLength(1);
+    expect(h.calls.includes("source.unlock")).toBe(scenario === "success");
+    expect(existsSync(h.archivePath)).toBe(scenario !== "success");
+  });
+
+  test.each(["slot_attempt", "ghes_import_id"])(
+    "cannot hold a changed %s after readback",
+    async (column) => {
+      const h = harness("stale-verification", { holdForVerification: true });
+      const read = h.source.readImportedRepository!;
+      h.source.readImportedRepository = async (...args) => {
+        getDb().run(
+          `UPDATE ghes_import_jobs SET ${column} = 'another-attempt' WHERE migration_id = ?`,
+          [h.record.id],
+        );
+        return read(...args);
+      };
+      expect((await h.run()).state).toBe("reconciliation_required");
+      expect(job(h)?.phase).toBe("auditing");
+      expect(h.calls.some((call) => /ssh\.(unlock|removeArchive)/.test(call))).toBe(false);
+    },
+  );
+
   test("an audit that reports failed records requires reconciliation at auditing", async () => {
-    const h = harness("audit-failures");
+    const h = harness("audit-failures", { holdForVerification: true });
     h.ssh.auditFailures = async () => ({
       stdout:
         "model_name,source_url,target_url,state\nuser,https://a,https://b,failed\nteam,https://c,https://d,failed\n",

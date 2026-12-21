@@ -7,6 +7,7 @@
 	import ErrorDetail from "$lib/components/ErrorDetail.svelte";
 	import MigrationForm from "$lib/components/migrate/MigrationForm.svelte";
 	import MigrationProgress from "$lib/components/migrate/MigrationProgress.svelte";
+	import VerificationReview from "$lib/components/migrate/VerificationReview.svelte";
 	import VisibilityField from "$lib/components/migrate/VisibilityField.svelte";
 	import Octicon from "$lib/components/Octicon.svelte";
 	import { formatDateTime, formatElapsed, formatRepoSize } from "$lib/format";
@@ -132,6 +133,12 @@
 			</div>
 		</div>
 	</section>
+
+	{#if data.verification}
+		{#key migration.id}
+			<VerificationReview id={migration.id} review={data.verification} />
+		{/key}
+	{/if}
 
 	{#if data.archiveReview}
 		<section aria-label="Archive identity decisions" class="space-y-3 rounded-md border border-amber-700 p-4 text-sm">

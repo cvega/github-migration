@@ -19,6 +19,7 @@
 		PaginatedResult,
 		Snapshot,
 	} from "$lib/migrate/types";
+	import { awaitingVerificationCount } from "$lib/migrate/verification";
 	import { isActiveMigrationState } from "$lib/migration-state";
 	import { getTargetPlatformPresentation } from "$lib/migration-target";
 	import { sourceEditionLabel } from "$lib/source/editions";
@@ -125,6 +126,9 @@
 				style: "text-orange-400",
 				icon: "alert",
 			};
+		}
+		if (awaitingVerificationCount(batch) > 0) {
+			return { label: STATE_LABELS.awaiting_verification, style: "text-orange-400", icon: "hourglass" };
 		}
 		if (batch.failedCount > 0 && batch.succeededCount > 0) {
 			return {
@@ -263,6 +267,7 @@
 	{#snippet batchCard(batch: BatchListItem)}
 		{@const badge = batchStateBadge(batch)}
 		{@const route = batchRoute(batch)}
+		{@const heldCount = awaitingVerificationCount(batch)}
 		{@const donePct = Math.round(pctOf(batch.succeededCount, batch.totalCount))}
 		<div
 			class="relative block overflow-hidden border-b border-gray-700 bg-gray-950/40 transition-colors last:border-b-0 hover:bg-gray-900/60"
@@ -316,6 +321,7 @@
 							{#if batch.cancellingCount > 0}<span class="text-cyan-400">{batch.cancellingCount} {STATE_LABELS.cancelling.toLowerCase()}</span>{/if}
 							{#if batch.pendingCount > 0}<span class="text-yellow-400">{batch.pendingCount} {STATE_LABELS.pending.toLowerCase()}</span>{/if}
 							{#if batch.queuedCount > 0}<span class="text-violet-400">{batch.queuedCount} {STATE_LABELS.queued.toLowerCase()}</span>{/if}
+							{#if heldCount > 0}<span class="text-orange-400">{heldCount} awaiting verification</span>{/if}
 							{#if batch.failedCount > 0}<span class="text-red-400">{batch.failedCount} failed</span>{/if}
 							{#if batch.cancelledCount > 0}<span class="text-gray-400">{batch.cancelledCount} cancelled</span>{/if}
 							{#if batch.reconciliationRequiredCount > 0}<span class="text-orange-400">{batch.reconciliationRequiredCount} to review</span>{/if}

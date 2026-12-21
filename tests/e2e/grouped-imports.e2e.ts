@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { expect, type Page, test } from "@playwright/test";
 import { parse, stringify } from "devalue";
 import type { ApplianceWait, BatchImport, BatchImportRepository } from "../../src/lib/migrate/batch-imports";
+import type { VerificationReview } from "../../src/lib/migrate/verification";
 import type { BatchSummary, Migration } from "../../src/lib/migrate/types";
 import { longDestination, seedRunnerRelease } from "../../src/lib/server/migrate/database/runner-acknowledgement.fixture";
 
@@ -57,7 +58,7 @@ const review = {
 const running = makeImport(3, "Running", { ...uploaded, Map: "Complete", Import: "Running" }, "Importing");
 const waiting = { ...makeImport(4, "Waiting", pending, "Waiting"), waitsFor: 3 };
 
-async function showImports(page: Page, imports: BatchImport[], reviewOnly = false, scoped = false, batch: Partial<BatchSummary> = {}, wait?: () => ApplianceWait | null) {
+async function showImports(page: Page, imports: BatchImport[], reviewOnly = false, scoped = false, batch: Partial<BatchSummary> = {}, wait?: () => ApplianceWait | null, verification?: () => VerificationReview) {
 	const hydrated = page.waitForRequest("**/api/rate-limits");
 	await page.goto("/migrate");
 	await hydrated;
@@ -73,8 +74,20 @@ async function showImports(page: Page, imports: BatchImport[], reviewOnly = fals
 			batch: BatchSummary;
 			imports?: BatchImport[];
 			mappingReviews?: BatchImport[];
+			verificationReviews?: Record<string, VerificationReview>;
 		} = parse(JSON.stringify(node.data));
 		data.scoped = scoped;
+		if (verification) {
+			const member = imports[0]?.repositories[0]?.migrationId ?? data.migrations.data[0]!.id;
+			const receipt = verification();
+			data.verificationReviews = { [member]: receipt };
+			if (!imports.length) {
+				data.migrations.data = data.migrations.data.slice(0, 1).map(row => ({
+					...row, state: "awaiting_verification", failureReason: null,
+					targetOrg: receipt.target.organization, targetRepo: receipt.target.repositories[0]!,
+				}));
+			}
+		}
 		if (wait) data.applianceWait = wait();
 		if (reviewOnly) data.mappingReviews = imports;
 		else if (imports.length) data.imports = imports;
@@ -465,5 +478,107 @@ for (const width of [390, 1440]) {
 		await (await refreshed).finished();
 		await expect(dialog).toBeHidden();
 		expect(cancelled).toBe(true);
+	});
+}
+
+for (const width of [1440, 390]) {
+	test(`verification evidence and keyboard approval at ${width}px`, async ({ page }, info) => {
+		await page.setViewportSize({ width, height: 900 });
+		const held = makeImport(1, "Awaiting verification", { ...uploaded, Map: "Complete", Import: "Complete" }, "Awaiting verification");
+		const longDestination = "platform-permissions-and-shared-developer-infrastructure-for-enterprise-deployments";
+		const token = "a".repeat(64);
+		const receipt: VerificationReview = {
+			status: "awaiting_verification", guid: "verification-test-guid", checkedAt: "2026-12-10T00:00:00Z",
+			target: { host, organization, repositories: [longDestination, "service-api", "release-pipeline"] },
+			audit: { failedRecords: 0, checkedTeams: true },
+			pendingGrants: [{ repository: longDestination, team: "platform-operations", permission: "push" }],
+			approval: null, token,
+		};
+		held.repositories = held.repositories.slice(0, receipt.target.repositories.length).map((repository, index) => ({
+			...repository, target: `${organization}/${receipt.target.repositories[index]}`,
+		}));
+		let stale = true;
+		await page.route("**/api/migrate/*/verification", route => {
+			expect(route.request().method()).toBe("POST");
+			expect(route.request().postDataJSON()).toEqual({ token });
+			if (stale) return route.fulfill({ status: 409, json: { message: "Verification approval is no longer available. Reload the import." } });
+			receipt.status = "approved";
+			receipt.token = null;
+			receipt.approval = { actorUserId: "e2e-admin", approvedAt: receipt.checkedAt };
+			return route.fulfill({ status: 202, json: { queued: true } });
+		});
+		await showImports(page, [held], false, false, {
+			totalCount: held.repositories.length, failedCount: 0, queuedCount: 0, succeededCount: 0,
+		}, undefined, () => receipt);
+		const trigger = page.getByRole("button", { name: "Unlock repositories" });
+		await expect(trigger).toBeVisible();
+		await expect(page.getByText("Import audit passed", { exact: false })).toBeVisible();
+		await expect(page.getByText("Team grants pending after unlock")).toBeVisible();
+		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+		await page.screenshot({ path: info.outputPath(`verification-held-${width}.png`), fullPage: true });
+		await trigger.press("Enter");
+		const dialog = page.getByRole("dialog", { name: "Unlock repositories?" });
+		const confirm = dialog.getByRole("button", { name: "Unlock repositories" });
+		await expect(confirm).toBeDisabled();
+		await expect(dialog.getByRole("listitem")).toHaveText(receipt.target.repositories.map(name => `${organization}/${name}`));
+		await dialog.getByRole("textbox").fill("unlock");
+		await page.screenshot({ path: info.outputPath(`verification-confirmation-${width}.png`) });
+		await confirm.press("Enter");
+		await expect(dialog.getByRole("alert")).toContainText("Verification approval is no longer available");
+		await expect(confirm).toBeDisabled();
+		await dialog.getByRole("textbox").press("Escape");
+		await expect(trigger).toBeFocused();
+		await expect(trigger).toHaveAttribute("aria-expanded", "false");
+		stale = false;
+		await trigger.press("Enter");
+		await dialog.getByRole("textbox").fill("unlock");
+		await confirm.press("Enter");
+		await expect(dialog).toHaveCount(0);
+		const queued = page.getByRole("heading", { name: "Unlock approved and queued" });
+		await expect(queued).toBeFocused();
+		await expect(page.getByText(/Unlock approved by e2e-admin/)).toBeVisible();
+
+		// A scoped receipt contains only the repositories and grants visible to the operator.
+		receipt.status = "awaiting_verification";
+		receipt.approval = null;
+		receipt.target.repositories = [longDestination];
+		await showImports(page, [], false, true, {
+			totalCount: 1, failedCount: 0, queuedCount: 0, succeededCount: 0,
+		}, undefined, () => receipt);
+		await expect(page.getByRole("heading", { name: "Awaiting verification" })).toBeVisible();
+		await expect(page.getByRole("region", { name: "Awaiting verification" })
+			.getByText(`${organization}/${longDestination}`, { exact: true })).toBeVisible();
+		await expect(page.getByText("release-pipeline", { exact: false })).toHaveCount(0);
+		await expect(page.getByRole("button", { name: "Unlock repositories" })).toHaveCount(0);
+		await page.screenshot({ path: info.outputPath(`verification-assigned-${width}.png`), fullPage: true });
+
+		// A standalone migration shows the passed audit separately from a failed grant restoration.
+		await page.route("**/migrate/seed-e2e-bitbucket-failed/__data.json*", async route => {
+			const response = await route.fetch();
+			const payload = await response.json();
+			const node = payload.nodes.at(-1);
+			const data = parse(JSON.stringify(node.data));
+			data.migration.state = "reconciliation_required";
+			data.migration.targetOrg = organization;
+			data.migration.targetRepo = longDestination;
+			data.verification = { ...receipt, status: "reconciliation_required", grantRestorationFailed: true };
+			data.manualReview = true;
+			data.events = [{
+				migrationId: data.migration.id, eventType: "step", phase: "IMPORTING_METADATA",
+				payload: { message: "GHES import audit passed" }, createdAt: receipt.checkedAt,
+			}, {
+				migrationId: data.migration.id, eventType: "step", phase: null,
+				payload: { executorPhase: "unlocking", message: "Unlocking verified GHES import" },
+				createdAt: receipt.checkedAt,
+			}];
+			node.data = JSON.parse(stringify(data));
+			await route.fulfill({ response, json: payload });
+		});
+		await page.locator('a[href="/migrate/seed-e2e-bitbucket-failed"]').click();
+		await expect(page.getByText("Import audit passed", { exact: false })).toBeVisible();
+		await expect(page.getByText("Team grant restoration failed after unlock", { exact: false })).toBeVisible();
+		await expect(page.getByRole("button", { name: "Unlock repositories" })).toHaveCount(0);
+		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+		await page.screenshot({ path: info.outputPath(`verification-grant-failure-${width}.png`), fullPage: true });
 	});
 }

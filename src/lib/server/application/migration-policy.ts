@@ -15,8 +15,6 @@ import { getMigrationCapability } from "./capabilities";
 import { type OperationResult, operationResult } from "./operation-result";
 import { parseJsonBody } from "./request-body";
 
-type AuthCredentials = CredentialScopeInput;
-
 type BodyValidator<T> = (
   data: Record<string, unknown>,
 ) => { ok: true; value: T } | { ok: false; error: string };
@@ -36,17 +34,13 @@ export async function parseValidatedBody<T>(
   return { body: result.value };
 }
 
-export async function parseAuthenticatedBody<T extends AuthCredentials>(
-  request: Request,
-  validate: BodyValidator<T>,
-): Promise<{ body: T } | { failure: OperationResult<{ error: string }> }> {
-  const parsed = await parseValidatedBody(request, validate);
-  if ("failure" in parsed) return parsed;
-  const admission = checkMigrationAdmission(parsed.body);
-  if (!admission.admitted) {
-    return { failure: operationResult({ error: admission.message }, { status: 400 }) };
-  }
-  return parsed;
+export function rejectUnauthenticatedHold(locals: App.Locals, hold: unknown) {
+  if (hold === true && (!locals?.authEnabled || !locals.user))
+    return operationResult(
+      { error: "Sign in to request a destination verification hold." },
+      { status: 403 },
+    );
+  return null;
 }
 
 /** Why a migration or batch was not admitted; each cause is one named rule below. */
@@ -55,6 +49,7 @@ type AdmissionCause =
   | "source-url-invalid"
   | "source-tls-not-allowed"
   | "route-not-ready"
+  | "target-option-unsupported"
   | "credential-scope";
 
 type MigrationAdmission =
@@ -111,7 +106,10 @@ function routeReadiness(request: ResolvedAdmissionRequest): Rejection | null {
   const capability = getMigrationCapability(request.provider, request.targetProfileId ?? "ghec", {
     sourceApiUrl: request.sourceApiUrl,
   });
-  if (capability.status === "ready") return null;
+  if (capability.status === "ready")
+    return request.input.holdForVerification && capability.targetPlatform !== "ghes"
+      ? rejection("target-option-unsupported", "Verification hold requires a GHES destination")
+      : null;
   return rejection(
     "route-not-ready",
     capability.reasons[0]?.message ?? "Migration path is not available",

@@ -10,6 +10,7 @@
 		submitLabel,
 		cancelLabel = "Cancel",
 		submitting,
+		confirmDisabled = false,
 		error,
 		inputId = "confirm-action",
 		tone = "danger",
@@ -23,6 +24,7 @@
 		submitLabel: string;
 		cancelLabel?: string;
 		submitting: boolean;
+		confirmDisabled?: boolean;
 		error: string;
 		inputId?: string;
 		tone?: "danger" | "warning";
@@ -111,7 +113,7 @@
 			</div>
 		{/if}
 
-		<div class="flex items-center justify-end gap-3 border-t border-gray-700 pt-4">
+		<div class="flex flex-wrap items-center justify-end gap-3 border-t border-gray-700 pt-4">
 			<button
 				type="button"
 				onclick={(event) => event.currentTarget.closest("dialog")?.close()}
@@ -122,7 +124,7 @@
 			</button>
 			<button
 				type="button"
-				disabled={submitting || !confirmed}
+				disabled={submitting || confirmDisabled || !confirmed}
 				onclick={onConfirm}
 				class="flex items-center gap-1.5 rounded-md px-5 py-2 text-sm font-medium text-white transition-colors disabled:cursor-not-allowed disabled:opacity-50 {accent.button}"
 			>

@@ -1,7 +1,13 @@
 import type { Migration, MigrationEvent } from "$lib/migrate/types";
 
-export function eventChangesBatchSummary(event: Pick<MigrationEvent, "eventType">): boolean {
-  return event.eventType === "complete" || event.eventType === "failure";
+export function eventChangesBatchSummary(event: MigrationEvent): boolean {
+  return (
+    event.eventType === "complete" ||
+    event.eventType === "failure" ||
+    (event.eventType === "step" &&
+      (event.payload.executorPhase === "awaiting_verification" ||
+        event.payload.executorPhase === "unlocking"))
+  );
 }
 
 export function patchMigrationFromEvent(migration: Migration, event: MigrationEvent): Migration {

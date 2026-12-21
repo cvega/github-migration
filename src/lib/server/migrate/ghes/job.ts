@@ -9,6 +9,7 @@ export const GHES_IMPORT_JOB_PHASES = [
   "mapping_review",
   "importing",
   "auditing",
+  "awaiting_verification",
   "unlocking",
   "restoring_grants",
   "succeeded",
@@ -23,6 +24,7 @@ export interface GhesImportJob {
   id: string;
   migrationId: string;
   requiresIdentityAudit?: true;
+  verificationMappingSha256?: string;
   phase: GhesImportJobPhase;
   exporterJobId: string | null;
   archivePath: string | null;

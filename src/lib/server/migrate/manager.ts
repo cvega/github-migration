@@ -73,7 +73,7 @@ import {
   insertLifecycleStep,
 } from "./runs/events";
 import { createMigrationRunFinisher } from "./runs/finish";
-import { launchGroupedImport } from "./runs/grouped-dispatch";
+import { authorizeVerificationMember, launchGroupedImport } from "./runs/grouped-dispatch";
 import {
   authorizeGroupedMember,
   drainMigrationQueue,
@@ -157,7 +157,12 @@ function ownedRequest(migration: Migration): CreateMigrationRequest {
     policyPeople: saved?.policyPeople,
     assignedPeople: saved?.assignedPeople,
     targetRepoVisibility: saved?.targetRepoVisibility,
+    holdForVerification: saved?.holdForVerification,
   };
+}
+
+export function authorizeHeldMigration(member: Migration) {
+  return authorizeVerificationMember(member, ownedRequest);
 }
 
 function requireCurrentArchiveScope(migration: Migration) {
@@ -262,10 +267,15 @@ function launchRecoveredPipeline(stored: Migration): boolean {
 }
 
 function requireStartRoute(
-  request: Pick<CreateMigrationRequest, "sourceProvider" | "sourceApiUrl" | "targetProfileId">,
+  request: Pick<
+    CreateMigrationRequest,
+    "sourceProvider" | "sourceApiUrl" | "targetProfileId" | "holdForVerification"
+  >,
 ) {
   const sourceProvider = request.sourceProvider ?? "github";
   const target = requireMigrationTargetProfile(request.targetProfileId);
+  if (request.holdForVerification && target.platform !== "ghes")
+    throw new TypeError("Verification hold requires a GHES destination");
   if (!supportsMigrationTarget(sourceProvider, target.platform)) {
     throw new TypeError(
       `${getSourceProviderAdapter(sourceProvider).displayName} cannot target ${target.platform.toUpperCase()}`,
@@ -304,6 +314,7 @@ function enqueueOwnedMember(
   const migration = newMigration(input, batchId);
   migration.ownerUserId = ownerUserId;
   const request = ownedRequest(migration);
+  request.holdForVerification = input.holdForVerification;
   request.policyPeople = input.policyPeople;
   request.assignedPeople = input.assignedPeople;
   if (shared) request.profileRunId = input.profileRunId;
@@ -333,6 +344,8 @@ export function enqueueOwnedBatch(
   requireAdmission();
   const first = requests[0];
   if (!ownerUserId || !first) throw new Error("Empty operator batch");
+  if (requests.some((input) => !!input.holdForVerification !== !!first.holdForVerification))
+    throw new TypeError("Batch members must use the same verification hold policy");
   const batchId = Bun.randomUUIDv7();
   const { target, sourceApiUrl } = requireStartRoute(first);
   const { queued, shared } = getDb()

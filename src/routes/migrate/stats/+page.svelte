@@ -61,6 +61,11 @@
 		queued: { label: STATE_LABELS.queued, icon: 'hourglass', text: 'text-violet-400' },
 		failed: { label: STATE_LABELS.failed, icon: 'x-circle-fill', text: 'text-red-400' },
 		cancelled: { label: STATE_LABELS.cancelled, icon: 'skip', text: 'text-gray-400' },
+		awaiting_verification: {
+			label: STATE_LABELS.awaiting_verification,
+			icon: 'hourglass',
+			text: 'text-orange-300',
+		},
 		reconciliation_required: {
 			label: STATE_LABELS.reconciliation_required,
 			icon: 'alert',
@@ -76,6 +81,7 @@
 		'queued',
 		'failed',
 		'reconciliation_required',
+		'awaiting_verification',
 		'cancelled',
 	];
 

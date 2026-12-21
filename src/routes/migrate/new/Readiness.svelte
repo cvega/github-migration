@@ -3,6 +3,7 @@
 	import { describeRequestFailure, readApiErrorReason } from "$lib/api-error";
 	import Octicon from "$lib/components/Octicon.svelte";
 	import { type BatchImportPreview, shareMessages } from "$lib/migrate/batch-import-preview";
+	import { destinationUnlockMessage } from "$lib/migrate/verification";
 	import { visibilityLabel } from "$lib/repository-visibility";
 	import { getSourceProviderAdapter } from "$lib/source-provider";
 	import AssignedReview, { type ReviewedPreview } from "./AssignedReview.svelte";
@@ -221,6 +222,15 @@
 					</div>
 				</div>
 				{#if visibility}<p class="mt-4 text-sm text-gray-400">Visibility: <span class="text-gray-100">{visibilityLabel(visibility)}</span></p>{/if}
+				{#if controller.supportsVerificationHold}
+					{@const description = "destination-unlock-preview"}
+					<label class="mt-4 flex w-fit items-start gap-2 text-sm font-medium text-gray-100">
+						<input type="checkbox" class="mt-1 size-4" bind:checked={controller.holdForVerification}
+							aria-describedby={description} disabled={controller.submitting || controller.checking} />
+						Hold destination for verification
+					</label>
+					<p id={description} class="mt-1 text-sm text-gray-400">{destinationUnlockMessage(controller.holdForVerification)}</p>
+				{/if}
 			</section>
 
 			{#if request && controller.mode === "batch" && !blocked && (!controller.assignedProjects || controller.assignedPath?.groupedImports)}

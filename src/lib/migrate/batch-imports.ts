@@ -4,6 +4,7 @@ type ImportStatus =
   | "Waiting"
   | "Running"
   | "Needs review"
+  | "Awaiting verification"
   | "Needs an administrator"
   | "Succeeded"
   | "Failed"
@@ -28,6 +29,7 @@ export type BatchImportRepository = {
     | "Running"
     | "Cancelled"
     | "Importing"
+    | "Awaiting verification"
     | "Succeeded"
     | "Missing from export"
     | "Failed";

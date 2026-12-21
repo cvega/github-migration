@@ -56,7 +56,8 @@ export type MigrationState =
   | "succeeded"
   | "failed"
   | "cancelled"
-  | "reconciliation_required";
+  | "reconciliation_required"
+  | "awaiting_verification";
 
 export type PipelineStep =
   | "preflight"
@@ -445,6 +446,7 @@ export interface MigrationOptions {
 }
 
 export interface CreateMigrationRequest extends MigrationOptions {
+  holdForVerification?: boolean;
   assignedPeople?: [string, string][];
   policyPeople?: [string, string][];
   profileRunId?: string;
@@ -470,6 +472,7 @@ interface BatchMigrationItem {
 }
 
 export interface BatchMigrationRequest extends MigrationOptions {
+  holdForVerification?: boolean;
   policyPeople?: [string, string][];
   groupRepositories?: boolean;
   profileRunId?: string;

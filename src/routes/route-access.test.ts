@@ -30,6 +30,7 @@ const routes: Record<string, Record<string, Access>> = {
   "api/migrate/[id]/archive-review/+server.ts": { POST: "operator" },
   "api/migrate/[id]/confirm-restart/+server.ts": { POST: "admin" },
   "api/migrate/[id]/events/+server.ts": { GET: "operator" },
+  "api/migrate/[id]/verification/+server.ts": { GET: "operator", POST: "admin" },
   "api/migrate/[id]/restart/+server.ts": { POST: "operator" },
   "api/migrate/activity/+server.ts": { GET: "admin" },
   "api/migrate/batches/+server.ts": { GET: "admin", POST: "operator" },

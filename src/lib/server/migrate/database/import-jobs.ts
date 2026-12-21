@@ -3,7 +3,7 @@ import { getDb, lenientText, parseIdentifiedRow } from "$lib/server/core/db";
 import { type GhesImportJob, type GhesImportJobPhase, isGhesImportJobPhase } from "../ghes/job";
 
 const IMPORT_JOB_COLS = `id, migration_id, phase, exporter_job_id, archive_path,
-	archive_sha256, ghes_import_id, source_was_archived, failure_reason, created_at, updated_at, requires_identity_audit`;
+	archive_sha256, ghes_import_id, source_was_archived, failure_reason, created_at, updated_at, requires_identity_audit, verification_mapping_sha256`;
 
 /** Columns in the order they are checked, so the first failure keeps its established name. */
 const importJobRow = z.object({
@@ -22,12 +22,16 @@ const importJobRow = z.object({
     .transform((value) => (value === 0 ? false : value === 1 ? true : null)),
   requires_identity_audit: z.union([z.literal(0), z.literal(1)]),
   failure_reason: lenientText,
+  verification_mapping_sha256: z.string().nullable(),
 });
 
 function rowToGhesImportJob(row: unknown): GhesImportJob {
   const job = parseIdentifiedRow(importJobRow, row, "GHES import job");
   return {
     ...(job.requires_identity_audit ? { requiresIdentityAudit: true as const } : {}),
+    ...(job.verification_mapping_sha256 && {
+      verificationMappingSha256: job.verification_mapping_sha256,
+    }),
     id: job.id,
     migrationId: job.migration_id,
     phase: job.phase,
@@ -46,7 +50,7 @@ export function insertGhesImportJob(job: GhesImportJob): void {
   getDb()
     .prepare(
       `INSERT INTO ghes_import_jobs (${IMPORT_JOB_COLS})
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       job.id,
@@ -61,6 +65,7 @@ export function insertGhesImportJob(job: GhesImportJob): void {
       job.createdAt,
       job.updatedAt,
       Number(job.requiresIdentityAudit ?? false),
+      job.verificationMappingSha256 ?? null,
     );
 }
 
@@ -104,6 +109,7 @@ export function updateGhesImportJobCheckpoint(
   phase: GhesImportJobPhase,
   extras: {
     requiresIdentityAudit?: boolean;
+    verificationMappingSha256?: string;
     exporterJobId?: string;
     archivePath?: string;
     archiveSha256?: string;
@@ -117,6 +123,7 @@ export function updateGhesImportJobCheckpoint(
     .prepare(
       `UPDATE ghes_import_jobs SET
 				 phase = $phase,
+         verification_mapping_sha256 = COALESCE($verification_mapping_sha256, verification_mapping_sha256),
          requires_identity_audit = COALESCE($requires_identity_audit, requires_identity_audit),
 				 exporter_job_id = COALESCE($exporter_job_id, exporter_job_id),
 				 archive_path = COALESCE($archive_path, archive_path),
@@ -130,6 +137,7 @@ export function updateGhesImportJobCheckpoint(
     .run({
       $id: id,
       $phase: phase,
+      $verification_mapping_sha256: extras.verificationMappingSha256 ?? null,
       $requires_identity_audit:
         extras.requiresIdentityAudit === undefined ? null : Number(extras.requiresIdentityAudit),
       $exporter_job_id: extras.exporterJobId ?? null,
@@ -148,7 +156,7 @@ export function getRecoverableGhesImportJobs(): GhesImportJob[] {
   const rows = getDb()
     .prepare(
       `SELECT ${IMPORT_JOB_COLS} FROM ghes_import_jobs
-			 WHERE phase NOT IN ('succeeded', 'failed', 'cancelled', 'reconciliation_required')
+			 WHERE phase NOT IN ('succeeded', 'failed', 'cancelled', 'reconciliation_required', 'awaiting_verification')
 			 ORDER BY created_at, id`,
     )
     .all();

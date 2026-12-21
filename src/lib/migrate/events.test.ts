@@ -191,11 +191,34 @@ describe("patchMigrationFromEvent", () => {
   });
 });
 
-test("only terminal events require an authoritative batch summary refresh", () => {
-  const event = (eventType: MigrationEvent["eventType"]) => ({ eventType });
+test("terminal events and verification holds refresh the batch summary", () => {
+  const base = { migrationId: "held", createdAt: "2026-08-08T01:00:00.000Z", phase: null };
+  const step = { ...base, eventType: "step", payload: { message: "GHES import" } } as const;
+  const held = { ...step, payload: { ...step.payload, executorPhase: "awaiting_verification" } };
 
-  expect(eventChangesBatchSummary(event("complete"))).toBe(true);
-  expect(eventChangesBatchSummary(event("failure"))).toBe(true);
-  expect(eventChangesBatchSummary(event("snapshot"))).toBe(false);
-  expect(eventChangesBatchSummary(event("step"))).toBe(false);
+  expect(
+    eventChangesBatchSummary({
+      ...base,
+      eventType: "complete",
+      payload: { progress: progress(), sourceCounts: counts, elapsed: 20 },
+    }),
+  ).toBe(true);
+  expect(
+    eventChangesBatchSummary({ ...base, eventType: "failure", payload: { error: "Stopped" } }),
+  ).toBe(true);
+  expect(
+    eventChangesBatchSummary({
+      ...base,
+      eventType: "snapshot",
+      payload: { progress: progress(), sourceCounts: counts },
+    }),
+  ).toBe(false);
+  expect(eventChangesBatchSummary(step)).toBe(false);
+  expect(eventChangesBatchSummary(held)).toBe(true);
+  expect(
+    eventChangesBatchSummary({
+      ...step,
+      payload: { ...step.payload, executorPhase: "unlocking" },
+    }),
+  ).toBe(true);
 });

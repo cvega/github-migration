@@ -21,6 +21,7 @@ const grant = z.object({
   targetTeam: z.string(),
   permission: z.enum(["pull", "push", "admin"]),
 });
+export const verifiedGrant = grant.extend({ sourcePath: z.string() });
 type Grant = z.infer<typeof grant>;
 const plan = z.object({ archiveSha256: z.string(), grants: z.array(grant).nonempty() });
 

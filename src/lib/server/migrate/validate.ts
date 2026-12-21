@@ -84,6 +84,7 @@ export function serializeRequestOptions(request: CreateMigrationRequest): string
     targetRepo: request.targetRepo,
     noSslVerify: request.noSslVerify,
     skipReleases: request.skipReleases,
+    holdForVerification: request.holdForVerification,
     lockSource: request.lockSource,
     archiveSource: request.archiveSource,
     targetRepoVisibility: request.targetRepoVisibility,

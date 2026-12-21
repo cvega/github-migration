@@ -19,6 +19,7 @@ const persistedRequestOptionsSchema = z
     targetRepo: z.string().optional(),
     noSslVerify: z.boolean().optional(),
     skipReleases: z.boolean().optional(),
+    holdForVerification: z.boolean().optional(),
     lockSource: z.boolean().optional(),
     archiveSource: z.boolean().optional(),
     targetRepoVisibility: z.enum(["private", "public", "internal"]).optional(),

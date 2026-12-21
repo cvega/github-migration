@@ -1,5 +1,9 @@
 import type { parsePaginationParams } from "$lib/migrate/types";
-import { parseAuthenticatedBody } from "$lib/server/application/migration-policy";
+import {
+  parseValidatedBody,
+  rejectUnauthenticatedHold,
+  validateAuthAvailable,
+} from "$lib/server/application/migration-policy";
 import { recordOperatorAuditEvent } from "$lib/server/core/auth/audit";
 import { publicFailureMessage, safeErrorReason } from "$lib/server/core/safe-error";
 import { targetAdministrationError } from "$lib/server/core/target-organizations";
@@ -14,10 +18,14 @@ import { operationResult } from "../operation-result";
 import { profileDecisions } from "./profile-decisions";
 
 export async function submitMigration(locals: App.Locals, request: Request) {
-  const parsed = await parseAuthenticatedBody(request, (data) =>
+  const parsed = await parseValidatedBody(request, (data) =>
     validateBody(createMigrationSchema, data),
   );
   if ("failure" in parsed) return parsed.failure;
+  const denied = rejectUnauthenticatedHold(locals, parsed.body.holdForVerification);
+  if (denied) return denied;
+  const authError = validateAuthAvailable(parsed.body);
+  if (authError) return operationResult({ error: authError }, { status: 400 });
   const targetError = await targetAdministrationError(parsed.body);
   if (targetError) return operationResult({ error: targetError }, { status: 403 });
   try {

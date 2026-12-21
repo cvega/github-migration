@@ -4,6 +4,7 @@
 	import CompactButton from "$lib/components/CompactButton.svelte";
 	import Octicon from "$lib/components/Octicon.svelte";
 	import { shareMessages } from "$lib/migrate/batch-import-preview";
+	import { destinationUnlockMessage } from "$lib/migrate/verification";
 	import AssignedReview, { type ReviewedPreview } from "../../../new/AssignedReview.svelte";
 	import type { PageData } from "./$types";
 	import { resultGroups } from "./presentation";
@@ -105,6 +106,7 @@
 			{#if preview?.decisions?.message}<p role="status" class="w-full text-sm text-amber-400">{preview.decisions.message}</p>{/if}
 			{#if failure}<p role="alert" class="w-full text-sm text-red-400">{failure}</p>{/if}
 		</div>
+		<p class="mt-2 text-sm text-gray-300">{destinationUnlockMessage(data.holdForVerification)}</p>
 		<p class="mt-2 text-sm text-gray-400">A dry run doesn’t export, so a problem that only shows while exporting or importing still shows in the real run, which checks the archive before upload.</p>
 	</section>
 	{#if reviewing === request && saved.assignedPath}

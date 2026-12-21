@@ -79,6 +79,13 @@ const STATE_PRESENTATION: Record<Migration["state"], StatePresentation> = {
     dot: "bg-gray-400",
     pulse: false,
   },
+  awaiting_verification: {
+    label: STATE_LABELS.awaiting_verification,
+    text: "text-orange-400",
+    accent: "bg-orange-500",
+    dot: "bg-orange-400",
+    pulse: false,
+  },
   reconciliation_required: {
     label: "Review required",
     text: "text-orange-400",
@@ -505,7 +512,11 @@ export class MigrationDetailController {
    * reload the page data instead of patching the migration.
    */
   private async pollStatus(migrationId: string): Promise<void> {
-    if (this.migration.targetPlatform === "ghes" && this.migration.state === "queued") {
+    if (
+      this.migration.state === "awaiting_verification" ||
+      this.data.verification?.status === "unlocking" ||
+      (this.migration.targetPlatform === "ghes" && this.migration.state === "queued")
+    ) {
       await this.options.invalidateAll();
       return;
     }
@@ -515,7 +526,7 @@ export class MigrationDetailController {
     if (
       migration.targetPlatform === "ghes" &&
       previousState !== migration.state &&
-      migration.state === "reconciliation_required"
+      (migration.state === "reconciliation_required" || migration.state === "awaiting_verification")
     ) {
       await this.options.invalidateAll();
       return;
