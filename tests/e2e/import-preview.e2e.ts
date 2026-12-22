@@ -112,7 +112,7 @@ for (const width of [1440, 390]) {
 					request.postDataJSON().holdForVerification === true);
 				await hold.press("Space");
 				expect((await previewRequest).postDataJSON()).toMatchObject({ groupRepositories: false, holdForVerification: true });
-				await expect(page.getByText(/destination stays locked until an administrator/)).toBeVisible();
+				await expect(page.getByText(/destination stays locked until unlock is approved/)).toBeVisible();
 				await page.screenshot({ path: info.outputPath(`verification-readiness-${width}.png`), fullPage: true });
 			}
 			await expect(launch).toBeEnabled();

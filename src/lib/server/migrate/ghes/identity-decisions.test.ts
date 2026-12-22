@@ -2114,7 +2114,7 @@ test.each([
         approveVerification(
           "second",
           saved.token,
-          user.id,
+          user,
           () => config,
           (member) => allow(member.id),
         );

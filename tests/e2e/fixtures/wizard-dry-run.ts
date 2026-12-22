@@ -39,6 +39,6 @@ export async function checkWizardDryRun(page: Page, selection: Record<string, un
   await expect(page).toHaveURL(/\/wizard-result\/dry-run$/);
   await expect(page.getByText("1 of 1 repository is ready")).toBeVisible();
   await expect(page.getByText(selection.holdForVerification === true
-    ? /destination stays locked until an administrator/ : /destination unlocks automatically/)).toBeVisible();
+    ? /destination stays locked until unlock is approved/ : /destination unlocks automatically/)).toBeVisible();
   expect(launches).toEqual([]);
 }

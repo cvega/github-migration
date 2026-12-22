@@ -139,12 +139,14 @@ when the run settles. The dashboard keeps the destination locked, retains the
 archive and any source lock it owns. A held job stays out of ordinary recovery,
 restart, cancellation and history pruning.
 
-An authenticated administrator can approve the exact saved GUID, destination,
-attempt and ordered membership. The approval records the administrator and time.
-The shared queue rechecks the approver, destination and every member's current
-authorization. An approved job can wait for the appliance or survive a dashboard
-restart. The dashboard records a send claim before invoking unlock on the saved
-GUID. A lost result requires reconciliation. An acknowledged unlock is followed
+An authenticated administrator or the assigned operator who started the entire
+import can approve the exact saved GUID, destination, attempt and ordered
+membership. Operators need current migration permission on each member's exact
+route. The approval records the actor and time. An approved job can wait for the
+appliance or survive a dashboard restart. The shared queue rechecks the approver,
+destination and every member's current authorization at dispatch and again after
+connecting to GHES, when it records the send claim for unlock. A lost result
+requires reconciliation. An acknowledged unlock is followed
 by restoration and readback of the saved team grants. Grant failures are recorded
 separately from an unconfirmed unlock.
 
@@ -253,7 +255,7 @@ dashboard recovers interrupted work and prunes retained history.
 | `dry_run_results` | Completed API-only batch readiness checks | Owner-scoped selections with admitted nonsecret launch options, route and repository observations including project share status for reload and rerun |
 | `migrations` | One row per repository migration, including the admitted membership digest for owned shared imports | Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, configured target auth mode, request options, private GitLab role observations bound to the admitted GHES project and profile run, counts, and timestamps |
 | `events` | Append-only migration event log | Replayed for SSE catch-up |
-| `ghes_import_jobs` | Durable exporter-to-GHES import state | Stores exporter identity, archive path and hash, missing Bitbucket team grants, ghe-migrator GUID, required team audit, source lock state, phase (including a shared import paused for mapping decisions), pre-unlock verification evidence, administrator approval and unlock send claim, failure reason, and the appliance attempt and its acknowledged review stop or detached runner binding, checkpoint and inactivity receipt. Shared runner commands capture ordered membership; an administrator acknowledgement records the exact group and release with actor ID, username and time |
+| `ghes_import_jobs` | Durable exporter-to-GHES import state | Stores exporter identity, archive path and hash, missing Bitbucket team grants, ghe-migrator GUID, required team audit, source lock state, phase (including a shared import paused for mapping decisions), pre-unlock verification evidence, approval and unlock send claim, failure reason, and the appliance attempt and its acknowledged review stop or detached runner binding, checkpoint and inactivity receipt. Shared runner commands capture ordered membership; an administrator acknowledgement records the exact group and release with actor ID, username and time |
 | `ghes_batch_grouping` | Grouping choice for eligible GHES batches | Saved with the first admitted member and retained until the last member is deleted |
 | `migration_batch_items` | Durable batch membership | Enforces unique source and target identities per batch and records ordered shared GHES import membership and pre-upload archive check results, excluded members, and the prior checkpoint for a fresh export |
 | `migration_identity_mappings` | Approved source-to-target identity decisions | Scoped by source origin, target API, source kind, and source identity, and by organization for team merges and mannequins; a GHES user decision applies to the whole instance. Each decision maps a user or imports a team with exported access or merges it into an existing one. A target organization can have one approval per mannequin login or node ID across source origins. Mannequin mappings added through the panel retain the configured source label. GHEC approvals retain the last reclaim status and observation time |

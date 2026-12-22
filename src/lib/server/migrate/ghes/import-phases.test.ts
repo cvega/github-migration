@@ -975,7 +975,7 @@ describe("GHES import uncertain writes and reconciliation", () => {
       approveVerification(
         h.record.id,
         saved.token,
-        user.id,
+        user,
         () => config,
         () => true,
       );
@@ -983,7 +983,7 @@ describe("GHES import uncertain writes and reconciliation", () => {
       approveVerification(
         h.record.id,
         "stale-token",
-        user.id,
+        user,
         () => config,
         () => true,
       ),

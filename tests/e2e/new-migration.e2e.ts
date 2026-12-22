@@ -102,7 +102,7 @@ for (const width of [1440, 390]) {
       request.postDataJSON().holdForVerification === true);
     await hold.press("Space");
     await heldPreview;
-    await expect(page.getByText(/destination stays locked until an administrator/)).toBeVisible();
+    await expect(page.getByText(/destination stays locked until unlock is approved/)).toBeVisible();
     await page.screenshot({path:info.outputPath(`verification-assigned-readiness-${width}.png`),fullPage:true});
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await page.getByRole("switch").press("Space");

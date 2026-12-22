@@ -482,7 +482,7 @@ for (const width of [390, 1440]) {
 }
 
 for (const width of [1440, 390]) {
-	test(`verification evidence and keyboard approval at ${width}px`, async ({ page }, info) => {
+	test(`assigned verification evidence and keyboard approval at ${width}px`, async ({ page }, info) => {
 		await page.setViewportSize({ width, height: 900 });
 		const held = makeImport(1, "Awaiting verification", { ...uploaded, Map: "Complete", Import: "Complete" }, "Awaiting verification");
 		const longDestination = "platform-permissions-and-shared-developer-infrastructure-for-enterprise-deployments";
@@ -498,19 +498,22 @@ for (const width of [1440, 390]) {
 			...repository, target: `${organization}/${receipt.target.repositories[index]}`,
 		}));
 		let stale = true;
+		let accepted = 0;
 		await page.route("**/api/migrate/*/verification", route => {
 			expect(route.request().method()).toBe("POST");
+			expect(new URL(route.request().url()).pathname).toBe(`/api/migrate/${held.repositories[0]!.migrationId}/verification`);
 			expect(route.request().postDataJSON()).toEqual({ token });
 			if (stale) return route.fulfill({ status: 409, json: { message: "Verification approval is no longer available. Reload the import." } });
+			accepted++;
 			receipt.status = "approved";
 			receipt.token = null;
-			receipt.approval = { actorUserId: "e2e-admin", approvedAt: receipt.checkedAt };
 			return route.fulfill({ status: 202, json: { queued: true } });
 		});
-		await showImports(page, [held], false, false, {
-			totalCount: held.repositories.length, failedCount: 0, queuedCount: 0, succeededCount: 0,
+		await showImports(page, [held], false, true, {
+			totalCount: held.repositories.length, failedCount: 0, queuedCount: 0, succeededCount: 0, reconciliationRequiredCount: 0,
 		}, undefined, () => receipt);
 		const trigger = page.getByRole("button", { name: "Unlock repositories" });
+		await expect(trigger).toHaveCount(1);
 		await expect(trigger).toBeVisible();
 		await expect(page.getByText("Import audit passed", { exact: false })).toBeVisible();
 		await expect(page.getByText("Team grants pending after unlock")).toBeVisible();
@@ -518,6 +521,7 @@ for (const width of [1440, 390]) {
 		await page.screenshot({ path: info.outputPath(`verification-held-${width}.png`), fullPage: true });
 		await trigger.press("Enter");
 		const dialog = page.getByRole("dialog", { name: "Unlock repositories?" });
+		await expect(dialog).toHaveCount(1);
 		const confirm = dialog.getByRole("button", { name: "Unlock repositories" });
 		await expect(confirm).toBeDisabled();
 		await expect(dialog.getByRole("listitem")).toHaveText(receipt.target.repositories.map(name => `${organization}/${name}`));
@@ -529,6 +533,19 @@ for (const width of [1440, 390]) {
 		await dialog.getByRole("textbox").press("Escape");
 		await expect(trigger).toBeFocused();
 		await expect(trigger).toHaveAttribute("aria-expanded", "false");
+		if (width === 390) {
+			await trigger.press("Enter");
+			const destinations = receipt.target.repositories;
+			receipt.token = null;
+			receipt.target.repositories = [longDestination];
+			await expect(dialog).toHaveCount(0, { timeout: 8000 });
+			await expect(page.getByRole("heading", { name: "Awaiting verification" })).toBeFocused();
+			await expect(trigger).toHaveCount(0);
+			receipt.target.repositories = destinations;
+			receipt.token = token;
+			await expect(trigger).toBeVisible({ timeout: 8000 });
+			await expect(dialog).toHaveCount(0);
+		}
 		stale = false;
 		await trigger.press("Enter");
 		await dialog.getByRole("textbox").fill("unlock");
@@ -536,7 +553,8 @@ for (const width of [1440, 390]) {
 		await expect(dialog).toHaveCount(0);
 		const queued = page.getByRole("heading", { name: "Unlock approved and queued" });
 		await expect(queued).toBeFocused();
-		await expect(page.getByText(/Unlock approved by e2e-admin/)).toBeVisible();
+		await expect(trigger).toHaveCount(0);
+		expect(accepted).toBe(1);
 
 		// A scoped receipt contains only the repositories and grants visible to the operator.
 		receipt.status = "awaiting_verification";
