@@ -37,7 +37,7 @@ export const MIGRATE_DURABLE_TABLES = [
     name: "ghes_import_jobs",
     purpose: "Durable exporter-to-GHES import state",
     notes:
-      "Stores exporter identity, archive path and hash, missing Bitbucket team grants, ghe-migrator GUID, required team audit, source lock state, phase (including a shared import paused for mapping decisions), pre-unlock verification evidence, administrator approval and unlock send claim, failure reason, and the appliance attempt and its acknowledged review stop or detached runner binding, checkpoint and inactivity receipt. Shared runner commands capture ordered membership; an administrator acknowledgement records the exact group and release with actor ID, username and time",
+      "Stores exporter identity, archive path and hash, missing Bitbucket team grants, ghe-migrator GUID, required team audit, source lock state, phase (including a shared import paused for mapping decisions), pre-unlock verification evidence, approval and unlock send claim, failure reason, and the appliance attempt and its acknowledged review stop or detached runner binding, checkpoint and inactivity receipt. Shared runner commands capture ordered membership; an administrator acknowledgement records the exact group and release with actor ID, username and time",
   },
   {
     name: "ghes_batch_grouping",

@@ -1,21 +1,38 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { batchDetail } from "$lib/server/application/migrations/batch-detail";
+import { listAuditEvents } from "$lib/server/core/auth/audit";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
+import { getGhesTargetConnectionConfig } from "$lib/server/core/ghes-target";
 import { saveTargetVisibility } from "$lib/server/core/target-visibility";
 import * as targets from "$lib/server/core/targets";
 import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { insertEvent } from "$lib/server/migrate/database/events";
 import { saveApprovedMapping } from "$lib/server/migrate/database/identity-mappings.fixture";
+import { getGhesImportJob } from "$lib/server/migrate/database/import-jobs";
 import { getMigration, insertMigration } from "$lib/server/migrate/database/migrations";
 import { seedMappingStop } from "$lib/server/migrate/database/saved-destination.fixture";
 import { migrateStore } from "$lib/server/migrate/database/schema";
+import {
+  readVerification,
+  saveVerificationHold,
+} from "$lib/server/migrate/database/verification-hold";
 import { getRegisteredMigrationExecutor } from "$lib/server/migrate/executors/registry";
 import * as docker from "$lib/server/migrate/exporters/docker";
 import { admittedPeople } from "$lib/server/migrate/ghes/archive-identities";
 import { checkDecisions } from "$lib/server/migrate/ghes/grouped-check";
-import { cancel, drainQueue, recoverOrphans, restart } from "$lib/server/migrate/manager";
+import { type GhesImportClient, runExporterGhesMigration } from "$lib/server/migrate/ghes/import";
+import {
+  cancel,
+  drainQueue,
+  enqueueOwnedBatch,
+  recoverOrphans,
+  restart,
+} from "$lib/server/migrate/manager";
 import { resolveEffectiveSourceApiUrl } from "$lib/server/migrate/ports/source-runtime";
+import { activeMigrationRuns } from "$lib/server/migrate/runs/active";
 import { recoverInterruptedMigrations } from "$lib/server/migrate/runs/startup-recovery";
 import { profileStore } from "$lib/server/profile/database/schema";
 import type { SourceProvider } from "$lib/source-provider";
@@ -26,6 +43,10 @@ import {
 import { POST as archiveReview } from "../../../../routes/api/migrate/[id]/archive-review/+server";
 import { GET as logRoute } from "../../../../routes/api/migrate/[id]/events/+server";
 import { POST as restartRoute } from "../../../../routes/api/migrate/[id]/restart/+server";
+import {
+  POST as approveVerificationRoute,
+  GET as readVerificationRoute,
+} from "../../../../routes/api/migrate/[id]/verification/+server";
 import { POST as adminProfileBatch } from "../../../../routes/api/migrate/batches/+server";
 import { POST as previewBatch } from "../../../../routes/api/migrate/batches/preview/+server";
 import { POST as operatorProfileBatch } from "../../../../routes/api/profile/[id]/+server";
@@ -33,7 +54,10 @@ import {
   actions as detailActions,
   load as detailPage,
 } from "../../../../routes/migrate/[id]/+page.server";
-import { actions as batchActions } from "../../../../routes/migrate/batches/[id]/+page.server";
+import {
+  actions as batchActions,
+  load as batchPage,
+} from "../../../../routes/migrate/batches/[id]/+page.server";
 import { assignGrant, listGrants } from "./grants";
 import {
   cancelOwnJob,
@@ -793,6 +817,260 @@ test.each(["bitbucket-server", "gitlab"] as const)(
     expect(run).toHaveBeenCalledTimes(1);
     expect(run.mock.calls[0]![0].claims?.map((c) => c.id)).toEqual(batch.jobIds);
     expect(batch.jobIds.map((id) => getMigration(id)?.ownerUserId)).toEqual(["alice", "alice"]);
+  },
+);
+
+const verificationGuid = "verified-import-guid";
+
+function verificationFixture(mode: "group" | "single" | "one-member group" = "group") {
+  process.env.BITBUCKET_SOURCE_PROJECTS = "SRC,ZSECOND";
+  const { grant, selection, run } = fixture("bitbucket-server", "enterprise");
+  const db = getDb();
+  db.run(`INSERT INTO migrations(id,source_api_url,source_org,source_repo,target_org,target_repo,target_platform,state,started_at)
+    VALUES ('blocker','https://bitbucket.example','SRC','busy','dest','busy','ghes','running','now')`);
+  const projects = [selection];
+  if (mode === "group") {
+    for (const id of ["alice", "bob"]) assignGrant("admin", id, { ...grant, namespace: "ZSECOND" });
+    db.run(
+      `INSERT INTO profile_runs(id,source_provider,source_api_url,org,state,started_at,completed_at)
+      VALUES ('second','bitbucket-server',?,'ZSECOND','completed','2026-01-01','2026-01-02')`,
+      [grant.sourceApiUrl],
+    );
+    db.run(`INSERT INTO profile_source_inventories(run_id, project_count, summary, fetched_at)
+      VALUES ('second','{"kind":"exact","value":1}','{}','now')`);
+    db.run(`INSERT INTO profile_source_inventory_projects(run_id,position,source_id,path,payload)
+      VALUES ('second',0,'2','ZSECOND/hidden-sibling','{}')`);
+    projects.push({
+      grantId: listGrants("alice").find((g) => g.namespace === "ZSECOND")!.id,
+      repos: ["hidden-sibling"],
+    });
+  }
+  db.run("UPDATE profile_source_inventory_projects SET payload=?", [
+    JSON.stringify({ repositorySizeBytes: { kind: "exact", value: 1024 } }),
+  ]);
+  const requests = resolveAssignedRepositories("alice", projects).map((request) => ({
+    ...request,
+    holdForVerification: true,
+  }));
+  const { batchId, jobIds } = enqueueOwnedBatch("alice", requests, mode !== "single");
+  const leader = jobIds[0]!;
+  db.run("UPDATE migrations SET state='pending' WHERE batch_id=?", [batchId]);
+  db.run(
+    `INSERT INTO ghes_import_jobs(id,migration_id,phase,ghes_import_id,slot_attempt,
+    archive_path,archive_sha256,verification_mapping_sha256,created_at,updated_at)
+    VALUES ('verification-job',?,'auditing',?,'attempt',?,'archive-sha','mapping-sha','now','now')`,
+    [leader, verificationGuid, join(tmpdir(), `verification-${crypto.randomUUID()}`)],
+  );
+  const config = getGhesTargetConnectionConfig("enterprise");
+  const members = jobIds.map((id) => getMigration(id)!);
+  const grants = members.map((member) => ({
+    migrationId: member.id,
+    sourceApiUrl: member.sourceApiUrl,
+    sourceRepository: "https://bitbucket.example",
+    sourcePath: `${member.sourceOrg}/${member.sourceRepo}`,
+    sourceTeam: "developers",
+    targetApiUrl: member.targetApiUrl,
+    targetOrg: member.targetOrg,
+    targetRepo: member.targetRepo,
+    targetTeam: `team-${member.targetRepo}`,
+    decision: "map" as const,
+    permission: "push" as const,
+  }));
+  saveVerificationHold(
+    getGhesImportJob("verification-job")!,
+    "attempt",
+    config,
+    "/remote",
+    members,
+    grants,
+  );
+  return { batchId, jobIds, leader, run, config, token: readVerification(leader)!.token };
+}
+
+function verificationLocals(actor: "alice" | "bob" | "admin" | null) {
+  return {
+    authEnabled: true,
+    ...(actor && { user: { id: actor, role: actor === "admin" ? "admin" : "operator" } }),
+  } as App.Locals;
+}
+
+function verificationPost(
+  id: string,
+  actor: Parameters<typeof verificationLocals>[0],
+  token: string,
+) {
+  return approveVerificationRoute({
+    params: { id },
+    locals: verificationLocals(actor),
+    request: new Request("http://localhost", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token }),
+    }),
+  } as never);
+}
+
+const secondGrant = `WHERE user_id='alice' AND route_id IN
+  (SELECT id FROM self_service_routes WHERE namespace='ZSECOND')`;
+
+test("verification GET and pages keep a partially visible import scoped without offering unlock", async () => {
+  const { batchId, leader, jobIds, token, run } = verificationFixture();
+  const get = async (actor: Parameters<typeof verificationLocals>[0], id = leader) =>
+    (
+      await readVerificationRoute({ params: { id }, locals: verificationLocals(actor) } as never)
+    ).json();
+  const batch = () =>
+    batchPage({
+      params: { id: batchId },
+      url: new URL("http://localhost"),
+      locals: verificationLocals("alice"),
+    } as never);
+  expect(await batch()).toMatchObject({ verificationReviews: { [leader]: { token } } });
+  expect(await get("alice")).toMatchObject({
+    token,
+    target: { repositories: ["repo", "hidden-sibling"] },
+    pendingGrants: [
+      { repository: "repo", team: "team-repo" },
+      { repository: "hidden-sibling", team: "team-hidden-sibling" },
+    ],
+  });
+  expect(await get("bob")).toMatchObject({ token: null });
+  await expect(verificationPost(leader, "bob", token)).rejects.toMatchObject({ status: 409 });
+  // Promotion revokes the operator session. A request already in flight still has its old role.
+  getDb().run("UPDATE app_users SET role='admin' WHERE id='bob'");
+  await expect(verificationPost(leader, "bob", token)).rejects.toMatchObject({ status: 409 });
+  await expect(verificationPost(leader, null, token)).rejects.toMatchObject({ status: 401 });
+  await expect(get(null)).rejects.toMatchObject({ status: 401 });
+
+  getDb().run(`UPDATE self_service_grants SET can_migrate=0 ${secondGrant}`);
+  expect(await get("alice")).toMatchObject({
+    token: null,
+    target: { repositories: ["repo", "hidden-sibling"] },
+  });
+  await expect(verificationPost(leader, "alice", token)).rejects.toMatchObject({ status: 409 });
+
+  getDb().run(`DELETE FROM self_service_grants ${secondGrant}`);
+  const visible = await get("alice");
+  expect(visible).toMatchObject({
+    token: null,
+    target: { repositories: ["repo"] },
+    pendingGrants: [{ team: "team-repo" }],
+  });
+  const detail = await detailPage({
+    params: { id: leader },
+    locals: verificationLocals("alice"),
+  } as never);
+  for (const data of [visible, await batch(), detail])
+    expect(JSON.stringify(data)).not.toContain("hidden-sibling");
+  await expect(get("alice", jobIds[1]!)).rejects.toMatchObject({ status: 404 });
+  await expect(verificationPost(leader, "alice", token)).rejects.toMatchObject({ status: 409 });
+  expect(readVerification(leader)?.approval).toBeNull();
+  expect(run).not.toHaveBeenCalled();
+});
+
+test.each([
+  { mode: "group", actor: "alice", revoke: "none" },
+  { mode: "one-member group", actor: "alice", revoke: "none" },
+  { mode: "single", actor: "alice", revoke: "none" },
+  { mode: "group", actor: "admin", revoke: "none" },
+  { mode: "group", actor: "alice", revoke: "before dispatch" },
+  { mode: "group", actor: "alice", revoke: "after connect" },
+  { mode: "group", actor: "alice", revoke: "disable after connect" },
+  { mode: "group", actor: "admin", revoke: "demote after connect" },
+] as const)(
+  "verification dispatch for $mode as $actor, revocation $revoke",
+  async ({ mode, actor, revoke }) => {
+    const { batchId, jobIds, leader, run, config, token } = verificationFixture(mode);
+    const revokeSibling = () => getDb().run(`DELETE FROM self_service_grants ${secondGrant}`);
+    const connect = mock(async () => {
+      if (revoke === "after connect") revokeSibling();
+      if (revoke === "disable after connect")
+        getDb().run("UPDATE app_users SET is_active=0 WHERE id='alice'");
+      if (revoke === "demote after connect")
+        getDb().run("UPDATE app_users SET role='operator' WHERE id='admin'");
+    });
+    const unlock = mock(async (_guid: string) => ({ stdout: "", stderr: "" }));
+    const unexpectedCommand = () => {
+      throw new Error("Verification must only unlock the saved import");
+    };
+    const grantFetch = mock(async (url: string, request: RequestInit) =>
+      request.method === "PUT"
+        ? new Response(null, { status: 204 })
+        : Response.json({
+            full_name: `dest/${url.split("/").at(-1)}`,
+            role_name: "write",
+            permissions: { admin: false, maintain: false, push: true, triage: false, pull: true },
+          }),
+    );
+    run.mockImplementation((options) =>
+      runExporterGhesMigration(options, {
+        provider: "bitbucket-server",
+        displayName: "Bitbucket",
+        getConfig: () => config,
+        assertSource: () => {},
+        createWorker: unexpectedCommand,
+        createSshClient: () =>
+          ({
+            connect,
+            unlock,
+            prepare: unexpectedCommand,
+            map: unexpectedCommand,
+            import: unexpectedCommand,
+            disconnect: () => {},
+            removeArchive: async () => ({ stdout: "", stderr: "" }),
+          }) as unknown as GhesImportClient,
+        grantFetch,
+        fetchTargetCounts: async () => ({
+          commits: 0,
+          branches: 0,
+          tags: 0,
+          issues: 0,
+          pullRequests: 0,
+          releases: 0,
+        }),
+        wait: async () => {},
+      }),
+    );
+    const page = await batchPage({
+      params: { id: batchId },
+      url: new URL("http://localhost"),
+      locals: verificationLocals(actor),
+    } as never);
+    expect(page).toMatchObject({ verificationReviews: { [leader]: { token } } });
+    const post = () => verificationPost(jobIds.at(-1)!, actor, token);
+    expect((await post()).status).toBe(202);
+    await expect(post()).rejects.toMatchObject({ status: 409 });
+    expect(
+      listAuditEvents().filter((e) => e.action === "migration.verification.approved"),
+    ).toMatchObject([{ actorUsername: actor, resourceId: leader }]);
+    if (revoke === "before dispatch") revokeSibling();
+    getDb().run("DELETE FROM migrations WHERE id='blocker'");
+    drainQueue();
+    await Bun.sleep(0);
+    if (revoke !== "before dispatch") {
+      expect(run.mock.calls[0]?.[0].claims?.map((claim) => claim.id)).toEqual(jobIds);
+      const execution = run.mock.results[0];
+      if (execution?.type === "return") await execution.value;
+      await Bun.sleep(0);
+    } else {
+      expect(run).not.toHaveBeenCalled();
+    }
+    expect(connect).toHaveBeenCalledTimes(revoke === "before dispatch" ? 0 : 1);
+    if (revoke !== "none") {
+      expect(unlock).not.toHaveBeenCalled();
+      expect(grantFetch).not.toHaveBeenCalled();
+      expect(readVerification(leader)?.row.verification_unlock_claimed_at).toBeNull();
+    } else {
+      expect(unlock.mock.calls).toEqual([[verificationGuid]]);
+      expect(grantFetch).toHaveBeenCalledTimes(jobIds.length * 2);
+      expect(readVerification(leader)?.row.verification_unlock_claimed_at).toEqual(
+        expect.any(String),
+      );
+    }
+    expect(jobIds.map((id) => getMigration(id)?.state)).toEqual(
+      jobIds.map(() => (revoke === "none" ? "succeeded" : "reconciliation_required")),
+    );
+    expect(jobIds.some((id) => activeMigrationRuns.hasClaim(id))).toBe(false);
   },
 );
 

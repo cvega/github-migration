@@ -9,7 +9,11 @@ import {
   hasGroupedMappingCheckpoint,
 } from "../database/grouped-imports";
 import { getMigration, hasSavedRemoteWork, updateMigrationState } from "../database/migrations";
-import { claimVerificationSend } from "../database/verification-hold";
+import {
+  approvedVerificationMembers,
+  claimVerificationSend,
+  readVerification,
+} from "../database/verification-hold";
 import { requestForMigration } from "../validate";
 import { activeMigrationRuns, type Claims } from "./active";
 import { guardDispatch } from "./dispatch-guard";
@@ -85,10 +89,11 @@ export function authorizeVerificationMember(member: Migration, authorizeOwned?: 
 function runVerification(claims: Claims, authorizeOwned?: OwnedPolicy) {
   const id = claims[0]!.id;
   const authorize = (member: Migration) => authorizeVerificationMember(member, authorizeOwned);
-  const leader = getMigration(id)!;
+  const saved = readVerification(id);
+  const leader = saved && approvedVerificationMembers(saved, authorize)?.[0];
+  if (!leader) throw new Error("Verification authorization changed");
   const guarded = guardDispatch(leader, "verification");
-  if (guarded.refusal !== null || !authorize(leader))
-    throw new Error("Verification authorization changed");
+  if (guarded.refusal !== null) throw new Error("Verification destination changed");
   return guarded.executor.run({
     ...requestForMigration(guarded.migration),
     id,

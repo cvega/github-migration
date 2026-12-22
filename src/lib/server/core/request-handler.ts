@@ -51,6 +51,7 @@ const operatorWrites = new Set([
   "DELETE /api/migrate/[id]",
   "POST /api/migrate/[id]/restart",
   "POST /api/migrate/[id]/archive-review",
+  "POST /api/migrate/[id]/verification",
 ]);
 
 function applySecurityHeaders(response: Response): Response {

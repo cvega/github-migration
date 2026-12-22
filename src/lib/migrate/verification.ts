@@ -23,7 +23,7 @@ export interface VerificationReview {
 
 export function destinationUnlockMessage(hold: boolean): string {
   return hold
-    ? "After the import passes its checks, the destination stays locked until an administrator approves unlock."
+    ? "After the import passes its checks, the destination stays locked until unlock is approved."
     : "After the import passes its checks, the destination unlocks automatically.";
 }
 

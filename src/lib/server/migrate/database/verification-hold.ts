@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AuthUser, UserRole } from "$lib/auth-user";
 import { tryParsePersistedRequestOptions } from "$lib/migrate/request-options";
 import type { Migration, MigrationEvent } from "$lib/migrate/types";
 import type { VerificationReview } from "$lib/migrate/verification";
@@ -225,6 +226,7 @@ export function readVerification(id: string) {
 type Verification = NonNullable<ReturnType<typeof readVerification>>;
 type TargetConfig = (profile: string) => GhesTargetConnectionConfig;
 type Authorize = (member: Migration) => boolean;
+type VerificationActor = Pick<AuthUser, "id" | "role">;
 
 function attestedMembers(saved: Verification) {
   const { job, proof } = saved;
@@ -273,20 +275,49 @@ function exactTarget(saved: Verification, leader: Migration, config: GhesTargetC
   );
 }
 
-function eligible(saved: Verification, actor: string, config: TargetConfig, authorize: Authorize) {
+function authorizedMembers(
+  saved: Verification,
+  actor: string,
+  authorize: Authorize,
+  sessionRole?: UserRole,
+) {
   const user = findUserById(actor);
   const members = attestedMembers(saved);
-  if (!user?.isActive || user.role !== "admin" || user.mustChangePassword || !members) return null;
-  const leader = members[0]!;
-  const current = config(leader.targetProfileId);
-  if (!exactTarget(saved, leader, current) || !members.every(authorize)) return null;
-  return members;
+  if (
+    !user?.isActive ||
+    user.mustChangePassword ||
+    (sessionRole !== undefined && sessionRole !== user.role) ||
+    !members
+  )
+    return null;
+  return members.every(
+    (member) => (user.role === "admin" || member.ownerUserId === actor) && authorize(member),
+  )
+    ? members
+    : null;
+}
+
+export function canApproveVerification(
+  saved: Verification,
+  actor: VerificationActor,
+  config: TargetConfig,
+  authorize: Authorize,
+) {
+  if (saved.approval || activeMigrationRuns.retiring) return false;
+  const leader = authorizedMembers(saved, actor.id, authorize, actor.role)?.[0];
+  return !!leader && exactTarget(saved, leader, config(leader.targetProfileId));
+}
+
+export function approvedVerificationMembers(saved: Verification, authorize: Authorize) {
+  return saved.approval?.token === saved.token
+    ? authorizedMembers(saved, saved.approval.actorUserId, authorize)
+    : null;
 }
 
 export function approveVerification(
   id: string,
   token: string,
-  actor: string,
+  actor: VerificationActor,
   config: TargetConfig,
   authorize: Authorize,
 ) {
@@ -296,21 +327,19 @@ export function approveVerification(
       const saved = readVerification(id);
       if (
         !saved ||
-        saved.approval ||
         saved.token !== token ||
-        activeMigrationRuns.retiring ||
-        !eligible(saved, actor, config, authorize)
+        !canApproveVerification(saved, actor, config, authorize)
       )
         return false;
       const approvedAt = new Date().toISOString();
       db.run("UPDATE ghes_import_jobs SET verification_approval = ?, updated_at = ? WHERE id = ?", [
-        JSON.stringify({ token, actorUserId: actor, approvedAt }),
+        JSON.stringify({ token, actorUserId: actor.id, approvedAt }),
         approvedAt,
         saved.job.id,
       ]);
       recordAuditEvent(
         {
-          actorUserId: actor,
+          actorUserId: actor.id,
           action: "migration.verification.approved",
           resourceType: "migration",
           resourceId: saved.job.migrationId,
@@ -335,13 +364,14 @@ export function claimVerificationSend(
   return db
     .transaction(() => {
       const saved = readVerification(id);
-      const approval = saved?.approval;
-      if (!saved || !approval || approval.token !== saved.token)
-        throw new Error("Verification approval changed");
-      const members = eligible(saved, approval.actorUserId, currentConfig, authorize);
+      const members = saved && approvedVerificationMembers(saved, authorize);
+      const leader = members?.[0];
       if (
+        !saved ||
         !members ||
-        !exactTarget(saved, members[0]!, config) ||
+        !leader ||
+        !exactTarget(saved, leader, currentConfig(leader.targetProfileId)) ||
+        !exactTarget(saved, leader, config) ||
         claims.length !== members.length ||
         claims.some(
           (claim, i) =>

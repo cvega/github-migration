@@ -18,6 +18,16 @@
 	const pending = $derived(!!queuedToken && queuedToken === review.token);
 	const status = $derived(pending ? "approved" : review.status);
 
+	// A scoped page refresh can revoke the token while the dialog is open.
+	$effect(() => {
+		if (!snapshot || snapshot.token === review.token) return;
+		snapshot = undefined;
+		if (confirmation.open) {
+			confirmation.close();
+			heading.focus();
+		}
+	});
+
 	function open() {
 		onOpen?.();
 		snapshot = review;
@@ -27,7 +37,7 @@
 
 	function approve() {
 		const token = snapshot?.token;
-		if (!token || stale || confirmation.submitting) return;
+		if (!token || token !== review.token || stale || confirmation.submitting) return;
 		return confirmation.submit(async () => {
 			const response = await fetch(`/api/migrate/${encodeURIComponent(id)}/verification`, {
 				method: "POST",
@@ -93,14 +103,14 @@
 		<p class="text-gray-400">Unlock approved by {review.approval.actorUserId} at {formatDateTime(review.approval.approvedAt)}.</p>
 	{/if}
 	{#if status === "awaiting_verification"}
-		<p class="text-gray-300">The destination stays locked until an administrator approves unlock.</p>
+		<p class="text-gray-300">The destination stays locked until unlock is approved.</p>
 	{/if}
 	{#if review.token && !pending}
 		<button type="button" class="compact-neutral-action max-sm:min-h-11 max-sm:w-full" aria-haspopup="dialog" aria-expanded={confirmation.open} onclick={open}>Unlock repositories</button>
 	{/if}
 </section>
 
-{#if snapshot}
+{#if snapshot && snapshot.token === review.token}
 	{@const receipt = snapshot}
 	<ConfirmDialog bind:open={confirmation.open} title="Unlock repositories?" confirmPhrase="unlock"
 		inputId={`${headingId}-unlock`} tone="warning" submitLabel="Unlock repositories"
