@@ -40,11 +40,7 @@ type MigrationCatalogScope = "repo" | "org" | "migration";
  * - `accepted-loss`  — not migrated and not practically recoverable (informational).
  */
 export type MigrationCatalogKind =
-  | "routable"
-  | "recreate"
-  | "reconfigure"
-  | "blocker"
-  | "accepted-loss";
+  "routable" | "recreate" | "reconfigure" | "blocker" | "accepted-loss";
 
 /** How prominently to surface a catalog entry. */
 export type MigrationCatalogSeverity = "info" | "warn" | "blocker";

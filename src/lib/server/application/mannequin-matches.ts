@@ -2,8 +2,7 @@ import type { IdentityMapping } from "$lib/server/migrate/database/identity-mapp
 import type { Mannequin } from "./mannequins";
 
 export type MannequinMatch =
-  | { kind: "matched"; mannequin: Mannequin }
-  | { kind: "missing" | "ambiguous" };
+  { kind: "matched"; mannequin: Mannequin } | { kind: "missing" | "ambiguous" };
 
 export function matchMannequins(
   mappings: IdentityMapping[],
