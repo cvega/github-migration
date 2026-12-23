@@ -1,10 +1,31 @@
 <script lang="ts">
-	import { goto } from "$app/navigation";
+	import { goto, invalidate } from "$app/navigation";
 	import Pagination from "$lib/components/Pagination.svelte";
 	import ProfileForm from "$lib/components/profile/ProfileForm.svelte";
 	import ProfileList from "$lib/components/profile/ProfileList.svelte";
 
 	let { data } = $props();
+
+	$effect(() => {
+		if (data.profileSetup) return;
+		let timer: ReturnType<typeof setInterval> | undefined;
+		function updateRefreshTimer() {
+			clearInterval(timer);
+			if (document.visibilityState === "visible") {
+				timer = setInterval(() => {
+					void invalidate("app:profile-catalog");
+				}, 15_000);
+			}
+		}
+
+		updateRefreshTimer();
+		document.addEventListener("visibilitychange", updateRefreshTimer);
+		return () => {
+			clearInterval(timer);
+			document.removeEventListener("visibilitychange", updateRefreshTimer);
+		};
+	});
+
 	function navigate(q:string,page:number,replaceState=false) {
 		const params=new URLSearchParams();
 		if(q.trim())params.set("q",q.trim());
