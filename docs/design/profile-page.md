@@ -20,3 +20,9 @@ Order on the page: summary tiles, Repository contents, Source storage, Before cu
 Same structure, with Bitbucket's own checks. Before cutover rows come from what the Bitbucket profile collects: repositories using Git LFS (check: LFS objects are pushed separately after import), forks (review: they arrive as standalone repositories), archived repositories, repositories without a default branch, and unknown sizes. The clear line lists what was checked and is fine. The People and teams strip and its per-repository counts are replaced by the same people card. Build migration plan is unchanged and follows the people card.
 
 ![Bitbucket profile page with checks and people to map](mockups/profile/profile-bitbucket.png)
+
+## Assigned profile catalog refresh
+
+While an operator has **Source profiles** visible, refresh the assigned catalog every 15 seconds. A newly completed profile appears in the current results if it matches the operator's assignment and search. Keep the current search, page, and expanded rows during refresh. Stop the timer when the page is hidden or the operator navigates away.
+
+Refresh only the catalog's existing scoped load through targeted SvelteKit invalidation. The Profile detail page keeps its existing refresh behavior.
