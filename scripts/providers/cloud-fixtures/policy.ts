@@ -34,8 +34,7 @@ export type QueryRule =
  * turn into another endpoint.
  */
 export type PathSegment =
-  | string
-  | { param: string; namespace: string; pattern: RegExp; ids?: string };
+  string | { param: string; namespace: string; pattern: RegExp; ids?: string };
 
 /** GitLab numeric ID or full path; no empty, dot-leading or percent-encoded segments. */
 const GITLAB_PATH = /^(?:\d+|[A-Za-z0-9_][A-Za-z0-9_.+-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.+-]*)*)$/;

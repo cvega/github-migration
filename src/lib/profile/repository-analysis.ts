@@ -1,18 +1,9 @@
 import type { ProfilePlanRepo } from "./types";
 export type RepositoryAnalysisState =
-  | "queued"
-  | "running"
-  | "finalizing"
-  | "completed"
-  | "failed"
-  | "cancelled";
+  "queued" | "running" | "finalizing" | "completed" | "failed" | "cancelled";
 
 export type RepositoryAnalysisJobState =
-  | "queued"
-  | "running"
-  | "succeeded"
-  | "failed"
-  | "cancelled";
+  "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
 export interface RepositoryAnalysisRun {
   id: string;

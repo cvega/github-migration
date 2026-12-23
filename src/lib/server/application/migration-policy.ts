@@ -53,8 +53,7 @@ type AdmissionCause =
   | "credential-scope";
 
 type MigrationAdmission =
-  | { admitted: true }
-  | { admitted: false; cause: AdmissionCause; message: string };
+  { admitted: true } | { admitted: false; cause: AdmissionCause; message: string };
 
 type Rejection = { cause: AdmissionCause; message: string };
 

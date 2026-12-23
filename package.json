@@ -40,13 +40,13 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.10",
+    "@biomejs/biome": "^2.6.11",
     "@playwright/test": "^1.66.0",
     "@primer/octicons": "^19.43.0",
     "@primer/primitives": "^11.10.1",
     "@stryker-mutator/core": "^10.1.1",
     "@sveltejs/adapter-node": "^6.0.7",
-    "@sveltejs/kit": "^3.5.2",
+    "@sveltejs/kit": "^3.5.3",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tailwindcss/vite": "^4.3.5",
     "@types/bun": "^1.4.5",
@@ -56,13 +56,13 @@
     "devalue": "6.0.4",
     "git-cliff": "^2.14.2",
     "jscpd": "^5.4.3",
-    "knip": "^6.55.0",
+    "knip": "^6.56.2",
     "madge": "^8.0.0",
-    "svelte": "^5.60.2",
-    "svelte-check": "^4.8.0",
+    "svelte": "^5.61.1",
+    "svelte-check": "^4.8.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3",
-    "vite": "^8.4.2"
+    "vite": "^8.4.4"
   },
   "overrides": {
     "minimatch@>=7.0.0 <11.0.8": "^11.0.10",

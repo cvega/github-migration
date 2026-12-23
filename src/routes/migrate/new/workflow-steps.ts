@@ -6,10 +6,7 @@ import type { SourceProvider } from "$lib/source-provider";
 
 export type MigrationWorkflowStage = "route" | "configure" | "review";
 export type MigrationConfigurationStep =
-  | "repositories"
-  | "source-access"
-  | "destination"
-  | "options";
+  "repositories" | "source-access" | "destination" | "options";
 export type MigrationFormStep = "route" | MigrationConfigurationStep;
 
 export interface MigrationWorkflowPosition {

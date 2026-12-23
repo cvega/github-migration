@@ -55,12 +55,7 @@ export interface GitLabRequestOptions {
 }
 
 type GitLabExportState =
-  | "none"
-  | "queued"
-  | "started"
-  | "finished"
-  | "regeneration_in_progress"
-  | "failed";
+  "none" | "queued" | "started" | "finished" | "regeneration_in_progress" | "failed";
 
 export interface GitLabExportStatus {
   state: GitLabExportState;
