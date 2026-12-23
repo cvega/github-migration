@@ -9,6 +9,7 @@
 	import DecisionFields from "./DecisionFields.svelte";
 	import DraftExport from "./DraftExport.svelte";
 	import MappingPanel from "./MappingPanel.svelte";
+	import SuggestionPicker from "./SuggestionPicker.svelte";
 	import Suggestions from "./Suggestions.svelte";
 
 	let { data, form } = $props();
@@ -121,12 +122,6 @@
         initialSource = data.review!.source; initialName = mappingParts(row.sourceIdentity)?.name ?? row.login; editor = "manual";
         await tick(); document.getElementById("mapping-source")?.focus();
       }} />
-  {:else if data.reports.length}
-    <nav aria-label="Review suggestions" class="flex flex-wrap gap-3 text-sm"><strong>Review suggestions</strong>
-      {#each data.reports as report (report.id)}
-        <a class="text-blue-400 underline" href={`/mannequins?${new URLSearchParams({target:data.target.id,org:data.organization!,provider:report.sourceProvider,sourceOrigin:new URL(report.sourceApiUrl).origin,run:report.id})}`}>{report.namespace} · {new URL(report.sourceApiUrl).host}</a>
-      {/each}
-    </nav>
   {/if}
 	<fieldset class="flex flex-wrap items-center gap-2 rounded-md border border-gray-700 bg-gray-900 px-4 py-3"><legend class="sr-only">Mapping type</legend>
 		{#each (scope?.platform === "ghec" ? [false] : [false, true]) as isTeam (isTeam)}
@@ -146,6 +141,12 @@
 			</select>
 		</label>
 	</fieldset>
+	{#if !data.review && data.organization && data.reports.length}
+		{#key `${data.target.id}/${data.organization}`}
+			<SuggestionPicker reports={data.reports} targetId={data.target.id}
+				targetHost={new URL(data.target.webUrl).host} organization={data.organization} />
+		{/key}
+	{/if}
 	<div class="flex flex-wrap items-center gap-2">
 		<h2 class="mr-auto w-full text-base font-semibold sm:w-auto">Saved {kind} mappings</h2>
     {#if data.target.platform === "ghec" && !teams && data.organization}
@@ -292,7 +293,7 @@
 </div>
 <style>
 	@media(min-width:640px) { .source-filter { display:flex; } }
-	@media(max-width:600px) { .panel-open > header p, .panel-open > fieldset, .panel-open > div.flex { display:none; } }
+	@media(max-width:600px) { .panel-open > header p, .panel-open > fieldset, .panel-open > :global(details), .panel-open > div.flex { display:none; } }
 	.secondary,.primary { border:1px solid var(--color-gray-600);border-radius:6px;padding:6px 12px;font-size:14px;font-weight:500;background:var(--color-gray-900); }
 	.primary {border-color:var(--color-green-700);background:var(--color-green-700);color:white}
 	button:disabled {opacity:.5}
