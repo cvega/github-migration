@@ -298,3 +298,66 @@ test("assigned owner cancels both repositories from the import card", async ({ b
     }
   } finally { await context.close(); }
 });
+
+test("assigned profile catalog refresh keeps the search, page, and expanded row", async ({ browser }, info) => {
+  const { suffix, password } = seedOperators();
+  const id = `portal-a-${suffix}`;
+  const latestId = `new-${id}`;
+  const context = await browser.newContext({ storageState: undefined });
+  const db = new Database(".e2e-data/gh-migrate.db");
+  try {
+    const addReport = db.query(`INSERT INTO profile_runs (id, source_provider, source_api_url, org, state, started_at, completed_at)
+      SELECT ?, source_provider, source_api_url, org, 'completed', ?, ? FROM profile_runs WHERE id=?`);
+    for (let index = 0; index < 10; index++) {
+      const time = "2022-01-01T12:00:00.000Z";
+      addReport.run(`${id}-${index}`, time, time, id);
+    }
+    const page = await context.newPage();
+    await page.goto("/login");
+    await page.getByLabel("Username").fill(id);
+    await page.getByLabel("Password").fill(password);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.getByRole("heading", { name: "Profile, map, and migrate" })).toBeVisible();
+    await page.clock.install();
+    await page.goto("/profile?q=PORTAL&page=2");
+    await expect(page.getByRole("heading", { name: "Source profiles" })).toBeVisible();
+    const original = page.locator(`a[href="/profile/${id}"]`);
+    const expanded = page.locator("details").filter({ has: original });
+    await expanded.locator("summary").press("Enter");
+    await expect(original).toBeVisible();
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.screenshot({ path: info.outputPath(`profile-refresh-before-${width}.png`) });
+    }
+
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    const time = "2021-12-01T12:00:00.000Z";
+    addReport.run(latestId, time, time, id);
+    addReport.run(`other-${id}`, time, time, `portal-b-${suffix}`);
+    const latest = page.locator(`a[href="/profile/${latestId}"]`);
+    await page.clock.runFor(15_000);
+    await expect(latest).toHaveCount(0);
+
+    await page.evaluate(() => {
+      Reflect.deleteProperty(document, "visibilityState");
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.clock.runFor(15_000);
+    await expect(latest).toHaveCount(1);
+    await expect(page).toHaveURL(/\/profile\?q=PORTAL&page=2$/);
+    await expect(page.getByRole("searchbox")).toHaveValue("PORTAL");
+    await expect(original).toBeVisible();
+    await expect(page.locator(`a[href="/profile/other-${id}"]`)).toHaveCount(0);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.screenshot({ path: info.outputPath(`profile-refresh-after-${width}.png`) });
+    }
+  } finally {
+    db.close();
+    await context.close();
+  }
+});
