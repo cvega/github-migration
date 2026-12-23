@@ -95,36 +95,42 @@ test.each([
 );
 
 test.each([
-  ["pull", "member", true],
-  ["push", "member", false],
-  ["pull", "maintainer", false],
-] as const)("compares exported read with GHES %s and %s", async (access, role, matches) => {
-  const repository = "https://gitlab.example/group/repo";
-  const result = await matchesExportedTeam(
-    {
-      name: "Readers",
-      members: [{ user: "root", role: "member" }],
-      permissions: [{ repository, access: "read" }],
-    },
-    "target",
-    "readers",
-    { get: () => ({ target: "ghe-admin", decision: "map" }) },
-    [
+  ["read", "pull", "member", true],
+  ["read", "push", "member", false],
+  ["read", "pull", "maintainer", false],
+  ["write", "push", "member", true],
+  ["write", "pull", "member", false],
+  ["write", "maintain", "member", false],
+] as const)(
+  "compares exported %s with GHES %s and %s",
+  async (exportedAccess, access, role, matches) => {
+    const repository = "https://gitlab.example/group/repo";
+    const result = await matchesExportedTeam(
       {
-        model_name: "repository",
-        source_url: repository,
-        target_url: "https://ghes.example/target/repo",
+        name: "Readers",
+        members: [{ user: "root", role: "member" }],
+        permissions: [{ repository, access: exportedAccess }],
       },
-    ],
-    {
-      org: "target",
-      slug: "readers",
-      name: "Readers",
-      members: [`${role}/ghe-admin`],
-      repositories: [`target/repo/${access}`],
-    },
-    async () => false,
-    () => {},
-  );
-  expect(result).toBe(matches);
-});
+      "target",
+      "readers",
+      { get: () => ({ target: "ghe-admin", decision: "map" }) },
+      [
+        {
+          model_name: "repository",
+          source_url: repository,
+          target_url: "https://ghes.example/target/repo",
+        },
+      ],
+      {
+        org: "target",
+        slug: "readers",
+        name: "Readers",
+        members: [`${role}/ghe-admin`],
+        repositories: [`target/repo/${access}`],
+      },
+      async () => false,
+      () => {},
+    );
+    expect(result).toBe(matches);
+  },
+);
