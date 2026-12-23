@@ -12,8 +12,8 @@ const exported = z.object({
     z.object({
       repository: z.string(),
       access: z
-        .enum([...levels, "read"])
-        .transform((access) => (access === "read" ? "pull" : access)),
+        .enum([...levels, "read", "write"])
+        .transform((access) => (access === "read" ? "pull" : access === "write" ? "push" : access)),
     }),
   ),
 });
