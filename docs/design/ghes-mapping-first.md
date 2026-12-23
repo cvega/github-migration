@@ -25,6 +25,44 @@ Verification found GitLab imports creating teams under their source names, with 
 - Note on the page, "Mapping is permanent": "Pull requests, reviews and comments can't be moved to another account after migration. Commits keep their original author. The app never creates accounts: every person maps to one that already exists on GHES."
 - The app never creates GHES accounts and never sends rename or map_or_rename for people. Every person is mapped with plain map to an existing account, active or suspended, or to ghost.
 
+### Standalone suggestion picker
+
+Place a collapsed **Review suggestions** disclosure directly below the saved
+Users/Teams and Source controls. Its height does not grow with the number of
+profile reports. When expanded, show the current GHES destination (host and
+organization), a labelled **Find a project or source** search, and a single
+choice of project. Each option identifies the namespace and source host.
+Match search against both fields and keep the results in a bounded scrolling
+area so the saved mappings remain nearby. Keep the selected project visible as
+scope beside the **Review project suggestions** action. Until a project is
+selected, disable the action. Show **No projects match your search** for an
+empty search result. On narrow screens stack these controls and wrap long paths.
+
+```text
+Mappings
+Match source users and teams to GitHub identities across repositories.
+
+[ Users 18 ] [ Teams 5 ]                       Source [ All sources ▾ ]
+
+▾ Review suggestions
+Destination  ghes.example.com / migration-lab
+Find a project or source
+[ payments                                                                ]
+┌─────────────────────────────────────────────────────────────────────────┐
+│ (•) payments / core                         gitlab.example.com         │
+│ ( ) payments / billing                      gitlab.example.com         │
+│ ( ) payments                                bitbucket.example.com      │
+└─────────────────────────────────────────────────────────────────────────┘
+payments / core · gitlab.example.com             [ Review project suggestions ]
+
+Saved user mappings
+```
+
+The picker preserves the selected project report, source provider and origin,
+and current destination in the existing review URL. An existing scoped link
+from Profile or dry run opens its review directly with its original context.
+Those links do not require the picker.
+
 ## People who left: a setting per GHES target
 
 - Setup, on each GHES target, under Repository visibility: "People who left", "Inactive in Bitbucket or GitLab, with no matching account on this GHES target". Two choices, no default:
