@@ -13,6 +13,7 @@ import {
   approvedVerificationMembers,
   claimVerificationSend,
   readVerification,
+  retainUnclaimedVerification,
 } from "../database/verification-hold";
 import { requestForMigration } from "../validate";
 import { activeMigrationRuns, type Claims } from "./active";
@@ -135,8 +136,9 @@ function groupSettlementMessage(
 export function settleGroup(claims: Claims, result?: Migration, verification = false) {
   if (!claims.every((c) => activeMigrationRuns.owns(c.id, c.token))) return;
   if (
-    !verification &&
-    claims.every(({ id }) => getMigration(id)?.state === "awaiting_verification")
+    verification
+      ? result?.state !== "succeeded" && retainUnclaimedVerification(claims)
+      : claims.every(({ id }) => getMigration(id)?.state === "awaiting_verification")
   ) {
     for (const { id } of claims) closeMigrationEventStream(id, "awaiting_verification");
     return;

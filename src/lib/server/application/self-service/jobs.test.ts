@@ -1068,7 +1068,7 @@ test.each([
       );
     }
     expect(jobIds.map((id) => getMigration(id)?.state)).toEqual(
-      jobIds.map(() => (revoke === "none" ? "succeeded" : "reconciliation_required")),
+      jobIds.map(() => (revoke === "none" ? "succeeded" : "awaiting_verification")),
     );
     expect(jobIds.some((id) => activeMigrationRuns.hasClaim(id))).toBe(false);
   },

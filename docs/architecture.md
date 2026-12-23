@@ -145,8 +145,10 @@ membership. Operators need current migration permission on each member's exact
 route. The approval records the actor and time. An approved job can wait for the
 appliance or survive a dashboard restart. The shared queue rechecks the approver,
 destination and every member's current authorization at dispatch and again after
-connecting to GHES, when it records the send claim for unlock. A lost result
-requires reconciliation. An acknowledged unlock is followed
+connecting to GHES, when it records the send claim for unlock. If unlock cannot
+start and the checkpoint still proves no send was claimed, the import stays held
+and requires a fresh approval. A lost result after the send claim requires
+reconciliation. An acknowledged unlock is followed
 by restoration and readback of the saved team grants. Grant failures are recorded
 separately from an unconfirmed unlock.
 

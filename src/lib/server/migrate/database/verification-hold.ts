@@ -399,6 +399,34 @@ export function claimVerificationSend(
     .immediate();
 }
 
+export function retainUnclaimedVerification(claims: Claims) {
+  const db = getDb();
+  return db
+    .transaction(() => {
+      const saved = readVerification(claims[0]!.id);
+      const members = saved && attestedMembers(saved);
+      if (
+        !saved?.approval ||
+        saved.approval.token !== saved.token ||
+        !members ||
+        members.length !== claims.length ||
+        members.some((member, i) => member.id !== claims[i]!.id)
+      )
+        return false;
+
+      // Only an intact hold with no durable send claim can accept a new
+      // approval. Rotate its token and retain the original approval in audit.
+      db.run(
+        `UPDATE ghes_import_jobs SET verification_approval = NULL,
+        verification_hold = json_set(verification_hold, '$.approvalNonce', ?),
+        updated_at = ? WHERE id = ?`,
+        [crypto.randomUUID(), new Date().toISOString(), saved.job.id],
+      );
+      return true;
+    })
+    .immediate();
+}
+
 export function verificationMemberIds(id: string) {
   const saved = readVerification(id);
   const members = saved && attestedMembers(saved);

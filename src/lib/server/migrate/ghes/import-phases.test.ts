@@ -940,6 +940,7 @@ describe("GHES import uncertain writes and reconciliation", () => {
     "lost direct",
     "lost runner",
     "changed target",
+    "connect failure",
     "revoked approver",
   ] as const)("approved verification finalizes the exact checkpoint: %s", async (scenario) => {
     const database = join(scratch, "approved.db");
@@ -998,12 +999,18 @@ describe("GHES import uncertain writes and reconciliation", () => {
     initStore(database, [migrateStore, authStore]);
     expect(readVerification(h.record.id)?.approval?.actorUserId).toBe(user.id);
     const claims = claimNextGroupedImport()!;
-    const state = scenario === "success" ? "succeeded" : "reconciliation_required";
     const lost = scenario.startsWith("lost");
+    const state =
+      scenario === "success"
+        ? "succeeded"
+        : lost
+          ? "reconciliation_required"
+          : "awaiting_verification";
     let unlocks = 0;
     const original = h.ssh.unlock;
     const connect = h.ssh.connect;
     h.ssh.connect = async (signal) => {
+      if (scenario === "connect failure") throw new Error("Connection refused");
       await connect(signal);
       if (scenario === "changed target")
         h.source.getConfig = () => ({ ...config, sshHostFingerprint: "different" });
@@ -1051,7 +1058,9 @@ describe("GHES import uncertain writes and reconciliation", () => {
         },
         h.source,
       );
-      expect(result.state).toBe(state);
+      expect(result.state).toBe(
+        state === "awaiting_verification" ? "reconciliation_required" : state,
+      );
       if (!lost) settleGroup(claims, result, true);
     } finally {
       for (const c of claims) activeMigrationRuns.finish(c.id, c.token);
@@ -1069,6 +1078,28 @@ describe("GHES import uncertain writes and reconciliation", () => {
     expect(getMigration(h.record.id)?.state).toBe(state);
     expect(claimNextGroupedImport()).toBeNull();
     if (lost) expect((await h.resume()).state).toBe("reconciliation_required");
+    if (state === "awaiting_verification") {
+      const held = readVerification(h.record.id)!;
+      expect(held.proof).toEqual(saved.proof);
+      expect(held.approval).toBeNull();
+      expect(held.token).not.toBe(saved.token);
+      expect(held.row.verification_unlock_claimed_at).toBeNull();
+      expect(listAuditEvents()).toMatchObject([
+        { action: "migration.verification.approved", actorUsername: user.username },
+      ]);
+      if (scenario === "connect failure") {
+        expect(approve()).toBe(false);
+        expect(
+          approveVerification(
+            h.record.id,
+            held.token,
+            { id: user.id, role: "admin" },
+            () => config,
+            () => true,
+          ),
+        ).toBe(true);
+      }
+    }
     expect(unlocks).toBe(scenario === "success" || lost ? 1 : 0);
     expect(h.calls.filter((call) => call.startsWith("ssh.import"))).toHaveLength(1);
     expect(h.calls.includes("source.unlock")).toBe(scenario === "success");
