@@ -600,3 +600,35 @@ for (const width of [1440, 390]) {
 		await page.screenshot({ path: info.outputPath(`verification-grant-failure-${width}.png`), fullPage: true });
 	});
 }
+
+for (const width of [390, 1440]) {
+	test(`focuses on one import and expands its checks at ${width}px`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		const completed = makeImport(1, "Succeeded", {
+			...uploaded, Map: "Complete", Import: "Complete", Unlock: "Complete",
+		}, "Succeeded");
+		await showImports(page, [completed, running, waiting]);
+
+		const rail = page.getByRole("group", { name: "Choose an import" });
+		const active = rail.getByRole("button", { name: /Import 3 Running/ });
+		await expect(active).toHaveAttribute("aria-pressed", "true");
+		const card = page.getByRole("article", { name: "Import 3", exact: true });
+		await expect(card.getByRole("heading", { name: "Repositories" })).toBeVisible();
+		const checks = card.getByText("View checks", { exact: true });
+		await expect(card.getByRole("list", { name: "Import checks" })).toBeHidden();
+		await verifyLayout(page, width, "import-focus");
+		await checks.click();
+		await expect(card.getByRole("list", { name: "Import checks" })).toContainText("Import repositories");
+		await verifyLayout(page, width, "import-focus-checks");
+
+		const search = card.getByRole("searchbox", { name: "Search repositories" });
+		await search.fill("no-such-repository");
+		await expect(card.getByText("No repositories match this filter.")).toBeVisible();
+		const done = rail.getByRole("button", { name: /Import 1 Succeeded/ });
+		await done.focus();
+		await page.keyboard.press("Enter");
+		await expect(done).toHaveAttribute("aria-pressed", "true");
+		await expect(page.getByRole("article", { name: "Import 1", exact: true })).toContainText("All import checks completed");
+		await expect(card).toHaveCount(0);
+	});
+}
