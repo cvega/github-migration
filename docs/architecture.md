@@ -152,6 +152,15 @@ reconciliation. An acknowledged unlock is followed
 by restoration and readback of the saved team grants. Grant failures are recorded
 separately from an unconfirmed unlock.
 
+Successful shared GHES imports queue missing destination counts in the same
+transaction that settles their members. The dashboard collects them separately
+from migration dispatch, one repository at a time, with background API requests
+spaced at least one second apart. A destination rate-limit response pauses
+background reads for that destination across restarts. The worker records an
+observation timestamp and writes only to the same completed migration.
+Statistics aggregate stored observations and keep unavailable counts distinct
+from measured zero.
+
 The dashboard transfers the archive over host-key-pinned SSH and prepares it
 with `ghe-migrator`. The GUID identifies this prepared migration. If users or
 teams need decisions, the run stops before import, names the missing mappings,
@@ -255,7 +264,8 @@ dashboard recovers interrupted work and prunes retained history.
 | `target_visibility` | Allowed and preselected repository visibility | Scoped to one target connection and API instance |
 | `target_organizations` | Administrator-listed migration destinations | Organization logins belong to one target connection and API instance; listing grants no access |
 | `dry_run_results` | Completed API-only batch readiness checks | Owner-scoped selections with admitted nonsecret launch options, route and repository observations including project share status for reload and rerun |
-| `migrations` | One row per repository migration, including the admitted membership digest for owned shared imports | Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, configured target auth mode, request options, private GitLab role observations bound to the admitted GHES project and profile run, counts, and timestamps |
+| `migrations` | One row per repository migration, including the admitted membership digest for owned shared imports | Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, configured target auth mode, request options, private GitLab role observations bound to the admitted GHES project and profile run, counts, timestamps, and pending background destination count observations |
+| `destination_count_cooldowns` | Destination API rate-limit pauses for background count reads | Stores the next allowed request time per destination API URL across restarts |
 | `events` | Append-only migration event log | Replayed for SSE catch-up |
 | `ghes_import_jobs` | Durable exporter-to-GHES import state | Stores exporter identity, archive path and hash, missing Bitbucket team grants, ghe-migrator GUID, required team audit, source lock state, phase (including a shared import paused for mapping decisions), pre-unlock verification evidence, approval and unlock send claim, failure reason, and the appliance attempt and its acknowledged review stop or detached runner binding, checkpoint and inactivity receipt. Shared runner commands capture ordered membership; an administrator acknowledgement records the exact group and release with actor ID, username and time |
 | `ghes_batch_grouping` | Grouping choice for eligible GHES batches | Saved with the first admitted member and retained until the last member is deleted |

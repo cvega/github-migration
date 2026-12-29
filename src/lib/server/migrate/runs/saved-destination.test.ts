@@ -248,9 +248,14 @@ describe("destination field completeness", () => {
       .all()
       .map(({ name }) => name)
       .filter((name) => name.startsWith("target_"));
-    expect(without(columns, ["target_counts"])).toEqual(
-      DESTINATION_FIELDS.map(({ column }) => column).sort(),
-    );
+    expect(
+      without(columns, [
+        "target_counts",
+        "target_counts_attempts",
+        "target_counts_due_at",
+        "target_counts_observed_at",
+      ]),
+    ).toEqual(DESTINATION_FIELDS.map(({ column }) => column).sort());
     const options = Object.keys(createMigrationSchema.shape).filter((key) =>
       key.startsWith("target"),
     );
@@ -262,7 +267,7 @@ describe("destination field completeness", () => {
       .query(`SELECT ${MIGRATION_COLS} FROM migrations WHERE id = 'shape'`)
       .get() as Record<string, unknown>;
     const keys = Object.keys(rowToMigration(stored)).filter((key) => key.startsWith("target"));
-    expect(without(keys, ["targetCounts"])).toEqual(
+    expect(without(keys, ["targetCounts", "targetCountsObservedAt"])).toEqual(
       DESTINATION_FIELDS.map(({ key }) => key).sort(),
     );
   });

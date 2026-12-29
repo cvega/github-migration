@@ -10,7 +10,10 @@ export function targetCountFailureReason(error: unknown): string {
   return error instanceof TargetCountConfigurationError ? error.message : "Target API unavailable";
 }
 
-export async function fetchMigrationTargetCounts(migration: Migration): Promise<Counts> {
+export async function fetchMigrationTargetCounts(
+  migration: Migration,
+  request?: Parameters<typeof getMigrationTargetClient>[1],
+): Promise<Counts> {
   const target = getMigrationTargetProfile(migration.targetProfileId);
   if (!target)
     throw new TargetCountConfigurationError("The recorded target profile is not configured");
@@ -19,7 +22,7 @@ export async function fetchMigrationTargetCounts(migration: Migration): Promise<
       "The configured target has changed since this migration. Restore its target profile before fetching counts.",
     );
   }
-  const client = getMigrationTargetClient(target);
+  const client = getMigrationTargetClient(target, request);
   return targetCountDependencies.getRepoCounts(
     client,
     client.graphql,

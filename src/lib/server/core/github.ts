@@ -229,9 +229,16 @@ export function createClients(opts: {
 export function createSingleClient(
   auth: AuthInput,
   baseUrl: string,
-  request?: { fetch: GitHubFetch },
+  request?: { fetch: GitHubFetch; retry?: false },
 ): InstanceType<typeof RetryOctokit> {
-  return buildSide(auth, normalizeGitHubApiUrl(baseUrl), makeThrottleOptions(), request).client;
+  const retryEnabled = request?.retry !== false;
+  return buildSide(
+    auth,
+    normalizeGitHubApiUrl(baseUrl),
+    retryEnabled ? makeThrottleOptions() : PROFILE_THROTTLE,
+    request && { fetch: request.fetch },
+    retryEnabled,
+  ).client;
 }
 
 /** Keep the plugin's concurrency limits, but own retry timers so shutdown can cancel them. */
