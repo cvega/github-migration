@@ -35,8 +35,11 @@ Design reference for choosing repositories by project and importing many of them
 
 ## Batch page
 
-- The repository list is grouped under "Imports". Imports start collapsed to one line each; a running, failed or review import opens. Each import card shows its status pill (Waiting, Running, Needs review, Succeeded, Failed), the projects it holds and the target organization, count and size, and the step strip Export, Check, Upload, Map, Import, Unlock with the current or failed step marked.
-- An open import lists its first repositories with "Show all", problems first, and filters with counts (for example All, Failed, Locked, Not created).
+- The batch header shows its status, repository count, start time, and a compact source-to-destination line. The progress summary sits immediately above **Imports**.
+- When a batch has multiple imports and each is Waiting, Running, or Succeeded, use one workbench. The import selector sits on the left at desktop widths and above the selected import on narrow screens. Open the running import by default, or the first import when none is running. Keep the current selection while it is available.
+- Keep separate import cards when a batch needs intervention so operators can see all blockers and actions without switching imports. Each import shows its status, projects and target organization, repository count, and size.
+- Summarize the active or failed step, or the number of completed steps. **View checks** expands Export archive, Validate archive, Upload archive, Apply identity mappings, Import repositories, and Unlock repositories with their actual states.
+- **Repositories** lists source and destination paths, size, and status. Show problems first, retain filters and **Show all**, and allow search within the selected import in the workbench.
 - Each repository is still its own migration record: the row links to its migration page, and the batch progress counts repositories, as today. A repository's state follows its import.
 - A waiting import says "Starts when import <n> finishes. <host> runs one import at a time."
 - Cancel and restart act on whole imports. The cancel dialog for one repository says "This cancels the whole import (<count> repositories)." Batch restart restarts failed imports.
