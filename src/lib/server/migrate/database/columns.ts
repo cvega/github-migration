@@ -24,6 +24,7 @@ const MIGRATION_COLUMNS = [
   "warnings_count",
   "source_counts",
   "target_counts",
+  "target_counts_observed_at",
   "started_at",
   "completed_at",
   "elapsed_seconds",

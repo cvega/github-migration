@@ -219,7 +219,15 @@
 				<h2 id="target-contents-title" class="flex items-center gap-2 text-lg font-semibold text-gray-200">
 					<Octicon name="repo" size={16} class="text-gray-400" />Target repository contents
 				</h2>
-				{#if detail.displayTargetCounts}<span class="text-sm text-gray-400">Recorded at completion</span>{/if}
+				{#if detail.displayTargetCounts}
+					<span class="text-sm text-gray-400">
+						{#if migration.targetCountsObservedAt}
+							Observed after migration · <time datetime={migration.targetCountsObservedAt}>{formatDateTime(migration.targetCountsObservedAt)}</time>
+						{:else}
+							Recorded at completion
+						{/if}
+					</span>
+				{/if}
 			</header>
 			{#if detail.footerCounts}
 				{#if !detail.displayTargetCounts}

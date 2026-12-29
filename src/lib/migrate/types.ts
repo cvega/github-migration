@@ -266,6 +266,7 @@ export interface Migration {
   warningsCount: number;
   sourceCounts: Counts | null;
   targetCounts: Counts | null;
+  targetCountsObservedAt?: string;
   /** Source repository disk size in KB (from the GitHub API), or null if unknown. */
   sourceSizeKb: number | null;
   startedAt: string;

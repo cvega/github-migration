@@ -268,6 +268,7 @@ const migrationRowSchema = z.object({
   migration_log_url: lenientText,
   source_counts: lenientText,
   target_counts: lenientText,
+  target_counts_observed_at: lenientText,
   source_size_kb: lenientNumber,
   completed_at: lenientText,
   elapsed_seconds: lenientNumber,
@@ -305,6 +306,9 @@ function toMigration(stored: StoredMigration): Migration {
       stored.target_counts === null
         ? null
         : parsePersistedCounts(stored.target_counts, `migration ${id} target counts`),
+    ...(stored.target_counts_observed_at && {
+      targetCountsObservedAt: stored.target_counts_observed_at,
+    }),
     sourceSizeKb: stored.source_size_kb,
     startedAt: stored.started_at,
     completedAt: stored.completed_at,
@@ -649,7 +653,8 @@ export function resetMigration(
       `UPDATE migrations SET
 				state = ?, github_migration_id = NULL, failure_reason = NULL,
 				migration_log_url = NULL, warnings_count = 0, source_counts = NULL,
-				target_counts = NULL, started_at = ?, completed_at = NULL,
+				target_counts = NULL, target_counts_observed_at = NULL, target_counts_due_at = NULL,
+      target_counts_attempts = 0, started_at = ?, completed_at = NULL,
 				elapsed_seconds = NULL, pipeline_step = NULL, source_export_id = NULL,
 				auth_mode = ?, request_options = ?
 			 WHERE id = ? AND state IN (${migrationStatesSql(RESTARTABLE_MIGRATION_STATES)})`,

@@ -1,6 +1,7 @@
 import type { CreateMigrationRequest, Migration, MigrationEvent } from "$lib/migrate/types";
 import { isTerminalMigrationState } from "$lib/migration-state";
 import { getDb } from "$lib/server/core/db";
+import { enqueueDestinationCounts } from "../database/destination-counts";
 import { insertEvent } from "../database/events";
 import { releaseReviewedAttempt } from "../database/ghes-slot";
 import {
@@ -133,6 +134,17 @@ function groupSettlementMessage(
     : "Shared import dispatch stopped. Check the saved destination, authorization and checkpoints.";
 }
 
+function groupSettlementState(claims: Claims, result?: Migration) {
+  const uncertain = claims.some((c) => hasSavedRemoteWork(c.id));
+  const cancelled = claims.some((c) => getMigration(c.id)?.state === "cancelling");
+  const fallback = uncertain ? "reconciliation_required" : cancelled ? "cancelled" : "failed";
+  const state =
+    cancelled && result && result.state !== "cancelled"
+      ? "reconciliation_required"
+      : (result?.state ?? fallback);
+  return { state, cancelled };
+}
+
 export function settleGroup(claims: Claims, result?: Migration, verification = false) {
   if (!claims.every((c) => activeMigrationRuns.owns(c.id, c.token))) return;
   if (
@@ -148,13 +160,7 @@ export function settleGroup(claims: Claims, result?: Migration, verification = f
     claims.some((c) => activeMigrationRuns.isRetired(c.id, c.token))
   )
     return;
-  const uncertain = claims.some((c) => hasSavedRemoteWork(c.id));
-  const cancelled = claims.some((c) => getMigration(c.id)?.state === "cancelling");
-  const fallback = uncertain ? "reconciliation_required" : cancelled ? "cancelled" : "failed";
-  const state =
-    cancelled && result && result.state !== "cancelled"
-      ? "reconciliation_required"
-      : (result?.state ?? fallback);
+  const { state, cancelled } = groupSettlementState(claims, result);
   const message = groupSettlementMessage(state, verification, result);
   const completedAt = new Date().toISOString();
   const events = getDb()
@@ -172,6 +178,7 @@ export function settleGroup(claims: Claims, result?: Migration, verification = f
           elapsedSeconds: result?.elapsedSeconds ?? undefined,
           targetCounts: claims.length === 1 ? (result?.targetCounts ?? undefined) : undefined,
         });
+        if (state === "succeeded") enqueueDestinationCounts(id);
         if (state !== "failed" && state !== "reconciliation_required")
           return insertLifecycleStep(id, message);
         const event: MigrationEvent = {

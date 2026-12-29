@@ -26,7 +26,12 @@ export const MIGRATE_DURABLE_TABLES = [
     purpose:
       "One row per repository migration, including the admitted membership digest for owned shared imports",
     notes:
-      "Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, configured target auth mode, request options, private GitLab role observations bound to the admitted GHES project and profile run, counts, and timestamps",
+      "Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, configured target auth mode, request options, private GitLab role observations bound to the admitted GHES project and profile run, counts, timestamps, and pending background destination count observations",
+  },
+  {
+    name: "destination_count_cooldowns",
+    purpose: "Destination API rate-limit pauses for background count reads",
+    notes: "Stores the next allowed request time per destination API URL across restarts",
   },
   {
     name: "events",
@@ -83,6 +88,9 @@ const MIGRATE_DDL = `
     warnings_count INTEGER NOT NULL DEFAULT 0,
     source_counts TEXT,
     target_counts TEXT,
+    target_counts_observed_at TEXT,
+    target_counts_due_at INTEGER,
+    target_counts_attempts INTEGER NOT NULL DEFAULT 0,
     started_at TEXT NOT NULL,
     completed_at TEXT,
     elapsed_seconds REAL,
@@ -94,6 +102,14 @@ const MIGRATE_DDL = `
     -- Keep ownership when an operator is removed. NULL denotes unrestricted work.
     owner_user_id TEXT,
     owned_import_digest TEXT
+  );
+
+  CREATE INDEX IF NOT EXISTS migrations_target_counts_due ON migrations(target_counts_due_at)
+    WHERE target_counts_due_at IS NOT NULL;
+
+  CREATE TABLE IF NOT EXISTS destination_count_cooldowns (
+    api_url TEXT PRIMARY KEY,
+    until_ms INTEGER NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS events (
@@ -267,7 +283,7 @@ export function pruneTerminalMigrationHistory(
 /** Migrate domain store descriptor — see `$lib/server/schemas`. */
 export const migrateStore: DomainStore = {
   domain: "migrate",
-  version: 43,
+  version: 44,
   tables: MIGRATE_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(MIGRATE_DDL)).immediate();

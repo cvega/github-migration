@@ -13,6 +13,7 @@ import {
   reopenMigrationAdmission,
   retireMigrations,
 } from "$lib/server/migrate/manager";
+import { startDestinationCounts } from "$lib/server/migrate/runs/destination-counts";
 import { recoverInterruptedMigrations } from "$lib/server/migrate/runs/startup-recovery";
 import { dispatchProfiles } from "$lib/server/profile/database/queue";
 import { stopActiveProfileRuns } from "$lib/server/profile/service";
@@ -43,6 +44,7 @@ interface DashboardInstance {
   /** Settles when initialization completes; rejects if it failed. */
   ready: Promise<void>;
   authEnabled: boolean;
+  stopDestinationCounts?: () => void;
   profileDispatch?: ReturnType<typeof setInterval>;
   retiring?: Promise<0 | 1>;
 }
@@ -107,7 +109,10 @@ async function initializeInstance(instance: DashboardInstance): Promise<void> {
     if (!building) instance.authEnabled = await enableAuthentication(dev);
     logCapabilityReport(getCapabilityReport());
     recoverOrphans();
-    if (!building) instance.profileDispatch = startProfileDispatch();
+    if (!building) {
+      instance.profileDispatch = startProfileDispatch();
+      instance.stopDestinationCounts = startDestinationCounts();
+    }
   } catch (error) {
     closeStore();
     instance.lock.release();
@@ -161,6 +166,7 @@ function retireInstance(instance: DashboardInstance, reload: boolean): Promise<0
 async function settleRetirement(instance: DashboardInstance, reload: boolean): Promise<0 | 1> {
   await instance.ready.catch(() => {});
   clearInterval(instance.profileDispatch);
+  instance.stopDestinationCounts?.();
   if (reload && !(await retireMigrations(instance.options.retireTimeoutMs))) {
     throw new Error(
       "Migration runs did not stop before the reload; restart the development server",

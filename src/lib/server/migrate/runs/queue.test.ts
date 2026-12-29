@@ -1,9 +1,17 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { CreateMigrationRequest, Migration, MigrationState } from "$lib/migrate/types";
 import { authStore } from "$lib/server/core/auth/schema";
 import { closeStore, getDb, initStore } from "$lib/server/core/db";
 import { saveTargetVisibility } from "$lib/server/core/target-visibility";
 import { getRestartableBatchCount } from "../database/batches";
+import {
+  enqueueDestinationCounts,
+  nextDestinationCounts,
+  pauseDestinationCounts,
+} from "../database/destination-counts";
 import { getEvents, insertEvent } from "../database/events";
 import { groupedArchiveFailures, saveGroupedImportPlan } from "../database/grouped-imports";
 import { getGhesImportJobByMigrationId, insertGhesImportJob } from "../database/import-jobs";
@@ -16,13 +24,15 @@ import {
 } from "../database/migrations";
 import { insertSavedMigration as insertMigration } from "../database/saved-destination.fixture";
 import { migrateStore } from "../database/schema";
+import { getMigrationStats } from "../database/stats";
 import { getRegisteredMigrationExecutor } from "../executors/registry";
 import type { GhesImportJobPhase } from "../ghes/job";
 import { cancel, cancelBatch, confirmRestart, restart, restartBatch, start } from "../manager";
 import { activeMigrationRuns } from "./active";
+import { createDestinationCountWorker } from "./destination-counts";
 import { subscribeToGlobalMigrationEvents, subscribeToMigrationEvents } from "./events";
 import { createMigrationRunFinisher } from "./finish";
-import { launchGroupedImport } from "./grouped-dispatch";
+import { launchGroupedImport, settleGroup } from "./grouped-dispatch";
 import {
   claimNextGroupedImport,
   drainMigrationQueue,
@@ -1055,4 +1065,158 @@ describe("interrupted shared imports", () => {
     recoverInterruptedMigrations(getDb());
     for (const id of ["01", "02"]) expect(getMigration(id)?.state).toBe("failed");
   });
+});
+
+function destinationCountsResponse(url: string) {
+  if (url.endsWith("/graphql")) {
+    return Response.json({
+      data: {
+        repository: {
+          refs: { totalCount: 2 },
+          tags: { totalCount: 1 },
+          issues: { totalCount: 4 },
+          pullRequests: { totalCount: 3 },
+          releases: { totalCount: 0 },
+        },
+      },
+    });
+  }
+  expect(url).toContain("/commits?");
+  return Response.json([{ sha: "fixture" }]);
+}
+
+test("a disposable grouped batch releases its slot while paced destination counts are pending", async () => {
+  const token = process.env.GHES_TARGET_TOKEN;
+  process.env.GHES_TARGET_TOKEN = "fixture";
+  for (const id of ["01", "02", "03"]) insertMigration(enterprise(id, "grouped", "queued"));
+  saveGroupedImportPlan("grouped", [["02", "03"], ["01"]]);
+  const imported = claimNextGroupedImport()!;
+  const began = Promise.withResolvers<void>();
+  const unblock = Promise.withResolvers<void>();
+  const requests: number[] = [];
+  const worker = createDestinationCountWorker({
+    spacingMs: 20,
+    async fetch(url) {
+      requests.push(Date.now());
+      began.resolve();
+      await unblock.promise;
+      return destinationCountsResponse(String(url));
+    },
+  });
+  let next: ReturnType<typeof claimNextGroupedImport> = null;
+  let collecting: Promise<void> | undefined;
+  try {
+    settleGroup(imported, { ...getMigration("02")!, state: "succeeded" });
+    for (const member of imported) activeMigrationRuns.finish(member.id, member.token);
+    collecting = worker.tick();
+    await Promise.race([
+      began.promise,
+      collecting?.then(() => {
+        throw new Error("Count worker finished without reading the destination");
+      }),
+    ]);
+    expect(getMigrationStats().resources.migrationCount).toBe(0);
+    next = claimNextGroupedImport();
+    expect(next?.map((member) => member.id)).toEqual(["01"]);
+    expect(getMigration("01")?.state).toBe("pending");
+
+    unblock.resolve();
+    await collecting;
+    worker.stop();
+    expect(getMigrationStats().resources.migrationCount).toBe(1);
+    // An already queued sibling is picked up by a replacement worker.
+    const restarted = createDestinationCountWorker({
+      spacingMs: 20,
+      async fetch(url) {
+        requests.push(Date.now());
+        return destinationCountsResponse(String(url));
+      },
+    });
+    try {
+      await restarted.tick();
+    } finally {
+      restarted.stop();
+    }
+    expect(getMigration("02")?.targetCountsObservedAt).toEqual(expect.any(String));
+    expect(getMigration("03")?.targetCountsObservedAt).toEqual(expect.any(String));
+    expect(getMigrationStats().resources).toMatchObject({
+      commits: 2,
+      branches: 4,
+      releases: 0,
+      migrationCount: 2,
+    });
+    expect(requests).toHaveLength(4);
+    expect(requests[1]! - requests[0]!).toBeGreaterThanOrEqual(18);
+    expect(requests[3]! - requests[2]!).toBeGreaterThanOrEqual(18);
+  } finally {
+    worker.stop();
+    unblock.resolve();
+    await collecting;
+    for (const member of [...imported, ...(next ?? [])])
+      activeMigrationRuns.finish(member.id, member.token);
+    if (token === undefined) delete process.env.GHES_TARGET_TOKEN;
+    else process.env.GHES_TARGET_TOKEN = token;
+  }
+});
+
+test("a rate-limited destination pauses both existing and newly queued count reads", async () => {
+  const token = process.env.GHES_TARGET_TOKEN;
+  process.env.GHES_TARGET_TOKEN = "fixture";
+  const fetch = spyOn(
+    {
+      request: async () =>
+        Response.json(
+          { message: "rate limited" },
+          {
+            status: 429,
+            headers: { "retry-after": "120" },
+          },
+        ),
+    },
+    "request",
+  );
+  const worker = createDestinationCountWorker({ fetch, spacingMs: 0 });
+  try {
+    for (const id of ["01", "02", "03"]) {
+      insertMigration(enterprise(id, "grouped", "pending"));
+      updateMigrationState(id, "succeeded", { completedAt: new Date().toISOString() });
+    }
+    const before = Date.now();
+    enqueueDestinationCounts("01", before);
+    enqueueDestinationCounts("02", before + 1);
+    await worker.tick();
+    enqueueDestinationCounts("03");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(nextDestinationCounts(before + 119_000)).toBeNull();
+    expect(nextDestinationCounts(before + 130_000)?.id).toBe("02");
+    expect(getMigrationStats().resources.migrationCount).toBe(0);
+  } finally {
+    worker.stop();
+    if (token === undefined) delete process.env.GHES_TARGET_TOKEN;
+    else process.env.GHES_TARGET_TOKEN = token;
+  }
+});
+
+test("queued count work and destination cooldown survive reopening the disposable store", () => {
+  const directory = mkdtempSync(join(tmpdir(), "destination-counts-"));
+  const file = join(directory, "migrate.db");
+  closeStore();
+  try {
+    initStore(file, [authStore, migrateStore]);
+    const member = enterprise("01", "grouped", "pending");
+    const now = Date.now();
+    insertMigration(member);
+    updateMigrationState(member.id, "succeeded", { completedAt: new Date(now).toISOString() });
+    enqueueDestinationCounts(member.id, now);
+    pauseDestinationCounts(member.targetApiUrl, now + 120_000);
+    closeStore();
+
+    initStore(file, [authStore, migrateStore]);
+    expect(nextDestinationCounts(now + 119_999)).toBeNull();
+    expect(nextDestinationCounts(now + 120_000)).toEqual({ id: member.id, attempts: 0 });
+    expect(getMigration(member.id)?.state).toBe("succeeded");
+  } finally {
+    closeStore();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

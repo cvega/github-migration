@@ -84,6 +84,9 @@ export function migrationTargetAuth(target: MigrationTargetProfile): AuthInput {
   return { token };
 }
 
-export function getMigrationTargetClient(target: MigrationTargetProfile): GitHubClient {
-  return createSingleClient(migrationTargetAuth(target), target.apiUrl);
+export function getMigrationTargetClient(
+  target: MigrationTargetProfile,
+  request?: Parameters<typeof createSingleClient>[2],
+): GitHubClient {
+  return createSingleClient(migrationTargetAuth(target), target.apiUrl, request);
 }

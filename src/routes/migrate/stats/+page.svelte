@@ -719,10 +719,10 @@
 					<div class="mb-3 flex flex-wrap items-end justify-between gap-2">
 						<div>
 							<h3 class="flex items-center gap-2 text-sm font-semibold text-gray-200"><Octicon name="database" size={16} class="text-gray-500" />Destination repository contents</h3>
-							<p class="mt-1 text-xs text-gray-500">Recorded final destination counts, not measured items transferred</p>
+							<p class="mt-1 text-xs text-gray-500">Destination counts recorded at or after migration</p>
 						</div>
 						<span class="text-xs text-gray-500">
-							{fmtNum(stats.resources.migrationCount)} of {fmtNum(stats.byState.succeeded)} succeeded with final counts
+							{fmtNum(stats.resources.migrationCount)} of {fmtNum(stats.byState.succeeded)} succeeded with recorded counts
 						</span>
 					</div>
 					<dl class="grid grid-cols-2 gap-px overflow-hidden rounded-md border border-gray-700 bg-gray-700">
@@ -794,7 +794,7 @@
 
 				<section class="mt-6" aria-labelledby="contents-heading">
 					<h4 id="contents-heading" class="text-sm font-semibold text-gray-200">Repository contents per migration</h4>
-					<p class="mt-1 text-xs text-gray-500">Averages across {fmtNum(stats.resources.migrationCount)} migrations with final counts</p>
+					<p class="mt-1 text-xs text-gray-500">Averages across {fmtNum(stats.resources.migrationCount)} migrations with recorded destination counts</p>
 					<dl class="mt-3 grid grid-cols-1 divide-y divide-gray-700 overflow-hidden rounded-md border border-gray-700 bg-gray-950/30 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
 						<div class="px-4 py-3.5">
 							<dt class="flex items-center gap-1.5 text-xs text-gray-500"><Octicon name="git-commit" size={12} />Commits</dt>
