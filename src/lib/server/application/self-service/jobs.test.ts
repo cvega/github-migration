@@ -1880,3 +1880,23 @@ test.each([0, 1])(
     });
   },
 );
+
+test("an assigned operator sees when destination counts were observed", async () => {
+  const { selection } = fixture();
+  const {
+    jobIds: [id],
+  } = submitOwnBatch("alice", selection);
+  await Bun.sleep(0);
+  const observedAt = "2026-12-29T18:00:00.000Z";
+  const counts = { commits: 42, branches: 2, tags: 1, issues: 3, pullRequests: 4, releases: 0 };
+  getDb().run(
+    "UPDATE migrations SET state='succeeded', target_counts=?, target_counts_observed_at=? WHERE id=?",
+    [JSON.stringify(counts), observedAt, id!],
+  );
+  expect(getVisibleJob("alice", id!)).toMatchObject({
+    targetCounts: counts,
+    targetCountsObservedAt: observedAt,
+  });
+  getDb().run("DELETE FROM self_service_grants WHERE user_id='alice'");
+  expect(getVisibleJob("alice", id!)).toBeNull();
+});

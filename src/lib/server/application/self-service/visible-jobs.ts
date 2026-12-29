@@ -20,7 +20,7 @@ const visible = `WITH visible AS (
   SELECT id, batch_id, source_provider, source_api_url, source_org, source_repo,
     target_profile_id, target_platform, target_api_url, target_org, target_repo,
     state, started_at, completed_at, elapsed_seconds, source_size_kb, warnings_count,
-    source_counts, target_counts
+    source_counts, target_counts, target_counts_observed_at
   FROM migrations WHERE EXISTS (
     SELECT 1 FROM json_each($routes) AS route
     WHERE source_provider = route.value ->> '$.sourceProvider'
