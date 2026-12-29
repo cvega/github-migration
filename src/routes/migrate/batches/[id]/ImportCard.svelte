@@ -12,10 +12,12 @@
 	import ImportActions from "./ImportActions.svelte";
 	import RunnerReleaseReview from "./RunnerReleaseReview.svelte";
 
-	let { entry, scoped = false, verification }: { entry: BatchImport; scoped?: boolean; verification?: VerificationReceipt } = $props();
+	let { entry, scoped = false, verification, focused = false }: { entry: BatchImport; scoped?: boolean; verification?: VerificationReceipt; focused?: boolean } = $props();
 	type Filter = "All" | "Failed" | "Problems";
 	const statusColors = {
 		Waiting: "text-violet-400",
+		Pending: "text-gray-400",
+		Complete: "text-green-400",
 		Running: "text-blue-400",
 		"Needs review": "text-orange-400",
 		"Awaiting verification": "text-orange-400",
@@ -31,9 +33,10 @@
 	}
 
 	let openOverride = $state<boolean>();
-	const open = $derived(openOverride ?? ["Running", "Failed", "Needs review", "Awaiting verification", "Needs an administrator", "Cancelled"].includes(entry.status));
+	const open = $derived(focused || (openOverride ?? ["Running", "Failed", "Needs review", "Awaiting verification", "Needs an administrator", "Cancelled"].includes(entry.status)));
 	let selected = $state<Filter>();
 	let showAll = $state(false);
+	let search = $state("");
 	const all = $derived(entry.repositories);
 	const failed = $derived(all.filter(hasProblem));
 	const sorted = $derived([...failed, ...all.filter((repository) => !hasProblem(repository))]);
@@ -42,7 +45,15 @@
 	const filter = $derived(selected && filters.includes(selected) ? selected : filters[0] ?? "All");
 	const needsAdmin = $derived(entry.status === "Needs an administrator");
 	const showActions = $derived(!needsAdmin && (entry.actions?.canRestart || entry.actions?.canCancel));
-	const visible = $derived(showAll ? results[filter] : results[filter].slice(0, 5));
+	const matching = $derived(results[filter].filter((repo) => `${repo.source} ${repo.target ?? ""}`.toLowerCase().includes(search.trim().toLowerCase())));
+	const visible = $derived(showAll ? matching : matching.slice(0, 5));
+	const checkAttention = $derived(IMPORT_STEPS.find((step) => ["Failed", "Needs review"].includes(entry.steps[step]))
+		?? IMPORT_STEPS.find((step) => entry.steps[step] === "Running"));
+	const completedChecks = $derived(IMPORT_STEPS.filter((step) => entry.steps[step] === "Complete").length);
+	const checkSummary = $derived(checkAttention ? `${checkAttention} (${entry.steps[checkAttention]})`
+		: completedChecks === IMPORT_STEPS.length ? "All import checks completed"
+		: completedChecks ? `${completedChecks} of ${IMPORT_STEPS.length} steps completed` : "No stages reported yet");
+	const checkLabels = { Export: "Export archive", Check: "Validate archive", Upload: "Upload archive", Map: "Apply identity mappings", Import: "Import repositories", Unlock: "Unlock repositories" };
 	const color = $derived(statusColors[entry.status]);
 	const status = $derived(verification?.status === "approved" || verification?.status === "unlocking"
 		? verificationLabels[verification.status] : entry.status);
@@ -51,7 +62,7 @@
 	let reviewing = $state<string>();
 	let reviewError = $state(false);
 	let reviewForm = $state<HTMLFormElement>();
-	let toggle: HTMLButtonElement;
+	let toggle = $state<HTMLButtonElement>();
 	const runnerReview = $derived(scoped ? undefined : entry.runnerReview);
 
 	async function finishReview(failed: boolean) {
@@ -67,11 +78,23 @@
 	}
 </script>
 
-<article aria-labelledby={titleId} class={["min-w-0 overflow-hidden rounded-md border border-gray-700 bg-gray-900", {
+<article aria-labelledby={titleId} class={["min-w-0 overflow-hidden", focused ? "" : "rounded-md border border-gray-700 bg-gray-900", {
 		"border-t-red-500": entry.status === "Failed" || needsAdmin,
 		"border-t-orange-500": entry.status === "Needs review",
 		"border-t-blue-500": entry.status === "Running",
 	}]}>
+	{#if focused}
+		<div class="px-4 pt-3 pb-2">
+			<div class="flex flex-wrap items-center gap-2">
+				<h3 id={titleId} class="text-lg font-semibold">Import {entry.number}</h3>
+				<span class="text-sm {color}">{status}</span>
+			</div>
+			<p class="mt-1 text-xs text-gray-400 [overflow-wrap:anywhere]">
+				{all.length} {all.length === 1 ? "repository" : "repositories"} · {formatRepoSize(entry.sizeKb)}
+				· {entry.projects.join(", ")} → {entry.targetOrganization}
+			</p>
+		</div>
+	{:else}
 	<button
 		type="button"
 		bind:this={toggle}
@@ -92,26 +115,30 @@
 				{all.length} {all.length === 1 ? "repository" : "repositories"}, {formatRepoSize(entry.sizeKb)}
 			</span>
 		</span>
-		<span class="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-400 max-sm:max-w-full">
-			{#each IMPORT_STEPS as step (step)}
-				{@const state = entry.steps[step]}
-				{#if step !== "Export"}<span class="hidden text-gray-600 sm:inline" aria-hidden="true">—</span>{/if}
-				<span class="inline-flex items-center gap-1">
-					<span class={state === "Complete" ? "text-green-400" : state === "Pending" ? "text-gray-500" : statusColors[state]}>
-						{#if state === "Pending"}
-							<span class="inline-block size-2 rounded-full border border-current" aria-hidden="true"></span>
-						{:else}
-							<Octicon name={stepIcons[state]} size={12} />
-						{/if}
-					</span>
-					<span class={state === "Complete" || state === "Pending" ? "" : `font-semibold ${statusColors[state]}`}>{step}</span>
-					<span class="sr-only">({state})</span>
-				</span>
-			{/each}
-		</span>
+		{#if checkAttention}<span class="text-xs {statusColors[entry.steps[checkAttention]]}">{checkSummary}</span>{/if}
 	</button>
+	{/if}
 
 	<div id={`${titleId}-body`} hidden={!open}>
+		<details class="mx-4 my-2 rounded-md border border-[var(--workbench-rule)] bg-[var(--workbench-canvas-inset)]">
+			<summary class="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm marker:hidden">
+				<span class="inline-flex items-center gap-2 font-medium">
+					{#if checkAttention}<Octicon name={stepIcons[entry.steps[checkAttention] as keyof typeof stepIcons]} size={12} class={statusColors[entry.steps[checkAttention]]} />
+					{:else if completedChecks === IMPORT_STEPS.length}<Octicon name="check" size={12} class="text-green-400" />
+					{:else}<span class="size-2 rounded-full border border-gray-400" aria-hidden="true"></span>{/if}
+					{checkSummary}
+				</span>
+				<span class="inline-flex items-center gap-1 text-xs text-blue-400">View checks <Octicon name="chevron-down" size={12} /></span>
+			</summary>
+			<ul aria-label="Import checks" class="border-t border-[var(--workbench-rule)]">
+				{#each IMPORT_STEPS as step (step)}
+					<li class="flex justify-between gap-3 px-3 py-1.5 text-sm">
+						<span>{checkLabels[step]}</span>
+						<span class="text-xs {entry.steps[step] === "Complete" ? "text-green-400" : "text-gray-400"}">{entry.steps[step]}</span>
+					</li>
+				{/each}
+			</ul>
+		</details>
 		{#if verification && all[0]}
 			<VerificationReview id={all[0].migrationId} review={verification} onOpen={() => (openOverride = true)} />
 		{/if}
@@ -119,6 +146,16 @@
 			<p class="border-t border-gray-700 px-4 py-3 text-sm text-gray-300 [overflow-wrap:anywhere]">
 				Starts when import {entry.waitsFor} finishes. {entry.host} runs one import at a time.
 			</p>
+		{/if}
+		{#if !needsAdmin}
+			<div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2">
+				<h3 class="text-sm font-semibold">Repositories</h3>
+				{#if focused}
+					<input type="search" aria-label="Search repositories" placeholder="Search repositories…" bind:value={search}
+						oninput={() => (showAll = false)}
+						class="min-w-0 max-w-full rounded-md border border-[var(--workbench-rule)] bg-[var(--workbench-canvas)] px-2.5 py-1.5 text-sm" />
+				{/if}
+			</div>
 		{/if}
 		{#if !needsAdmin && !entry.mappingReview}
 			<fieldset aria-label="Repository filters" class="flex flex-wrap gap-2 border-t border-gray-700 px-4 py-2">
@@ -130,9 +167,14 @@
 			</fieldset>
 		{/if}
 		{#if !needsAdmin}
-		<ul class="bg-gray-950/40">
+		{#if focused}
+			<div aria-hidden="true" class="hidden grid-cols-[minmax(0,1fr)_4rem_minmax(0,1fr)_6rem] gap-3 border-t border-gray-700 bg-[var(--workbench-canvas-inset)] px-4 py-2 text-xs text-gray-400 sm:grid">
+				<span>Source repository</span><span>Size</span><span>Destination repository</span><span class="text-right">Status</span>
+			</div>
+		{/if}
+		<ul aria-label="Repositories" class="bg-gray-950/40">
 			{#each visible as repository (repository.migrationId)}
-				<li class="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 border-t border-gray-700 px-4 py-2 text-xs sm:grid-cols-[minmax(0,1fr)_5rem_minmax(0,1fr)_8rem]">
+				<li class="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 border-t border-gray-700 px-4 py-2 text-xs sm:grid-cols-[minmax(0,1fr)_4rem_minmax(0,1fr)_6rem]">
 					<a href={`/migrate/${repository.migrationId}`} class="w-fit font-mono text-blue-400 hover:underline [overflow-wrap:anywhere] max-sm:col-span-full">
 						{repository.source}
 					</a>
@@ -150,9 +192,9 @@
 			{/each}
 		</ul>
 		{/if}
-		{#if !needsAdmin && results[filter].length > 5}
+		{#if !needsAdmin && matching.length > 5}
 			<div class="flex flex-wrap items-center justify-between gap-2 border-t border-gray-700 px-4 py-2 text-xs text-gray-400">
-				<span>Showing {visible.length} of {results[filter].length} repositories</span>
+				<span>Showing {visible.length} of {matching.length} repositories</span>
 				<CompactButton onclick={() => (showAll = !showAll)}>{showAll ? "Show fewer" : "Show all"}</CompactButton>
 			</div>
 		{/if}
@@ -163,7 +205,7 @@
 				{/if}
 				{#if needsAdmin && runnerReview}
 					<div class="space-y-2 pl-6">
-						<RunnerReleaseReview {runnerReview} repositories={all} focusAfter={() => toggle.focus()} />
+						<RunnerReleaseReview {runnerReview} repositories={all} focusAfter={() => toggle?.focus()} />
 					</div>
 				{:else if needsAdmin && !scoped}
 					<p class="pl-6 text-gray-300">Later imports in this batch wait until an administrator resolves this one.</p>

@@ -22,6 +22,12 @@
 
 	let { data, form }: { form?: ActionData; data: PageData & { imports?: readonly BatchImport[] } } = $props();
 	const imports = $derived(data.imports);
+	let selectedImport = $state<{ batchId: string; number: number }>();
+	// Keep every action-required import visible when the batch needs intervention.
+	const focusedImports = $derived(imports && imports.length > 1 && !data.mappingReviews?.length &&
+		imports.every((entry) => ["Waiting", "Running", "Succeeded"].includes(entry.status)) ? imports : undefined);
+	const selectedEntry = $derived(focusedImports?.find((entry) => selectedImport?.batchId === batch.id && entry.number === selectedImport.number)
+		?? focusedImports?.find((entry) => entry.status === "Running") ?? focusedImports?.[0]);
 	const controller = new BatchDetailController({
 		getData: () => data,
 		getSearchParams: () => page.url.searchParams,
@@ -56,8 +62,7 @@
 	<header class="flex flex-wrap items-start justify-between gap-4">
 		<div>
 			<div class="flex flex-wrap items-center gap-3">
-				<Octicon name="stack" size={16} class="text-gray-400" />
-				<h1 class="text-2xl font-bold text-gray-50">Batch Migration</h1>
+				<h1 class="text-[28px] font-semibold tracking-tight text-gray-50 sm:text-[32px]">Batch Migration</h1>
 				{#if showQueuePaused}
 					<span class="text-xs font-medium text-yellow-400">Queue paused</span>
 				{:else if data.scoped && imports?.some((entry) => entry.status === "Needs an administrator")}
@@ -87,14 +92,19 @@
 					{batch.totalCount === 1 ? "repository" : "repositories"}
 					{#if imports && (!data.scoped || groupedMembers.size === batch.totalCount)} in {imports.length} {imports.length === 1 ? "import" : "imports"}{/if}
 				</span>
+				<time datetime={batch.startedAt} class="inline-flex items-center gap-1.5">
+					<Octicon name="clock" size={12} />Started {formatDateTime(batch.startedAt)}
+				</time>
+			</div>
+			<div class="mt-2 text-sm text-gray-400">
 				<span class="inline-flex items-center gap-1.5" title="{sourcePlatform.displayName} to {targetPlatform.displayName}">
 					<Octicon name={sourcePlatform.icon} size={12} />{sourcePlatform.label}
 					<Octicon name="arrow-right" size={12} class="text-gray-600" />
 					<Octicon name={targetPlatform.icon} size={12} />{targetPlatform.label}
 				</span>
-				<time datetime={batch.startedAt} class="inline-flex items-center gap-1.5">
-					<Octicon name="clock" size={12} />Started {formatDateTime(batch.startedAt)}
-				</time>
+				{#if focusedImports?.every((entry) => entry.targetOrganization === focusedImports[0]?.targetOrganization)}
+					<span class="ml-2 font-mono text-xs text-gray-300 [overflow-wrap:anywhere]">{focusedImports[0]?.targetOrganization}</span>
+				{/if}
 			</div>
 		</div>
 		<div class="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -102,7 +112,7 @@
 		</div>
 	</header>
 
-	<section aria-labelledby="batch-progress-title" class="rounded-md border border-gray-700 bg-gray-950/40 p-4">
+	<section aria-labelledby="batch-progress-title" class="border-y border-[var(--workbench-rule)] py-3">
 		<div class="flex items-center justify-between gap-4">
 			<h2 id="batch-progress-title" class="text-sm font-semibold text-gray-200">Batch progress</h2>
 			<strong class="text-sm tabular-nums text-gray-100">{controller.percentComplete}%</strong>
@@ -180,7 +190,30 @@
 			{/each}
 		</section>
 	{/if}
-	{#if imports}
+	{#if focusedImports && selectedEntry}
+		<section aria-labelledby="batch-imports-title" class="overflow-hidden rounded-lg border border-[var(--workbench-rule)]">
+			<h2 id="batch-imports-title" class="border-b border-[var(--workbench-rule)] bg-[var(--workbench-surface)] px-4 py-3 text-base font-semibold">Imports</h2>
+			<div class="grid min-w-0 md:grid-cols-[13rem_minmax(0,1fr)]">
+				<fieldset class="min-w-0 border-b border-[var(--workbench-rule)] md:border-r md:border-b-0">
+					<legend class="sr-only">Choose an import</legend>
+					<div class="flex flex-wrap gap-1 p-2 md:flex-col">
+						{#each focusedImports as entry (entry.number)}
+							<button type="button" aria-pressed={entry.number === selectedEntry.number}
+								onclick={() => (selectedImport = { batchId: batch.id, number: entry.number })}
+								class="rounded-md border border-transparent px-3 py-2 text-left hover:bg-[var(--workbench-control-hover)] aria-pressed:border-[var(--workbench-path-border)] aria-pressed:bg-[var(--workbench-path-muted)]">
+								<span class="block text-sm font-semibold">Import {entry.number}</span>
+								<span class="text-xs {entry.status === "Succeeded" ? "text-green-400" : entry.status === "Running" ? "text-blue-400" : "text-gray-400"}">{entry.status}</span>
+								<span class="text-xs text-gray-400"> · {entry.repositories.length} {entry.repositories.length === 1 ? "repo" : "repos"}</span>
+							</button>
+						{/each}
+					</div>
+				</fieldset>
+				{#key `${batch.id}/${selectedEntry.number}`}
+					<ImportCard entry={selectedEntry} scoped={data.scoped} verification={data.verificationReviews?.[selectedEntry.repositories[0]?.migrationId ?? ""]} focused />
+				{/key}
+			</div>
+		</section>
+	{:else if imports}
 		{#key batch.id}
 			<section aria-labelledby="batch-imports-title" class="space-y-2">
 				<h2 id="batch-imports-title" class="mb-3 text-lg font-semibold text-gray-100">Imports</h2>
