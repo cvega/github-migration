@@ -76,7 +76,7 @@ export const profileStarters = {
     // Resolve before creating a run so an invalid setting fails the request.
     const requestBudget = getGitLabProfileRequestBudget(hosting);
     return startGitLabProfile(namespace, {
-      buildSourceClient: () => getGitLabSourceClient(hosting),
+      buildSourceClient: () => getGitLabSourceClient(hosting, { reuseProfileReads: true }),
       run: (client, input, onProgress) =>
         runGitLabInventoryProfile(
           client,

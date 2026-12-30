@@ -33,8 +33,6 @@ const project = z.object({
   }),
   shared_with_groups: z.unknown().optional(),
   owner: user.nullish(),
-  issues_enabled: z.boolean().optional(),
-  merge_requests_enabled: z.boolean().optional(),
 });
 const access = z.int().nonnegative();
 const projectMember = user.extend({ access_level: access });
@@ -47,13 +45,6 @@ function recordLevel(levels: Levels, member: z.infer<typeof projectMember>) {
 const groupMember = projectMember.extend({
   membership_state: z.string().optional(),
 });
-const issue = z.object({
-  iid: z.number().int().positive(),
-  author: user.nullable(),
-  assignee: user.nullish(),
-});
-const note = z.object({ author: user.nullable() });
-const commit = z.object({ id: z.string().regex(/^[0-9a-f]+$/i) });
 const authenticatedUser = user.extend({ is_admin: z.boolean().optional() });
 
 function unavailable(error: unknown): Unavailable {
@@ -93,32 +84,6 @@ function collectList(
   query: ApiQuery = {},
 ) {
   return evidence.visitPages(client.paginatePages(path, query, options), options.signal, visit);
-}
-
-async function collectWorkItems(
-  client: GitLabClient,
-  path: string,
-  kind: "issues" | "merge_requests",
-  options: Options,
-  evidence: CollectionEvidence,
-  addPerson: AddPerson,
-) {
-  await collectList(
-    client,
-    options,
-    evidence,
-    `${path}/${kind}`,
-    async (entry) => {
-      const row = issue.parse(entry);
-      if (row.author) addPerson(row.author);
-      if (row.assignee) addPerson(row.assignee);
-      await collectList(client, options, evidence, `${path}/${kind}/${row.iid}/notes`, (entry) => {
-        const { author } = note.parse(entry);
-        if (author) addPerson(author);
-      });
-    },
-    { scope: "all", state: "all", order_by: "created_at", sort: "desc" },
-  );
 }
 
 async function collectTeams(
@@ -166,24 +131,6 @@ async function collectTeams(
   if (observed.kind === "unavailable") people.recordUnavailable(observed);
   if (observed.kind === "at-least") people.markIncomplete();
   return { details, teams: observed, groupFailure: evidence.failure };
-}
-
-function collectCommitComments(
-  client: GitLabClient,
-  path: string,
-  options: Options,
-  evidence: CollectionEvidence,
-  add: AddPerson,
-) {
-  // gl-exporter lists commits without a ref, which selects the default branch.
-  const commits = `${path}/repository/commits`;
-  return collectList(client, options, evidence, commits, async (entry) => {
-    const { id } = commit.parse(entry);
-    await collectList(client, options, evidence, `${commits}/${id}/comments`, (entry) => {
-      const { author } = note.parse(entry);
-      if (author) add(author);
-    });
-  });
 }
 
 type Overlay = { sourceIdentity: string; baseline: number; effective: number };
@@ -285,16 +232,10 @@ async function projectIdentities(
   if (!Array.isArray(raw) || !raw.length) levels.clear();
   const readShares = () =>
     projectShares(client, path, options, raw, levels, groupFailure ?? directFailure);
-  if (details?.issues_enabled !== false) {
-    await collectWorkItems(client, path, "issues", options, evidence, addPerson);
-  }
-  if (details?.merge_requests_enabled !== false) {
-    await collectWorkItems(client, path, "merge_requests", options, evidence, addPerson);
-  }
   if ("username" in account) addPerson(account);
   else evidence.recordUnavailable(account);
-
-  await collectCommitComments(client, path, options, evidence, addPerson);
+  // Profile evidence covers membership, while the dry-run export finds historical actors.
+  evidence.markIncomplete();
   return { people: evidence.observation(people), teams, gitLabRoles, readShares };
 }
 

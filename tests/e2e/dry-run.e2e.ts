@@ -123,3 +123,49 @@ for (const width of [1280, 390]) {
 		await expect(page).toHaveURL(/\/batches\/started$/);
 	});
 }
+
+for (const width of [1280, 390]) {
+	test(`refreshes archive mappings without repeating dry run at ${width}px`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		const hydrated = page.waitForRequest("**/api/rate-limits");
+		await page.goto("/migrate");
+		await hydrated;
+		let mapped = false;
+		let dryRunRequests = 0;
+		await page.route("**/api/migrate/batches/dry-run", async (route) => {
+			dryRunRequests++;
+			await route.abort();
+		});
+		await page.route("**/dry-run/__data.json*", async (route) => {
+			const response = await route.fetch();
+			const data = {
+				id: "archive-review", source: "GitLab", targetOrg: "engineering",
+				selectionKey: mapped ? "mapped" : "unmapped", imports: [[names[2]]],
+				repositories: [{ ...repositories[2], ...ready, ...(mapped ? {} : { status: "blocked", people: { ...ready.people, missing: 1 } }) }],
+				archiveMappingReview: mapped ? [] : [{ repositories: [`PLATFORM/${names[2]}`], unresolved: [{ kind: "user", name: "migration-commenter" }] }],
+				archiveMappingsUrl: "/mannequins?target=fixture&org=engineering",
+			};
+			const payload = await response.json();
+			payload.nodes[payload.nodes.length - 1] = { type: "data", data: JSON.parse(stringify(data)), uses: { params: ["id"] } };
+			await route.fulfill({ response, status: 200, json: payload });
+		});
+		await page.evaluate(() => {
+			const link = document.createElement("a");
+			link.href = "/migrate/batches/archive-review/dry-run";
+			document.body.append(link);
+			link.click();
+			link.remove();
+		});
+		await expect(page.getByRole("region", { name: "Mappings from the dry run" })).toContainText("migration-commenter");
+		await expect(page.getByRole("link", { name: "Open Mappings" })).toHaveAttribute("href", "/mannequins?target=fixture&org=engineering");
+		await expect(page.getByRole("button", { name: "Migrate all 1" })).toBeDisabled();
+		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+		if (process.env.IMPORTS_SCREENSHOT_DIR)
+			await page.screenshot({ path: `${process.env.IMPORTS_SCREENSHOT_DIR}/archive-review-${width}.png`, fullPage: true });
+		mapped = true;
+		await page.getByRole("button", { name: "Refresh saved mappings" }).press("Enter");
+		await expect(page.getByRole("region", { name: "Mappings from the dry run" })).toHaveCount(0);
+		await expect(page.getByRole("button", { name: "Migrate all 1" })).toBeEnabled();
+		expect(dryRunRequests).toBe(0);
+	});
+}

@@ -1158,3 +1158,24 @@ describe("GitLabClient", () => {
     expect(client.getRateLimit().retryAfterSeconds).toBe(12);
   });
 });
+
+test("profile clients reuse project metadata and exact inherited member pages", async () => {
+  let requests = 0;
+  const client = new GitLabClient({
+    baseUrl: "https://gitlab.example",
+    token: "fixture",
+    reuseProfileReads: true,
+    fetch: async () => Response.json({ request: ++requests }),
+  });
+
+  const project = "/projects/7";
+  const members = "/groups/org%2Fdev/members/all";
+  expect((await client.get(project)).data).toEqual({ request: 1 });
+  expect((await client.get(project, {}, { apiCallCeiling: 1 })).data).toEqual({ request: 1 });
+  expect((await client.get(members, { page: 1 })).data).toEqual({ request: 2 });
+  expect((await client.get(members, { page: 2 })).data).toEqual({ request: 3 });
+  expect((await client.get(members, { page: 1 })).data).toEqual({ request: 2 });
+  await client.get("/projects/7/issues");
+  await client.get("/projects/7/issues");
+  expect(client.getApiCalls()).toBe(5);
+});

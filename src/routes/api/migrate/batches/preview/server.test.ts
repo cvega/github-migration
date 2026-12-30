@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import * as probes from "$lib/server/application/adapters/repository-probes";
+import { getServerSourceProviderAdapter } from "$lib/server/application/adapters/source-providers";
 import { profileDecisions } from "$lib/server/application/migrations/profile-decisions";
 import { assignGrant, listGrants } from "$lib/server/application/self-service/grants";
 import { configureOperatorJobPolicy } from "$lib/server/application/self-service/jobs";
@@ -13,6 +14,7 @@ import { savedDryRun } from "$lib/server/migrate/database/dry-run-results";
 import { saveApprovedMapping } from "$lib/server/migrate/database/identity-mappings.fixture";
 import { getMigration } from "$lib/server/migrate/database/migrations";
 import { migrateStore } from "$lib/server/migrate/database/schema";
+import { DryRunExportCleanupError } from "$lib/server/migrate/executors/gitlab-dry-run";
 import { getRegisteredMigrationExecutor } from "$lib/server/migrate/executors/registry";
 import { missingArchiveDecisions } from "$lib/server/migrate/ghes/archive-identities";
 import { recoverOrphans, restart } from "$lib/server/migrate/manager";
@@ -82,7 +84,10 @@ beforeEach(() => {
   initStore(":memory:", [authStore, migrateStore, profileStore]);
   targetCheck.mockReset();
   targetCheck.mockResolvedValue(null);
-  restore = __setBatchRouteDependenciesForTests({ targetAdministrationError: targetCheck });
+  restore = __setBatchRouteDependenciesForTests({
+    targetAdministrationError: targetCheck,
+    collectGitLabDryRunIdentities: null,
+  });
 });
 
 afterEach(() => {
@@ -1954,3 +1959,291 @@ test("authentication-disabled mode rejects new and saved verification hold reque
   expect(source).not.toHaveBeenCalled();
   expect(getDb().query("SELECT count(*) AS n FROM migrations").get()).toEqual({ n: 0 });
 });
+
+test("archive evidence recalculates readiness from saved mappings without another export", async () => {
+  assignedProjects();
+  using _lookup = emptyDirectory();
+  using _read = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+  using _name = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+  getDb().run(
+    "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility','private')",
+  );
+  savePeopleWhoLeftPolicy(targets.requireMigrationTargetProfile("enterprise"), "ghost");
+  const executor = getRegisteredMigrationExecutor({ ...request, targetPlatform: "ghes" });
+  using run = spyOn(executor, "run").mockImplementation(async ({ id }) => ({
+    ...getMigration(id!)!,
+    state: "succeeded",
+  }));
+  const commenter = mappingKey(request.sourceApiUrl, "archive-commenter");
+  const collect = mock(async () => [{ kind: "user" as const, key: commenter }]);
+  const reset = __setBatchRouteDependenciesForTests({
+    targetAdministrationError: targetCheck,
+    collectGitLabDryRunIdentities: collect,
+  });
+  try {
+    const response = await dryRun(event(request, "admin", "admin"));
+    expect(response.status).toBe(200);
+    const result = await response.json();
+    expect(result.repositories[0].people.missing).toBe(1);
+    const launch = (selectionKey: string) =>
+      start(
+        event(
+          {
+            resultId: result.id,
+            migrate: "all",
+            selectionKey,
+          },
+          "admin",
+          "admin",
+        ),
+      );
+    expect((await launch(result.selectionKey)).status).toBe(403);
+    expect(run).not.toHaveBeenCalled();
+    expect(JSON.stringify(result)).not.toContain("archive-commenter");
+    const { loadDryRun } = await import("$lib/server/application/migrations/batches");
+    const locals = { authEnabled: true, user: { role: "admin", id: "admin" } } as App.Locals;
+    expect(loadDryRun(result.id, locals).archiveMappingReview?.[0]?.unresolved).toEqual([
+      { kind: "user", name: "archive-commenter" },
+    ]);
+    saveApprovedMapping({
+      targetApiUrl: "https://ghes.example.com/api/v3",
+      targetOrg: "dest",
+      sourceIdentity: commenter,
+      sourceKind: "ghe-migrator:gitlab",
+      targetLogin: "existing-user",
+      decision: "map",
+    });
+    const calls = collect.mock.calls.length;
+    const refreshed = loadDryRun(result.id, locals);
+    expect(refreshed.archiveMappingReview).toEqual([]);
+    expect(refreshed.repositories.every((row) => row.status === "ready")).toBe(true);
+    const previous = setGroupedMemberPolicy(() => true);
+    try {
+      expect((await launch(refreshed.selectionKey)).status).toBe(201);
+      await Bun.sleep(0);
+      expect(run).toHaveBeenCalled();
+      expect(collect).toHaveBeenCalledTimes(calls);
+    } finally {
+      setGroupedMemberPolicy(previous);
+    }
+  } finally {
+    reset();
+  }
+});
+
+test("an independent import can launch when another destination is taken", async () => {
+  assignedProjects();
+  using _lookup = emptyDirectory();
+  using _source = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+  using _target = spyOn(probes, "probeGhesName")
+    .mockResolvedValueOnce("taken")
+    .mockResolvedValue("available");
+  getDb().run(
+    "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility','private')",
+  );
+  const collect = mock(async () => []);
+  const reset = __setBatchRouteDependenciesForTests({
+    targetAdministrationError: targetCheck,
+    collectGitLabDryRunIdentities: collect,
+  });
+  const executor = getRegisteredMigrationExecutor({ ...request, targetPlatform: "ghes" });
+  using run = spyOn(executor, "run").mockImplementation(async ({ id }) => ({
+    ...getMigration(id!)!,
+    state: "succeeded",
+  }));
+  try {
+    const result = await (
+      await dryRun(event({ ...request, groupRepositories: false }, "admin", "admin"))
+    ).json();
+    expect(result.repositories.map((row: { status: string }) => row.status)).toEqual([
+      "blocked",
+      "ready",
+    ]);
+    expect(collect).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        await start(
+          event(
+            {
+              resultId: result.id,
+              selectionKey: result.selectionKey,
+              migrate: "ready",
+            },
+            "admin",
+            "admin",
+          ),
+        )
+      ).status,
+    ).toBe(201);
+    expect(getDb().query("SELECT count(*) AS n FROM migrations").get()).toEqual({ n: 1 });
+    await Bun.sleep(0);
+    expect(run).toHaveBeenCalledTimes(1);
+  } finally {
+    reset();
+  }
+});
+
+test.each([false, true])(
+  "dry run isolates a failed export only after confirmed cleanup (%s)",
+  async (cleanupUnconfirmed) => {
+    assignedProjects();
+    using _lookup = emptyDirectory();
+    using _source = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+    using _target = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+    getDb().run(
+      "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility','private')",
+    );
+    const collect = mock(async () => []).mockRejectedValueOnce(
+      cleanupUnconfirmed ? new DryRunExportCleanupError() : new Error("Fixture export failed"),
+    );
+    const reset = __setBatchRouteDependenciesForTests({
+      targetAdministrationError: targetCheck,
+      collectGitLabDryRunIdentities: collect,
+    });
+    try {
+      const result = await dryRun(
+        event({ ...request, groupRepositories: false }, "admin", "admin"),
+      );
+      if (cleanupUnconfirmed) {
+        expect(result.status).toBe(403);
+        expect(collect).toHaveBeenCalledTimes(1);
+      } else {
+        expect(result.status).toBe(200);
+        const { repositories } = await result.json();
+        expect(repositories.map((row: { status: string }) => row.status)).toEqual([
+          "unavailable",
+          "ready",
+        ]);
+        expect(collect).toHaveBeenCalledTimes(2);
+      }
+    } finally {
+      reset();
+    }
+  },
+);
+
+test("allows a team-free archive-only operator decision and rechecks the source at launch", async () => {
+  const projects = assignedProjects();
+  configureOperatorJobPolicy();
+  using _directory = reviewDirectory();
+  using _source = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+  using _target = spyOn(probes, "probeGhesName").mockResolvedValue("available");
+  using active = spyOn(
+    getServerSourceProviderAdapter("gitlab"),
+    "activeArchivePerson",
+  ).mockResolvedValue(true);
+  getDb().run(
+    "UPDATE profile_source_inventory_projects SET payload=json_set(payload,'$.visibility','private')",
+  );
+  const commenter = mappingKey(request.sourceApiUrl, "archive-commenter");
+  const reset = __setBatchRouteDependenciesForTests({
+    targetAdministrationError: targetCheck,
+    collectGitLabDryRunIdentities: async () => [{ kind: "user", key: commenter }],
+  });
+  const executor = getRegisteredMigrationExecutor({ ...request, targetPlatform: "ghes" });
+  using run = spyOn(executor, "run").mockImplementation(async ({ id }) => ({
+    ...getMigration(id!)!,
+    state: "succeeded",
+  }));
+  try {
+    const { id: resultId } = await (await dryRun(event({ projects }, "operator"))).json();
+    const opened = await preview(event({ resultId, review: true }, "operator"));
+    expect(opened.status).toBe(200);
+    const { reviewId, people } = await opened.json();
+    expect(people).toMatchObject([{ sourceIdentity: commenter, editable: true }]);
+    const review = { resultId, reviewId };
+    const change = { ...review, person: { ...person, sourceIdentity: commenter } };
+    expect((await preview(event(change, "operator", "other"))).status).toBe(403);
+    expect(active).not.toHaveBeenCalled();
+    active.mockResolvedValueOnce(false);
+    expect((await preview(event(change, "operator"))).status).toBe(403);
+    expect((await preview(event(change, "operator"))).status).toBe(200);
+    const { result } = await (await preview(event(review, "operator"))).json();
+    expect(result.repositories.every((row: { status: string }) => row.status === "ready")).toBe(
+      true,
+    );
+    const launch = () =>
+      start(event({ ...review, migrate: "all", selectionKey: result.selectionKey }, "operator"));
+    active.mockResolvedValueOnce(false);
+    expect((await launch()).status).toBe(403);
+    expect(run).not.toHaveBeenCalled();
+    expect((await launch()).status).toBe(201);
+    await Bun.sleep(0);
+    expect(run).toHaveBeenCalledTimes(1);
+  } finally {
+    reset();
+  }
+});
+
+test.each(["admin", "operator"] as const)(
+  "launch keeps reviewed archive import groups separate for %s after excluding the middle group",
+  async (role) => {
+    assignedProjects();
+    configureOperatorJobPolicy();
+    using _lookup = emptyDirectory();
+    using _source = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+    using _target = spyOn(probes, "probeGhesName").mockImplementation(
+      async (_client, _org, repo) => (repo === "middle" ? "taken" : "available"),
+    );
+    const items = ["a/first", "b/middle", "c/last"].map((path) => `acme/${path}`);
+    const projects = items.map((path, i) => {
+      const namespace = path.slice(0, path.lastIndexOf("/"));
+      const runId = `reviewed-pack-${i}`;
+      evidence(runId, path, "left");
+      getDb().run("UPDATE profile_source_inventory_projects SET payload=? WHERE run_id=?", [
+        JSON.stringify({
+          repositorySizeBytes: { kind: "exact", value: i === 1 ? 13_000_000_000 : 8_000_000_000 },
+          visibility: "private",
+        }),
+        runId,
+      ]);
+      const grantForNamespace = () =>
+        listGrants("operator").find((row) => row.namespace === namespace);
+      if (!grantForNamespace())
+        assignGrant("admin", "operator", {
+          sourceProvider: "gitlab",
+          sourceApiUrl: request.sourceApiUrl,
+          namespace,
+          targetOrg: "dest",
+          targetProfileId: "enterprise",
+          canMigrate: true,
+        });
+      return { grantId: grantForNamespace()!.id, repos: [path.split("/").at(-1)!] };
+    });
+    const collect = mock(async () => []);
+    const reset = __setBatchRouteDependenciesForTests({
+      targetAdministrationError: targetCheck,
+      collectGitLabDryRunIdentities: collect,
+    });
+    const executor = getRegisteredMigrationExecutor({ ...request, targetPlatform: "ghes" });
+    using _run = spyOn(executor, "run").mockImplementation(async ({ id }) => ({
+      ...getMigration(id!)!,
+      state: "succeeded",
+    }));
+    const previous = setGroupedMemberPolicy(() => true);
+    try {
+      const input = role === "admin" ? { ...request, repos: items } : { projects };
+      const dry = await dryRun(event(input, role, role));
+      expect(dry.status).toBe(200);
+      const { id: resultId, selectionKey } = await dry.json();
+      expect(collect).toHaveBeenCalledTimes(2);
+      expect(
+        (await start(event({ resultId, selectionKey, migrate: "ready" }, role, role))).status,
+      ).toBe(201);
+      expect(
+        getDb()
+          .query(
+            "SELECT source_repo,import_number FROM migration_batch_items ORDER BY import_number",
+          )
+          .all(),
+      ).toEqual([
+        { source_repo: "first", import_number: 1 },
+        { source_repo: "last", import_number: 2 },
+      ]);
+      await Bun.sleep(0);
+    } finally {
+      setGroupedMemberPolicy(previous);
+      reset();
+    }
+  },
+);

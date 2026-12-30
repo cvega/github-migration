@@ -16,10 +16,16 @@ import { recoverInterruptedMigrations } from "../runs/startup-recovery";
 
 export const MIGRATE_DURABLE_TABLES = [
   {
-    name: "dry_run_results",
-    purpose: "Completed API-only batch readiness checks",
+    name: "dry_run_exports",
+    purpose: "Temporary GitLab dry-run exporter cleanup checkpoints",
     notes:
-      "Owner-scoped selections with admitted nonsecret launch options, route and repository observations including project share status for reload and rerun",
+      "Records the exact owned container and configured local archive storage before exporter submission. Removed after confirmed container and file cleanup",
+  },
+  {
+    name: "dry_run_results",
+    purpose: "Completed batch readiness checks",
+    notes:
+      "Owner-scoped selections with admitted nonsecret launch options, route and repository observations including project share status, with private archive-derived mapping keys when available",
   },
   {
     name: "migrations",
@@ -64,8 +70,15 @@ export const MIGRATE_DURABLE_TABLES = [
 ] as const satisfies readonly DurableTableContract[];
 
 const MIGRATE_DDL = `
+  CREATE TABLE IF NOT EXISTS dry_run_exports (
+    export_id TEXT PRIMARY KEY, container_name TEXT NOT NULL UNIQUE,
+    source_api TEXT NOT NULL, target_id TEXT NOT NULL,
+    runtime TEXT NOT NULL, volume TEXT NOT NULL, directory TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS dry_run_results (
-    id TEXT PRIMARY KEY, owner TEXT, selection TEXT NOT NULL, route TEXT NOT NULL, observations TEXT NOT NULL
+    id TEXT PRIMARY KEY, owner TEXT, selection TEXT NOT NULL, route TEXT NOT NULL,
+    observations TEXT NOT NULL, mapping_evidence TEXT
   );
 
   CREATE TABLE IF NOT EXISTS migrations (
