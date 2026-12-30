@@ -37,6 +37,7 @@ for (const width of [1280, 390]) {
 }
 
 test("starts enterprise profiling without selecting or loading individual namespaces", async ({ page }) => {
+	await page.setViewportSize({ width: 390, height: 844 });
 	const hydrated = page.waitForRequest(request => request.url().endsWith("/api/rate-limits"));
 	await page.route("**/api/profile/queue?provider=bitbucket-server", route => route.fulfill({json:{pending:0,failed:0}}));
 	await page.route("**/api/profile/queue", route => route.fulfill({status:202,json:{added:12,discovered:12,found:14,outOfScope:2,scopeNotice:"2 of 14 Bitbucket Server projects found are outside the configured scope (BITBUCKET_SOURCE_PROJECTS)."}}));
@@ -48,6 +49,7 @@ test("starts enterprise profiling without selecting or loading individual namesp
 	await page.getByRole("button",{name:"Start profile"}).click();
 	expect((await submitted).postDataJSON()).toEqual({sourceProvider:"bitbucket-server",sourceApiUrl:"https://bitbucket.invalid/rest/api/1.0",scope:"enterprise",enterprise:""});
 	await expect(page.getByRole("status").filter({hasText:"12 queued from 12 eligible namespaces. 2 of 14 Bitbucket Server projects found are outside the configured scope (BITBUCKET_SOURCE_PROJECTS)."})).toBeVisible();
+	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 });
 
 test("explains an enterprise discovery that is entirely outside the configured scope", async ({ page }) => {

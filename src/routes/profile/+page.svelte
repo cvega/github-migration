@@ -45,7 +45,7 @@
 			</p>
 		</div>
 		{#if data.profileSetup}
-			<div class="shrink-0"><ProfileForm {...data.profileSetup} /></div>
+			<div class="max-w-1/2 shrink-0 text-right"><ProfileForm {...data.profileSetup} /></div>
 		{/if}
 	</header>
 	<div>
