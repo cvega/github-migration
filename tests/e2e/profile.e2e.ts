@@ -373,3 +373,18 @@ test("keeps the LFS download in Source storage when no cutover row applies", asy
 	await report.press("Enter");
 	expect((await downloaded).suggestedFilename()).toMatch(/\.json$/);
 });
+
+test("keeps the New profile button inside the header at 390px", async ({ page }, info) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto("/profile");
+	const button = page.getByRole("button", { name: "New profile", exact: true });
+	await expect(button).toBeVisible();
+	const layout = await button.evaluate((element) => ({
+		buttonRight: element.getBoundingClientRect().right,
+		headerRight: element.closest("header")!.getBoundingClientRect().right,
+		pageWidth: document.documentElement.scrollWidth,
+	}));
+	expect(layout.buttonRight).toBeLessThanOrEqual(layout.headerRight);
+	expect(layout.pageWidth).toBe(390);
+	await page.screenshot({ path: info.outputPath("profile-header-390.png") });
+});
