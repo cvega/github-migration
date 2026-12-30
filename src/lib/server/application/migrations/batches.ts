@@ -18,8 +18,16 @@ import {
 import { requireMigrationTargetProfile } from "$lib/server/core/targets";
 import { normalizedBatchRequests } from "$lib/server/migrate/batch-requests";
 import { listBatchItemsPaginated } from "$lib/server/migrate/database/batches";
-import { saveDryRun, savedDryRun } from "$lib/server/migrate/database/dry-run-results";
+import {
+  type DryRunMappingEvidence,
+  saveDryRun,
+  savedDryRun,
+} from "$lib/server/migrate/database/dry-run-results";
 import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
+import {
+  collectGitLabDryRunIdentities,
+  DryRunExportCleanupError,
+} from "$lib/server/migrate/executors/gitlab-dry-run";
 import { MAX_BYTES, planGhesImports } from "$lib/server/migrate/ghes/import-plan";
 import { startBatch } from "$lib/server/migrate/manager";
 import { resolveEffectiveSourceApiUrl } from "$lib/server/migrate/ports/source-runtime";
@@ -33,7 +41,9 @@ import { findRepositoriesAwaitingAnalysis } from "$lib/server/profile/database/r
 import { getProfileRun } from "$lib/server/profile/database/runs";
 import { profileSelectionError } from "$lib/server/profile/selection";
 import { sourceEditionLabel } from "$lib/source/editions";
+import { mappingParts } from "$lib/source/mapping-key";
 import { supportsGroupedImports } from "$lib/source-provider";
+import { getServerSourceProviderAdapter } from "../adapters/source-providers";
 import { type OperationResult, operationResult } from "../operation-result";
 import {
   assignedDryRunScope,
@@ -49,6 +59,9 @@ const defaults = {
   findRepositoriesAwaitingAnalysis,
   getProfileRun,
   targetAdministrationError,
+  collectGitLabDryRunIdentities: collectGitLabDryRunIdentities as
+    | typeof collectGitLabDryRunIdentities
+    | null,
 };
 let dependencies = { ...defaults };
 export function __setBatchRouteDependenciesForTests(
@@ -116,7 +129,7 @@ export async function previewAssignedBatch(locals: App.Locals, input: Record<str
       Object.keys(fields).some((k) => !["review", "reviewId", "person"].includes(k))
     )
       throw new Error("Invalid review");
-    const { scope, context } = resultContext(resultId, locals);
+    const { scope, context, mappingEvidence } = resultContext(resultId, locals);
     const { selection } = scope;
     if (!("projects" in selection)) throw new Error("Invalid selection");
     const preview = await assignedPreview(userId, { ...selection, ...fields }, check, context);
@@ -130,7 +143,12 @@ export async function previewAssignedBatch(locals: App.Locals, input: Record<str
     const observations = await probeSelection(scope, revalidate, approvals);
     revalidate();
     if (!("repositories" in observations.data)) throw new Error("Checks unavailable");
-    saved.repositories = observations.data.repositories;
+    saved.repositories = evaluateSavedMappings(
+      scope,
+      observations.data.repositories,
+      mappingEvidence,
+      approvals,
+    );
     return operationResult({ ...preview.data, result: sizedResult(scope, saved.repositories) });
   } catch {
     return operationResult({ error: "Review mappings again." }, { status: 403 });
@@ -182,6 +200,7 @@ async function admitBatch(
     id: string;
     validate(): void;
     readSize: NonNullable<Parameters<typeof planGhesImports>[1]>;
+    mappingEvidence?: DryRunMappingEvidence;
   },
 ) {
   const denied = rejectUnauthenticatedHold(locals, input.holdForVerification);
@@ -197,7 +216,8 @@ async function admitBatch(
   if ("failure" in prepared) return prepared.failure;
   const { body } = prepared;
   try {
-    const policy = await profileDecisions(body);
+    const archive = resultAdmission?.mappingEvidence;
+    const policy = await profileDecisions(body, undefined, undefined, archive);
     const blocked = policy?.decisions.message;
     if (blocked) return operationResult({ error: blocked }, { status: 409 });
     const audit = (id: string) =>
@@ -288,6 +308,106 @@ function resultRoute({ body, runs, selection }: StoredScope) {
   ]);
 }
 
+type SavedDryRun = ReturnType<typeof savedDryRun>;
+
+function approvedArchiveMappings(scope: StoredScope) {
+  const api = resolveEffectiveSourceApiUrl(scope.body);
+  const target = requireMigrationTargetProfile(scope.body.targetProfileId);
+  if (
+    !getServerSourceProviderAdapter(scope.body.sourceProvider ?? "github").dryRunArchiveEvidence ||
+    target.platform !== "ghes"
+  )
+    throw new Error("Unexpected archive evidence");
+  return new Set(
+    listIdentityMappings(target.apiUrl, scope.body.targetOrg, new URL(api).origin)
+      .filter((row) => row.status === "approved" && row.targetLogin)
+      .map((row) => `${row.sourceKind}\0${row.sourceIdentity}`),
+  );
+}
+
+function archiveMappingKey(kind: "user" | "team", key: string) {
+  const sourceKind = kind === "team" ? "ghe-migrator:gitlab:team" : "ghe-migrator:gitlab";
+  return `${sourceKind}\0${key}`;
+}
+
+function archiveMappingReview(scope: StoredScope, evidence: SavedDryRun["mappingEvidence"]) {
+  if (!evidence) return;
+  const approved = approvedArchiveMappings(scope);
+  return evidence.flatMap(({ repositories, identities }) => {
+    const unresolved = identities.flatMap(({ kind, key }) => {
+      const name = mappingParts(key)?.name;
+      return name && !approved.has(archiveMappingKey(kind, key)) ? [{ kind, name }] : [];
+    });
+    return unresolved.length ? [{ repositories, unresolved }] : [];
+  });
+}
+
+function evaluateSavedMappings(
+  scope: StoredScope,
+  repositories: SavedDryRun["repositories"],
+  evidence: SavedDryRun["mappingEvidence"],
+  approvals?: Map<string, string>,
+) {
+  if (!evidence) return repositories;
+  const approved = approvedArchiveMappings(scope);
+  const teamFree =
+    evidence.flatMap(({ repositories }) => repositories).length === repositories.length &&
+    evidence.every(({ identities }) => identities.every(({ kind }) => kind !== "team"));
+  if (teamFree && approvals)
+    for (const key of approvals.keys()) approved.add(archiveMappingKey("user", key));
+  const missingByPath = new Map(
+    evidence.flatMap(({ repositories: paths, identities }) => {
+      const missing = { user: 0, team: 0 };
+      for (const { kind, key } of identities) {
+        if (!approved.has(archiveMappingKey(kind, key))) missing[kind]++;
+      }
+      return paths.map((path) => [path, missing] as const);
+    }),
+  );
+  return repositories.map((row) => {
+    const missing = missingByPath.get(row.sourceRepo);
+    if (!missing)
+      return {
+        ...row,
+        people: { coverage: "unavailable" as const, missing: null, lookupUnavailable: false },
+        teams: { coverage: "unavailable" as const, missing: null },
+        status:
+          archiveReadinessStatus(row, { user: 0, team: 0 }) === "blocked"
+            ? ("blocked" as const)
+            : ("unavailable" as const),
+      };
+    return {
+      ...row,
+      people: { coverage: "exact" as const, missing: missing.user, lookupUnavailable: false },
+      teams: { coverage: "exact" as const, missing: missing.team },
+      status: archiveReadinessStatus(row, missing),
+    };
+  });
+}
+
+function archiveReadinessStatus(
+  row: SavedDryRun["repositories"][number],
+  missing: { user: number; team: number },
+): SavedDryRun["repositories"][number]["status"] {
+  if (
+    missing.user ||
+    missing.team ||
+    row.source === "unreadable" ||
+    row.targetName === "taken" ||
+    row.visibility === "disallowed" ||
+    row.shareAccess === "unsupported"
+  )
+    return "blocked";
+  if (
+    row.source !== "readable" ||
+    row.targetName !== "available" ||
+    row.visibility !== "allowed" ||
+    row.shareAccess !== "limited"
+  )
+    return "unavailable";
+  return "ready";
+}
+
 function storedSelection(id: string, locals: App.Locals) {
   const saved = savedDryRun(id, locals?.user?.id ?? null);
   const scope = dryRunScope(
@@ -306,7 +426,11 @@ function storedSelection(id: string, locals: App.Locals) {
     )
   )
     throw new Error("Selection changed");
-  return { scope, repositories: saved.repositories };
+  return {
+    scope,
+    repositories: evaluateSavedMappings(scope, saved.repositories, saved.mappingEvidence),
+    mappingEvidence: saved.mappingEvidence,
+  };
 }
 
 type StoredScope = Exclude<ReturnType<typeof dryRunScope>, { failure: unknown }>;
@@ -374,14 +498,14 @@ function launchEvidence(scope: StoredScope) {
 
 function resultContext(id: string, locals: App.Locals) {
   const initial = storedSelection(id, locals);
-  const evidence = ({ scope, repositories }: typeof initial) =>
-    JSON.stringify([scope.selection, repositories, launchEvidence(scope)]);
+  const evidence = ({ scope, repositories, mappingEvidence }: typeof initial) =>
+    JSON.stringify([scope.selection, repositories, mappingEvidence, launchEvidence(scope)]);
   const binding = evidence(initial);
   const validate = () => {
     if (evidence(storedSelection(id, locals)) !== binding)
       throw new Error("Dry run selection changed");
   };
-  return { ...initial, context: { id, validate } };
+  return { ...initial, context: { id, validate, mappingEvidence: initial.mappingEvidence } };
 }
 
 function probeSelection(
@@ -413,11 +537,30 @@ function reviewedResult(
   return {
     rows: review.saved.repositories,
     approvals: review.approvals,
-    context: { id: context.id, validate: review.revalidate },
+    context: { ...context, validate: review.revalidate },
   };
 }
 
-function launchSelection(input: Record<string, unknown>, locals: App.Locals) {
+function readyArchiveImports(
+  rows: SavedDryRun["repositories"],
+  ready: Set<string>,
+  mappingEvidence: SavedDryRun["mappingEvidence"],
+) {
+  if (!mappingEvidence) return;
+  const readyPaths = new Set(
+    rows.filter((row) => ready.has(row.targetRepo)).map((row) => row.sourceRepo),
+  );
+  const reviewedImports = mappingEvidence.filter(({ repositories }) =>
+    repositories.some((path) => readyPaths.has(path)),
+  );
+  if (
+    reviewedImports.some(({ repositories }) => repositories.some((path) => !readyPaths.has(path)))
+  )
+    throw new Error("Select whole reviewed imports");
+  return reviewedImports;
+}
+
+function dryRunLaunchRequest(input: Record<string, unknown>) {
   const { resultId, migrate, reviewId } = input;
   if (
     typeof resultId !== "string" ||
@@ -425,7 +568,12 @@ function launchSelection(input: Record<string, unknown>, locals: App.Locals) {
     Object.keys(input).some((k) => !["resultId", "migrate", "selectionKey", "reviewId"].includes(k))
   )
     throw new Error("Invalid launch");
-  const { scope, repositories: saved, context } = resultContext(resultId, locals);
+  return { resultId, migrate, reviewId };
+}
+
+function launchSelection(input: Record<string, unknown>, locals: App.Locals) {
+  const { resultId, migrate, reviewId } = dryRunLaunchRequest(input);
+  const { scope, repositories: saved, mappingEvidence, context } = resultContext(resultId, locals);
   const operator = locals?.user?.role === "operator" ? locals.user.id : undefined;
   // A reviewed subset uses the refreshed observations but must pass its own mapping checks.
   const review =
@@ -437,6 +585,7 @@ function launchSelection(input: Record<string, unknown>, locals: App.Locals) {
   const ready = new Set(repositories.filter((r) => r.status === "ready").map((r) => r.targetRepo));
   if (!ready.size || (migrate === "all" && ready.size !== repositories.length))
     throw new Error("Not ready");
+  const reviewedImports = readyArchiveImports(rows, ready, mappingEvidence);
   const selection = readySelection(scope, ready);
   const subset = dryRunScope(selection, operator);
   if ("failure" in subset) throw new Error("Invalid subset");
@@ -445,12 +594,16 @@ function launchSelection(input: Record<string, unknown>, locals: App.Locals) {
     selection: { ...selection, ...(approvals && { reviewId }) },
     context: review?.context ?? context,
     approvals,
+    mappingEvidence: reviewedImports,
   };
 }
 
 async function launchDryRun(input: Record<string, unknown>, locals: App.Locals) {
   try {
-    const { subset, selection, context, approvals } = launchSelection(input, locals);
+    const { subset, selection, context, approvals, mappingEvidence } = launchSelection(
+      input,
+      locals,
+    );
     const denied = rejectUnauthenticatedHold(locals, subset.body.holdForVerification);
     if (denied) return denied;
     if (await dependencies.targetAdministrationError(subset.body))
@@ -460,13 +613,19 @@ async function launchDryRun(input: Record<string, unknown>, locals: App.Locals) 
     context.validate();
     if (
       !("repositories" in checks.data) ||
-      checks.data.repositories.some((r) => r.status !== "ready")
+      evaluateSavedMappings(subset, checks.data.repositories, mappingEvidence, approvals).some(
+        (r) => r.status !== "ready",
+      )
     )
       return operationResult(
         { error: "Readiness changed. Run the dry run again." },
         { status: 409 },
       );
-    return await admitBatch(locals, selection, { ...context, readSize: boundSize(subset.runs) });
+    return await admitBatch(locals, selection, {
+      ...context,
+      mappingEvidence,
+      readSize: boundSize(subset.runs),
+    });
   } catch {
     return operationResult(
       { error: "Migration unavailable for this dry run. Check access and run the checks again." },
@@ -476,7 +635,7 @@ async function launchDryRun(input: Record<string, unknown>, locals: App.Locals) 
 }
 
 export function loadDryRun(id: string, locals: App.Locals) {
-  const { scope, repositories: saved } = storedSelection(id, locals);
+  const { scope, repositories: saved, mappingEvidence } = storedSelection(id, locals);
   const { repositories, selectionKey } = sizedResult(scope, saved);
   const { body, selection, runs } = scope;
   const { targetOrg } = body;
@@ -508,6 +667,11 @@ export function loadDryRun(id: string, locals: App.Locals) {
     targetOrg,
     imports,
     holdForVerification: !!body.holdForVerification,
+    archiveMappingReview: archiveMappingReview(scope, mappingEvidence),
+    archiveMappingsUrl:
+      mappingEvidence && locals.user?.role !== "operator"
+        ? `/mannequins?${new URLSearchParams({ target: body.targetProfileId!, org: targetOrg })}`
+        : undefined,
     assignedPath:
       "target" in scope
         ? {
@@ -518,7 +682,95 @@ export function loadDryRun(id: string, locals: App.Locals) {
   };
 }
 
-export async function dryRunBatch(input: Record<string, unknown>, locals: App.Locals) {
+function dryRunExportGroups(
+  { body, runs }: StoredScope,
+  rows: SavedDryRun["repositories"],
+  sourceApiUrl: string,
+  targetPlatform: ReturnType<typeof requireMigrationTargetProfile>["platform"],
+) {
+  if (body.groupRepositories === false) return rows.map(({ sourceRepo }) => [sourceRepo]);
+  const readSize = boundSize(runs);
+  const items = rows.filter(
+    ({ sourceRepo }) => readSize("gitlab", sourceApiUrl, sourceRepo) !== null,
+  );
+  const plan = planGhesImports(
+    {
+      sourceProvider: "gitlab",
+      sourceApiUrl,
+      targetPlatform,
+      targetOrg: body.targetOrg,
+      items,
+    },
+    readSize,
+  );
+  return (
+    plan?.imports
+      .filter(({ sizeBytes }) => sizeBytes <= MAX_BYTES)
+      .map(({ repositories }) => repositories.map(({ sourceRepo }) => sourceRepo)) ?? []
+  );
+}
+
+async function gitLabMappingEvidence(
+  scope: StoredScope,
+  rows: SavedDryRun["repositories"],
+  revalidate: () => void,
+  signal?: AbortSignal,
+) {
+  const { body } = scope;
+  const collect = dependencies.collectGitLabDryRunIdentities;
+  if (
+    !collect ||
+    !getServerSourceProviderAdapter(body.sourceProvider ?? "github").dryRunArchiveEvidence
+  )
+    return undefined;
+  const eligible = new Set(
+    rows
+      .filter((row) => archiveReadinessStatus(row, { user: 0, team: 0 }) === "ready")
+      .map(({ sourceRepo }) => sourceRepo),
+  );
+  const sourceApiUrl = resolveEffectiveSourceApiUrl(body);
+  const target = requireMigrationTargetProfile(body.targetProfileId);
+  const groups = dryRunExportGroups(scope, rows, sourceApiUrl, target.platform);
+  const visibility =
+    ("targetRepoVisibility" in body ? body.targetRepoVisibility : undefined) ??
+    targetVisibility(target).preselected;
+  const evidence: NonNullable<SavedDryRun["mappingEvidence"]> = [];
+  for (const paths of groups) {
+    if (paths.some((path) => !eligible.has(path))) continue;
+    let identities: Awaited<ReturnType<typeof collect>>;
+    try {
+      identities = await collect(
+        {
+          sourceApiUrl,
+          targetId: target.id,
+          targetWebUrl: target.webUrl,
+          repositories: paths.map((path) => ({ path, visibility })),
+          revalidate,
+        },
+        signal,
+      );
+    } catch (error) {
+      signal?.throwIfAborted();
+      revalidate();
+      if (error instanceof DryRunExportCleanupError) throw error;
+      continue;
+    }
+    evidence.push({
+      repositories: paths,
+      identities: identities.map(({ kind, key }) => {
+        if (!key) throw new Error("Dry-run identity unavailable");
+        return { kind, key };
+      }),
+    });
+  }
+  return evidence;
+}
+
+export async function dryRunBatch(
+  input: Record<string, unknown>,
+  locals: App.Locals,
+  signal?: AbortSignal,
+) {
   const denied = () =>
     operationResult({ error: "Dry run unavailable for this selection." }, { status: 403 });
   try {
@@ -546,8 +798,16 @@ export async function dryRunBatch(input: Record<string, unknown>, locals: App.Lo
     const result = await probeSelection(scope, revalidate);
     revalidate();
     if (!("repositories" in result.data)) return result;
-    const id = saveDryRun(locals?.user?.id ?? null, selection, route, result.data.repositories);
-    return operationResult({ id, ...sizedResult(scope, result.data.repositories) });
+    const evidence = await gitLabMappingEvidence(
+      scope,
+      result.data.repositories,
+      revalidate,
+      signal,
+    );
+    revalidate();
+    const repositories = evaluateSavedMappings(scope, result.data.repositories, evidence);
+    const id = saveDryRun(locals?.user?.id ?? null, selection, route, repositories, evidence);
+    return operationResult({ id, ...sizedResult(scope, repositories) });
   } catch {
     return denied();
   }

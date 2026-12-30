@@ -328,7 +328,7 @@
 	</div>
 
 	{#if controller.supportsDryRun}
-		<p class="border-t border-gray-700 px-5 py-3 text-sm text-gray-400 lg:px-7">A dry run checks source access, target names, visibility, and mappings. It does not export or start an import.</p>
+		<p class="border-t border-gray-700 px-5 py-3 text-sm text-gray-400 lg:px-7">A dry run checks source access, target names, visibility, and mappings. It may create a temporary export for mapping review. Nothing is uploaded or imported.</p>
 	{/if}
 	<footer
 		class="flex flex-col-reverse gap-3 border-t border-gray-700 bg-gray-900/45 px-5 py-4 sm:flex-row sm:items-center sm:justify-between lg:px-7"

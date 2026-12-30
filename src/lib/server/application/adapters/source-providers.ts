@@ -48,6 +48,8 @@ interface GhecArchiveTransport {
 
 export interface ServerSourceProviderAdapter {
   requiresProjectShareCheck?: boolean;
+  dryRunArchiveEvidence?: boolean;
+  activeArchivePerson?(api: string, login: string): Promise<boolean>;
   branchesReadable?(
     hosting: Hosting,
     namespace: string,
@@ -92,6 +94,30 @@ const github: ServerSourceProviderAdapter = {
 
 const gitlab: ServerSourceProviderAdapter = {
   requiresProjectShareCheck: true,
+  dryRunArchiveEvidence: true,
+  async activeArchivePerson(api, login) {
+    const hosting = matchSourceEdition("gitlab", api)?.hosting;
+    if (!hosting) return false;
+    const client = getGitLabSourceClient(hosting);
+    if (client.apiUrl !== api) return false;
+    const { data } = await client.get<unknown>(
+      "/users",
+      { username: login, per_page: 2 },
+      {
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+    if (!Array.isArray(data) || data.length !== 1) return false;
+    const account: unknown = data[0];
+    return (
+      !!account &&
+      typeof account === "object" &&
+      "username" in account &&
+      account.username === login &&
+      "state" in account &&
+      account.state === "active"
+    );
+  },
   async branchesReadable(hosting, namespace, name, signal) {
     const { data } = await getGitLabSourceClient(hosting).get<unknown>(
       `/projects/${encodeGitLabPath(`${namespace}/${name}`)}/repository/branches`,

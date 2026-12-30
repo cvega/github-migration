@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { tick } from "svelte";
-	import { goto } from "$app/navigation";
+	import { goto, invalidateAll } from "$app/navigation";
 	import CompactButton from "$lib/components/CompactButton.svelte";
 	import Octicon from "$lib/components/Octicon.svelte";
 	import { shareMessages } from "$lib/migrate/batch-import-preview";
@@ -107,8 +107,33 @@
 			{#if failure}<p role="alert" class="w-full text-sm text-red-400">{failure}</p>{/if}
 		</div>
 		<p class="mt-2 text-sm text-gray-300">{destinationUnlockMessage(data.holdForVerification)}</p>
+		{#if saved.archiveMappingReview}
+			<p class="mt-2 text-sm text-gray-400">Migration creates a fresh export and checks it before upload for new identities.</p>
+		{:else}
 		<p class="mt-2 text-sm text-gray-400">A dry run doesn’t export, so a problem that only shows while exporting or importing still shows in the real run, which checks the archive before upload.</p>
+		{/if}
 	</section>
+	{#if saved.archiveMappingReview?.length && !preview?.reviewId}
+		<section aria-labelledby="archive-mappings-title" class="space-y-3 rounded-md border border-gray-700 p-4">
+			<h2 id="archive-mappings-title" class="text-base font-semibold">Mappings from the dry run</h2>
+			{#each saved.archiveMappingReview as group (group.repositories.join("\0"))}
+				<div class="space-y-1">
+					<p class="break-all text-sm text-gray-400">{group.repositories.join(", ")}</p>
+					<ul class="list-inside list-disc space-y-1 text-sm">
+						{#each group.unresolved as identity (`${identity.kind}:${identity.name}`)}
+							<li class="break-all">{identity.kind === "user" ? "User" : "Team"} · {identity.name}</li>
+						{/each}
+					</ul>
+				</div>
+			{/each}
+			{#if saved.archiveMappingsUrl}
+				<CompactButton href={saved.archiveMappingsUrl}>Open Mappings</CompactButton>
+			{:else if !saved.assignedPath}
+				<p class="text-sm text-gray-400">Ask an administrator to save these mappings.</p>
+			{/if}
+			<CompactButton onclick={() => invalidateAll()}>Refresh saved mappings</CompactButton>
+		</section>
+	{/if}
 	{#if reviewing === request && saved.assignedPath}
 		<AssignedReview body={request} reviewId={preview?.reviewId}
 			path={saved.assignedPath}

@@ -39,155 +39,46 @@ async function collect(
 test.each([
   ["https://gitlab.example", true],
   ["https://gitlab.com", false],
-] as const)(
-  "collects only paginated GitLab actor evidence carried by the exporter on %s",
-  async (base, admin) => {
-    const routes: Record<string, unknown> = {
-      "/user": { ...account("exporter"), is_admin: admin },
-      "/projects/7": project,
-      "/projects/7/members": [
-        {
-          ...account("alice"),
-          name: "Alice",
-          state: "active",
-          email: "alice@example.test",
-          access_level: 30,
-        },
-        { ...account("project_7_bot_build"), access_level: 30 },
-        { ...account("skipped-collaborator"), access_level: 0 },
-      ],
-      "/groups/org%2Fdev/members/all": [
-        { ...account("developer"), membership_state: "active", access_level: 30 },
-        { ...account("owner"), state: "active", access_level: 50 },
-        { ...account("co-owner"), state: "active", access_level: 50 },
-        { ...account("skipped-invitation"), state: "awaiting", access_level: 20 },
-        { ...account("active-unmapped"), state: "active", access_level: 0 },
-      ],
-      "/projects/7/issues/11/notes": [{ author: account("issue-commenter") }],
-      "/projects/7/issues/12/notes": [],
-      "/projects/7/merge_requests": [
-        {
-          iid: 13,
-          author: { ...account("mr-author"), state: "blocked" },
-          assignee: { ...account("mr-assignee"), state: "pending" },
-          assignees: [account("another-assignee")],
-          reviewers: [account("group_7_bot_review")],
-          merge_user: account("merger"),
-          merged_by: account("stale-merger"),
-        },
-        {
-          iid: 14,
-          author: account("alice"),
-          merged_by: account("legacy-merger"),
-        },
-      ],
-      "/projects/7/merge_requests/13/notes": [
-        { author: { ...account("review-commenter"), state: "deactivated" } },
-      ],
-      "/projects/7/merge_requests/13/approvals": { approved_by: [{ user: account("approver") }] },
-      "/projects/7/merge_requests/14/notes": [],
-      "/projects/7/merge_requests/14/approvals": { approved_by: [] },
-      "/projects/7/repository/commits/c/comments": [{ author: account("later-commit-commenter") }],
-    };
-    const { records, calls } = await collect((path, page) => {
-      if (path === "/projects/7/issues") {
-        return page === "1"
-          ? Response.json(
-              [
-                {
-                  iid: 11,
-                  author: account("alice"),
-                  assignee: account("issue-assignee"),
-                  assignees: [account("another-issue-assignee")],
-                },
-              ],
-              {
-                headers: {
-                  Link: '<https://other.example/api/v4/projects/7/issues?page=2>; rel="next"',
-                },
-              },
-            )
-          : Response.json([{ iid: 12, author: account("second-page-author") }]);
-      }
-      if (path === "/projects/7/repository/commits") {
-        return page === "1"
-          ? Response.json([{ id: "ab", author_name: "raw-git-author" }], {
-              headers: { "X-Next-Page": "2" },
-            })
-          : Response.json([{ id: "c" }]);
-      }
-      if (path === "/projects/7/repository/commits/ab/comments") {
-        return page === "1"
-          ? Response.json([{ author: account("commit-commenter") }], {
-              headers: { "X-Next-Page": "2" },
-            })
-          : Response.json([{ author: account("later-commenter") }, { author: null }]);
-      }
-      if (!(path in routes)) throw new Error(`Unexpected path ${path}`);
-      return Response.json(routes[path]);
-    }, base);
-
-    expect(
-      calls
-        .filter((url) => url.pathname.endsWith("/issues"))
-        .map((url) => Object.fromEntries(url.searchParams)),
-    ).toEqual(
-      [1, 2].map((page) => ({
-        scope: "all",
-        state: "all",
-        sort: "desc",
-        order_by: "created_at",
-        per_page: "100",
-        page: String(page),
-      })),
-    );
-    const people = records?.people;
-    if (people?.kind !== "exact") throw new Error("Expected complete actor coverage");
-    expect(people.records.map((p) => p.login).sort()).toEqual([
-      "active-unmapped",
-      "alice",
-      "co-owner",
-      "commit-commenter",
-      "developer",
-      "exporter",
-      "issue-assignee",
-      "issue-commenter",
-      "later-commenter",
-      "later-commit-commenter",
-      "mr-assignee",
-      "mr-author",
-      "owner",
-      "project_7_bot_build",
-      "review-commenter",
-      "second-page-author",
-    ]);
-    expect(people.records.find((p) => p.login === "alice")).toEqual({
-      displayName: "Alice",
-      sourceIdentity: mappingKey(`${base}/api/v4`, "alice"),
-      login: "alice",
-      sourceState: "active",
-      ...(admin ? { email: "alice@example.test" } : {}),
-    });
-    for (const [login, sourceState] of [
-      ["mr-author", "left"],
-      ["review-commenter", "left"],
-      ["mr-assignee", "unknown"],
-      ["exporter", "unknown"],
-    ]) {
-      expect(people.records.find((p) => p.login === login)).toMatchObject({ sourceState });
-    }
-    expect(people.records.filter((p) => p.bot).map((p) => p.login)).toEqual([
-      "project_7_bot_build",
-    ]);
-    expect(
-      calls.filter((url) => url.pathname.includes("/merge_requests")).map((url) => url.pathname),
-    ).toEqual([
-      "/api/v4/projects/7/merge_requests",
-      "/api/v4/projects/7/merge_requests/13/notes",
-      "/api/v4/projects/7/merge_requests/14/notes",
-    ]);
-  },
-);
+] as const)("profiles membership without historical actor requests on %s", async (base, admin) => {
+  const routes: Record<string, unknown> = {
+    "/user": { ...account("exporter"), is_admin: admin },
+    "/projects/7": project,
+    "/projects/7/members": [
+      { ...account("alice"), state: "active", email: "alice@example.test", access_level: 30 },
+      { ...account("project_7_bot_build"), access_level: 30 },
+    ],
+    "/groups/org%2Fdev/members/all": [
+      { ...account("developer"), membership_state: "active", access_level: 30 },
+      { ...account("owner"), state: "active", access_level: 50 },
+    ],
+  };
+  const { records, calls } = await collect((path) => {
+    if (!(path in routes)) throw new Error(`Unexpected profile request ${path}`);
+    return Response.json(routes[path]);
+  }, base);
+  expect(calls.map(({ pathname }) => pathname).sort()).toEqual(
+    Object.keys(routes)
+      .map((path) => `/api/v4${path}`)
+      .sort(),
+  );
+  const people = records?.people;
+  if (people?.kind !== "at-least") throw new Error("Expected membership-only evidence");
+  expect(people.records.map((person) => person.login).sort()).toEqual([
+    "alice",
+    "developer",
+    "exporter",
+    "owner",
+    "project_7_bot_build",
+  ]);
+  expect(people.records.find(({ login }) => login === "alice")).toMatchObject({
+    sourceIdentity: mappingKey(`${base}/api/v4`, "alice"),
+    sourceState: "active",
+    ...(admin ? { email: "alice@example.test" } : {}),
+  });
+  expect(people.records.filter(({ bot }) => bot).map(({ login }) => login)).toEqual([
+    "project_7_bot_build",
+  ]);
+});
 
 test.each([
   ["org/dev", "org-dev", "org-dev-write-access", "org-dev-admin-access"],
@@ -277,30 +168,12 @@ test("collects the personal namespace owner and skips disabled issue and MR endp
     if (path === "/user") return Response.json(account("exporter"));
     return Response.json([]);
   });
-  expect(calls).toHaveLength(4);
+  expect(calls).toHaveLength(3);
   expect(records?.people).toMatchObject({
-    kind: "exact",
+    kind: "at-least",
     records: [{ login: "owner" }, { login: "exporter" }],
   });
   expect(records?.teams).toEqual({ kind: "exact", records: [] });
-});
-
-test("retains commit comment authors when a later comments page is forbidden", async () => {
-  const { records } = await collect((path, page) => {
-    if (path === "/user") return Response.json(account("exporter"));
-    if (path === "/projects/7") return Response.json(project);
-    if (path.endsWith("/repository/commits")) return Response.json([{ id: "ab" }]);
-    if (path.endsWith("/ab/comments")) {
-      return page === "1"
-        ? Response.json([{ author: account("visible") }], { headers: { "X-Next-Page": "2" } })
-        : new Response(null, { status: 403 });
-    }
-    return Response.json([]);
-  });
-  expect(records?.people).toMatchObject({
-    kind: "at-least",
-    records: [{ login: "exporter" }, { login: "visible" }],
-  });
 });
 
 test("propagates cancellation during pagination", async () => {
@@ -365,7 +238,7 @@ test.each([
       overlays: { kind: "unavailable", reason },
     });
     expect(records?.teams.kind).toBe("exact");
-    expect(records?.people.kind).toBe("exact");
+    expect(records?.people.kind).toBe("at-least");
     expect(calls.some((url) => url.pathname.endsWith("/projects/7/members/all"))).toBeFalse();
   },
 );
@@ -386,7 +259,7 @@ test.each(["/projects/7/members", "/groups/org%2Fdev/members/all", "/projects/7/
       overlays: { kind: "unavailable", reason: "forbidden" },
     });
     if (denied === "/projects/7/members/all") {
-      expect(records?.people.kind).toBe("exact");
+      expect(records?.people.kind).toBe("at-least");
       expect(records?.teams.kind).toBe("exact");
     }
   },
@@ -430,7 +303,7 @@ test("keeps only visible increases over the strongest baseline on incomplete eff
     },
   });
   expect(records?.people).toMatchObject({
-    kind: "exact",
+    kind: "at-least",
     records: [{ login: "direct" }, { login: "exporter" }],
   });
 });
@@ -443,10 +316,10 @@ test("exhaustion after identity collection leaves known share levels with unknow
       return Response.json([]);
     },
     undefined,
-    5,
+    4,
   );
-  expect(calls).toHaveLength(5);
-  expect(records?.people.kind).toBe("exact");
+  expect(calls).toHaveLength(4);
+  expect(records?.people.kind).toBe("at-least");
   expect(records?.teams.kind).toBe("exact");
   expect(records?.gitLabProjectShares).toEqual({
     levels: [30],
@@ -467,7 +340,7 @@ test.each([false, undefined, true])(
       levels: [],
       overlays: { kind: "at-least", records: [] },
     });
-    expect(records?.people.kind).toBe("exact");
+    expect(records?.people.kind).toBe("at-least");
     expect(records?.teams.kind).toBe("exact");
   },
 );

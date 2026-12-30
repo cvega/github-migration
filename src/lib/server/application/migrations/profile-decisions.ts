@@ -1,8 +1,12 @@
 import { stringify } from "csv-stringify/sync";
 import { shareMessages } from "$lib/migrate/batch-import-preview";
 import type { BatchMigrationRequest, CreateMigrationRequest } from "$lib/migrate/types";
-import { classifyGhesPeople } from "$lib/server/application/identity-mappings/classify-people";
+import {
+  classifyGhesPeople,
+  selectedPeople,
+} from "$lib/server/application/identity-mappings/classify-people";
 import { requireMigrationTargetProfile } from "$lib/server/core/targets";
+import type { DryRunMappingEvidence } from "$lib/server/migrate/database/dry-run-results";
 import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
 import type { RoleSnapshot } from "$lib/server/migrate/database/migrations";
 import { resolveEffectiveSourceApiUrl } from "$lib/server/migrate/ports/source-runtime";
@@ -186,10 +190,54 @@ function launchDecision(
   return { shareAccess, message: shareAccess === "limited" ? message : shareMessages[shareAccess] };
 }
 
+function archiveDecisionInputs(
+  targetApi: string,
+  targetOrg: string,
+  apiUrl: string,
+  paths: Set<string>,
+  runs: ProfileRunSelection | undefined,
+  archive: DryRunMappingEvidence,
+) {
+  const covered = new Set<string>();
+  const profiles = selectedPeople({ provider: "gitlab", apiUrl }, paths, runs, false);
+  const people: typeof profiles.records = new Map();
+  const teams = new Set<string>();
+  for (const group of archive) {
+    if (!group.repositories.every((path) => paths.has(path)))
+      throw new Error("Archive selection changed");
+    for (const path of group.repositories) covered.add(path);
+    for (const { kind, key } of group.identities) {
+      const parsed = mappingParts(key);
+      if (parsed?.api !== new URL(apiUrl).href) throw new Error("Archive identity source changed");
+      if (kind === "team") teams.add(key);
+      else
+        people.set(
+          key,
+          profiles.records.get(key) ?? {
+            login: parsed.name,
+            displayName: parsed.name,
+            sourceState: "unknown",
+          },
+        );
+    }
+  }
+  const approved = listIdentityMappings(targetApi, targetOrg, new URL(apiUrl).origin).filter(
+    (row) =>
+      row.sourceKind === "ghe-migrator:gitlab:team" && row.status === "approved" && row.targetLogin,
+  );
+  const complete = covered.size === paths.size;
+  return {
+    teamFree: complete && teams.size === 0,
+    teams: new Set([...teams].filter((key) => !approved.some((row) => row.sourceIdentity === key))),
+    people: { records: people, status: complete ? ("exact" as const) : ("at-least" as const) },
+  };
+}
+
 export async function profileDecisions(
   body: BatchMigrationRequest | CreateMigrationRequest,
   runs: ProfileRunSelection | undefined = body.profileRunId,
   assigned?: { revalidate: () => void; approvals: Map<string, string> },
+  archive?: DryRunMappingEvidence,
 ) {
   if (!body.sourceProvider) return;
   const target = requireMigrationTargetProfile(body.targetProfileId);
@@ -202,6 +250,8 @@ export async function profileDecisions(
   );
   const selected = selectedRepositoryProfiles(provider, api, [...paths], runs);
   const bound = new Map(selected.map((row) => [row.path, row.runId]));
+  const archiveInputs =
+    archive && archiveDecisionInputs(target.apiUrl, body.targetOrg, api, paths, bound, archive);
   const classified = await classifyGhesPeople(
     target.id,
     body.targetOrg,
@@ -210,16 +260,34 @@ export async function profileDecisions(
     bound,
     undefined,
     assigned?.revalidate,
+    archiveInputs?.people,
   );
   assigned?.revalidate();
   const evidence = undecidedTeams(target.apiUrl, body.targetOrg, provider, api, paths, runs, bound);
-  const { teams: keys, status, teamFree } = evidence;
-  const teams = keys.size;
-  const complete = classified.status === "exact" && status === "exact";
-  const decisions = admittedPeople(classified.people, teamFree, assigned?.approvals);
+  const keys = archiveInputs?.teams ?? evidence.teams;
+  const status = archiveInputs?.people.status ?? evidence.status;
+  const teamFree = archiveInputs?.teamFree ?? evidence.teamFree;
+  return finishProfileDecisions(
+    classified,
+    { ...evidence, teams: keys, status, teamFree },
+    assigned?.approvals,
+    mappingSource(provider, api),
+    new URL(target.apiUrl).host,
+  );
+}
+
+function finishProfileDecisions(
+  classified: Awaited<ReturnType<typeof classifyGhesPeople>>,
+  evidence: ReturnType<typeof undecidedTeams>,
+  approvals: Map<string, string> | undefined,
+  source: string,
+  host: string,
+) {
+  const teams = evidence.teams.size;
+  const complete = classified.status === "exact" && evidence.status === "exact";
+  const decisions = admittedPeople(classified.people, evidence.teamFree, approvals);
   const { missing, adminRequired, ...admitted } = decisions;
-  const source = mappingSource(provider, api);
-  const left = peopleWhoLeft(classified.people, source, new URL(target.apiUrl).host);
+  const left = peopleWhoLeft(classified.people, source, host);
   const manual =
     missing || teams
       ? `${countPeople(missing)} and ${teams} ${teams === 1 ? "team" : "teams"} in this batch need a decision`
@@ -232,7 +300,7 @@ export async function profileDecisions(
   return {
     ...admitted,
     roleSnapshot: evidence.roleSnapshot,
-    coverage: { people: classified.status, teams: status },
+    coverage: { people: classified.status, teams: evidence.status },
     decisions: {
       complete,
       ...launchDecision(evidence.shareAccess, message),

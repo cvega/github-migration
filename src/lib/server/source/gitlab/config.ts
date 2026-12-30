@@ -29,13 +29,16 @@ export function getGitLabSourceConfig(hosting?: Hosting): GitLabSourceConfig {
 }
 
 /** Build a GitLab client exclusively from GitLab-specific server credentials. */
-export function getGitLabSourceClient(hosting?: Hosting): GitLabClient {
+export function getGitLabSourceClient(
+  hosting?: Hosting,
+  { reuseProfileReads = false } = {},
+): GitLabClient {
   const baseUrl = config.sources.gitlab.apiUrl(hosting)?.trim();
   const token = config.sources.gitlab.token(hosting);
   if (!baseUrl || !token) {
     throw new GitLabSourceConfigurationError();
   }
-  return new GitLabClient({ baseUrl, token });
+  return new GitLabClient({ baseUrl, token, reuseProfileReads });
 }
 
 /**

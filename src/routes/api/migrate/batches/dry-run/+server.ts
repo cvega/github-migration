@@ -9,6 +9,6 @@ export const POST: RequestHandler = async ({ locals, request }) => {
   if (!operator) requireAdminIfAuthEnabled(locals);
   const body = await parseJsonBody(request);
   if ("error" in body) return json({ error: body.error }, { status: body.status });
-  const { data, init } = await dryRunBatch(body.data, locals);
+  const { data, init } = await dryRunBatch(body.data, locals, request.signal);
   return json(data, init);
 };

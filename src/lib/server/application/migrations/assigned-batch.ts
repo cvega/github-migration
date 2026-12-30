@@ -12,6 +12,7 @@ import { peopleWhoLeftPolicy } from "$lib/server/core/people-who-left";
 import type { targetAdministrationError } from "$lib/server/core/target-organizations";
 import { targetVisibility } from "$lib/server/core/target-visibility";
 import { requireMigrationTargetProfile } from "$lib/server/core/targets";
+import type { DryRunMappingEvidence } from "$lib/server/migrate/database/dry-run-results";
 import { listIdentityMappings } from "$lib/server/migrate/database/identity-mappings";
 import { MAX_BYTES, planGhesImports } from "$lib/server/migrate/ghes/import-plan";
 import { enqueueOwnedBatch } from "$lib/server/migrate/manager";
@@ -19,6 +20,8 @@ import {
   profiledExportBytes,
   selectedRepositoryIdentities,
 } from "$lib/server/profile/database/inventories";
+import { mappingParts } from "$lib/source/mapping-key";
+import { getServerSourceProviderAdapter } from "../adapters/source-providers";
 import * as reviews from "./assigned-review";
 import { profileDecisions } from "./profile-decisions";
 
@@ -91,7 +94,25 @@ function selectionDenied(input: Record<string, unknown>, message: string) {
   return operationResult({ error }, { status: 403 });
 }
 
-type ResultContext = { id: string; validate(): void };
+type ResultContext = { id: string; validate(): void; mappingEvidence?: DryRunMappingEvidence };
+
+async function verifyArchivePerson(
+  archive: DryRunMappingEvidence | undefined,
+  body: ReturnType<typeof assignedScope>["body"],
+  key: string,
+  revalidate: () => void,
+) {
+  if (!archive) return;
+  const identity = mappingParts(key);
+  const active = getServerSourceProviderAdapter(body.sourceProvider).activeArchivePerson;
+  if (
+    !identity ||
+    identity.api !== new URL(body.sourceApiUrl).href ||
+    !(await active?.(body.sourceApiUrl, identity.name))
+  )
+    throw new Error("Source account unavailable");
+  revalidate();
+}
 
 export async function assignedPreview(
   userId: string,
@@ -113,11 +134,18 @@ export async function assignedPreview(
     const { body, targetPlatform, runs, readSize } = scope;
     if (await checkTarget(body)) return denied();
     revalidate();
-    if (person)
+    if (person) {
+      await verifyArchivePerson(result?.mappingEvidence, body, person.sourceIdentity, revalidate);
       return operationResult(
         await reviews.reviewPerson(userId, saved!, person, scope.target, revalidate),
       );
-    const policy = await profileDecisions(body, runs, { revalidate, approvals });
+    }
+    const policy = await profileDecisions(
+      body,
+      runs,
+      { revalidate, approvals },
+      result?.mappingEvidence,
+    );
     revalidate();
     if (review && !policy) return denied();
     const decisions = assignedDecisions(policy);
@@ -164,6 +192,7 @@ export function checkedSelection(
     const { saved, digest } = reviews.boundReview(
       JSON.stringify([
         result?.id,
+        result?.mappingEvidence,
         userId,
         projects,
         scope.binding,
@@ -199,6 +228,24 @@ export function checkedSelection(
   };
 }
 
+async function verifyLaunchPolicy(
+  scope: ReturnType<typeof assignedScope>,
+  approvals: Map<string, string>,
+  revalidate: () => void,
+  archive?: DryRunMappingEvidence,
+) {
+  const { body, runs, target } = scope;
+  const policy = await profileDecisions(body, runs, { revalidate, approvals }, archive);
+  revalidate();
+  if (policy?.assignedPeople) {
+    for (const [key] of policy.assignedPeople)
+      await verifyArchivePerson(archive, body, key, revalidate);
+    await reviews.verifyAssignedPeople(target, policy.assignedPeople, revalidate);
+    revalidate();
+  }
+  return policy;
+}
+
 export async function assignedLaunch(
   userId: string,
   input: Record<string, unknown>,
@@ -213,14 +260,9 @@ export async function assignedLaunch(
     const { scope, revalidate, approvals } = checkedSelection(userId, parsed.data, result);
     if (await checkTarget(scope.body)) return denied();
     revalidate();
-    const policy = await profileDecisions(scope.body, scope.runs, { revalidate, approvals });
-    revalidate();
+    const policy = await verifyLaunchPolicy(scope, approvals, revalidate, result?.mappingEvidence);
     if (policy?.decisions.message) {
       return operationResult({ error: policy.decisions.message }, { status: 409 });
-    }
-    if (policy?.assignedPeople) {
-      await reviews.verifyAssignedPeople(scope.target, policy.assignedPeople, revalidate);
-      revalidate();
     }
     const requests = scope.requests.map((request) => ({
       ...request,

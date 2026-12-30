@@ -44,6 +44,7 @@ export interface GitLabClientOptions extends HttpClientOptions {
   baseUrl: string;
   token: string;
   allowInsecureHttp?: boolean;
+  reuseProfileReads?: boolean;
 }
 
 export interface GitLabRequestOptions {
@@ -102,6 +103,7 @@ export class GitLabClient {
   readonly #token: string;
   readonly #settings: HttpSettings;
   readonly #retry: RetryPolicy;
+  readonly #profileReads?: Map<string, GitLabResponse<unknown>>;
   #apiCalls = 0;
   #rateLimit: GitLabRateLimit = {
     limit: null,
@@ -116,6 +118,7 @@ export class GitLabClient {
       allowInsecureHttp: options.allowInsecureHttp,
     });
     this.#token = options.token;
+    if (options.reuseProfileReads) this.#profileReads = new Map();
     this.#settings = resolveHttpSettings({
       ...options,
       fetch: options.fetch ?? sourceFetch(this.apiUrl),
@@ -351,9 +354,28 @@ export class GitLabClient {
     options: GitLabRequestOptions,
   ): Promise<GitLabResponse<T>> {
     const url = buildApiUrl(this.apiUrl, path, query, API_LABEL);
-    return this.#retry.run(options.signal, (attempt) =>
+    // A profile uses its own client. Reuse successful reads of project metadata
+    // and inherited member pages across collection stages.
+    const cache =
+      method === "GET" && /^\/(?:projects\/[^/]+|groups\/[^/]+\/members\/all)$/.test(path)
+        ? this.#profileReads
+        : undefined;
+    const key = url.href;
+    const saved = cache?.get(key);
+    if (saved && !options.signal?.aborted) {
+      const data: unknown = structuredClone(saved.data);
+      return { data: data as T, headers: new Headers(saved.headers) };
+    }
+    const response = await this.#retry.run(options.signal, (attempt) =>
       this.#attempt<T>(method, path, url, options, attempt),
     );
+    if (cache) {
+      cache.set(key, {
+        data: structuredClone(response.data),
+        headers: new Headers(response.headers),
+      });
+    }
+    return response;
   }
 
   async #attempt<T>(

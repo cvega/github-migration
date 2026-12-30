@@ -9,6 +9,10 @@ import { beginInstanceStartup, registerInstanceTeardown } from "$lib/server/core
 import { acquireInstanceLock, type InstanceLock } from "$lib/server/core/instance-lock";
 import { safeErrorReason } from "$lib/server/core/safe-error";
 import {
+  recoverDryRunExports,
+  retireDryRunExports,
+} from "$lib/server/migrate/executors/gitlab-dry-run";
+import {
   recoverOrphans,
   reopenMigrationAdmission,
   retireMigrations,
@@ -108,6 +112,7 @@ async function initializeInstance(instance: DashboardInstance): Promise<void> {
     reopenMigrationAdmission();
     if (!building) instance.authEnabled = await enableAuthentication(dev);
     logCapabilityReport(getCapabilityReport());
+    if (!building) await recoverDryRunExports();
     recoverOrphans();
     if (!building) {
       instance.profileDispatch = startProfileDispatch();
@@ -167,6 +172,7 @@ async function settleRetirement(instance: DashboardInstance, reload: boolean): P
   await instance.ready.catch(() => {});
   clearInterval(instance.profileDispatch);
   instance.stopDestinationCounts?.();
+  await retireDryRunExports();
   if (reload && !(await retireMigrations(instance.options.retireTimeoutMs))) {
     throw new Error(
       "Migration runs did not stop before the reload; restart the development server",

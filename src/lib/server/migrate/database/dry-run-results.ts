@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { getDb, queryOne } from "$lib/server/core/db";
+import { mappingParts } from "$lib/source/mapping-key";
 
 const count = z.object({
   coverage: z.enum(["exact", "at-least", "unavailable"]),
@@ -21,22 +22,55 @@ const observations = z
   )
   .min(1);
 
-const row = z.object({ selection: z.string(), route: z.string(), observations: z.string() });
+const evidence = z.array(
+  z.strictObject({
+    repositories: z.array(z.string().min(1)).min(1),
+    identities: z.array(
+      z.strictObject({
+        kind: z.enum(["user", "team"]),
+        key: z.string().refine((key) => mappingParts(key) !== null),
+      }),
+    ),
+  }),
+);
+
+export type DryRunMappingEvidence = z.output<typeof evidence>;
+
+const row = z.object({
+  selection: z.string(),
+  route: z.string(),
+  observations: z.string(),
+  mapping_evidence: z.string().nullable(),
+});
+
+function checkedEvidence(input: unknown, rows: z.output<typeof observations>) {
+  const groups = evidence.parse(input);
+  const paths = new Set(rows.map(({ sourceRepo }) => sourceRepo));
+  for (const group of groups)
+    for (const path of group.repositories)
+      if (!paths.delete(path)) throw new Error("Dry-run evidence selection mismatch");
+  return groups;
+}
 
 export function savedDryRun(id: string, owner: string | null) {
   const result = queryOne(
     getDb().query(
-      "SELECT selection, route, observations FROM dry_run_results WHERE id=? AND owner IS ?",
+      "SELECT selection, route, observations, mapping_evidence FROM dry_run_results WHERE id=? AND owner IS ?",
     ),
     row,
     id,
     owner,
   );
   if (!result) throw new Error("Dry run unavailable");
+  const repositories = observations.parse(JSON.parse(result.observations));
   return {
     selection: z.record(z.string(), z.unknown()).parse(JSON.parse(result.selection)),
     route: result.route,
-    repositories: observations.parse(JSON.parse(result.observations)),
+    repositories,
+    mappingEvidence:
+      result.mapping_evidence === null
+        ? undefined
+        : checkedEvidence(JSON.parse(result.mapping_evidence), repositories),
   };
 }
 
@@ -45,11 +79,15 @@ export function saveDryRun(
   selection: Record<string, unknown>,
   route: string,
   repositories: unknown,
+  mappingEvidence?: unknown,
 ) {
   const id = crypto.randomUUID();
+  const rows = observations.parse(repositories);
+  const keys =
+    mappingEvidence === undefined ? null : JSON.stringify(checkedEvidence(mappingEvidence, rows));
   getDb().run(
-    "INSERT INTO dry_run_results (id,owner,selection,route,observations) VALUES (?,?,?,?,?)",
-    [id, owner, JSON.stringify(selection), route, JSON.stringify(observations.parse(repositories))],
+    "INSERT INTO dry_run_results (id,owner,selection,route,observations,mapping_evidence) VALUES (?,?,?,?,?,?)",
+    [id, owner, JSON.stringify(selection), route, JSON.stringify(rows), keys],
   );
   return id;
 }

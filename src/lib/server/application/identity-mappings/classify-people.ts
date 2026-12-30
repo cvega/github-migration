@@ -110,10 +110,12 @@ export async function classifyGhesPeople(
   runs?: ProfileRunSelection,
   readiness?: { revalidate: () => void },
   revalidate = readiness?.revalidate,
+  archivePeople?: ReturnType<typeof selectedPeople>,
 ) {
   const target = admittedTarget(targetId, org, source, repositories);
   const kind = `ghe-migrator:${source.provider}` as const;
-  const { records, status } = selectedPeople(source, repositories, runs, !!readiness);
+  const { records, status } =
+    archivePeople ?? selectedPeople(source, repositories, runs, !!readiness);
   const approved = new Map(
     listIdentityMappings(target.apiUrl, org, new URL(source.apiUrl).origin)
       .filter((row) => row.sourceKind === kind && row.status === "approved" && row.targetLogin)
