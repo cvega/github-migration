@@ -276,6 +276,7 @@ export async function assignedLaunch(
       groupRepositories !== false,
       {
         readSize: scope.readSize,
+        reviewedGroups: result?.mappingEvidence?.map(({ repositories }) => repositories),
         admit(batchId) {
           revalidate();
           recordAuditEvent({

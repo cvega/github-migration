@@ -200,6 +200,7 @@ async function admitBatch(
     id: string;
     validate(): void;
     readSize: NonNullable<Parameters<typeof planGhesImports>[1]>;
+    reviewedGroups?: NonNullable<Parameters<typeof planGhesImports>[2]>;
     mappingEvidence?: DryRunMappingEvidence;
   },
 ) {
@@ -625,6 +626,7 @@ async function launchDryRun(input: Record<string, unknown>, locals: App.Locals) 
       ...context,
       mappingEvidence,
       readSize: boundSize(subset.runs),
+      reviewedGroups: mappingEvidence?.map(({ repositories }) => repositories),
     });
   } catch {
     return operationResult(
@@ -632,6 +634,22 @@ async function launchDryRun(input: Record<string, unknown>, locals: App.Locals) 
       { status: 403 },
     );
   }
+}
+
+function displayedArchiveGroups(
+  rows: SavedDryRun["repositories"],
+  evidence: DryRunMappingEvidence,
+) {
+  const remaining = new Map(rows.map(({ sourceRepo, targetRepo }) => [sourceRepo, targetRepo]));
+  const groups = evidence.map(({ repositories }) =>
+    repositories.map((path) => {
+      const target = remaining.get(path);
+      if (!target) throw new Error("Reviewed import selection changed");
+      remaining.delete(path);
+      return target;
+    }),
+  );
+  return [...groups, ...Array.from(remaining.values(), (target) => [target])];
 }
 
 export function loadDryRun(id: string, locals: App.Locals) {
@@ -643,7 +661,9 @@ export function loadDryRun(id: string, locals: App.Locals) {
   const sourceApiUrl = resolveEffectiveSourceApiUrl(body);
   const source = sourceEditionLabel(sourceProvider, sourceApiUrl).label;
   let imports: string[][] | null = null;
-  if (selection.groupRepositories === false) {
+  if (mappingEvidence) {
+    imports = displayedArchiveGroups(repositories, mappingEvidence);
+  } else if (selection.groupRepositories === false) {
     imports = repositories.map(({ targetRepo }) => [targetRepo]);
   } else if (!repositories.some((row) => row.exportSizeUnknown)) {
     const plan = planGhesImports(

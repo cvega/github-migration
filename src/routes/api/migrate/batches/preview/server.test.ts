@@ -2174,3 +2174,76 @@ test("allows a team-free archive-only operator decision and rechecks the source 
     reset();
   }
 });
+
+test.each(["admin", "operator"] as const)(
+  "launch keeps reviewed archive import groups separate for %s after excluding the middle group",
+  async (role) => {
+    assignedProjects();
+    configureOperatorJobPolicy();
+    using _lookup = emptyDirectory();
+    using _source = spyOn(probes, "probeSourceRepository").mockResolvedValue("readable");
+    using _target = spyOn(probes, "probeGhesName").mockImplementation(
+      async (_client, _org, repo) => (repo === "middle" ? "taken" : "available"),
+    );
+    const items = ["a/first", "b/middle", "c/last"].map((path) => `acme/${path}`);
+    const projects = items.map((path, i) => {
+      const namespace = path.slice(0, path.lastIndexOf("/"));
+      const runId = `reviewed-pack-${i}`;
+      evidence(runId, path, "left");
+      getDb().run("UPDATE profile_source_inventory_projects SET payload=? WHERE run_id=?", [
+        JSON.stringify({
+          repositorySizeBytes: { kind: "exact", value: i === 1 ? 13_000_000_000 : 8_000_000_000 },
+          visibility: "private",
+        }),
+        runId,
+      ]);
+      const grantForNamespace = () =>
+        listGrants("operator").find((row) => row.namespace === namespace);
+      if (!grantForNamespace())
+        assignGrant("admin", "operator", {
+          sourceProvider: "gitlab",
+          sourceApiUrl: request.sourceApiUrl,
+          namespace,
+          targetOrg: "dest",
+          targetProfileId: "enterprise",
+          canMigrate: true,
+        });
+      return { grantId: grantForNamespace()!.id, repos: [path.split("/").at(-1)!] };
+    });
+    const collect = mock(async () => []);
+    const reset = __setBatchRouteDependenciesForTests({
+      targetAdministrationError: targetCheck,
+      collectGitLabDryRunIdentities: collect,
+    });
+    const executor = getRegisteredMigrationExecutor({ ...request, targetPlatform: "ghes" });
+    using _run = spyOn(executor, "run").mockImplementation(async ({ id }) => ({
+      ...getMigration(id!)!,
+      state: "succeeded",
+    }));
+    const previous = setGroupedMemberPolicy(() => true);
+    try {
+      const input = role === "admin" ? { ...request, repos: items } : { projects };
+      const dry = await dryRun(event(input, role, role));
+      expect(dry.status).toBe(200);
+      const { id: resultId, selectionKey } = await dry.json();
+      expect(collect).toHaveBeenCalledTimes(2);
+      expect(
+        (await start(event({ resultId, selectionKey, migrate: "ready" }, role, role))).status,
+      ).toBe(201);
+      expect(
+        getDb()
+          .query(
+            "SELECT source_repo,import_number FROM migration_batch_items ORDER BY import_number",
+          )
+          .all(),
+      ).toEqual([
+        { source_repo: "first", import_number: 1 },
+        { source_repo: "last", import_number: 2 },
+      ]);
+      await Bun.sleep(0);
+    } finally {
+      setGroupedMemberPolicy(previous);
+      reset();
+    }
+  },
+);

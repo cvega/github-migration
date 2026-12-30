@@ -338,6 +338,7 @@ export function enqueueOwnedBatch(
   admission?: {
     admit(batchId: string): void;
     readSize: NonNullable<Parameters<typeof planGhesImports>[1]>;
+    reviewedGroups?: NonNullable<Parameters<typeof planGhesImports>[2]>;
   },
   roles?: RoleSnapshot,
 ) {
@@ -362,6 +363,7 @@ export function enqueueOwnedBatch(
             items: requests,
           },
           admission?.readSize,
+          admission?.reviewedGroups,
         );
       const jobs = requests.map((input) =>
         enqueueOwnedMember(ownerUserId, input, batchId, !!plan, roles),
@@ -880,6 +882,7 @@ export function startBatch(
   resultAdmission?: {
     validate(batchId: string): void;
     readSize: NonNullable<Parameters<typeof planGhesImports>[1]>;
+    reviewedGroups?: NonNullable<Parameters<typeof planGhesImports>[2]>;
   },
   roles?: RoleSnapshot,
 ): BatchSummary {
@@ -908,6 +911,7 @@ export function startBatch(
         items,
       },
       resultAdmission?.readSize,
+      resultAdmission?.reviewedGroups,
     );
   if (plan || resultAdmission)
     admitGhesBatch(batchId, plan || null, items, actorUserId, resultAdmission?.validate, roles);
