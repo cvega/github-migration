@@ -8,13 +8,19 @@ Verification found GitLab imports creating teams under their source names, with 
 
 ## Profile
 
-- People and teams come from the source APIs, never from Git. The profile collects the same set the exporter carries: everyone who authored, reviewed, approved, merged, commented on or was assigned to a pull request, merge request or issue, project and group members, and the teams with their repository access.
-- Today's profile collects fewer people (authors, reviewers, members). Widening it is API-only; no clone.
+- GitLab profiles count users from project and group membership and keep the existing repository metrics and readiness checks. They do not enumerate historical commits, issues, merge requests or comments to find mapping candidates.
+- Bitbucket Data Center profiles continue collecting people and teams from source APIs.
+
+## GitLab dry-run archive
+
+- Dry run creates a temporary export per planned import, reads the people and teams from it, and discards the export after saving mapping evidence for that exact selection. Include identities that appear only in historical activity. Show the selected repositories and destination while the user reviews and saves decisions.
+- Operators can open the existing assigned review when the entire selection has complete evidence and no teams. An operator approval requires a currently active GitLab account and an existing destination account, both checked again at launch. Resume review from the saved dry-run evidence after saving decisions. Enable launch once every observed identity has a decision. Revalidate the selection, destination and access before launch.
+- Migration produces a fresh archive and applies the saved decisions. Before upload, pause for any uncovered identities introduced since dry run. Keep decisions users already saved.
 
 ## Mappings: decide before migrating
 
 - Opened from readiness ("Review suggestions") or the Mappings page, scoped to the batch's projects and target.
-- Heading: "<n> people and <k> teams need a decision", with the source projects, the target and the profile date.
+- Heading: "<n> people and <k> teams need a decision", with the source projects, the target and the date of the evidence.
 - Suggestions, grouped:
   - "Matched to an existing GHES account": the same login on GHES (case-insensitive). "Map to @<login>", with the reason ("Same login: <login>"). Matching by email is not automatic: GHES offers no verified-email lookup the app can rely on, and a wrong match is permanent. Administrators can still map anyone by hand.
   - "Left the company": inactive at the source (Bitbucket DC user `active` false, including deleted users; GitLab user state blocked or deactivated). A person whose active state the profile can't read is treated as unknown, not as having left. Handled by the target's "People who left" setting (below): either "Map to @<login> (suspended)" when their own suspended account exists, or "Needs a suspended account on GHES"; or "Map to ghost".
@@ -106,8 +112,8 @@ or prepared records, an administrator must approve before mapping proceeds.
 
 After launch, use the admitted person decisions for that import, including
 restart and recovery. An archive identity outside the approved evidence still
-needs review. Dry-run results use the same review for the saved selection.
-Archive review uses the saved export as its selection.
+needs review. GitLab dry-run results open the review for the saved mapping evidence.
+Pre-upload archive review also uses its saved export as the selection.
 
 On an owned import paused before upload, **Review mappings** opens the people
 still unresolved in the retained export. Show the repositories and destination
