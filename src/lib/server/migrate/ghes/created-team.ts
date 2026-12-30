@@ -73,6 +73,27 @@ export async function readCreatedTeam(
   };
 }
 
+export async function isActiveOrganizationOwner(
+  config: GhesTargetConnectionConfig,
+  org: string,
+  username: string,
+  signal?: AbortSignal,
+  request?: Parameters<typeof createSingleClient>[2],
+) {
+  const api = createSingleClient({ token: config.siteAdminToken }, config.profile.apiUrl, request);
+  const { data } = await api.orgs.getMembershipForUser({
+    org,
+    username,
+    request: { signal, retries: 0 },
+  });
+  return (
+    data.state === "active" &&
+    data.role === "admin" &&
+    data.organization.login.toLowerCase() === org.toLowerCase() &&
+    data.user?.login.toLowerCase() === username.toLowerCase()
+  );
+}
+
 function sameSet(expected: string[], actual: string[]) {
   const values = new Set(expected);
   return values.size === actual.length && actual.every((value) => values.delete(value));
@@ -87,6 +108,7 @@ export async function matchesExportedTeam(
   actual: TeamReadback,
   isSuspended: (login: string) => Promise<boolean>,
   skipped: (login: string) => void,
+  isOrganizationOwner?: (login: string) => Promise<boolean>,
 ) {
   const team = exported.parse(raw);
   if (actual.slug !== slug || actual.org.toLowerCase() !== org.toLowerCase()) return false;
@@ -106,7 +128,12 @@ export async function matchesExportedTeam(
     const login = binding.target.toLowerCase();
     const membership = `${role}/${login}`;
     if (visible.has(membership)) confirmed.add(membership);
-    else if (visible.has(`${role === "member" ? "maintainer" : "member"}/${login}`)) return false;
+    else if (role === "member" && visible.has(`maintainer/${login}`)) {
+      // GHES represents organization owners as team maintainers. Verify that
+      // the mapped account already has this authority through the organization.
+      if (!(await isOrganizationOwner?.(binding.target))) return false;
+      confirmed.add(`maintainer/${login}`);
+    } else if (role === "maintainer" && visible.has(`member/${login}`)) return false;
     else if (login === "ghost" || (await isSuspended(binding.target))) skipped(binding.target);
     else return false;
   }

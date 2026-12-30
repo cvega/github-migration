@@ -62,7 +62,7 @@ import {
 import { inspectRepositoryArchive, UnreadableArchive } from "./archive-records";
 import { checkArchiveUploadSpace } from "./archive-space";
 import { grantArchiveDigest, recordMissingTeamGrants } from "./bitbucket-grants";
-import { matchesExportedTeam, readCreatedTeam } from "./created-team";
+import { isActiveOrganizationOwner, matchesExportedTeam, readCreatedTeam } from "./created-team";
 import { unconfirmedGitLabRole } from "./gitlab-roles";
 import { checkGroupedArchive } from "./grouped-archive";
 import {
@@ -1739,6 +1739,7 @@ async function confirmCreatedTeams(run: StartedImport) {
             "auditing",
             `Team membership not confirmed for ${login} in ${actual.name} (left the company; GHES does not show suspended members).`,
           ),
+        (login) => isActiveOrganizationOwner(run.config, org, login, run.signal),
       ))
     )
       return false;
