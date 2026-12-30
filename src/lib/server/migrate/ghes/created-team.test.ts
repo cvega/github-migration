@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { GhesTargetConnectionConfig } from "$lib/server/core/ghes-target";
-import { matchesExportedTeam, readCreatedTeam } from "./created-team";
+import { isActiveOrganizationOwner, matchesExportedTeam, readCreatedTeam } from "./created-team";
 
 test.each(["complete", "conflict", "missing permission"])(
   "created team REST evidence: %s",
@@ -132,5 +132,64 @@ test.each([
       () => {},
     );
     expect(result).toBe(matches);
+  },
+);
+
+test.each([
+  { owner: true, matches: true },
+  { owner: false, matches: false },
+])(
+  "requires organization ownership to accept GHES maintainer readback ($owner)",
+  async ({ owner, matches }) => {
+    const result = await matchesExportedTeam(
+      { name: "Developers", members: [{ user: "source", role: "member" }], permissions: [] },
+      "target",
+      "dev",
+      { get: () => ({ target: "mapped-user", decision: "map" }) },
+      [],
+      {
+        org: "target",
+        slug: "dev",
+        name: "Developers",
+        members: ["maintainer/mapped-user"],
+        repositories: [],
+      },
+      async () => false,
+      () => {},
+      async (login) => {
+        expect(login).toBe("mapped-user");
+        return owner;
+      },
+    );
+    expect(result).toBe(matches);
+  },
+);
+
+test.each([
+  { role: "admin", state: "active", username: "mapped-user", expected: true },
+  { role: "admin", state: "pending", username: "mapped-user", expected: false },
+  { role: "member", state: "active", username: "mapped-user", expected: false },
+  { role: "admin", state: "active", username: "other-user", expected: false },
+])(
+  "checks exact active ownership: $role $state $username",
+  async ({ role, state, username, expected }) => {
+    const config = {
+      siteAdminToken: "fixture",
+      profile: { apiUrl: "https://ghes.example/api/v3" },
+    } as GhesTargetConnectionConfig;
+    expect(
+      await isActiveOrganizationOwner(config, "target", "mapped-user", undefined, {
+        async fetch(request) {
+          const url = new URL(request instanceof Request ? request.url : request.toString());
+          expect(url.pathname).toBe("/api/v3/orgs/target/memberships/mapped-user");
+          return Response.json({
+            role,
+            state,
+            user: { login: username },
+            organization: { login: "target" },
+          });
+        },
+      }),
+    ).toBe(expected);
   },
 );
