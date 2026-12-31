@@ -5,6 +5,7 @@ import {
 } from "$lib/server/application/self-service/profiles";
 import { getGitHubSourceConfig } from "$lib/server/core/auth";
 import { config } from "$lib/server/core/config";
+import { profileQueueStatus } from "$lib/server/profile/database/queue";
 import {
   countProfileRuns,
   listProfileRunsWithInventoryCounts,
@@ -35,11 +36,19 @@ function profileSources(): ProfileSourceConnection[] {
 
 const RUNS_PER_PAGE = 10;
 
+export function countVisibleProfiles(locals: App.Locals, query = "") {
+  if (locals?.authEnabled && !locals.user) error(401);
+  return locals?.user?.role === "operator"
+    ? countOwnProfileRuns(locals.user.id, query)
+    : countProfileRuns(query);
+}
+
 export function profileCatalog(url: URL, locals: App.Locals) {
   if (locals?.authEnabled && !locals.user) error(401);
   const operator = locals?.user?.role === "operator" ? locals.user : null;
   const q = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
-  const total = operator ? countOwnProfileRuns(operator.id, q) : countProfileRuns(q);
+  const total = countVisibleProfiles(locals, q);
+  const catalogProfileCount = q ? countVisibleProfiles(locals) : total;
   const totalPages = Math.max(1, Math.ceil(total / RUNS_PER_PAGE));
   const requested = Number.parseInt(url.searchParams.get("page") ?? "1", 10) || 1;
   const page = Math.min(totalPages, Math.max(1, requested));
@@ -48,13 +57,15 @@ export function profileCatalog(url: URL, locals: App.Locals) {
     return {
       runs: listOwnProfileRuns(operator.id, RUNS_PER_PAGE, (page - 1) * RUNS_PER_PAGE, q),
       pagination,
+      catalogProfileCount,
       q,
       profileSetup: null,
     };
   return {
     runs: listProfileRunsWithInventoryCounts(RUNS_PER_PAGE, (page - 1) * RUNS_PER_PAGE, q),
     pagination,
+    catalogProfileCount,
     q,
-    profileSetup: { connections: profileSources() },
+    profileSetup: { connections: profileSources(), queue: profileQueueStatus() },
   };
 }

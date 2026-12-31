@@ -31,13 +31,15 @@ export function enqueueProfiles(
   )();
 }
 
-export function profileQueueStatus(provider: SourceProvider) {
+export function profileQueueStatus(provider?: SourceProvider) {
   return queryOne(
     getDb().query(`SELECT
     count(*) FILTER(WHERE failure IS NULL) AS pending,
-    count(*) FILTER(WHERE failure IS NOT NULL) AS failed FROM profile_queue WHERE provider=?`),
+    count(*) FILTER(WHERE failure IS NOT NULL) AS failed FROM profile_queue
+    WHERE (? IS NULL OR provider = ?)`),
     queueStatusRow,
-    provider,
+    provider ?? null,
+    provider ?? null,
   );
 }
 

@@ -20,7 +20,11 @@
 	let activeMigrations = $derived(data.activeMigrations ?? 0);
 	let polledProfileCount = $state<number | null>(null);
 	let polledMigrationCount = $state<number | null>(null);
-	const profileCount = $derived(polledProfileCount ?? data.profileCount ?? 0);
+	const onProfileCatalog = $derived(page.route.id === "/profile");
+	const profileCount = $derived(
+		(onProfileCatalog ? page.data.catalogProfileCount : polledProfileCount)
+		?? data.profileCount ?? 0,
+	);
 	const migrationCount = $derived(polledMigrationCount ?? data.migrationCount ?? 0);
 	let ghStatus: GitHubStatus = $derived(
 		data.ghStatus ?? { ok: true, incidentCount: 0, incidents: [] },
@@ -65,7 +69,6 @@
 				if (body.source) liveSource = body.source;
 				if (body.target) liveTarget = body.target;
 				activeMigrations = body.activeMigrations ?? activeMigrations;
-				polledProfileCount = body.profileCount ?? polledProfileCount;
 				polledMigrationCount = body.migrationCount ?? polledMigrationCount;
 				if (body.ghStatus) ghStatus = body.ghStatus;
 			}
@@ -83,6 +86,44 @@
 
 	onDestroy(() => {
 		if (pollInterval) clearInterval(pollInterval);
+	});
+
+	$effect(() => {
+		if (isLoginPage || onProfileCatalog) return;
+		let timer: ReturnType<typeof setInterval> | undefined;
+		let request: AbortController | undefined;
+		async function refreshProfileCount() {
+			if (request) return;
+			const controller = new AbortController();
+			request = controller;
+			try {
+				const response = await fetch("/api/profile/count", { signal: controller.signal });
+				if (!response.ok) return;
+				const { count } = await response.json();
+				if (!controller.signal.aborted && Number.isSafeInteger(count)) polledProfileCount = count;
+			} catch {
+				// Keep the last valid count until the next refresh.
+			} finally {
+				if (request === controller) request = undefined;
+			}
+		}
+		function schedule() {
+			clearInterval(timer);
+			if (document.visibilityState === "visible") {
+				void refreshProfileCount();
+				timer = setInterval(refreshProfileCount, 15_000);
+			} else {
+				request?.abort();
+				request = undefined;
+			}
+		}
+		schedule();
+		document.addEventListener("visibilitychange", schedule);
+		return () => {
+			clearInterval(timer);
+			request?.abort();
+			document.removeEventListener("visibilitychange", schedule);
+		};
 	});
 
 	function formatRate(remaining: number): string {

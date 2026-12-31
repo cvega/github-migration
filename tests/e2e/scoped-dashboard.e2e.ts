@@ -321,6 +321,9 @@ test("assigned profile catalog refresh keeps the search, page, and expanded row"
     await page.clock.install();
     await page.goto("/profile?q=PORTAL&page=2");
     await expect(page.getByRole("heading", { name: "Source profiles" })).toBeVisible();
+    const badge = page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: /^Profile / });
+    const countBefore = (await (await context.request.get("/api/profile/count")).json()).count;
+    await expect(badge).toHaveAccessibleName(`Profile ${countBefore}`);
     const original = page.locator(`a[href="/profile/${id}"]`);
     const expanded = page.locator("details").filter({ has: original });
     await expanded.locator("summary").press("Enter");
@@ -347,6 +350,9 @@ test("assigned profile catalog refresh keeps the search, page, and expanded row"
     });
     await page.clock.runFor(15_000);
     await expect(latest).toHaveCount(1);
+    await expect(badge).toHaveAccessibleName(`Profile ${countBefore + 1}`);
+    const refreshedCount = await context.request.get("/api/profile/count");
+    expect(await refreshedCount.json()).toEqual({ count: countBefore + 1 });
     await expect(page).toHaveURL(/\/profile\?q=PORTAL&page=2$/);
     await expect(page.getByRole("searchbox")).toHaveValue("PORTAL");
     await expect(original).toBeVisible();

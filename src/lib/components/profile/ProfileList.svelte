@@ -11,7 +11,7 @@
 		inventoryProjectCount: NumericObservation | null; failureReason?: string | null;
 		metrics?: Partial<Record<"commits" | "pullRequests" | "branches", NumericObservation>>;
 	};
-	let {runs,totalRuns,search="",onSearch,assigned=false}:{runs:ProfileRunListItem[];totalRuns:number;search?:string;onSearch?:(q:string)=>void;assigned?:boolean}=$props();
+	let {runs,totalRuns,search="",onSearch,assigned=false,awaitingStart=false}:{runs:ProfileRunListItem[];totalRuns:number;search?:string;onSearch?:(q:string)=>void;assigned?:boolean;awaitingStart?:boolean}=$props();
 	let query=$derived(search);
 	const sources={
 		"bitbucket-server":{icon:"bitbucket-logo",color:"bg-blue-500/15 text-blue-400"},
@@ -49,7 +49,7 @@
 			<summary class="row cursor-pointer hover:bg-gray-900">
 				<span class="mark rounded-lg {provider.color}"><Octicon name={provider.icon} size={24}/></span>
 				<span class="min-w-0"><strong class="block truncate text-base font-semibold">{run.org}</strong><small class="text-gray-400">{source.label} · {count(run)}</small><span class="block break-all font-mono text-[13px] text-gray-400">{source.host}</span></span>
-				<span class="status flex items-center gap-1.5 text-gray-400"><Octicon name={badge.icon} size={16} class={badge.color}/>{badge.text}</span>
+				<span class="status flex items-center gap-1.5 text-gray-400"><Octicon name={badge.icon} size={16} class={run.state === "running" ? `${badge.color} motion-safe:animate-spin` : badge.color}/>{badge.text}</span>
 				<time datetime={run.startedAt} title="Started {run.startedAt}" class="when text-gray-400">{timeAgo(run.startedAt)}</time>
 				<Octicon name="chevron-right" size={16} class="arrow hidden text-gray-400 sm:block"/>
 			</summary>
@@ -64,7 +64,7 @@
 			</div>
 		</details>
 	{:else}
-		<p class="border-t border-gray-700 px-4 py-8 text-center text-gray-400">{query.trim()?"No matching profiles. Try a different project or source.":assigned?"No completed profiles are assigned to you.":"No profiles yet. Choose New profile to get started."}</p>
+		<p class="border-t border-gray-700 px-4 py-8 text-center text-gray-400">{query.trim()?"No matching profiles. Try a different project or source.":assigned?"No completed profiles are assigned to you.":awaitingStart?"Waiting for the first queued profile to start.": "No profiles yet. Choose New profile to get started."}</p>
 	{/each}
 </section>
 <style>
