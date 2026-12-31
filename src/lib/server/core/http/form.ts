@@ -2,8 +2,8 @@
  * Form bodies whose text fields are exactly what their bytes encode.
  *
  * `Request#formData` decodes percent-encoded and multipart text with
- * replacement: invalid or truncated UTF-8 becomes U+FFFD, and a multipart
- * field loses a leading U+FEFF, without any error. When a field is stored or
+ * replacement: invalid or truncated UTF-8 can become U+FFFD, and some
+ * runtimes drop a multipart field’s leading U+FEFF without an error. When a field is stored or
  * matched as an exact key, that silently names a different identity. Here each
  * text field is decoded from its own bytes with fatal UTF-8 and must equal the
  * platform's parsed value, so a lossy decode or a parser disagreement refuses
@@ -117,7 +117,12 @@ function multipartFields(body: Buffer, boundary: string): TextField[] {
     const next = body.indexOf(delimiter, headersEnd + 4);
     if (headersEnd === -1 || next === -1) throw new MalformedFormTextError();
     const name = partField(body.subarray(position + 2, headersEnd));
-    if (name !== null) fields.push([name, exactText(body.subarray(headersEnd + 4, next))]);
+    if (name !== null) {
+      const value = exactText(body.subarray(headersEnd + 4, next));
+      // Keep the rejection of leading BOMs even when the platform preserves them.
+      if (value.startsWith("\uFEFF")) throw new MalformedFormTextError();
+      fields.push([name, value]);
+    }
     position = next + delimiter.length;
   }
   return fields;

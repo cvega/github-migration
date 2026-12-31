@@ -1,4 +1,4 @@
-FROM oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b AS build
+FROM oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645 AS build
 WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
@@ -7,12 +7,12 @@ RUN bun run build
 RUN bun build src/bin/profile-analyzer.ts --target=bun --outfile=build/profile-analyzer.js
 
 # Production dependencies only (excludes svelte, vite, tailwindcss, etc.)
-FROM oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b AS deps
+FROM oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645 AS deps
 WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production
 
-FROM oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b AS dashboard
+FROM oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645 AS dashboard
 WORKDIR /app
 # Patch OS packages before installing runtime tools so the shipped image carries
 # Alpine's latest security fixes and clears the release vulnerability gate.
@@ -38,14 +38,14 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["bun", "build/index.js"]
 
-FROM oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b AS profile-analyzer
+FROM oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645 AS profile-analyzer
 WORKDIR /app
 RUN apk upgrade --no-cache && \
 	apk add --no-cache \
 		git=2.54.1-r0 \
 		git-lfs=3.7.1-r2 \
 		git-sizer=1.5.0-r41 \
-		sqlite=3.54.1-r1 \
+		sqlite=3.54.1-r2 \
 		su-exec=0.3-r0 && \
 	addgroup -S app && adduser -S app -G app && \
 	mkdir -p /data /analysis
