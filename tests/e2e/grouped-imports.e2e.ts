@@ -330,17 +330,21 @@ for (const width of [390, 1440]) {
 		await expect(card).toContainText("so nothing from this import was uploaded");
 		await expect(card.getByRole("listitem")).toHaveCount(1);
 		await card.getByRole("button", { name: "All 50" }).click();
-		await expect(card.getByRole("listitem")).toHaveCount(5);
+		await expect(card.getByRole("listitem")).toHaveCount(25);
 		await expect(card.getByRole("listitem").first()).toContainText(missing.source);
 		await expect(card.getByRole("link", { name: longName })).toHaveAttribute("href", "/migrate/seed-e2e-bitbucket-failed");
 		await verifyLayout(page, width, "imports-50");
-		await card.getByRole("button", { name: "Show all" }).click();
-		await expect(card.getByRole("listitem")).toHaveCount(50);
+		const pagination = card.getByRole("navigation", { name: "Pagination" });
+		await expect(pagination).toContainText("1-25 of 50");
+		await pagination.getByRole("button", { name: "Next" }).press("Enter");
+		await expect(pagination).toContainText("26-50 of 50");
+		await expect(card.getByRole("listitem")).toHaveCount(25);
+		await expect(card.getByRole("listitem").first()).toContainText("platform/repository-25");
 		await toggle.focus();
 		await page.keyboard.press("Enter");
 		await expect(toggle).toHaveAttribute("aria-expanded", "false");
 		await page.keyboard.press("Space");
-		await expect(card.getByRole("listitem")).toHaveCount(50);
+		await expect(pagination).toContainText("26-50 of 50");
 	});
 
 	test(`shows 200 repositories across import states at ${width}px`, async ({ page }) => {
@@ -622,6 +626,12 @@ for (const width of [390, 1440]) {
 		await verifyLayout(page, width, "import-focus-checks");
 
 		const search = card.getByRole("searchbox", { name: "Search repositories" });
+		const pagination = card.getByRole("navigation", { name: "Pagination" });
+		await pagination.getByRole("button", { name: "Next" }).click();
+		await expect(pagination).toContainText("26-50 of 50");
+		await search.fill("repository-2");
+		await expect(card.getByRole("list", { name: "Repositories" }).getByRole("listitem").first()).toContainText("platform/repository-2");
+		await expect(pagination).toBeHidden();
 		await search.fill("no-such-repository");
 		await expect(card.getByText("No repositories match this filter.")).toBeVisible();
 		const done = rail.getByRole("button", { name: /Import 1 Succeeded/ });

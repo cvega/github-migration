@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("batch header reports only indicators for its migration route", async ({ page }) => {
+test("batch header omits duplicate GHES transport labels and keeps GitHub Cloud indicators", async ({ page }) => {
 	const header = page.locator("main header");
 	for (const width of [390, 1174, 1440]) {
 		await page.setViewportSize({ width, height: 900 });
@@ -8,8 +8,8 @@ test("batch header reports only indicators for its migration route", async ({ pa
 		const back = page.getByRole("link", { name: "Back to dashboard", exact: true });
 		await expect(back).toHaveAttribute("href", "/migrate");
 		await expect(back).toHaveCSS("height", "28px");
-		await expect(header.getByText("Bitbucket API", { exact: true })).toBeVisible();
-		await expect(header.getByText("GHES import over SSH")).toBeVisible();
+		await expect(header.getByText(/Bitbucket.*GHES/)).toBeVisible();
+		await expect(header).not.toContainText(/Bitbucket API|GHES import over SSH/);
 		await expect(header).not.toContainText(/API token|GitHub App|GitHub operational|active incidents?/);
 	}
 	await page.goto("/migrate/batches/seed-e2e-batch-one");
