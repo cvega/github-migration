@@ -38,14 +38,14 @@
 
 <div class="mx-auto max-w-5xl space-y-6">
 	<header class="flex items-start justify-between gap-4">
-		<div>
+		<div class="min-w-0">
 			<h1 class="text-2xl font-semibold text-gray-50">Source profiles</h1>
 			<p class="mt-1 text-sm text-gray-400">
 				Repository inventory and activity, by source.
 			</p>
 		</div>
 		{#if data.profileSetup}
-			<div class="min-w-0 text-right"><ProfileForm {...data.profileSetup} /></div>
+			<div class="max-w-1/2 shrink-0 text-right"><ProfileForm {...data.profileSetup} /></div>
 		{/if}
 	</header>
 	<div>
