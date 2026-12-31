@@ -107,14 +107,16 @@
 				{/if}
 			</div>
 		</div>
-		<div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-			{#if !controller.scoped}<MigrationRouteStatus routes={[batch]} />{/if}
-		</div>
+		{#if !controller.scoped && batch.targetPlatform === "ghec"}
+			<div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+				<MigrationRouteStatus routes={[batch]} />
+			</div>
+		{/if}
 	</header>
 
 	<section aria-labelledby="batch-progress-title" class="border-y border-[var(--workbench-rule)] py-3">
 		<div class="flex items-center justify-between gap-4">
-			<h2 id="batch-progress-title" class="text-sm font-semibold text-gray-200">Batch progress</h2>
+			<h2 id="batch-progress-title" class="flex items-center gap-2 text-sm font-semibold text-gray-200"><Octicon name="pulse" size={16} class="text-gray-400" />Batch progress</h2>
 			<strong class="text-sm tabular-nums text-gray-100">{controller.percentComplete}%</strong>
 		</div>
 		{#if showQueuePaused}
@@ -192,7 +194,7 @@
 	{/if}
 	{#if focusedImports && selectedEntry}
 		<section aria-labelledby="batch-imports-title" class="overflow-hidden rounded-lg border border-[var(--workbench-rule)]">
-			<h2 id="batch-imports-title" class="border-b border-[var(--workbench-rule)] bg-[var(--workbench-surface)] px-4 py-3 text-base font-semibold">Imports</h2>
+			<h2 id="batch-imports-title" class="flex items-center gap-2 border-b border-[var(--workbench-rule)] bg-[var(--workbench-surface)] px-4 py-3 text-base font-semibold"><Octicon name="stack" size={16} class="text-gray-400" />Imports</h2>
 			<div class="grid min-w-0 md:grid-cols-[13rem_minmax(0,1fr)]">
 				<fieldset class="min-w-0 border-b border-[var(--workbench-rule)] md:border-r md:border-b-0">
 					<legend class="sr-only">Choose an import</legend>
@@ -201,7 +203,11 @@
 							<button type="button" aria-pressed={entry.number === selectedEntry.number}
 								onclick={() => (selectedImport = { batchId: batch.id, number: entry.number })}
 								class="rounded-md border border-transparent px-3 py-2 text-left hover:bg-[var(--workbench-control-hover)] aria-pressed:border-[var(--workbench-path-border)] aria-pressed:bg-[var(--workbench-path-muted)]">
-								<span class="block text-sm font-semibold">Import {entry.number}</span>
+								<span class="flex items-center gap-1.5 text-sm font-semibold">
+									<Octicon name={entry.status === "Succeeded" ? "check-circle" : entry.status === "Running" ? "sync" : "clock"} size={12}
+										class={entry.status === "Succeeded" ? "text-green-400" : entry.status === "Running" ? "text-blue-400" : "text-gray-400"} />
+									Import {entry.number}
+								</span>
 								<span class="text-xs {entry.status === "Succeeded" ? "text-green-400" : entry.status === "Running" ? "text-blue-400" : "text-gray-400"}">{entry.status}</span>
 								<span class="text-xs text-gray-400"> · {entry.repositories.length} {entry.repositories.length === 1 ? "repo" : "repos"}</span>
 							</button>

@@ -4,6 +4,7 @@
 	import CompactButton from "$lib/components/CompactButton.svelte";
 	import VerificationReview from "$lib/components/migrate/VerificationReview.svelte";
 	import Octicon from "$lib/components/Octicon.svelte";
+	import Pagination from "$lib/components/Pagination.svelte";
 	import { formatRepoSize } from "$lib/format";
 	import { type BatchImport, type BatchImportRepository, IMPORT_STEPS, importFailureMessage } from "$lib/migrate/batch-imports";
 	import { type VerificationReview as VerificationReceipt, verificationLabels } from "$lib/migrate/verification";
@@ -35,7 +36,8 @@
 	let openOverride = $state<boolean>();
 	const open = $derived(focused || (openOverride ?? ["Running", "Failed", "Needs review", "Awaiting verification", "Needs an administrator", "Cancelled"].includes(entry.status)));
 	let selected = $state<Filter>();
-	let showAll = $state(false);
+	const repositoriesPerPage = 25;
+	let repositoryPage = $state(1);
 	let search = $state("");
 	const all = $derived(entry.repositories);
 	const failed = $derived(all.filter(hasProblem));
@@ -46,7 +48,9 @@
 	const needsAdmin = $derived(entry.status === "Needs an administrator");
 	const showActions = $derived(!needsAdmin && (entry.actions?.canRestart || entry.actions?.canCancel));
 	const matching = $derived(results[filter].filter((repo) => `${repo.source} ${repo.target ?? ""}`.toLowerCase().includes(search.trim().toLowerCase())));
-	const visible = $derived(showAll ? matching : matching.slice(0, 5));
+	const totalPages = $derived(Math.max(1, Math.ceil(matching.length / repositoriesPerPage)));
+	const currentPage = $derived(Math.min(repositoryPage, totalPages));
+	const visible = $derived(matching.slice((currentPage - 1) * repositoriesPerPage, currentPage * repositoriesPerPage));
 	const checkAttention = $derived(IMPORT_STEPS.find((step) => ["Failed", "Needs review"].includes(entry.steps[step]))
 		?? IMPORT_STEPS.find((step) => entry.steps[step] === "Running"));
 	const completedChecks = $derived(IMPORT_STEPS.filter((step) => entry.steps[step] === "Complete").length);
@@ -86,7 +90,7 @@
 	{#if focused}
 		<div class="px-4 pt-3 pb-2">
 			<div class="flex flex-wrap items-center gap-2">
-				<h3 id={titleId} class="text-lg font-semibold">Import {entry.number}</h3>
+				<h3 id={titleId} class="flex items-center gap-2 text-lg font-semibold"><Octicon name="package" size={16} class="text-gray-400" />Import {entry.number}</h3>
 				<span class="text-sm {color}">{status}</span>
 			</div>
 			<p class="mt-1 text-xs text-gray-400 [overflow-wrap:anywhere]">
@@ -149,18 +153,21 @@
 		{/if}
 		{#if !needsAdmin}
 			<div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2">
-				<h3 class="text-sm font-semibold">Repositories</h3>
+				<h3 class="flex items-center gap-2 text-sm font-semibold"><Octicon name="repo" size={16} class="text-gray-400" />Repositories</h3>
 				{#if focused}
-					<input type="search" aria-label="Search repositories" placeholder="Search repositories…" bind:value={search}
-						oninput={() => (showAll = false)}
-						class="min-w-0 max-w-full rounded-md border border-[var(--workbench-rule)] bg-[var(--workbench-canvas)] px-2.5 py-1.5 text-sm" />
+					<div class="relative min-w-0 max-w-full">
+						<Octicon name="search" size={16} class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-gray-400" />
+						<input type="search" aria-label="Search repositories" placeholder="Search repositories…" bind:value={search}
+							oninput={() => (repositoryPage = 1)}
+							class="min-w-0 max-w-full rounded-md border border-[var(--workbench-rule)] bg-[var(--workbench-canvas)] py-1.5 pr-2.5 pl-8 text-sm" />
+					</div>
 				{/if}
 			</div>
 		{/if}
 		{#if !needsAdmin && !entry.mappingReview}
 			<fieldset aria-label="Repository filters" class="flex flex-wrap gap-2 border-t border-gray-700 px-4 py-2">
 				{#each filters as option (option)}
-					<CompactButton aria-pressed={filter === option} onclick={() => { selected = option; showAll = false; }}>
+					<CompactButton aria-pressed={filter === option} onclick={() => { selected = option; repositoryPage = 1; }}>
 						{option} {results[option].length}
 					</CompactButton>
 				{/each}
@@ -192,10 +199,9 @@
 			{/each}
 		</ul>
 		{/if}
-		{#if !needsAdmin && matching.length > 5}
-			<div class="flex flex-wrap items-center justify-between gap-2 border-t border-gray-700 px-4 py-2 text-xs text-gray-400">
-				<span>Showing {visible.length} of {matching.length} repositories</span>
-				<CompactButton onclick={() => (showAll = !showAll)}>{showAll ? "Show fewer" : "Show all"}</CompactButton>
+		{#if !needsAdmin && totalPages > 1}
+			<div class="px-4 pb-3">
+				<Pagination page={currentPage} {totalPages} total={matching.length} limit={repositoriesPerPage} onPageChange={(page) => (repositoryPage = page)} />
 			</div>
 		{/if}
 		{#if needsAdmin || entry.failures?.length || entry.mappingReview || entry.failureMessage || showActions}
