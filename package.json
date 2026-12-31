@@ -4,7 +4,7 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "packageManager": "bun@1.4.5",
+  "packageManager": "bun@1.5.0",
   "scripts": {
     "auth:reset": "bun scripts/auth/reset-admin-password.ts",
     "build": "bun scripts/packaging/build.ts",

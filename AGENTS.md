@@ -29,7 +29,7 @@ input a provider could theoretically send.
   They describe what operators see and do, not implementation detail such as
   character tables or byte-level parsing rules. An executor file or environment
   setting alone does not establish support.
-- Use Bun at the version in `package.json` (currently 1.4.5). Server code depends
+- Use Bun at the version in `package.json` (currently 1.5.0). Server code depends
   on `bun:sqlite`; do not substitute Node, npm, or a different test runner.
 - For direct tests in a fresh checkout, first run `bunx --bun svelte-kit sync`
   to generate aliases/types.
