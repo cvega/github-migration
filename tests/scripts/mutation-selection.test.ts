@@ -31,6 +31,7 @@ function runMutation(...args: string[]): { code: number; output: string } {
     [process.execPath, "--no-env-file", "scripts/checks/mutation-runner.ts", ...args],
     { cwd, stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH } },
   );
+  if (result.exitCode === null) throw new Error("Mutation runner terminated without an exit code");
   return {
     code: result.exitCode,
     output: result.stdout.toString() + result.stderr.toString(),
