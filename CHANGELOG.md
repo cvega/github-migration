@@ -2,6 +2,120 @@
 
 All notable changes to this project are documented in this file.
 Commit conventions follow [Conventional Commits](https://www.conventionalcommits.org).
+## [1.0.0] - 2026-12-31
+
+### ⚠️ Breaking changes
+
+- Migration store v44 requires a fresh data directory.
+- Migration store v44 requires a fresh data directory.
+- Migration store v43 requires a fresh data directory.
+
+* feat(ghes): let assigned operators unlock their verified imports
+
+An authenticated operator can approve one unlock for the entire verified GHES import they started while they retain canMigrate access to every repository. Approval and dispatch recheck exact ownership and every current grant, including immediately before the durable unlock claim. Scoped evidence stays scoped. Existing administrator approval and one-time unlock behavior are preserved.
+
+Production delta +73 lines (104 added and 31 removed, excluding tests and docs). No schema or route-matrix change. The existing verification dialog follows the Batch page, Failures and Assigned users sections of docs/design/ghes-grouped-imports.md on the design reference branch.
+
+Verification passed across runs: 578 focused tests, 117 standard Playwright and 19 configured-target tests, and required architecture/build gates. Configured-target passed serially after a parallel sign-in timeout. Desktop and mobile captures are in /tmp/5n5x-verification-final. Builder: Codex gpt-6.2-sol (high).
+
+Independent reviewer: Claude Sonnet 5.5 (high), exact head 6909415e, no findings. The reviewer reran 578 focused tests and architecture and docs checks and inspected desktop and mobile captures.
+- Migration store v43 requires a fresh data directory.
+- Migration store v42 requires a fresh data directory. Reconcile active or uncertain GHES work before switching stores.
+- The dashboard requires a fresh migration store v41 data directory. Reconcile all existing active or uncertain GHES operations first, and keep the old store as history. Store replacement does not clear appliance holds.
+- Profile v10 and migration v40 require a fresh data directory.
+- Migration store v39 requires a fresh data directory.
+- Profile store v9 requires a fresh data directory.
+
+* fix(gitlab): keep visible project share increases as lower bounds
+
+A successful list request cannot prove visibility of all invited groups. Keep the observed increases and distinguish an empty visible list from exact zero even for an administrator.
+- Migration store version 38 requires a fresh data directory.
+- Migrate store version 37 requires a fresh data directory.
+
+
+### ⚙️ CI/CD
+
+- **deps:** Bump softprops/action-gh-release (#455)
+- **deps:** Bump softprops/action-gh-release (#445)
+
+### 🐛 Bug Fixes
+
+- **migrate:** Paginate repositories on the batch page
+- **dashboard:** Keep status polling outside the SSR fetch wrapper
+- **profile:** Refresh catalog and navigation counts live
+- **profile:** Keep the header within the mobile viewport (#463)
+- **ghes:** Verify organization owners in created team audits
+- **mappings:** Replace the suggestion link wall with a scoped picker
+- **profile:** Refresh operator profile results without a manual reload
+- **ghes:** Retain verification hold when unlock cannot start
+- **ghes:** Verify GitLab developer team permissions after import
+- **ghes:** Settle cancellation without unnecessary queue holds
+- **ghes:** Distinguish a busy prepare from an uncertain import
+- **ghes:** Release the appliance slot after a permission audit stop
+- **ci:** Update analyzer SQLite pin and support Docker Hub login (#438)
+- **gitlab:** Verify effective GHES roles before unlock (#437)
+- **gitlab:** Bind observed project roles to GHES admission (#436)
+- **gitlab:** Check project share access before GHES launch (#435)
+- **gitlab:** Detect project group share permissions before GHES import (#434)
+- **mappings:** Show administrator guidance only for blockers (#430)
+- **mappings:** Group team mappings by destination organization (#426)
+- **ghes:** Count commits when pagination points past the last page (#423)cx
+- **ghes:** Verify imported team URLs and read permissions (#424)
+- **ghes:** Release queue capacity at known inactive review stops (#422)
+- **migrate:** Catch GHES visibility mismatches in dry runs (#417)
+- **migrate:** Default the wizard to batch selection (#409)
+- **migrate:** Show destination authentication failures on the route step (#395)
+- **migrate:** Show all configured destinations in the admin route picker (#394)
+- **release:** Attach changelog before publication (#393)
+
+### 📚 Documentation
+
+- **migrate:** Clarify dry run and source handling (#416)
+
+### 📦 Build & Tooling
+
+- **deps-dev:** Update the compatible JS dependency batch
+- **deps:** Upgrade Bun to 1.5.0
+- **deps:** Bump ssh2 from 1.17.0 to 2.0.0 (#458)
+- **deps-dev:** Bump the js-minor-patch group with 6 updates (#446)
+- **deps-dev:** Bump devalue from 5.9.4 to 6.0.4 (#419)
+- **deps-dev:** Bump the js-minor-patch group across 1 directory with 8 updates (#425)
+
+### 🚀 Features
+
+- **ghes:** Review GitLab archive identities during dry run
+- **ghes:** Collect destination counts in the background
+- **migrate:** Focus the batch page on one import
+- **ghes:** Let assigned operators unlock their verified imports
+- **ghes:** Hold destination repositories for verification
+- **ghes:** Acknowledge a released ungrouped import in a serialized batch
+- **ghes:** Acknowledge a released shared import
+- **ghes:** Recover queue capacity after dashboard disconnects
+- **migrate:** Show why an appliance queue is waiting
+- **mappings:** Review retained archive identities on owned import cards (#433)
+- **mappings:** Bind operator approvals to the retained GHES archive (#432)
+- **mappings:** Let assigned users resolve mappings in their migration scope (#431)
+- **mappings:** Let assigned users resolve mappings in their migration scope (#429)
+- **mappings:** Bind assigned person approvals to one migration selection (#428)
+- **migrate:** Connect dry run to batch readiness (#415)
+- **migrate:** Launch ready repositories from dry-run results (#414)
+- **migrate:** Show API dry-run results on batch pages (#413)
+- **migrate:** Persist scoped batch dry-run results (#412)
+- **migrate:** Expose scoped per-repository dry-run readiness (#411)
+- **migrate:** Check repository access and GHES destination names (#410)
+- **migrate:** Connect the assigned batch wizard (#408)
+- **migrate:** Authorize batches across owned assignments (#407)
+- **migrate:** Authorize batches across owned assignments (#406)
+- **migrate:** Preview assigned repository batches (#405)
+- **migrate:** Bind readiness evidence to selected profile runs (#404)
+- **migrate:** Authorize batches across owned assignments (#403)
+- **migrate:** Restart owned imports without missing repositories (#402)
+- **migrate:** Allow assigned owners to restart whole imports (#401)
+- **migrate:** Allow assigned owners to cancel whole imports (#400)
+- **migrate:** Authorize batches across owned assignments (#399)
+- **migrate:** Authorize batches across owned assignments (#398)
+- **migrate:** Resolve repository selections across owned assignments (#397)
+- **migrate:** Compact administrator repository controls (#396)
 ## [0.6.0] - 2026-12-11
 
 ### ⚠️ Breaking changes
