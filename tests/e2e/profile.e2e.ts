@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "@playwright/test";
 
 for (const width of [1280, 390]) {
@@ -48,7 +49,9 @@ test("starts enterprise profiling without selecting or loading individual namesp
 	const submitted=page.waitForRequest(request=>request.url().endsWith("/api/profile/queue") && request.method()==="POST");
 	await page.getByRole("button",{name:"Start profile"}).click();
 	expect((await submitted).postDataJSON()).toEqual({sourceProvider:"bitbucket-server",sourceApiUrl:"https://bitbucket.invalid/rest/api/1.0",scope:"enterprise",enterprise:""});
-	await expect(page.getByRole("status").filter({hasText:"12 queued from 12 eligible namespaces. 2 of 14 Bitbucket Server projects found are outside the configured scope (BITBUCKET_SOURCE_PROJECTS)."})).toBeVisible();
+	const feedback = page.getByRole("main").getByRole("status").filter({ hasText: "12 profiles queued." });
+	await expect(feedback).toContainText("2 of 14 Bitbucket Server projects found are outside the configured scope (BITBUCKET_SOURCE_PROJECTS).");
+	await expect(page.locator("main header").getByRole("status")).toHaveCount(0);
 	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 });
 
@@ -389,4 +392,84 @@ test("keeps the New profile button inside the header at 390px", async ({ page },
 	expect(layout.buttonRight).toBeLessThanOrEqual(layout.headerRight);
 	expect(layout.pageWidth).toBe(390);
 	await page.screenshot({ path: info.outputPath("profile-header-390.png") });
+});
+
+test("admin catalog shows profiles started after bulk queueing without a reload", async ({ page }, info) => {
+	const org = `LIVE-${crypto.randomUUID()}`;
+	const profileLink = page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: /^Profile / });
+	const id = `profile-${org}`;
+	const db = new Database(".e2e-data/gh-migrate.db");
+	try {
+		await page.setViewportSize({ width: 390, height: 844 });
+		await page.clock.install();
+		await page.route("**/api/profile/queue", (route) =>
+			route.fulfill({ status: 202, json: { added: 1, discovered: 1 } }),
+		);
+		await page.route("**/api/profile/queue?**", (route) =>
+			route.fulfill({ json: { pending: 0, failed: 0 } }),
+		);
+		const loaded = page.waitForRequest((request) => request.url().endsWith("/api/rate-limits"));
+		await page.goto(`/profile?q=${org}`);
+		await loaded;
+		const badgeBefore = Number((await profileLink.innerText()).match(/\d+$/)?.[0]);
+		await page.getByRole("button", { name: "New profile" }).click();
+		await page.getByRole("dialog").getByRole("radio", { name: /Bitbucket Data Center/ }).check();
+		await page.getByRole("button", { name: "Start profile" }).click();
+		await expect(page.getByRole("main").getByRole("status")).toContainText("1 profile queued.");
+		const item = page.getByText(org, { exact: true });
+		await expect(item).toHaveCount(0);
+
+		db.run(
+			`INSERT INTO profile_runs (id, source_provider, source_api_url, org, state, started_at)
+			VALUES (?, 'bitbucket-server', 'https://bitbucket.invalid/rest/api/1.0', ?, 'running', ?)`,
+			[id, org, new Date().toISOString()],
+		);
+		await page.clock.runFor(5100);
+		await expect(item).toBeVisible();
+		await expect(profileLink).toHaveAccessibleName(`Profile ${badgeBefore + 1}`);
+		const row = page.locator("details").filter({ has: item });
+		await expect(row).toContainText("Running");
+		const spinner = row.locator('svg[class~="motion-safe:animate-spin"]');
+		await expect(spinner).toHaveCSS("animation-name", "spin");
+		await page.emulateMedia({ reducedMotion: "reduce" });
+		await expect(spinner).toHaveCSS("animation-name", "none");
+		await page.emulateMedia({ reducedMotion: "no-preference" });
+		await row.locator("summary").press("Enter");
+
+		db.run("UPDATE profile_runs SET state='completed', completed_at=? WHERE id=?", [
+			new Date().toISOString(), id,
+		]);
+		await page.clock.runFor(5100);
+		await expect(row).toContainText("Completed");
+		await expect(spinner).toHaveCount(0);
+		await expect(row.getByRole("link", { name: /View full profile/ })).toBeVisible();
+		await expect(page.getByRole("searchbox", { name: "Search profiles by project or source" })).toHaveValue(org);
+		const newProfile = page.getByRole("button", { name: "New profile" });
+		const { buttonRight, headerRight } = await newProfile.evaluate((button) => ({
+			buttonRight: button.getBoundingClientRect().right,
+			headerRight: button.closest("header")!.getBoundingClientRect().right,
+		}));
+		expect(buttonRight).toBeLessThanOrEqual(headerRight);
+		await page.screenshot({ path: info.outputPath("admin-profile-refresh-390.png") });
+		const layout = await page.evaluate(() => ({
+			overflow: document.documentElement.scrollWidth - innerWidth,
+			offenders: [...document.querySelectorAll("main *")]
+				.filter((el) => el.getBoundingClientRect().right > innerWidth + 1)
+				.map((el) => `${el.tagName}.${String(el.className)}`).slice(0, 8),
+		}));
+		expect(layout.overflow, layout.offenders.join(", ")).toBe(0);
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.screenshot({ path: info.outputPath("admin-profile-refresh-1440.png") });
+
+		await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: /^Migrations/ }).click();
+		await expect(page).toHaveURL(/\/migrate$/);
+		const countRequest = page.waitForResponse((response) => response.url().endsWith("/api/profile/count") && response.ok());
+		db.run("DELETE FROM profile_runs WHERE id=?", [id]);
+		await page.clock.runFor(15_100);
+		await countRequest;
+		await expect(profileLink).toHaveAccessibleName(`Profile ${badgeBefore}`);
+	} finally {
+		db.run("DELETE FROM profile_runs WHERE id=?", [id]);
+		db.close();
+	}
 });

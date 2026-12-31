@@ -1,11 +1,14 @@
 <script lang="ts">
-	import { goto, invalidateAll } from "$app/navigation";
+	import { goto, invalidate } from "$app/navigation";
 	import Octicon from "$lib/components/Octicon.svelte";
 	import { type ProfileSourceConnection, sourceEditionLabel } from "$lib/source/editions";
 	import { getSourceProviderAdapter } from "$lib/source-provider";
 	import SourceDiscovery from "./SourceDiscovery.svelte";
 
-	let { connections }: { connections: ProfileSourceConnection[] } = $props();
+	let { connections, onQueued }: {
+		connections: ProfileSourceConnection[];
+		onQueued: (notice: { added: number; scopeNotice?: string }) => void;
+	} = $props();
 	let dialog: HTMLDialogElement;
 	const key = (source: ProfileSourceConnection) => `${source.provider} ${source.apiUrl}`;
 	let selection = $state("");
@@ -15,7 +18,6 @@
 	let target = $state("");
 	let busy = $state(false);
 	let error = $state("");
-	let notice = $state("");
 	let queue = $state("");
 	const presentation = $derived(getSourceProviderAdapter(provider).presentation);
 	const edition = $derived(source && sourceEditionLabel(source.provider, source.apiUrl));
@@ -37,7 +39,7 @@
 	}
 	function open() {
 		selection = connections[0] ? key(connections[0]) : "";
-		scope = "enterprise"; target = error = notice = "";
+		scope = "enterprise"; target = error = "";
 		dialog.showModal();
 		void readQueue();
 	}
@@ -63,16 +65,15 @@
 			const data = await response.json();
 			if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
 			if (enterprise) {
-				notice = `${data.added} queued from ${data.discovered} eligible namespaces.${data.scopeNotice ? ` ${data.scopeNotice}` : ""}`;
+				onQueued({ added: data.added, scopeNotice: data.scopeNotice });
 				dialog.close();
-				await invalidateAll();
+				await invalidate("app:profile-catalog");
 			} else await goto(`/profile/${data.id}`);
 		} catch (cause) { error = cause instanceof Error ? cause.message : "Could not start profiling."; }
 		finally { busy = false; }
 	}
 </script>
 <button type="button" class="primary" onclick={open}>New profile</button>
-{#if notice}<p role="status" class="mt-1 text-sm break-words text-gray-300">{notice}</p>{/if}
 <dialog bind:this={dialog} aria-labelledby="new-profile-title" oncancel={e=>{if(busy)e.preventDefault();}}
 	class="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-[480px] overflow-hidden rounded-xl border border-gray-700 bg-gray-900 text-left text-gray-100 shadow-xl backdrop:bg-black/70 max-sm:h-dvh max-sm:max-h-none max-sm:w-full max-sm:max-w-none max-sm:rounded-none max-sm:border-0">
 	<div class="flex max-h-[90dvh] flex-col max-sm:h-full max-sm:max-h-none">
