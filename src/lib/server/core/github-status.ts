@@ -35,7 +35,9 @@ export function getCachedGitHubStatus(): GitHubStatus {
  * for 60s. On fetch failure, returns the last known good state
  * (or all-clear if no prior data).
  */
-export async function fetchGitHubStatus(): Promise<GitHubStatus> {
+export async function fetchGitHubStatus(
+  transport: (url: string, init: RequestInit) => Promise<Response> = Bun.fetch,
+): Promise<GitHubStatus> {
   const now = Date.now();
   if (now - cachedAt < CACHE_TTL_MS) return cached;
 
@@ -43,7 +45,8 @@ export async function fetchGitHubStatus(): Promise<GitHubStatus> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
-    const res = await fetch(STATUS_URL, { signal: controller.signal });
+    // This endpoint can run alongside a page render that wraps global fetch in dev.
+    const res = await transport(STATUS_URL, { signal: controller.signal });
     clearTimeout(timer);
 
     if (!res.ok) {

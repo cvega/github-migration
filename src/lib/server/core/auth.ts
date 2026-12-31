@@ -283,7 +283,7 @@ function requestRateLimit(
   auth: AuthInput,
   baseUrl: string,
   record: (rate: RateLimitInfo) => void,
-  request?: { fetch: ReturnType<typeof sourceFetch> },
+  request: { fetch: ReturnType<typeof sourceFetch> },
 ): Promise<void> {
   return rateLimitDependencies
     .getRateLimit(rateLimitDependencies.createSingleClient(auth, baseUrl, request))
@@ -301,6 +301,7 @@ async function requestLiveRateLimits(
 ): Promise<LiveRateLimits> {
   const results: LiveRateLimits = { source: null, target: null };
   try {
+    // This endpoint can run concurrently with a dev SSR render that wraps global fetch.
     const fetches: Promise<void>[] = [];
     if (sourceAuth) {
       const sourceBaseUrl = config.sources.github.apiUrlOrDefault();
@@ -311,15 +312,20 @@ async function requestLiveRateLimits(
           (rate) => {
             results.source = rate;
           },
-          { fetch: sourceFetch(sourceBaseUrl) },
+          { fetch: sourceFetch(sourceBaseUrl, Bun.fetch) },
         ),
       );
     }
     if (targetAuth) {
       fetches.push(
-        requestRateLimit(targetAuth, config.targets.ghec.apiUrl(), (rate) => {
-          results.target = rate;
-        }),
+        requestRateLimit(
+          targetAuth,
+          config.targets.ghec.apiUrl(),
+          (rate) => {
+            results.target = rate;
+          },
+          { fetch: Bun.fetch },
+        ),
       );
     }
     await Promise.all(fetches);
