@@ -25,7 +25,7 @@ test("admin and operator use the same report and migration pages, with disjoint 
       const own = `portal-${tag}-${suffix}`;
       const other = `portal-${tag === "a" ? "b" : "a"}-${suffix}`;
       const ownProject = `PORTAL${tag.toUpperCase()}${suffix}`;
-      await page.goto("/login");
+      await page.goto("/login", { waitUntil: "networkidle" });
       await page.getByLabel("Username").fill(own);
       await page.getByLabel("Password").fill(password);
       await page.getByRole("button", { name: "Sign in" }).click();
@@ -132,7 +132,7 @@ test("admin assigns destination sets per source; an operator switches sources wi
   const context = await browser.newContext({storageState:undefined});
   try {
     const page = await context.newPage();
-    await page.goto("/login");
+    await page.goto("/login", { waitUntil: "networkidle" });
     await page.getByLabel("Username").fill(operator);
     await page.getByLabel("Password").fill(password);
     await page.getByRole("button",{name:"Sign in"}).click();
@@ -262,7 +262,7 @@ test("assigned owner cancels both repositories from the import card", async ({ b
   const context = await browser.newContext({ storageState: undefined });
   try {
     const page = await context.newPage();
-    await page.goto("/login");
+    await page.goto("/login", { waitUntil: "networkidle" });
     await page.getByLabel("Username").fill(`portal-a-${suffix}`);
     await page.getByLabel("Password").fill(password);
     await page.getByRole("button", { name: "Sign in" }).click();
@@ -313,7 +313,7 @@ test("assigned profile catalog refresh keeps the search, page, and expanded row"
       addReport.run(`${id}-${index}`, time, time, id);
     }
     const page = await context.newPage();
-    await page.goto("/login");
+    await page.goto("/login", { waitUntil: "networkidle" });
     await page.getByLabel("Username").fill(id);
     await page.getByLabel("Password").fill(password);
     await page.getByRole("button", { name: "Sign in" }).click();
