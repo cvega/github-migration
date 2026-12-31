@@ -13,53 +13,81 @@ migration ownership.
 
 The first version excludes existing-account migration, automatic provisioning,
 IdP group-to-role mapping, SCIM, IdP-initiated sign-in, single logout, and
-automatic metadata refresh.
+automatic metadata refresh. V1 uses signed IdP responses or assertions as
+validated by the spike. SP request signing and encrypted assertions are out of
+scope for V1. An IdP policy requiring either is outside the support contract.
 
 ## Configure and enable
 
-1. Bootstrap the local administrator. Keep this account available for recovery
-   when SSO is enabled.
-2. In Setup, enter the canonical external HTTPS base URL. Show the SP entity ID
-   and Assertion Consumer Service (ACS) URL with copy controls, and offer SP
-   metadata for import into the IdP.
-3. Upload IdP metadata or enter the issuer, sign-in URL, and trusted signing
-   certificates manually. Choose a stable NameID or name one attribute that
-   contains a stable subject. Setup guidance for each IdP explains how to find
-   that value for an assigned user.
-4. Test sign-in with a pre-linked account in a separate browser session. Require
-   a successful test against the saved configuration before enabling SSO. Show
-   actionable setup errors to administrators without exposing assertion contents.
-5. Enable SSO. Show **Sign in with SSO** on the login page and retain a local
-   sign-in option for the recovery administrator.
+1. Bootstrap a local recovery administrator. SAML configuration and sign-in
+   are unavailable in unauthenticated mode.
+2. Use deployment `ORIGIN` as the single canonical public HTTPS origin.
+   Setup displays the derived SP entity ID and Assertion Consumer Service
+   (ACS) URL and offers SP metadata. An origin change requires revalidation
+   before SSO serves logins at the new origin.
+3. Save a draft IdP configuration from uploaded metadata or by entering the
+   issuer, Redirect sign-in URL, and trusted signing certificates. Select
+   the intended IdP entity, Redirect endpoint, and signing keys when importing
+   metadata. Choose a stable NameID with its expected format or one named
+   attribute. Provider guides explain how to obtain a stable value.
+4. An administrator starts an isolated test against a specific draft revision
+   and an explicitly selected test subject linked for that draft. The test
+   validates identity and protocol handling and records the result for the
+   initiating administrator. It creates no application session or grants.
+5. Activate only the exact successfully tested revision. Editing a draft
+   invalidates its test while the previous configuration stays active.
+   The login page offers **Sign in with SSO** and recovery sign-in.
 
-Show the current configuration state and signing certificate expiry in Setup.
-Allow old and new signing certificates to overlap so an administrator can add,
-test, and retire certificates in that order. Changing the issuer or subject
-source requires explicit confirmation, a new sign-in test, and review of
-affected account links. Preserve the last recovery administrator and their
-ability to sign in locally.
+Show the active and draft configurations and certificate expiry. Expired
+certificates are ineligible to verify responses. For rollover, add the new
+certificate alongside the old one, activate the overlap after testing, and
+retire the old certificate only after a test specifically verifies an
+assertion using the new certificate. Show which certificate verified the test.
+
+Bind account links to the configured issuer and subject selector, including
+the NameID format or attribute name. Activating a change to either invalidates
+affected links and revokes SAML sessions atomically. An administrator must
+explicitly rebind each affected account under the new selector. Draft links
+reviewed for the new selector can be activated with that revision. Show the
+impact before activation. Disablement revokes SAML sessions. Every activation
+or disablement invalidates outstanding login transactions. Recheck the active
+revision and SSO state at session issuance.
 
 ## Link accounts and sign in
 
 - An administrator creates a local account, sets its role and grants, and
-  enters the IdP subject. The link is the exact pair of configured issuer and
-  stable subject. Each pair belongs to at most one local account. Email and
+  enters the IdP subject. The link is the exact issuer, selector, and subject.
+  Match subjects case-sensitively. Each link belongs to at most one local account. Email and
   display name can appear as labels. Linking requires an explicit admin action.
 - An operator starts sign-in from the Toolkit. The Toolkit redirects to the
   IdP with a SAML authentication request. The IdP posts its response to the ACS.
   An active linked account receives a Toolkit session with its existing local
   user ID. An unlinked or disabled account gets a generic sign-in failure and
   instructions to contact its Toolkit administrator.
-- SAML accounts use SSO. Replacing or removing a link, or disabling the account,
+- Persist an explicit account authentication method independent of link
+  presence. Federated accounts have no usable local password. Password
+  sign-in, change, reset, and administrative recovery tools enforce this
+  server-side. Unlinking leaves a federated account unable to sign in until
+  it is relinked. Replacing or removing a link, or disabling the account,
   revokes that account's sessions. Role and grant changes follow existing
   authorization rules. Jobs and authorization remain tied to the local user ID.
-- Sign-out ends the Toolkit session. Proposed session policy is an eight-hour
+- Keep at least one active local recovery administrator while SAML is configured.
+  The bootstrap administrator starts in that role. Enforce the invariant in
+  account mutations, including linking, demotion, disablement and deletion.
+  While SSO is active, only designated local recovery administrators can sign
+  in with a password. Activation revokes any existing password sessions for
+  other accounts. Enforce this at session issuance and when resolving an
+  existing session. Losing recovery status ends that account's local sessions
+  while SSO is active.
+  The local reset procedure applies to recovery accounts. Document a recovery
+  drill covering IdP outage and forgotten local password.
+- Record the authentication method on sessions. Sign-out ends the Toolkit session. Proposed session policy is an eight-hour
   absolute maximum, shortened by any earlier validated IdP session expiry.
   Removing IdP access blocks fresh sign-ins once the IdP enforces the change.
   Administrators use local disable or session revocation for immediate cutoff.
 - During an IdP outage, existing sessions follow their expiry and revocation
   rules. The local recovery administrator can sign in, correct the
-  configuration, or disable SSO. Disabling SSO revokes SAML sessions.
+  configuration, or disable SSO.
 
 ## Security requirements
 
@@ -71,11 +99,25 @@ ability to sign in locally.
   time conditions, and correlation to a Toolkit-issued request. Reject
   unsolicited replies, duplicate or ambiguous subject values, and replay.
   Use a short-lived, single-use server-side login transaction bound to the
-  initiating browser. Verify concurrent and cross-site browser behavior.
+  initiating browser. Use a dedicated short-lived Secure, HttpOnly,
+  SameSite=None correlation cookie for the cross-site ACS POST. Keep the
+  ordinary session cookie policy. Bind the opaque RelayState and request
+  ID to the browser transaction, and consume it atomically before issuing a
+  session. Store any return path server-side and restrict it to a local route.
+  Require the signed assertion correlation and expiration conditions needed
+  by the chosen profile. Use bounded clock skew and reject expired or
+  insufficiently constrained assertions.
 - Use the configured public HTTPS URL to identify the SP and callback behind a
   reverse proxy. Limit the cross-origin POST exception to the ACS. Preserve
   existing request-local identity, session token digests, secure cookies,
   no-store responses, and protections for other state-changing routes.
+- The spike must prove the ACS exception in a production SvelteKit build.
+  If the framework requires lifting its global form-origin gate, equivalent
+  server-side protection for every other unsafe route must be in place in
+  the same change. Explicitly classify public SSO endpoints and test ordinary
+  form and API mutation routes. Bound ACS request size and login/callback
+  rates. Reject unsafe XML and ambiguous signature or assertion structures
+  through the library.
 - Audit configuration, certificate, enablement, and account-link changes with
   actor and time. Record sanitized sign-in outcomes. Keep raw assertions,
   session secrets, and protocol payloads out of application logs and audit data.
@@ -103,3 +145,25 @@ ability to sign in locally.
    Toolkit routes that admins and scoped operators retain their intended
    permissions, view-only operators cannot migrate, and other users' jobs stay
    inaccessible. Record results for each IdP before claiming support.
+
+### Required regression scenarios
+
+- An old subject value is also a different person's value under a new
+  selector. Activation leaves the old account inaccessible through it.
+- Disable or activate a new revision while a login is returning. The old
+  callback issues no session. A draft test never issues an application session.
+- Password sign-in and all reset paths refuse federated accounts, including
+  unlinked ones. A pre-activation password account without recovery status
+  cannot sign in locally or keep using its old password session after
+  activation. Attempts to remove the final recovery path fail atomically.
+- Run a production build behind a reverse proxy with the IdP on another site.
+  The ACS completes with the expected browser cookie. Cross-browser replay,
+  stale or duplicate callbacks, external redirect attempts, and cross-origin
+  submissions to other form and API routes fail.
+- Use negative assertion fixtures for wrong issuer, audience, destination,
+  recipient, signature and correlation, missing or expired time bounds,
+  XML external entities, and signature wrapping. Verify synthetic sensitive
+  markers never reach logs or audit output.
+- Verify overlap with both signing certificates, confirm the test identifies
+  the new signer, then demonstrate that the retired signer is refused. Verify
+  that disablement revokes SAML sessions while local recovery stays available.
