@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 test("rejects invalid credentials without revealing the username", async ({ browser }) => {
   const context = await browser.newContext({ storageState: undefined });
   const page = await context.newPage();
-  await page.goto("/login");
+  await page.goto("/login", { waitUntil: "networkidle" });
   await page.getByLabel("Username").fill("missing-user");
   await page.getByLabel("Password").fill("not-the-password");
   await page.getByRole("button", { name: "Sign in" }).click();
@@ -16,7 +16,7 @@ test("rejects invalid credentials without revealing the username", async ({ brow
 test("signs out a separately authenticated session", async ({ browser }) => {
   const context = await browser.newContext({ storageState: undefined });
   const page = await context.newPage();
-  await page.goto("/login");
+  await page.goto("/login", { waitUntil: "networkidle" });
   await page.getByLabel("Username").fill("e2e-admin");
   await page.getByLabel("Password").fill("e2e-bootstrap-password");
   await page.getByRole("button", { name: "Sign in" }).click();
@@ -49,7 +49,7 @@ test("creates and manages an operator", async ({ browser, page }) => {
   if (!temporaryPassword) throw new Error("Temporary password was not rendered");
   const operatorContext = await browser.newContext({ storageState: undefined });
   const operatorPage = await operatorContext.newPage();
-  await operatorPage.goto("/login");
+  await operatorPage.goto("/login", { waitUntil: "networkidle" });
   await operatorPage.getByLabel("Username").fill(username);
   await operatorPage.getByLabel("Password").fill(temporaryPassword);
   await operatorPage.getByRole("button", { name: "Sign in" }).click();
