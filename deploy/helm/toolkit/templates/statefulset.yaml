@@ -1,0 +1,110 @@
+{{- if not (regexMatch "^https://[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?$" .Values.origin) }}
+{{- fail "origin must be the browser-visible HTTPS origin without a path or trailing slash" }}
+{{- end }}
+{{- if not (regexMatch "^[1-9][0-9]{0,3}$" (toString .Values.storage.analysisGiB)) }}
+{{- fail "storage.analysisGiB must be a whole number from 1 to 9999" }}
+{{- end }}
+{{- $scratchGiB := int .Values.storage.analysisGiB }}
+{{- $workspaceBytes := div (mul $scratchGiB 1073741824 4) 5 }}
+{{- $analyzerBudget := printf "%dGi" (add $scratchGiB 1) }}
+{{- $analyzerResources := mergeOverwrite (deepCopy .Values.analyzer.resources) (dict "requests" (dict "ephemeral-storage" $analyzerBudget) "limits" (dict "ephemeral-storage" $analyzerBudget)) }}
+{{- $dashboard := dict "name" "dashboard" "container" .Values.dashboard }}
+{{- $analyzer := dict "name" "analyzer" "container" .Values.analyzer }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "toolkit.name" . }}
+spec:
+  serviceName: {{ include "toolkit.name" . }}-pods
+  replicas: 1
+  updateStrategy:
+    type: OnDelete
+  selector:
+    matchLabels:
+      {{- include "toolkit.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "toolkit.selector" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: dashboard
+          image: {{ include "toolkit.image" .Values.dashboard.image }}
+          securityContext:
+            allowPrivilegeEscalation: false
+          {{- include "toolkit.environment" .Values.dashboard | nindent 10 }}
+          env:
+            - { name: DATA_DIR, value: /data }
+            - { name: ARCHIVE_DIR, value: /archives }
+            - { name: HOST, value: "0.0.0.0" }
+            - { name: PORT, value: "3000" }
+            - { name: ORIGIN, value: {{ .Values.origin | quote }} }
+            - { name: GH_MIGRATE_ALLOW_UNAUTHENTICATED, value: "false" }
+            - { name: GITLAB_EXPORTER_IMAGE, value: "" }
+            - { name: BITBUCKET_EXPORTER_IMAGE, value: "" }
+          ports:
+            - { name: http, containerPort: 3000 }
+          startupProbe:
+            httpGet: { path: /api/ready, port: http }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /api/ready, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /api/health, port: http }
+            periodSeconds: 15
+          resources:
+            {{- toYaml .Values.dashboard.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: archives, mountPath: /archives }
+            {{- include "toolkit.fileMounts" $dashboard | indent 12 }}
+        - name: analyzer
+          image: {{ include "toolkit.image" .Values.analyzer.image }}
+          securityContext:
+            allowPrivilegeEscalation: false
+          {{- include "toolkit.environment" .Values.analyzer | nindent 10 }}
+          env:
+            - { name: DATA_DIR, value: /data }
+            - { name: ANALYSIS_DIR, value: /analysis }
+            - { name: ANALYSIS_HEALTH_PORT, value: "3001" }
+            - { name: ANALYSIS_RUN_ONCE, value: "false" }
+            - { name: ANALYSIS_WORKSPACE_LIMIT_BYTES, value: {{ $workspaceBytes | quote }} }
+          livenessProbe:
+            exec:
+              command:
+                - bun
+                - -e
+                - "const response = await fetch('http://127.0.0.1:3001/health'); process.exit(response.ok ? 0 : 1)"
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            {{- toYaml $analyzerResources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: analysis, mountPath: /analysis }
+            {{- include "toolkit.fileMounts" $analyzer | indent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Values.storage.existingDataClaim | default (printf "%s-data" (include "toolkit.name" .)) | quote }}
+        - name: archives
+          persistentVolumeClaim:
+            claimName: {{ .Values.storage.existingArchivesClaim | default (printf "%s-archives" (include "toolkit.name" .)) | quote }}
+        - name: analysis
+          emptyDir:
+            sizeLimit: {{ printf "%dGi" $scratchGiB | quote }}
+        {{- include "toolkit.fileVolumes" $dashboard | indent 8 }}
+        {{- include "toolkit.fileVolumes" $analyzer | indent 8 }}

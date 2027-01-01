@@ -1,0 +1,35 @@
+# Provide digests for Alpine images built from the same Toolkit revision.
+dashboard:
+  image: ""
+  configMap: ""
+  secret: ""
+  files:
+    secret: ""
+    configMap: ""
+  resources: {}
+analyzer:
+  image: ""
+  configMap: ""
+  secret: ""
+  files:
+    secret: ""
+    configMap: ""
+  resources: {}
+
+imagePullSecrets: []
+origin: ""
+terminationGracePeriodSeconds: 120
+
+storage:
+  storageClassName: ""
+  data: 10Gi
+  archives: 100Gi
+  existingDataClaim: ""
+  existingArchivesClaim: ""
+  # GiB. The chart limits analysis jobs to 80% of this scratch budget.
+  analysisGiB: 50
+
+ingress:
+  enabled: false
+  className: ""
+  tlsSecret: ""

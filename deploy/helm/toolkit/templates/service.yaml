@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "toolkit.name" . }}
+spec:
+  selector:
+    {{- include "toolkit.selector" . | nindent 4 }}
+  ports:
+    - { name: http, port: 3000, targetPort: http }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "toolkit.name" . }}-pods
+spec:
+  clusterIP: None
+  selector:
+    {{- include "toolkit.selector" . | nindent 4 }}
+  ports:
+    - { name: http, port: 3000, targetPort: http }
