@@ -314,7 +314,7 @@
       <div class="space-y-1 text-sm">
         <p class="font-semibold">Signing certificates</p>
         <ul class="space-y-2">
-          {#each metadataOptions[metadataChoice].signers as signer (signer.fingerprint)}
+          {#each (metadataOptions[metadataChoice]?.signers ?? []) as signer (signer.fingerprint)}
             <li class="wrap-anywhere"><code>{signer.fingerprint}</code><span class="block text-gray-300">Expires {signer.expiresAt.slice(0, 10)} UTC</span></li>
           {/each}
         </ul>
