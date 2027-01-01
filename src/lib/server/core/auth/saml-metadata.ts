@@ -1,3 +1,4 @@
+import { X509Certificate } from "node:crypto";
 import { DOMParser } from "@xmldom/xmldom";
 import { publicSamlCertificate, samlSettings } from "./saml-settings";
 
@@ -6,7 +7,12 @@ const DSIG = "http://www.w3.org/2000/09/xmldsig#";
 const PROTOCOL = "urn:oasis:names:tc:SAML:2.0:protocol";
 const REDIRECT = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect";
 
-type MetadataOption = Pick<typeof samlSettings._output, "issuer" | "redirectUrl" | "certificates">;
+type MetadataOption = Pick<
+  typeof samlSettings._output,
+  "issuer" | "redirectUrl" | "certificates"
+> & {
+  signers: { fingerprint: string; expiresAt: string }[];
+};
 
 function directChildren(parent: Element, namespace: string, name: string): Element[] {
   return Array.from(parent.childNodes).filter(
@@ -69,9 +75,16 @@ function metadataOptions(descriptor: Element): MetadataOption[] {
     return [];
   const certificates = signingCertificates(descriptor);
   if (!certificates.length || certificates.length > 4) return [];
+  const signers = certificates.map((pem) => {
+    const certificate = new X509Certificate(pem);
+    return {
+      fingerprint: certificate.fingerprint256,
+      expiresAt: certificate.validToDate.toISOString(),
+    };
+  });
   return directChildren(descriptor, NS, "SingleSignOnService").flatMap((endpoint) => {
     if (endpoint.getAttribute("Binding") !== REDIRECT) return [];
     const location = samlSettings.shape.redirectUrl.safeParse(endpoint.getAttribute("Location"));
-    return location.success ? [{ issuer, redirectUrl: location.data, certificates }] : [];
+    return location.success ? [{ issuer, redirectUrl: location.data, certificates, signers }] : [];
   });
 }

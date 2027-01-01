@@ -42,7 +42,8 @@
   let continueUrl = $state<string | null>(null);
   let confirm = $state<"activate" | "disable" | "reset" | null>(null);
   let metadataOpen = $state(false);
-  let metadataOptions = $state<{ issuer: string; redirectUrl: string; certificates: string[] }[]>([]);
+  let metadataOptions = $state<{ issuer: string; redirectUrl: string; certificates: string[]; signers: { fingerprint: string; expiresAt: string }[] }[]>([]);
+  let metadataRequest = 0;
   let metadataChoice = $state(0);
   let metadataError = $state("");
   const draft = $derived(setup?.draft);
@@ -158,13 +159,16 @@
   }
 
   async function previewMetadata(file?: File) {
-    if (!file) return;
+    const request = ++metadataRequest;
     metadataOptions = []; metadataChoice = 0; metadataError = "";
+    if (!file) return;
     try {
       if (file.size > 128 * 1024) throw new SamlRequestError("Select a metadata file up to 128 KB.");
       const result = await samlRequest<{ options: typeof metadataOptions }>("", { action: "previewMetadata", xml: await file.text() });
-      metadataOptions = result.options;
-    } catch (cause) { metadataError = samlError(cause); }
+      if (request === metadataRequest) metadataOptions = result.options;
+    } catch (cause) {
+      if (request === metadataRequest) metadataError = samlError(cause);
+    }
   }
 
   function useMetadata() {
@@ -227,7 +231,7 @@
           </div>
         </section>
         <form id="saml-draft-form" class="grid gap-3 p-4 lg:grid-cols-[11rem_minmax(0,1fr)]" onsubmit={(event) => { event.preventDefault(); void save(); }}>
-          <div><h4 class="text-sm font-semibold">Identity provider</h4><button type="button" class={link} onclick={() => { metadataOptions = []; metadataError = ""; metadataOpen = true; }}>Import IdP metadata</button></div>
+          <div><h4 class="text-sm font-semibold">Identity provider</h4><button type="button" class={link} onclick={() => { metadataRequest++; metadataOptions = []; metadataError = ""; metadataOpen = true; }}>Import IdP metadata</button></div>
           <div class="min-w-0 space-y-3">
             <div class="grid gap-3 sm:grid-cols-2">
               <label class="space-y-1 text-sm"><span class="font-semibold">IdP issuer</span><input class={input} required maxlength="1024" aria-invalid={fields.includes("settings.issuer")} bind:value={form.issuer} /></label>
@@ -289,8 +293,8 @@
   <dialog {@attach showDialog} onclose={() => (confirm = null)} aria-labelledby="saml-confirm-title" class="m-auto w-[calc(100%-2rem)] max-w-md rounded-lg border border-gray-700 bg-gray-900 p-5 text-gray-50 backdrop:bg-black/60">
     <h2 id="saml-confirm-title" class="text-lg font-semibold">{confirm === "activate" ? "Activate SSO?" : confirm === "disable" ? "Disable SSO?" : "Change identity and remove draft links?"}</h2>
     <p class="my-3 text-sm wrap-anywhere text-gray-300">
-      {#if confirm === "activate"}Activate the tested draft for {draft?.issuer}. Existing SAML sessions will end. Local recovery stays available. {#if setup?.relinksRequired}{setup.relinksRequired} accounts will need to be relinked.{/if}
-      {:else if confirm === "disable"}Current SAML sessions will end. Configuration and account links stay available for a tested restore.
+      {#if confirm === "activate"}Activate the tested draft for {draft?.issuer}. Existing SAML sessions will end. Only designated recovery administrators will be able to sign in with a password. {#if setup?.relinksRequired}{setup.relinksRequired} accounts will need to be relinked.{/if}
+      {:else if confirm === "disable"}Current SAML sessions will end. SAML-linked users will be unable to sign in until SSO is restored. Configuration and account links are kept.
       {:else}The issuer or account identifier changed. Draft links for the previous identity will be removed when you save.{/if}
     </p>
     <div class="flex flex-wrap justify-end gap-2">
@@ -306,6 +310,16 @@
     <label class="block space-y-1 text-sm">Metadata XML<input type="file" accept=".xml,text/xml,application/xml" class={input} onchange={(event) => void previewMetadata(event.currentTarget.files?.[0])} /></label>
     {#if metadataError}<p role="alert" class="text-sm text-red-300">{metadataError}</p>{/if}
     {#if metadataOptions.length}<label class="block space-y-1 text-sm">Identity provider and endpoint<select class={input} bind:value={metadataChoice}>{#each metadataOptions as option, index (`${index}:${option.issuer}`)}<option value={index}>{option.issuer} · {option.redirectUrl}</option>{/each}</select></label>{/if}
+    {#if metadataOptions[metadataChoice]?.signers.length}
+      <div class="space-y-1 text-sm">
+        <p class="font-semibold">Signing certificates</p>
+        <ul class="space-y-2">
+          {#each metadataOptions[metadataChoice].signers as signer (signer.fingerprint)}
+            <li class="wrap-anywhere"><code>{signer.fingerprint}</code><span class="block text-gray-300">Expires {signer.expiresAt.slice(0, 10)} UTC</span></li>
+          {/each}
+        </ul>
+      </div>
+    {/if}
     <div class="flex flex-wrap justify-end gap-2"><button type="button" class={button} onclick={() => (metadataOpen = false)}>Cancel</button><button type="button" class={primary} disabled={!metadataOptions.length} onclick={useMetadata}>Use selected metadata</button></div>
   </dialog>
 {/if}
