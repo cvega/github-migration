@@ -2,8 +2,8 @@
 	import { enhance } from "$app/forms";
 	import Octicon from "$lib/components/Octicon.svelte";
 	import type { PageProps } from "./$types";
-	import SamlAccount from "./SamlAccount.svelte";
 	import RouteAccess from "./RouteAccess.svelte";
+	import SamlAccount from "./SamlAccount.svelte";
 
 	let { data, form }: PageProps = $props();
 	let submitting = $state(false);

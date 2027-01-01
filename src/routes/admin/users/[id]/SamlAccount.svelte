@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invalidateAll } from "$app/navigation";
-  import { samlError, samlRequest, SamlRequestError } from "$lib/saml-ui";
+  import { SamlRequestError, samlError, samlRequest } from "$lib/saml-ui";
   import type { PageData } from "./$types";
 
   let { username, settings }: { username: string; settings: PageData["saml"] } = $props();

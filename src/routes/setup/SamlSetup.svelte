@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import Octicon from "$lib/components/Octicon.svelte";
-  import { samlError, samlRequest, SamlRequestError, type SamlAttempt, type SamlConfiguration, type SamlSetupData } from "$lib/saml-ui";
+  import { type SamlAttempt, type SamlConfiguration, SamlRequestError, type SamlSetupData, samlError, samlRequest } from "$lib/saml-ui";
 
   let { initial, attemptId = null }: { initial: SamlSetupData | null; attemptId?: string | null } = $props();
   const button = "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border border-gray-600 bg-gray-800 px-3 py-1.5 text-sm font-semibold text-gray-100 hover:bg-gray-700 disabled:opacity-50";
