@@ -23,6 +23,10 @@ const routes: Record<string, Record<string, Access>> = {
     "actions.reset": "admin",
     "actions.revoke": "admin",
   },
+  "api/admin/saml/+server.ts": { GET: "admin", POST: "admin" },
+  "saml/acs/+server.ts": { POST: "public" },
+  "saml/login/+server.ts": { GET: "public" },
+  "saml/metadata/+server.ts": { GET: "public" },
   "api/health/+server.ts": { GET: "public" },
   "api/metrics/+server.ts": { GET: "bearer" },
   "api/migrate/+server.ts": { GET: "admin", POST: "admin" },
@@ -134,7 +138,7 @@ function operatorEvent(routeFile: string, entry: string): HookInput["event"] {
     url.search = `?/${entry.slice(8)}`;
   const method = entry.startsWith("actions.") ? "POST" : entry === "load" ? "GET" : entry;
   return {
-    request: new Request(url, { method }),
+    request: new Request(url, { method, headers: { origin: url.origin } }),
     url,
     route: { id: routeId },
     params: { id: "fixture-id" },

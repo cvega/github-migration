@@ -20,6 +20,7 @@ function inputFor(
   const request = new Request(`http://localhost${path}`, {
     method: options.method,
     headers: {
+      ...(options.contentType ? { "content-type": options.contentType } : {}),
       ...(options.acceptEncoding ? { "accept-encoding": options.acceptEncoding } : {}),
       ...(options.origin ? { origin: options.origin } : {}),
     },
@@ -212,6 +213,7 @@ describe("request authentication hook", () => {
     const fixture = inputFor("/api/migrate/migrations", {
       cookie: "valid",
       method: "POST",
+      contentType: "application/json",
     });
 
     const response = await handler()(fixture.input);
@@ -393,17 +395,14 @@ describe("characterization: request policy order and response shaping", () => {
     expect(response.headers.get("cache-control")).toBeNull();
   });
 
-  test("safe methods and non-API paths are not subject to the cross-origin check", async () => {
-    for (const [path, method] of [
-      ["/api/migrate", "GET"],
-      ["/migrate", "POST"],
+  test("rejects cross-origin form requests except on the exact SAML callback", async () => {
+    for (const [path, method, status] of [
+      ["/api/migrate", "GET", 200],
+      ["/login", "POST", 403],
+      ["/saml/acs", "POST", 200],
     ] as const) {
-      const fixture = eventFor(path, {
-        cookie: "valid",
-        method,
-        origin: "https://evil.example",
-      });
-      expect((await handlerFor({})(fixture.input)).status).toBe(200);
+      const fixture = eventFor(path, { cookie: "valid", method, origin: "https://evil.example" });
+      expect((await handlerFor({})(fixture.input)).status).toBe(status);
     }
   });
 
@@ -417,7 +416,12 @@ describe("characterization: request policy order and response shaping", () => {
       ["/account/password", "POST"],
       ["/migrate/[id]", "HEAD"],
     ] as const) {
-      const fixture = eventFor("/any", { cookie: "valid", method, routeId });
+      const fixture = eventFor("/any", {
+        cookie: "valid",
+        method,
+        routeId,
+        origin: "http://localhost",
+      });
       expect((await operator(fixture.input)).status).toBe(200);
     }
     for (const [routeId, method] of [
@@ -425,7 +429,12 @@ describe("characterization: request policy order and response shaping", () => {
       ["/api/profile/[id]", "DELETE"],
       [null, "GET"],
     ] as const) {
-      const fixture = eventFor("/any", { cookie: "valid", method, routeId });
+      const fixture = eventFor("/any", {
+        cookie: "valid",
+        method,
+        routeId,
+        origin: "http://localhost",
+      });
       const response = await operator(fixture.input);
       expect(response.status).toBe(404);
       expect(await response.text()).toBe("Not found");

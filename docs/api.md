@@ -14,6 +14,8 @@ cancel and restart also require ownership and current migration permission.
 
 | Method | Path | Purpose |
 |---|---|---|
+| `GET` | `/api/admin/saml` | Read setup, optional account link, or administrator-owned draft test status |
+| `POST` | `/api/admin/saml` | Authenticated HTTPS administrator operations for SAML trust and account links |
 | `GET` | `/api/health` | Public process liveness probe |
 | `GET` | `/api/ready` | Public readiness probe (503 when unavailable) |
 | `GET` | `/api/metrics` | Bearer-token Prometheus migration metrics |
@@ -132,3 +134,41 @@ organization names, URLs, and failure messages are not labels.
 
 Counts and duration sums describe retained rows at scrape time. They can decrease
 after pruning or a restart. A scrape can miss a short-lived migration state.
+
+
+### SAML configuration
+
+An authenticated administrator can read setup using `GET /api/admin/saml`.
+Add `?username=<toolkit-user>` for that account's links or
+`?attempt=<id>` for a test started by the current administrator. Test
+outcomes are pending, passed, failed, expired, or superseded. Results
+expire after 24 hours. SP metadata is available at the canonical HTTPS
+`/saml/metadata` when dashboard authentication is enabled.
+
+Send JSON to `POST /api/admin/saml` on the canonical HTTPS origin.
+
+- `previewMetadata` takes uploaded XML in `xml` and returns eligible Redirect
+  endpoints and signing certificates for manual selection. It changes no settings.
+- `save` takes `settings` with `issuer`, `redirectUrl`, public PEM
+  `certificates`, and `subject` (either `{ nameIdFormat }` or
+  `{ attribute }`). Include the `setupToken` from the setup read, even when no draft currently
+  exists. A same-identity save preserves draft links. An issuer or selector
+  change that removes links requires `confirmLinkReset: true`.
+- `link` takes `slot`, `revision`, `username`, `expectedSubject`, and the
+  new exact `subject`. Use null for an absent or removed link. Draft links
+  apply on activation. Active links convert the account to SAML-only.
+- `test` takes `revision`, `linksVersion`, `username`, and an optional
+  colon-delimited SHA-256 `signerFingerprint`. It returns `location` and
+  `attemptId`. Follow the IdP URL in the same browser that received the
+  correlation cookie. The callback returns the tab to
+  `/setup?samlTest=<attemptId>` without creating a session.
+- `activate` takes the successfully tested `revision` and `linksVersion`.
+  `disable` takes the active `revision`, pauses SAML sign-in and revokes its
+  sessions. Disabled settings and links remain available for a same-identity
+  restore through a new tested draft. An ordinary failed SAML callback
+  redirects to `/login?saml=failed`.
+
+A `409` conflict supplies a safe code for a stale revision, stale link,
+duplicate subject or required link-reset confirmation. Invalid request
+fields are returned by name with `400`. Provider payloads are never
+included in error responses.

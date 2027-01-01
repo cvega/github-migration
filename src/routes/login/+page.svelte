@@ -2,7 +2,7 @@
 	import { enhance } from "$app/forms";
 	import Octicon from "$lib/components/Octicon.svelte";
 
-	let { form } = $props();
+	let { data, form } = $props();
 	let submitting = $state(false);
 </script>
 
@@ -14,9 +14,29 @@
 			<p class="mt-1 text-sm text-gray-500">Sign in to continue</p>
 		</div>
 
+		<div class="rounded-lg border border-gray-700 bg-gray-900 p-5">
+			{#if data.saml === "on"}
+				<a href="/saml/login" class="flex w-full items-center justify-center gap-2 rounded-md bg-green-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-green-600"><Octicon name="sign-in" size={16} />Sign in with SSO</a>
+			{/if}
+			{#if data.samlFailed || data.saml === "unavailable"}
+				<p role="alert" class="mt-3 rounded-md border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{data.samlFailed ? "We couldn’t verify your sign-in. Try again or contact your Toolkit administrator." : "SSO is unavailable at this address. Contact your Toolkit administrator."}</p>
+			{/if}
+			{#if data.saml === "off"}
+				{@render passwordForm()}
+			{:else}
+				<details class="mt-3" open={Boolean(form?.error || data.saml === "unavailable")}>
+					<summary class="cursor-pointer text-center text-sm font-semibold text-blue-400 hover:underline">Local administrator sign-in</summary>
+					<div class="mt-3 border-t border-gray-700 pt-3">{@render passwordForm()}</div>
+				</details>
+			{/if}
+		</div>
+	</div>
+</div>
+
+{#snippet passwordForm()}
 		<form
 			method="POST"
-			class="space-y-4 rounded-lg border border-gray-700 bg-gray-900 p-6"
+			class="space-y-4"
 			use:enhance={() => {
 				submitting = true;
 				return async ({ update }) => {
@@ -67,15 +87,14 @@
 			<button
 				type="submit"
 				disabled={submitting}
-				class="flex w-full items-center justify-center gap-2 rounded-md bg-green-600 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-green-500 disabled:cursor-not-allowed disabled:opacity-50"
+				class="flex w-full items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium text-white transition-colors disabled:cursor-not-allowed disabled:opacity-50 {data.saml === 'off' ? 'bg-green-600 hover:bg-green-500' : 'border border-gray-600 bg-gray-800 hover:bg-gray-700'}"
 			>
 				{#if submitting}
 					Signing in...
 				{:else}
 					<Octicon name="sign-in" size={16} />
-					Sign in
+					{data.saml === "off" ? "Sign in" : "Sign in locally"}
 				{/if}
 			</button>
 		</form>
-	</div>
-</div>
+{/snippet}

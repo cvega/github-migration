@@ -3,6 +3,7 @@
 	import Octicon from "$lib/components/Octicon.svelte";
 	import type { PageProps } from "./$types";
 	import RouteAccess from "./RouteAccess.svelte";
+	import SamlAccount from "./SamlAccount.svelte";
 
 	let { data, form }: PageProps = $props();
 	let submitting = $state(false);
@@ -25,6 +26,7 @@
 		{#key JSON.stringify([data.user.id, data.selectedSource])}
 			<RouteAccess {data} />
 		{/key}
+		<SamlAccount username={data.user.username} settings={data.saml} />
 		<section class="flex flex-wrap items-center justify-between gap-4 p-5">
 			<div><h2 class="text-sm font-semibold text-gray-200">Role</h2><p class="mt-1 text-xs text-gray-500">Administrators can manage users and all migration operations.</p></div>
 			<form method="POST" action="?/role" use:enhance><select name="role" aria-label="Role" disabled={data.currentUser.id === data.user.id} class="rounded-md border border-gray-700 bg-gray-800 px-3 py-2 text-sm text-gray-50"><option value="operator" selected={data.user.role === "operator"}>Operator</option><option value="admin" selected={data.user.role === "admin"}>Administrator</option></select><button type="submit" class="ml-2 rounded-md border border-gray-600 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800">Save</button></form>
@@ -33,10 +35,12 @@
 			<div><h2 class="text-sm font-semibold text-gray-200">Access</h2><p class="mt-1 text-xs text-gray-500">Disabled users are signed out and cannot sign in.</p></div>
 			<form method="POST" action="?/status" use:enhance onsubmit={(event) => { if (data.user.isActive && !confirm(`Disable ${data.user.username}? They will be signed out and cannot sign in.`)) event.preventDefault(); }}><input type="hidden" name="isActive" value={data.user.isActive ? "false" : "true"} /><button type="submit" disabled={data.currentUser.id === data.user.id} class="rounded-md border px-3 py-2 text-sm {data.user.isActive ? 'border-red-500/40 text-red-300 hover:bg-red-500/10' : 'border-green-500/40 text-green-300 hover:bg-green-500/10'} disabled:opacity-40">{data.user.isActive ? "Disable user" : "Enable user"}</button></form>
 		</section>
+		{#if !data.saml.account?.federated}
 		<section class="flex flex-wrap items-center justify-between gap-4 p-5">
 			<div><h2 class="text-sm font-semibold text-gray-200">Password</h2><p class="mt-1 text-xs text-gray-500">Generate a temporary password and require a change at next sign-in.</p></div>
 			<form method="POST" action="?/reset" use:enhance={() => { submitting = true; return async ({ update }) => { submitting = false; await update(); }; }} onsubmit={(event) => { if (!confirm(`Reset the password for ${data.user.username}? They will be signed out.`)) event.preventDefault(); }}><button type="submit" disabled={submitting || data.currentUser.id === data.user.id} class="inline-flex items-center gap-2 rounded-md border border-gray-600 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800 disabled:opacity-50"><Octicon name="key" size={16} />Reset password</button></form>
 		</section>
+		{/if}
 		<section class="flex flex-wrap items-center justify-between gap-4 p-5">
 			<div><h2 class="text-sm font-semibold text-gray-200">Sessions</h2><p class="mt-1 text-xs text-gray-500">Sign this user out on every device.</p></div>
 			<form method="POST" action="?/revoke" use:enhance onsubmit={(event) => { if (!confirm(`Revoke every session for ${data.user.username}?`)) event.preventDefault(); }}><button type="submit" disabled={data.currentUser.id === data.user.id} class="inline-flex items-center gap-2 rounded-md border border-gray-600 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800 disabled:opacity-50"><Octicon name="sign-out" size={16} />Revoke sessions</button></form>

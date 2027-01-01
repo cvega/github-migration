@@ -7,6 +7,7 @@ import {
   TargetCatalogError,
 } from "$lib/server/application/self-service/target-catalog";
 import { requireAdminIfAuthEnabled } from "$lib/server/core/auth/authorization";
+import { readSamlSetup } from "$lib/server/core/auth/saml-setup";
 import { config } from "$lib/server/core/config";
 import { peopleWhoLeftPolicy, savePeopleWhoLeftPolicy } from "$lib/server/core/people-who-left";
 import { listedOrganizations } from "$lib/server/core/target-list";
@@ -43,13 +44,15 @@ function setupIssueText(issue: string) {
     .replace(/^[a-z]/, (letter) => letter.toUpperCase());
 }
 
-export const load: PageServerLoad = async ({ locals, parent }) => {
+export const load: PageServerLoad = async ({ locals, parent, url }) => {
   requireAdminIfAuthEnabled(locals);
 
   const { targetProfiles = [], targetAuth } = await parent();
   const groups = setupSourceGroups();
   const connected = new Set(groups.flatMap(({ sources }) => sources.map(({ id }) => id)));
   return {
+    samlSetup: locals.authEnabled ? readSamlSetup(null) : null,
+    samlTestAttempt: url.searchParams.get("samlTest"),
     groups,
     connectedCount: connected.size,
     targets: await Promise.all(

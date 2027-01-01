@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
+import { config } from "$lib/server/core/config";
 import { getDb, queryAll, queryOne, storedNumber } from "$lib/server/core/db";
 import { type AuthPrincipal, USER_ROLES } from "./model";
 
@@ -39,11 +40,13 @@ export function createSession(
   userId: string,
   now: Date = new Date(),
   database: Database = getDb(),
+  method: "password" | "saml" = "password",
+  maxAge = method === "saml" ? 8 * 60 * 60 : SESSION_MAX_AGE,
 ): string {
   const token = createSessionToken();
   const tokenHash = hashSessionToken(token);
   const createdAt = now.toISOString();
-  const expiresAt = new Date(now.getTime() + SESSION_MAX_AGE * 1000).toISOString();
+  const expiresAt = new Date(now.getTime() + maxAge * 1000).toISOString();
 
   database.transaction(() => {
     database.prepare("DELETE FROM app_sessions WHERE expires_at < ?").run(createdAt);
@@ -65,10 +68,10 @@ export function createSession(
     database
       .prepare(
         `INSERT INTO app_sessions
-         (token_hash, user_id, created_at, last_seen_at, expires_at)
-         VALUES (?, ?, ?, ?, ?)`,
+         (token_hash, user_id, created_at, last_seen_at, expires_at, method)
+         VALUES (?, ?, ?, ?, ?, ?)`,
       )
-      .run(tokenHash, userId, createdAt, createdAt, expiresAt);
+      .run(tokenHash, userId, createdAt, createdAt, expiresAt, method);
   })();
   return token;
 }
@@ -80,16 +83,21 @@ function activeSession(tokenHash: string, nowIso: string, database: Database): S
               u.role, u.is_active, u.must_change_password
        FROM app_sessions s
        JOIN app_users u ON u.id = s.user_id
-       WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at >= ? AND u.is_active = 1`,
+       WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at >= ? AND u.is_active = 1
+         AND ((s.method = 'saml' AND u.password_hash IS NULL
+           AND EXISTS (SELECT 1 FROM saml_configurations WHERE slot = 'active' AND origin = ?))
+         OR (s.method = 'password' AND u.password_hash IS NOT NULL
+           AND (u.is_recovery = 1 OR NOT EXISTS (SELECT 1 FROM saml_configurations WHERE slot = 'active'))))`,
     ),
     sessionRow,
     tokenHash,
     nowIso,
+    config.instance.samlOrigin(),
   );
 }
 
-export function hasActiveAdminSession(tokenHash: string): boolean {
-  const row = activeSession(tokenHash, new Date().toISOString(), getDb());
+export function hasActiveAdminSession(tokenHash: string, database: Database = getDb()): boolean {
+  const row = activeSession(tokenHash, new Date().toISOString(), database);
   return row?.role === "admin" && row.must_change_password === 0;
 }
 

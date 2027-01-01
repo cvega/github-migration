@@ -47,6 +47,36 @@ export const AUTH_DURABLE_TABLES = [
     notes:
       "Organization logins belong to one target connection and API instance; listing grants no access",
   },
+  {
+    name: "saml_configurations",
+    purpose: "Draft and active SAML trust",
+    notes: "Exact tested revisions",
+  },
+  {
+    name: "saml_account_links",
+    purpose: "Administrator-linked SAML identities",
+    notes: "Exact issuer, subject selector and subject matching",
+  },
+  {
+    name: "saml_login_transactions",
+    purpose: "Single-use SAML request correlation",
+    notes: "Stores browser and RelayState digests",
+  },
+  {
+    name: "saml_assertion_replays",
+    purpose: "SAML assertion replay prevention",
+    notes: "Stores assertion identifier digests until expiry",
+  },
+  {
+    name: "saml_request_limits",
+    purpose: "Bounds anonymous SAML requests",
+    notes: "Expiring counters keyed by address digest",
+  },
+  {
+    name: "saml_test_attempts",
+    purpose: "Administrator-visible SAML draft test results",
+    notes: "Bounded, actor-scoped outcomes with no assertion data",
+  },
 ] as const satisfies readonly DurableTableContract[];
 
 const AUTH_DDL = `
@@ -54,7 +84,8 @@ const AUTH_DDL = `
     id TEXT PRIMARY KEY,
     username TEXT NOT NULL COLLATE NOCASE UNIQUE,
     display_name TEXT,
-    password_hash TEXT NOT NULL,
+    password_hash TEXT,
+    is_recovery INTEGER NOT NULL DEFAULT 0 CHECK (is_recovery IN (0, 1)),
     role TEXT NOT NULL CHECK (role IN ('admin', 'operator')),
     is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     must_change_password INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1)),
@@ -69,11 +100,73 @@ const AUTH_DDL = `
     created_at TEXT NOT NULL,
     last_seen_at TEXT NOT NULL,
     expires_at TEXT NOT NULL,
-    revoked_at TEXT
+    revoked_at TEXT,
+    method TEXT NOT NULL DEFAULT 'password' CHECK (method IN ('password', 'saml'))
   );
 
   CREATE INDEX IF NOT EXISTS idx_app_sessions_user ON app_sessions(user_id, revoked_at);
   CREATE INDEX IF NOT EXISTS idx_app_sessions_expiry ON app_sessions(expires_at);
+
+  CREATE TABLE IF NOT EXISTS saml_configurations (
+    slot TEXT PRIMARY KEY CHECK (slot IN ('draft', 'active', 'disabled')),
+    revision TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    settings TEXT NOT NULL,
+    tested_signer TEXT,
+    tested_at TEXT,
+    links_version INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS saml_account_links (
+    user_id TEXT NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+    revision TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    PRIMARY KEY (user_id, revision),
+    UNIQUE (revision, subject)
+  );
+  CREATE TABLE IF NOT EXISTS saml_login_transactions (
+    state_hash TEXT PRIMARY KEY,
+    browser_hash TEXT NOT NULL,
+    address_hash TEXT NOT NULL,
+    request_id TEXT NOT NULL UNIQUE,
+    request_value TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    test_id TEXT,
+    links_version INTEGER NOT NULL,
+    test_actor_id TEXT REFERENCES app_users(id) ON DELETE CASCADE,
+    test_session_hash TEXT,
+    test_signer TEXT,
+    test_user_id TEXT REFERENCES app_users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS saml_test_attempts (
+    id TEXT PRIMARY KEY,
+    state_hash TEXT NOT NULL UNIQUE,
+    browser_hash TEXT NOT NULL,
+    actor_id TEXT NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+    username TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    links_version INTEGER NOT NULL,
+    signer_fingerprint TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'passed', 'failed')),
+    expires_at INTEGER NOT NULL,
+    finished_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_saml_test_expiry ON saml_test_attempts(expires_at);
+
+  CREATE TABLE IF NOT EXISTS saml_request_limits (
+    bucket TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL,
+    hits INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_saml_transactions_address ON saml_login_transactions(address_hash);
+  CREATE INDEX IF NOT EXISTS idx_saml_transactions_expiry ON saml_login_transactions(expires_at);
+  CREATE INDEX IF NOT EXISTS idx_saml_limits_expiry ON saml_request_limits(expires_at);
+  CREATE TABLE IF NOT EXISTS saml_assertion_replays (
+    assertion_hash TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_saml_replay_expiry ON saml_assertion_replays(expires_at);
 
   CREATE TABLE IF NOT EXISTS auth_login_attempts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -145,7 +238,7 @@ const AUTH_DDL = `
 
 export const authStore: DomainStore = {
   domain: "auth",
-  version: 7,
+  version: 10,
   tables: AUTH_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(AUTH_DDL)).immediate();

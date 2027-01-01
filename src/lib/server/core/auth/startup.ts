@@ -59,7 +59,7 @@ export async function initializeAuthentication(
       );
     }
     const { user } = await createUser(
-      { username, password, role: "admin", mustChangePassword: false },
+      { username, password, role: "admin", mustChangePassword: false, recovery: true },
       database,
     );
     recordAuditEvent(

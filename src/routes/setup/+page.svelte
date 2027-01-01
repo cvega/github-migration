@@ -3,6 +3,7 @@
 	import Octicon from "$lib/components/Octicon.svelte";
 	import type { SourceEdition } from "$lib/source/editions";
 	import PeopleWhoLeft from "./PeopleWhoLeft.svelte";
+	import SamlSetup from "./SamlSetup.svelte";
 	import TargetVisibility from "./TargetVisibility.svelte";
 
 	let { data, form } = $props();
@@ -199,6 +200,7 @@
 			</div>
 		</div>
 	</section>
+	<SamlSetup initial={data.samlSetup} attemptId={data.samlTestAttempt} />
 </div>
 
 <style>

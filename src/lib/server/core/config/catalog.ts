@@ -43,6 +43,7 @@ const SIX_HOURS_MS = 6 * 60 * 60 * 1_000;
 export const CONFIG_CATALOG = {
   SOURCE_CA_BUNDLE: { section: "sources" },
   DATA_DIR: { section: "instance" },
+  ORIGIN: { section: "instance" },
   GH_MIGRATE_USER: { section: "instance" },
   GH_MIGRATE_PASS: { section: "instance", secret: true },
   GH_MIGRATE_ALLOW_UNAUTHENTICATED: { section: "instance" },
@@ -155,7 +156,6 @@ export type ConfigVariable = keyof typeof CONFIG_CATALOG;
 export const EXTERNALLY_OWNED_VARIABLES = [
   "ADDRESS_HEADER",
   "GH_MIGRATE_PUBLISH_HOST",
-  "ORIGIN",
   "PORT",
   "XFF_DEPTH",
 ] as const;
