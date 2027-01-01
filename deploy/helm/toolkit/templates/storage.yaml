@@ -1,4 +1,5 @@
-{{- range $name := list "data" "archives" }}
+{{- range $name, $existing := dict "data" .Values.storage.existingDataClaim "archives" .Values.storage.existingArchivesClaim }}
+{{- if not $existing }}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -14,4 +15,5 @@ spec:
   resources:
     requests:
       storage: {{ index $.Values.storage $name | quote }}
+{{- end }}
 {{- end }}

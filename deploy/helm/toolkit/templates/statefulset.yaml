@@ -1,6 +1,15 @@
 {{- if not (regexMatch "^https://[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?$" .Values.origin) }}
 {{- fail "origin must be the browser-visible HTTPS origin without a path or trailing slash" }}
 {{- end }}
+{{- if not (regexMatch "^[1-9][0-9]{0,3}$" (toString .Values.storage.analysisGiB)) }}
+{{- fail "storage.analysisGiB must be a whole number from 1 to 9999" }}
+{{- end }}
+{{- $scratchGiB := int .Values.storage.analysisGiB }}
+{{- $workspaceBytes := div (mul $scratchGiB 1073741824 4) 5 }}
+{{- $analyzerBudget := printf "%dGi" (add $scratchGiB 1) }}
+{{- $analyzerResources := mergeOverwrite (deepCopy .Values.analyzer.resources) (dict "requests" (dict "ephemeral-storage" $analyzerBudget) "limits" (dict "ephemeral-storage" $analyzerBudget)) }}
+{{- $dashboard := dict "name" "dashboard" "container" .Values.dashboard }}
+{{- $analyzer := dict "name" "analyzer" "container" .Values.analyzer }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -59,6 +68,7 @@ spec:
           volumeMounts:
             - { name: data, mountPath: /data }
             - { name: archives, mountPath: /archives }
+            {{- include "toolkit.fileMounts" $dashboard | indent 12 }}
         - name: analyzer
           image: {{ include "toolkit.image" .Values.analyzer.image }}
           securityContext:
@@ -69,6 +79,7 @@ spec:
             - { name: ANALYSIS_DIR, value: /analysis }
             - { name: ANALYSIS_HEALTH_PORT, value: "3001" }
             - { name: ANALYSIS_RUN_ONCE, value: "false" }
+            - { name: ANALYSIS_WORKSPACE_LIMIT_BYTES, value: {{ $workspaceBytes | quote }} }
           livenessProbe:
             exec:
               command:
@@ -80,17 +91,20 @@ spec:
             timeoutSeconds: 5
             failureThreshold: 3
           resources:
-            {{- toYaml .Values.analyzer.resources | nindent 12 }}
+            {{- toYaml $analyzerResources | nindent 12 }}
           volumeMounts:
             - { name: data, mountPath: /data }
             - { name: analysis, mountPath: /analysis }
+            {{- include "toolkit.fileMounts" $analyzer | indent 12 }}
       volumes:
         - name: data
           persistentVolumeClaim:
-            claimName: {{ include "toolkit.name" . }}-data
+            claimName: {{ .Values.storage.existingDataClaim | default (printf "%s-data" (include "toolkit.name" .)) | quote }}
         - name: archives
           persistentVolumeClaim:
-            claimName: {{ include "toolkit.name" . }}-archives
+            claimName: {{ .Values.storage.existingArchivesClaim | default (printf "%s-archives" (include "toolkit.name" .)) | quote }}
         - name: analysis
           emptyDir:
-            sizeLimit: {{ .Values.storage.analysis | quote }}
+            sizeLimit: {{ printf "%dGi" $scratchGiB | quote }}
+        {{- include "toolkit.fileVolumes" $dashboard | indent 8 }}
+        {{- include "toolkit.fileVolumes" $analyzer | indent 8 }}
