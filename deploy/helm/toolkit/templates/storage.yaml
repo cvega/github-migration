@@ -1,0 +1,17 @@
+{{- range $name := list "data" "archives" }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "toolkit.name" $ }}-{{ $name }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOncePod]
+  {{- with $.Values.storage.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ index $.Values.storage $name | quote }}
+{{- end }}

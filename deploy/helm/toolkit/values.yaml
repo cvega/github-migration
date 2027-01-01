@@ -1,0 +1,26 @@
+# Provide digests for Alpine images built from the same Toolkit revision.
+dashboard:
+  image: ""
+  configMap: ""
+  secret: ""
+  resources: {}
+analyzer:
+  image: ""
+  configMap: ""
+  secret: ""
+  resources: {}
+
+imagePullSecrets: []
+origin: ""
+terminationGracePeriodSeconds: 120
+
+storage:
+  storageClassName: ""
+  data: 10Gi
+  archives: 100Gi
+  analysis: 50Gi
+
+ingress:
+  enabled: false
+  className: ""
+  tlsSecret: ""
