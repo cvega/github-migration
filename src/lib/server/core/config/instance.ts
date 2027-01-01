@@ -10,7 +10,10 @@ const port = z.int().min(1).max(65_535);
 export function instanceSettings(read: SettingReader) {
   return {
     dataDirectory: (): string => read.raw("DATA_DIR") || DASHBOARD_DATA_DIRECTORY,
-    origin: (): string | undefined => read.trimmed("ORIGIN"),
+    samlOrigin(): string | null {
+      const url = URL.parse(read.trimmed("ORIGIN") ?? "");
+      return url?.protocol === "https:" && url.href === `${url.origin}/` ? url.origin : null;
+    },
     bootstrap: () => ({
       username: read.raw("GH_MIGRATE_USER"),
       password: read.raw("GH_MIGRATE_PASS"),

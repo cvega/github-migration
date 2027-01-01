@@ -1,12 +1,16 @@
 import { readSamlCallback, samlHeaders } from "$lib/server/application/saml-browser";
-import { acceptSamlLogin } from "$lib/server/core/auth/saml-login";
+import { acceptSamlLogin, permitSamlRequest } from "$lib/server/core/auth/saml-login";
 import { SESSION_COOKIE } from "$lib/server/core/auth/sessions";
 import type { RequestHandler } from "./$types";
 
-export const POST: RequestHandler = async ({ request, locals, url, cookies }) => {
+export const POST: RequestHandler = async ({ request, locals, url, cookies, getClientAddress }) => {
   if (!locals.authEnabled || url.protocol !== "https:")
     return new Response(null, { status: 404, headers: samlHeaders });
   try {
+    if (!permitSamlRequest("callback", getClientAddress())) {
+      return new Response("Too many SAML requests", { status: 429, headers: samlHeaders });
+    }
+
     const callback = await readSamlCallback(request, cookies);
     const accepted =
       callback &&

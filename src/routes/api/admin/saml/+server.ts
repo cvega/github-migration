@@ -20,6 +20,7 @@ const mutation = z.discriminatedUnion("action", [
   z.object({ action: z.literal("save"), settings: samlSettings }),
   z.object({
     action: z.literal("link"),
+    slot: z.enum(["draft", "active"]),
     username,
     subject: z
       .string()
@@ -27,7 +28,14 @@ const mutation = z.discriminatedUnion("action", [
       .refine((value) => !!value.trim())
       .nullable(),
   }),
-  z.object({ action: z.literal("test"), username }),
+  z.object({
+    action: z.literal("test"),
+    username,
+    signerFingerprint: z
+      .string()
+      .regex(/^(?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$/)
+      .optional(),
+  }),
   z.object({ action: z.literal("activate"), revision: z.uuid() }),
   z.object({ action: z.literal("disable") }),
 ]);
@@ -65,7 +73,7 @@ export const POST: RequestHandler = async ({ locals, request, url, cookies }) =>
       case "link": {
         const account = findUserByUsername(action.username);
         if (!account) error(404, "Account not found");
-        linkSamlAccount(account.id, action.subject, actor.id);
+        linkSamlAccount(action.slot, account.id, action.subject, actor.id);
         break;
       }
       case "test": {
@@ -75,6 +83,7 @@ export const POST: RequestHandler = async ({ locals, request, url, cookies }) =>
           actorId: actor.id,
           sessionHash,
           userId: account.id,
+          signerFingerprint: action.signerFingerprint,
         });
         if (!location) error(409, "SAML draft unavailable");
         return json({ location }, { headers: samlHeaders });

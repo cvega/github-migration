@@ -67,6 +67,11 @@ export const AUTH_DURABLE_TABLES = [
     purpose: "SAML assertion replay prevention",
     notes: "Stores assertion identifier digests until expiry",
   },
+  {
+    name: "saml_request_limits",
+    purpose: "Bounds anonymous SAML requests",
+    notes: "Expiring counters keyed by address digest",
+  },
 ] as const satisfies readonly DurableTableContract[];
 
 const AUTH_DDL = `
@@ -102,30 +107,42 @@ const AUTH_DDL = `
     revision TEXT NOT NULL,
     origin TEXT NOT NULL,
     settings TEXT NOT NULL,
-    tested INTEGER NOT NULL DEFAULT 0 CHECK (tested IN (0, 1))
+    tested_signer TEXT
   );
   CREATE TABLE IF NOT EXISTS saml_account_links (
     user_id TEXT NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
-    identity_scope TEXT NOT NULL,
+    revision TEXT NOT NULL,
     subject TEXT NOT NULL,
-    PRIMARY KEY (user_id, identity_scope),
-    UNIQUE (identity_scope, subject)
+    PRIMARY KEY (user_id, revision),
+    UNIQUE (revision, subject)
   );
   CREATE TABLE IF NOT EXISTS saml_login_transactions (
     state_hash TEXT PRIMARY KEY,
     browser_hash TEXT NOT NULL,
+    address_hash TEXT NOT NULL,
     request_id TEXT NOT NULL UNIQUE,
     request_value TEXT NOT NULL,
     revision TEXT NOT NULL,
     test_actor_id TEXT REFERENCES app_users(id) ON DELETE CASCADE,
     test_session_hash TEXT,
+    test_signer TEXT,
     test_user_id TEXT REFERENCES app_users(id) ON DELETE CASCADE,
     expires_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS saml_request_limits (
+    bucket TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL,
+    hits INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_saml_transactions_address ON saml_login_transactions(address_hash);
+  CREATE INDEX IF NOT EXISTS idx_saml_transactions_expiry ON saml_login_transactions(expires_at);
+  CREATE INDEX IF NOT EXISTS idx_saml_limits_expiry ON saml_request_limits(expires_at);
   CREATE TABLE IF NOT EXISTS saml_assertion_replays (
     assertion_hash TEXT PRIMARY KEY,
     expires_at INTEGER NOT NULL
   );
+
+  CREATE INDEX IF NOT EXISTS idx_saml_replay_expiry ON saml_assertion_replays(expires_at);
 
   CREATE TABLE IF NOT EXISTS auth_login_attempts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -197,7 +214,7 @@ const AUTH_DDL = `
 
 export const authStore: DomainStore = {
   domain: "auth",
-  version: 8,
+  version: 9,
   tables: AUTH_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(AUTH_DDL)).immediate();

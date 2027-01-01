@@ -1,5 +1,6 @@
 import { X509Certificate } from "node:crypto";
 import { type CacheProvider, type Profile, SAML, ValidateInResponseTo } from "@node-saml/node-saml";
+import { DOMParser } from "@xmldom/xmldom";
 import { z } from "zod";
 
 const SAML_CALLBACK_PATH = "/saml/acs";
@@ -40,7 +41,16 @@ const confirmation = z.object({
 });
 
 const verifiedAssertion = z.object({
-  Subject: z.tuple([z.object({ SubjectConfirmation: z.tuple([confirmation]) })]),
+  Subject: z.tuple([
+    z.object({
+      NameID: z
+        .tuple([
+          z.object({ _: z.string(), $: z.object({ Format: z.string().optional() }).optional() }),
+        ])
+        .optional(),
+      SubjectConfirmation: z.tuple([confirmation]),
+    }),
+  ]),
   AuthnStatement: z
     .array(z.object({ $: z.object({ SessionNotOnOrAfter: z.string().optional() }) }))
     .optional(),
@@ -76,7 +86,8 @@ function readSubject(profile: Profile, selector: SubjectSelector, callbackUrl: s
   }
   const value =
     "nameIdFormat" in selector
-      ? profile.nameIDFormat === selector.nameIdFormat && profile.nameID
+      ? assertion.Subject[0].NameID?.[0].$?.Format === selector.nameIdFormat &&
+        assertion.Subject[0].NameID[0]._
       : attributeSubject(
           assertion.AttributeStatement?.flatMap((statement) => statement.Attribute) ?? [],
           selector.attribute,
@@ -96,6 +107,25 @@ function readSubject(profile: Profile, selector: SubjectSelector, callbackUrl: s
     throw new Error("SAML session has expired");
   }
   return { subject: value, sessionExpiresAt };
+}
+
+function requireDestination(response: string, callbackUrl: string): void {
+  if (response.length > 256 * 1024) throw new Error("SAML response too large");
+  const xml = Buffer.from(response, "base64").toString("utf8");
+  if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw new Error("SAML document declarations are forbidden");
+  const reject = () => {
+    throw new Error("Malformed SAML XML");
+  };
+  const root = new DOMParser({
+    errorHandler: { warning: reject, error: reject, fatalError: reject },
+  }).parseFromString(xml, "text/xml").documentElement;
+  if (
+    root.localName !== "Response" ||
+    root.namespaceURI !== "urn:oasis:names:tc:SAML:2.0:protocol" ||
+    root.getAttribute("Destination") !== callbackUrl
+  ) {
+    throw new Error("SAML response destination mismatch");
+  }
 }
 
 /** The caller scopes the cache to its tested configuration and browser transaction. */
@@ -129,7 +159,7 @@ export function createSamlProtocol(settings: SamlProtocolConfig, cacheProvider: 
     maxAssertionAgeMs: SAML_REQUEST_LIFETIME_MS,
     acceptedClockSkewMs: 30_000,
     rejectReplayedAssertions: true,
-    wantAssertionsSigned: true,
+    wantAssertionsSigned: false,
     wantAuthnResponseSigned: false,
     cacheProvider,
   });
@@ -138,6 +168,7 @@ export function createSamlProtocol(settings: SamlProtocolConfig, cacheProvider: 
     loginUrl: (state: string) => protocol.getAuthorizeUrlAsync(state, {}),
     async verifyResponse(response: string) {
       try {
+        requireDestination(response, callbackUrl);
         const { profile, loggedOut } = await protocol.validatePostResponseAsync({
           SAMLResponse: response,
         });

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { countRow, getDb, queryAggregate, queryOne } from "$lib/server/core/db";
 import { recordAuditEvent } from "./audit";
 import { createSamlProtocol, SAML_REQUEST_LIFETIME_MS } from "./saml-protocol";
-import { samlConfiguration, samlDigest } from "./saml-settings";
+import { samlConfiguration, samlDigest, samlTestCertificate } from "./saml-settings";
 import { createSession, hasActiveAdminSession } from "./sessions";
 
 export const SAML_BROWSER_COOKIE = "__Host-toolkit-saml";
@@ -14,7 +14,12 @@ const SAML_SESSION_MAX_AGE = 8 * 60 * 60;
 const MAX_TRANSACTIONS = 256;
 const MAX_BROWSER_TRANSACTIONS = 8;
 
-type DraftTest = { actorId: string; sessionHash: string; userId: string };
+type DraftTest = {
+  actorId: string;
+  sessionHash: string;
+  userId: string;
+  signerFingerprint?: string;
+};
 type Slot = "active" | "draft";
 
 const transactionRow = z.object({
@@ -23,6 +28,7 @@ const transactionRow = z.object({
   revision: z.string(),
   test_actor_id: z.string().nullable(),
   test_session_hash: z.string().nullable(),
+  test_signer: z.string().nullable(),
   test_user_id: z.string().nullable(),
 });
 
@@ -57,11 +63,20 @@ export function samlMetadata(origin: string, database: Database = getDb()): stri
   return createSamlProtocol(settings, protocolCache(database, settings.issuer)).metadata();
 }
 
-function enforceTransactionCapacity(database: Database, browserHash: string, now: number) {
+function enforceTransactionCapacity(
+  database: Database,
+  browserHash: string,
+  addressHash: string,
+  now: number,
+  draft: boolean,
+) {
   database.prepare("DELETE FROM saml_login_transactions WHERE expires_at <= ?").run(now);
   const global = queryAggregate(
-    database.prepare("SELECT count(*) AS count FROM saml_login_transactions"),
+    database.prepare(
+      "SELECT count(*) AS count FROM saml_login_transactions WHERE (test_actor_id IS NOT NULL) = ?",
+    ),
     countRow,
+    Number(draft),
   );
   const browser = queryAggregate(
     database.prepare(
@@ -70,7 +85,19 @@ function enforceTransactionCapacity(database: Database, browserHash: string, now
     countRow,
     browserHash,
   );
-  if (global.count >= MAX_TRANSACTIONS || browser.count >= MAX_BROWSER_TRANSACTIONS) {
+  const address = queryAggregate(
+    database.prepare(
+      "SELECT count(*) AS count FROM saml_login_transactions WHERE address_hash = ? AND (test_actor_id IS NOT NULL) = ?",
+    ),
+    countRow,
+    addressHash,
+    Number(draft),
+  );
+  if (
+    global.count >= (draft ? 32 : MAX_TRANSACTIONS) ||
+    browser.count >= MAX_BROWSER_TRANSACTIONS ||
+    address.count >= 16
+  ) {
     throw new Error("SAML sign-in is busy");
   }
 }
@@ -80,12 +107,17 @@ export async function startSamlLogin(
   browser: string,
   test?: DraftTest,
   database: Database = getDb(),
+  address = browser,
 ) {
   const slot: Slot = test ? "draft" : "active";
   const settings = samlConfiguration(slot, database);
   if (!settings || settings.origin !== origin) return null;
+  const testCertificate = test
+    ? samlTestCertificate(settings, database, test.signerFingerprint)
+    : undefined;
   const state = randomBytes(24).toString("base64url");
   const browserHash = samlDigest(browser);
+  const addressHash = samlDigest(address);
   const cache = protocolCache(database, settings.issuer);
   const protocol = createSamlProtocol(settings, {
     ...cache,
@@ -94,14 +126,15 @@ export async function startSamlLogin(
         .transaction(() => {
           if (samlConfiguration(slot, database)?.revision !== settings.revision) throw new Error();
           const now = Date.now();
-          enforceTransactionCapacity(database, browserHash, now);
+          enforceTransactionCapacity(database, browserHash, addressHash, now, !!test);
           database
             .prepare(`INSERT INTO saml_login_transactions
-          (state_hash, browser_hash, request_id, request_value, revision, test_actor_id,
-            test_session_hash, test_user_id, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          (state_hash, browser_hash, address_hash, request_id, request_value, revision, test_actor_id,
+            test_session_hash, test_user_id, expires_at, test_signer) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
             .run(
               samlDigest(state),
               browserHash,
+              addressHash,
               requestId,
               value,
               settings.revision,
@@ -109,6 +142,7 @@ export async function startSamlLogin(
               test?.sessionHash ?? null,
               test?.userId ?? null,
               now + SAML_REQUEST_LIFETIME_MS,
+              testCertificate ? samlDigest(testCertificate) : null,
             );
           return { value, createdAt: now };
         })
@@ -122,7 +156,7 @@ function consumeSamlTransaction(state: string, browser: string, database: Databa
   return queryOne(
     database.prepare(`DELETE FROM saml_login_transactions
       WHERE state_hash = ? AND browser_hash = ? AND expires_at > ?
-      RETURNING request_id, request_value, revision, test_actor_id, test_session_hash, test_user_id`),
+      RETURNING request_id, request_value, revision, test_actor_id, test_session_hash, test_user_id, test_signer`),
     transactionRow,
     samlDigest(state),
     samlDigest(browser),
@@ -131,6 +165,30 @@ function consumeSamlTransaction(state: string, browser: string, database: Databa
 }
 
 const linkedAccount = z.object({ id: z.string() });
+
+function finishDraftTest(
+  database: Database,
+  login: z.output<typeof transactionRow>,
+  userId: string,
+) {
+  if (
+    !login.test_session_hash ||
+    !login.test_signer ||
+    userId !== login.test_user_id ||
+    !hasActiveAdminSession(login.test_session_hash, database)
+  )
+    return null;
+  database
+    .prepare(
+      "UPDATE saml_configurations SET tested_signer = ? WHERE slot = 'draft' AND revision = ?",
+    )
+    .run(login.test_signer, login.revision);
+  recordAuditEvent(
+    { actorUserId: login.test_actor_id, targetUserId: userId, action: "auth.saml.test_succeeded" },
+    database,
+  );
+  return { kind: "test" } as const;
+}
 
 function finishSamlLogin(
   database: Database,
@@ -146,34 +204,15 @@ function finishSamlLogin(
       const user = queryOne(
         database.prepare(`SELECT u.id FROM app_users u
       JOIN saml_account_links l ON l.user_id = u.id
-      WHERE l.identity_scope = ? AND l.subject = ? AND u.is_active = 1 AND u.password_hash IS NULL`),
+      WHERE l.revision = ? AND l.subject = ? AND u.is_active = 1
+        AND (? = 1 OR u.password_hash IS NULL)`),
         linkedAccount,
-        current.identityScope,
+        current.revision,
         identity.subject,
+        Number(slot === "draft"),
       );
       if (!user) return null;
-      if (slot === "draft") {
-        if (
-          !login.test_session_hash ||
-          user.id !== login.test_user_id ||
-          !hasActiveAdminSession(login.test_session_hash)
-        )
-          return null;
-        database
-          .prepare(
-            "UPDATE saml_configurations SET tested = 1 WHERE slot = 'draft' AND revision = ?",
-          )
-          .run(login.revision);
-        recordAuditEvent(
-          {
-            actorUserId: login.test_actor_id,
-            targetUserId: user.id,
-            action: "auth.saml.test_succeeded",
-          },
-          database,
-        );
-        return { kind: "test" } as const;
-      }
+      if (slot === "draft") return finishDraftTest(database, login, user.id);
       const now = new Date();
       const maxAge =
         identity.sessionExpiresAt === null
@@ -207,6 +246,37 @@ export async function acceptSamlLogin(
   if (!settings || settings.origin !== origin || settings.revision !== login.revision) return null;
   const cache = protocolCache(database, settings.issuer);
   await cache.saveAsync(login.request_id, login.request_value);
-  const identity = await createSamlProtocol(settings, cache).verifyResponse(response);
+  const certificate =
+    slot === "draft"
+      ? settings.certificates.find((pem) => samlDigest(pem) === login.test_signer)
+      : undefined;
+  if (slot === "draft" && !certificate) return null;
+  const identity = await createSamlProtocol(
+    certificate ? { ...settings, certificates: [certificate] } : settings,
+    cache,
+  ).verifyResponse(response);
   return finishSamlLogin(database, slot, login, identity, origin);
+}
+
+export function permitSamlRequest(
+  lane: "login" | "callback",
+  address: string,
+  database: Database = getDb(),
+): boolean {
+  const windowMs = 60_000;
+  const now = Date.now();
+  const windowStart = now - (now % windowMs);
+  const bucket = samlDigest(JSON.stringify([lane, address, windowStart]));
+  const limit = lane === "login" ? 60 : 120;
+  return database
+    .transaction(() => {
+      database.prepare("DELETE FROM saml_request_limits WHERE expires_at <= ?").run(now);
+      return (
+        database
+          .prepare(`INSERT INTO saml_request_limits (bucket, expires_at, hits)
+      VALUES (?, ?, 1) ON CONFLICT(bucket) DO UPDATE SET hits = hits + 1 WHERE hits < ?`)
+          .run(bucket, windowStart + windowMs, limit).changes === 1
+      );
+    })
+    .immediate();
 }

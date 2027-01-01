@@ -85,19 +85,19 @@ function activeSession(tokenHash: string, nowIso: string, database: Database): S
        JOIN app_users u ON u.id = s.user_id
        WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at >= ? AND u.is_active = 1
          AND ((s.method = 'saml' AND u.password_hash IS NULL
-           AND EXISTS (SELECT 1 FROM saml_configurations WHERE slot = 'active' AND origin = rtrim(?, '/')))
+           AND EXISTS (SELECT 1 FROM saml_configurations WHERE slot = 'active' AND origin = ?))
          OR (s.method = 'password' AND u.password_hash IS NOT NULL
            AND (u.is_recovery = 1 OR NOT EXISTS (SELECT 1 FROM saml_configurations WHERE slot = 'active'))))`,
     ),
     sessionRow,
     tokenHash,
     nowIso,
-    config.instance.origin() ?? "",
+    config.instance.samlOrigin(),
   );
 }
 
-export function hasActiveAdminSession(tokenHash: string): boolean {
-  const row = activeSession(tokenHash, new Date().toISOString(), getDb());
+export function hasActiveAdminSession(tokenHash: string, database: Database = getDb()): boolean {
+  const row = activeSession(tokenHash, new Date().toISOString(), database);
   return row?.role === "admin" && row.must_change_password === 0;
 }
 

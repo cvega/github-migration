@@ -5,17 +5,33 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { InMemoryCacheProvider } from "@node-saml/node-saml";
-import { acceptSamlLogin, startSamlLogin } from "../../src/lib/server/core/auth/saml-login";
+import {
+  acceptSamlLogin,
+  permitSamlRequest,
+  startSamlLogin,
+} from "../../src/lib/server/core/auth/saml-login";
 import { createSamlProtocol } from "../../src/lib/server/core/auth/saml-protocol";
 import {
   activateSaml,
+  disableSaml,
   linkSamlAccount,
   samlDigest,
   saveSamlDraft,
 } from "../../src/lib/server/core/auth/saml-settings";
 import { authStore } from "../../src/lib/server/core/auth/schema";
-import { createSession, resolveSession } from "../../src/lib/server/core/auth/sessions";
-import { resetUserPassword } from "../../src/lib/server/core/auth/users";
+import {
+  createSession,
+  hashSessionToken,
+  resolveSession,
+} from "../../src/lib/server/core/auth/sessions";
+import {
+  resetUserPassword,
+  setUserActive,
+  setUserRole,
+} from "../../src/lib/server/core/auth/users";
+import { initializeSchema, validateSchema } from "../../src/lib/server/core/db";
+
+import { fixtureSigner, loginRequest, signedFixture } from "./saml-signed.fixture";
 
 const certificate = `-----BEGIN CERTIFICATE-----
 MIIDGzCCAgOgAwIBAgIUWqxbMKifBT6QF5X3JV+66uxKXz4wDQYJKoZIhvcNAQEL
@@ -83,7 +99,7 @@ function seedAccounts(database: Database) {
            ('operator', 'operator', 'example', 0, 'operator', 'now', 'now')`);
 }
 
-test("links an account without leaving a usable password or recovery override", async () => {
+test("isolates draft links from local authentication and protects recovery", async () => {
   const previous = process.env.ORIGIN;
   process.env.ORIGIN = origin;
   using database = new Database(":memory:");
@@ -92,11 +108,13 @@ test("links an account without leaving a usable password or recovery override", 
     const priorSession = createSession("operator", new Date(), database);
     const revision = saveSamlDraft(testSettings, "admin", database);
     expect(() => activateSaml(revision, "admin", database)).toThrow("Test this draft");
-    expect(() => linkSamlAccount("admin", "somebody", "admin", database)).toThrow("ineligible");
-    linkSamlAccount("operator", "exact-subject", "admin", database);
-    expect(resolveSession(priorSession, new Date(), database)).toBeNull();
-    linkSamlAccount("operator", null, "admin", database);
-    await expect(resetUserPassword("operator", database)).rejects.toThrow("Federated accounts");
+    expect(() => linkSamlAccount("draft", "admin", "somebody", "admin", database)).toThrow(
+      "ineligible",
+    );
+    linkSamlAccount("draft", "operator", "exact-subject", "admin", database);
+    expect(resolveSession(priorSession, new Date(), database)?.user.id).toBe("operator");
+    linkSamlAccount("draft", "operator", null, "admin", database);
+    expect(await resetUserPassword("operator", database)).toBeTruthy();
   } finally {
     if (previous === undefined) delete process.env.ORIGIN;
     else process.env.ORIGIN = previous;
@@ -149,4 +167,249 @@ test("preserves browser correlation across reopen and consumes the exact transac
     else process.env.ORIGIN = previous;
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("accepts either signed layer, isolates draft links, and issues one scoped session", async () => {
+  const previous = process.env.ORIGIN;
+  process.env.ORIGIN = "https://TOOLKIT.example.test:443/";
+  using database = new Database(":memory:");
+  try {
+    seedAccounts(database);
+    const admin = createSession("admin", new Date(), database);
+    const operatorPassword = createSession("operator", new Date(), database);
+    const signer = fixtureSigner();
+    const settings = { ...testSettings, certificates: [signer.certificate] };
+    const revision = saveSamlDraft(settings, "admin", database);
+    linkSamlAccount("draft", "operator", "old", "admin", database);
+    const draftTest = {
+      actorId: "admin",
+      sessionHash: hashSessionToken(admin),
+      userId: "operator",
+    };
+    const request = loginRequest(await startSamlLogin(origin, "browser", draftTest, database));
+    const parts = { ...request, origin, issuer: settings.issuer, key: signer.key, subject: "old" };
+    const response = signedFixture({ ...parts, mode: "response" });
+    expect(await acceptSamlLogin(origin, request.state, "browser", response, database)).toEqual({
+      kind: "test",
+    });
+    expect(resolveSession(operatorPassword, new Date(), database)?.user.id).toBe("operator");
+    activateSaml(revision, "admin", database);
+    expect(resolveSession(operatorPassword, new Date(), database)).toBeNull();
+    expect(resolveSession(admin, new Date(), database)?.user.role).toBe("admin");
+
+    const abandoned = saveSamlDraft(settings, "admin", database);
+    linkSamlAccount("draft", "operator", "draft-only", "admin", database);
+    const wrong = loginRequest(await startSamlLogin(origin, "browser", undefined, database));
+    expect(
+      await acceptSamlLogin(
+        origin,
+        wrong.state,
+        "browser",
+        signedFixture({
+          ...parts,
+          ...wrong,
+          subject: "draft-only",
+        }),
+        database,
+      ),
+    ).toBeNull();
+    const active = loginRequest(await startSamlLogin(origin, "browser", undefined, database));
+    const valid = signedFixture({ ...parts, ...active });
+    const results = await Promise.all([
+      acceptSamlLogin(origin, active.state, "browser", valid, database),
+      acceptSamlLogin(origin, active.state, "browser", valid, database),
+    ]);
+    const signedIn = results.find((result) => result?.kind === "session");
+    expect(results.filter(Boolean)).toHaveLength(1);
+    if (signedIn?.kind !== "session") throw new Error("Expected a SAML session");
+    expect(resolveSession(signedIn.token, new Date(), database)?.user.role).toBe("operator");
+    const next = saveSamlDraft(settings, "admin", database);
+    expect(next).not.toBe(abandoned);
+    expect(
+      database.prepare("SELECT subject FROM saml_account_links WHERE revision = ?").get(next),
+    ).toEqual({ subject: "old" });
+    for (let attempt = 0; attempt < 16; attempt++) {
+      expect(
+        await startSamlLogin(origin, `rotation-${attempt}`, undefined, database, "shared-address"),
+      ).toBeTruthy();
+    }
+    await expect(
+      startSamlLogin(origin, "more-cookies", undefined, database, "shared-address"),
+    ).rejects.toThrow("busy");
+    expect(
+      await startSamlLogin(origin, "other-browser", undefined, database, "another-address"),
+    ).toBeTruthy();
+    expect(() => setUserActive("other-admin", "admin", false, database)).toThrow();
+    expect(() => setUserRole("other-admin", "admin", "operator", database)).toThrow();
+    disableSaml("admin", database);
+    expect(resolveSession(signedIn.token, new Date(), database)).toBeNull();
+    expect(resolveSession(admin, new Date(), database)?.user.role).toBe("admin");
+  } finally {
+    if (previous === undefined) delete process.env.ORIGIN;
+    else process.env.ORIGIN = previous;
+  }
+});
+
+test("rejects malformed signed callbacks and proves the new rollover signer", async () => {
+  const previous = process.env.ORIGIN;
+  process.env.ORIGIN = origin;
+  using database = new Database(":memory:");
+  try {
+    seedAccounts(database);
+    const admin = createSession("admin", new Date(), database);
+    const old = fixtureSigner();
+    const next = fixtureSigner();
+    const settings = { ...testSettings, certificates: [old.certificate] };
+    const draft = saveSamlDraft(settings, "admin", database);
+    linkSamlAccount("draft", "operator", "operator", "admin", database);
+    const draftTest = {
+      actorId: "admin",
+      sessionHash: hashSessionToken(admin),
+      userId: "operator",
+    };
+    async function tryDraft(
+      key: string,
+      options: { duplicateNameId?: boolean; destination?: string } = {},
+    ) {
+      const request = loginRequest(await startSamlLogin(origin, "browser", draftTest, database));
+      const response = signedFixture({
+        ...request,
+        origin,
+        issuer: settings.issuer,
+        key,
+        subject: "operator",
+        ...options,
+      });
+      return acceptSamlLogin(origin, request.state, "browser", response, database);
+    }
+    await expect(tryDraft(old.key, { destination: "https://wrong.example.test/" })).rejects.toThrow(
+      "SAML response rejected",
+    );
+    await expect(tryDraft(old.key, { duplicateNameId: true })).rejects.toThrow(
+      "SAML response rejected",
+    );
+    expect(await tryDraft(old.key)).toEqual({ kind: "test" });
+    activateSaml(draft, "admin", database);
+    const overlap = saveSamlDraft(
+      { ...settings, certificates: [old.certificate, next.certificate] },
+      "admin",
+      database,
+    );
+    expect(await tryDraft(old.key)).toEqual({ kind: "test" });
+    activateSaml(overlap, "admin", database);
+    const liveDuringRollover = loginRequest(
+      await startSamlLogin(origin, "browser", undefined, database),
+    );
+    expect(
+      (
+        await acceptSamlLogin(
+          origin,
+          liveDuringRollover.state,
+          "browser",
+          signedFixture({
+            ...liveDuringRollover,
+            origin,
+            issuer: settings.issuer,
+            key: next.key,
+            subject: "operator",
+          }),
+          database,
+        )
+      )?.kind,
+    ).toBe("session");
+
+    const retirement = saveSamlDraft(
+      { ...settings, certificates: [next.certificate] },
+      "admin",
+      database,
+    );
+    linkSamlAccount("active", "operator", "changed", "admin", database);
+    expect(
+      database.prepare("SELECT subject FROM saml_account_links WHERE revision = ?").get(retirement),
+    ).toEqual({ subject: "changed" });
+    const attempt = loginRequest(await startSamlLogin(origin, "browser", draftTest, database));
+    await expect(
+      acceptSamlLogin(
+        origin,
+        attempt.state,
+        "browser",
+        signedFixture({
+          ...attempt,
+          origin,
+          issuer: settings.issuer,
+          key: old.key,
+          subject: "changed",
+        }),
+        database,
+      ),
+    ).rejects.toThrow("SAML response rejected");
+    expect(() => activateSaml(retirement, "admin", database)).toThrow("Test this draft");
+    const proof = loginRequest(await startSamlLogin(origin, "browser", draftTest, database));
+    expect(
+      await acceptSamlLogin(
+        origin,
+        proof.state,
+        "browser",
+        signedFixture({
+          ...proof,
+          origin,
+          issuer: settings.issuer,
+          key: next.key,
+          subject: "changed",
+        }),
+        database,
+      ),
+    ).toEqual({ kind: "test" });
+    activateSaml(retirement, "admin", database);
+    database.run(`INSERT INTO app_users (id, username, password_hash, role, created_at, updated_at)
+      VALUES ('local', 'local', 'existing-password', 'operator', 'now', 'now')`);
+    linkSamlAccount("active", "local", null, "admin", database);
+    expect(
+      database.prepare("SELECT password_hash FROM app_users WHERE id = 'local'").get(),
+    ).toEqual({ password_hash: "existing-password" });
+    const stale = loginRequest(await startSamlLogin(origin, "browser", undefined, database));
+    disableSaml("admin", database);
+    expect(
+      await acceptSamlLogin(
+        origin,
+        stale.state,
+        "browser",
+        signedFixture({
+          ...stale,
+          origin,
+          issuer: settings.issuer,
+          key: next.key,
+          subject: "operator",
+        }),
+        database,
+      ),
+    ).toBeNull();
+    expect(() =>
+      saveSamlDraft(
+        { ...settings, certificates: [old.certificate + "\nextra material"] },
+        "admin",
+        database,
+      ),
+    ).toThrow("public signing certificate");
+  } finally {
+    if (previous === undefined) delete process.env.ORIGIN;
+    else process.env.ORIGIN = previous;
+  }
+});
+
+test("bounds login attempts independently of browser cookies", () => {
+  using database = new Database(":memory:");
+  authStore.applySchema(database);
+  for (let attempt = 0; attempt < 60; attempt++)
+    expect(permitSamlRequest("login", "192.0.2.1", database)).toBe(true);
+  expect(permitSamlRequest("login", "192.0.2.1", database)).toBe(false);
+  expect(permitSamlRequest("login", "192.0.2.2", database)).toBe(true);
+  expect(permitSamlRequest("callback", "192.0.2.1", database)).toBe(true);
+});
+
+test("refuses an auth v8 directory instead of opening it with changed SAML tables", () => {
+  using database = new Database(":memory:");
+  initializeSchema(database, [authStore]);
+  database.run("UPDATE app_schema_versions SET version = 8 WHERE domain = 'auth'");
+  expect(() => validateSchema(database, [authStore])).toThrow("fresh data directory");
 });

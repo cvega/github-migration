@@ -267,6 +267,7 @@ dashboard recovers interrupted work and prunes retained history.
 | `saml_account_links` | Administrator-linked SAML identities | Exact issuer, subject selector and subject matching |
 | `saml_login_transactions` | Single-use SAML request correlation | Stores browser and RelayState digests |
 | `saml_assertion_replays` | SAML assertion replay prevention | Stores assertion identifier digests until expiry |
+| `saml_request_limits` | Bounds anonymous SAML requests | Expiring counters keyed by address digest |
 | `dry_run_exports` | Temporary GitLab dry-run exporter cleanup checkpoints | Records the exact owned container and configured local archive storage before exporter submission. Removed after confirmed container and file cleanup |
 | `dry_run_results` | Completed batch readiness checks | Owner-scoped selections with admitted nonsecret launch options, route and repository observations including project share status, with private archive-derived mapping keys when available |
 | `migrations` | One row per repository migration, including the admitted membership digest for owned shared imports | Includes batch ID, source provider, native and GitHub checkpoints, state, pipeline step, configured target auth mode, request options, private GitLab role observations bound to the admitted GHES project and profile run, counts, timestamps, and pending background destination count observations |

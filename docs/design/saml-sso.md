@@ -173,7 +173,7 @@ as the live reference provider.
 
 ### Backend acceptance
 
-A fresh auth v8 data directory is required. The backend exposes a protected
+A fresh auth v9 data directory is required. The backend exposes a protected
 configuration and account-link API and SP sign-in, callback and metadata
 routes. Setup and sign-in affordances are a separate UI slice.
 

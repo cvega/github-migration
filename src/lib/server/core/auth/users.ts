@@ -296,9 +296,11 @@ export function setUserRole(
     const now = new Date();
     const result = database
       .prepare(
-        "UPDATE app_users SET role = ?, updated_at = ? WHERE id = ? AND (is_recovery = 0 OR ? = 1)",
+        `UPDATE app_users SET role = ?1, updated_at = ?2,
+           is_recovery = CASE WHEN ?1 = 'admin' THEN is_recovery ELSE 0 END
+         WHERE id = ?3 AND (is_recovery = 0 OR ?1 = 'admin' OR NOT EXISTS (SELECT 1 FROM saml_configurations))`,
       )
-      .run(role, now.toISOString(), userId, role === "admin" ? 1 : 0);
+      .run(role, now.toISOString(), userId);
     if (!result.changes)
       throw new Error("The local recovery administrator must remain an administrator.");
     revokeUserSessions(userId, now, database);
@@ -321,9 +323,11 @@ export function setUserActive(
     const now = new Date();
     const result = database
       .prepare(
-        "UPDATE app_users SET is_active = ?, updated_at = ? WHERE id = ? AND (is_recovery = 0 OR ? = 1)",
+        `UPDATE app_users SET is_active = ?1, updated_at = ?2,
+           is_recovery = CASE WHEN ?1 = 1 THEN is_recovery ELSE 0 END
+         WHERE id = ?3 AND (is_recovery = 0 OR ?1 = 1 OR NOT EXISTS (SELECT 1 FROM saml_configurations))`,
       )
-      .run(isActive ? 1 : 0, now.toISOString(), userId, isActive ? 1 : 0);
+      .run(isActive ? 1 : 0, now.toISOString(), userId);
     if (!result.changes) throw new Error("The local recovery administrator must remain active.");
     if (!isActive) revokeUserSessions(userId, now, database);
   })();

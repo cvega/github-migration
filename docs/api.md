@@ -144,11 +144,18 @@ canonical HTTPS origin. The browser endpoints are `/saml/login`,
 - `save` takes `settings` with `issuer`, `redirectUrl`, `certificates` (PEM
   signing certificates), and `subject` (either `{ nameIdFormat }` or
   `{ attribute }`). It returns the draft revision.
-- `link` takes an existing Toolkit `username` and the exact IdP `subject`.
-  It converts the account to SAML-only. Send `subject: null` to remove its
-  links and revoke sessions. The recovery administrator cannot be linked.
+- `link` takes a `slot` of `draft` or `active`, an existing Toolkit
+  `username`, and the exact IdP `subject`. Draft links apply on activation.
+  Active links convert the account to SAML-only immediately. Send
+  `subject: null` to remove the selected link. An active unlink revokes
+  sessions and the account remains SAML-only. The recovery administrator
+  cannot be linked.
 - `test` takes the linked user's Toolkit `username` and returns an IdP
   `location`. Follow it in the same browser that received the correlation
-  cookie. A successful draft test creates no Toolkit session.
+  cookie. A successful draft test creates no Toolkit session. The test
+  defaults to a signing certificate already trusted by active SSO when
+  available. Supply `signerFingerprint` as a colon-delimited SHA-256
+  certificate fingerprint to test a particular draft signer. To retire
+  a certificate, test the draft with a certificate that will remain trusted.
 - `activate` takes the successfully tested `revision`. `disable` removes
   active SAML configuration and revokes its sessions.
