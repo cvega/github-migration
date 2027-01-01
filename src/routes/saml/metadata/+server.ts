@@ -1,15 +1,14 @@
 import { samlHeaders } from "$lib/server/application/saml-browser";
-import { samlMetadata } from "$lib/server/core/auth/saml-login";
+import { samlServiceProviderMetadata } from "$lib/server/core/auth/saml-protocol";
+import { config } from "$lib/server/core/config";
 import type { RequestHandler } from "./$types";
 
 export const GET: RequestHandler = ({ locals, url }) => {
-  if (!locals.authEnabled) return new Response(null, { status: 404, headers: samlHeaders });
-  try {
-    const metadata = samlMetadata(url.origin);
-    return metadata
-      ? new Response(metadata, { headers: { ...samlHeaders, "Content-Type": "application/xml" } })
-      : new Response(null, { status: 404, headers: samlHeaders });
-  } catch {
-    return new Response("SAML metadata unavailable", { status: 503, headers: samlHeaders });
+  const origin = config.instance.samlOrigin();
+  if (!locals.authEnabled || !origin || origin !== url.origin) {
+    return new Response(null, { status: 404, headers: samlHeaders });
   }
+  return new Response(samlServiceProviderMetadata(origin), {
+    headers: { ...samlHeaders, "Content-Type": "application/xml; charset=utf-8" },
+  });
 };

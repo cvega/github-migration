@@ -50,7 +50,8 @@ the NameID format or attribute name. Activating a change to either invalidates
 affected links and revokes SAML sessions atomically. An administrator must
 explicitly rebind each affected account under the new selector. Draft links
 reviewed for the new selector can be activated with that revision. Show the
-impact before activation. Disablement revokes SAML sessions. Every activation
+impact before activation. Disablement revokes SAML sessions and retains the paused configuration and
+links. A same-identity restore uses a new tested draft. Every activation
 or disablement invalidates outstanding login transactions. Recheck the active
 revision and SSO state at session issuance.
 
@@ -173,7 +174,7 @@ as the live reference provider.
 
 ### Backend acceptance
 
-A fresh auth v9 data directory is required. The backend exposes a protected
+A fresh auth v10 data directory is required. The backend exposes a protected
 configuration and account-link API and SP sign-in, callback and metadata
 routes. Setup and sign-in affordances are a separate UI slice.
 

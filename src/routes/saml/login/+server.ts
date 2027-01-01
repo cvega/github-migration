@@ -11,15 +11,15 @@ export const GET: RequestHandler = async ({ locals, url, cookies, getClientAddre
       return new Response("Too many SAML requests", { status: 429, headers: samlHeaders });
     }
 
-    const location = await startSamlLogin(
+    const started = await startSamlLogin(
       url.origin,
       samlBrowser(cookies),
       undefined,
       undefined,
       clientAddress,
     );
-    return location
-      ? new Response(null, { status: 302, headers: { ...samlHeaders, Location: location } })
+    return started
+      ? new Response(null, { status: 302, headers: { ...samlHeaders, Location: started.location } })
       : new Response(null, { status: 404, headers: samlHeaders });
   } catch {
     return new Response("SAML sign-in unavailable", { status: 503, headers: samlHeaders });

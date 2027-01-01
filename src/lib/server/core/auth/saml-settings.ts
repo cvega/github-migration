@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { createHash, X509Certificate } from "node:crypto";
 import { z } from "zod";
 import { config } from "$lib/server/core/config";
-import { getDb, queryOne } from "$lib/server/core/db";
+import { getDb, queryAll, queryOne, storedNumber } from "$lib/server/core/db";
 import { recordAuditEvent } from "./audit";
 import { revokeUserSessions } from "./sessions";
 
@@ -23,12 +23,20 @@ export const samlSettings = z.object({
 
 type Settings = z.output<typeof samlSettings>;
 export type SamlSlot = "draft" | "active";
+type ConfigurationSlot = SamlSlot | "disabled";
+export class SamlConflict extends Error {
+  constructor(
+    readonly code: "stale_revision" | "stale_link" | "draft_links_reset" | "duplicate_subject",
+  ) {
+    super(code);
+  }
+}
 
 export function samlDigest(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function canonicalOrigin(): string {
+function canonicalSamlOrigin(): string {
   const origin = config.instance.samlOrigin();
   if (!origin) throw new Error("SAML requires a canonical HTTPS ORIGIN.");
   return origin;
@@ -39,23 +47,31 @@ const configurationRow = z.object({
   origin: z.string(),
   settings: z.string(),
   tested_signer: z.string().nullable(),
+  tested_at: z.string().nullable(),
+  links_version: storedNumber,
 });
 
-export function samlConfiguration(slot: SamlSlot, database: Database = getDb()) {
+export function samlConfiguration(
+  slot: ConfigurationSlot,
+  database: Database = getDb(),
+  includeDifferentOrigin = false,
+) {
   const row = queryOne(
     database.prepare(
-      "SELECT revision, origin, settings, tested_signer FROM saml_configurations WHERE slot = ?",
+      "SELECT revision, origin, settings, tested_signer, tested_at, links_version FROM saml_configurations WHERE slot = ?",
     ),
     configurationRow,
     slot,
   );
-  if (!row || row.origin !== canonicalOrigin()) return null;
+  if (!row || (!includeDifferentOrigin && row.origin !== config.instance.samlOrigin())) return null;
   const settings = samlSettings.parse(JSON.parse(row.settings));
   return {
     ...settings,
     revision: row.revision,
     origin: row.origin,
     testedSigner: row.tested_signer,
+    testedAt: row.tested_at,
+    linksVersion: row.links_version,
     identityScope: scope(settings),
   };
 }
@@ -64,7 +80,7 @@ function scope(settings: Settings): string {
   return samlDigest(JSON.stringify([settings.issuer, settings.subject]));
 }
 
-function publicCertificate(pem: string): string {
+export function publicSamlCertificate(pem: string): string {
   if (!/^-----BEGIN CERTIFICATE-----[\sA-Za-z0-9+/=]+-----END CERTIFICATE-----$/.test(pem.trim())) {
     throw new Error("Expected one public signing certificate per entry.");
   }
@@ -87,37 +103,89 @@ export function samlTestCertificate(
   return selected;
 }
 
-export function saveSamlDraft(settings: Settings, actor: string, database: Database = getDb()) {
-  const origin = canonicalOrigin();
-  const certificates = [...new Set(settings.certificates.map(publicCertificate))];
+const setupRevisionRow = z.object({
+  slot: z.string(),
+  revision: z.string(),
+  links_version: storedNumber,
+  tested_signer: z.string().nullable(),
+  tested_at: z.string().nullable(),
+});
+
+export function samlSetupToken(database: Database): string {
+  return samlDigest(
+    JSON.stringify(
+      queryAll(
+        database.prepare(
+          "SELECT slot, revision, links_version, tested_signer, tested_at FROM saml_configurations ORDER BY slot",
+        ),
+        setupRevisionRow,
+      ),
+    ),
+  );
+}
+
+export function saveSamlDraft(
+  settings: Settings,
+  actor: string,
+  expected: { setupToken: string; confirmLinkReset?: boolean },
+  database: Database = getDb(),
+) {
+  const origin = canonicalSamlOrigin();
+  const certificates = [...new Set(settings.certificates.map(publicSamlCertificate))];
   const revision = crypto.randomUUID();
   database
     .transaction(() => {
-      const active = samlConfiguration("active", database);
+      if (samlSetupToken(database) !== expected.setupToken)
+        throw new SamlConflict("stale_revision");
+      const draft = samlConfiguration("draft", database, true);
+      const previous =
+        samlConfiguration("active", database, true) ??
+        samlConfiguration("disabled", database, true);
+      if (
+        draft &&
+        draft.identityScope !== scope(settings) &&
+        !expected.confirmLinkReset &&
+        database
+          .prepare("SELECT 1 FROM saml_account_links WHERE revision = ? LIMIT 1")
+          .get(draft.revision)
+      ) {
+        throw new SamlConflict("draft_links_reset");
+      }
       database
         .prepare(`UPDATE app_users SET is_recovery = 1 WHERE id = ? AND role = 'admin'
       AND is_active = 1 AND password_hash IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM app_users WHERE is_recovery = 1 AND is_active = 1)`)
         .run(actor);
       database
-        .prepare(`DELETE FROM saml_account_links WHERE revision IN
-      (SELECT revision FROM saml_configurations WHERE slot = 'draft')`)
-        .run();
-      database
         .prepare(`INSERT INTO saml_configurations (slot, revision, origin, settings)
       VALUES ('draft', ?, ?, ?) ON CONFLICT (slot) DO UPDATE SET revision = excluded.revision,
-      origin = excluded.origin, settings = excluded.settings, tested_signer = NULL`)
+      origin = excluded.origin, settings = excluded.settings, tested_signer = NULL, tested_at = NULL, links_version = 0`)
         .run(revision, origin, JSON.stringify({ ...settings, certificates }));
-      if (active?.identityScope === scope(settings)) {
-        database
-          .prepare(`INSERT INTO saml_account_links (user_id, revision, subject)
-        SELECT user_id, ?, subject FROM saml_account_links WHERE revision = ?`)
-          .run(revision, active.revision);
-      }
+      carryDraftLinks(database, revision, scope(settings), draft, previous);
       recordAuditEvent({ actorUserId: actor, action: "auth.saml.draft_saved" }, database);
     })
     .immediate();
   return revision;
+}
+
+function carryDraftLinks(
+  database: Database,
+  revision: string,
+  identityScope: string,
+  draft: ReturnType<typeof samlConfiguration>,
+  previous: ReturnType<typeof samlConfiguration>,
+) {
+  const source = draft?.identityScope === identityScope ? draft : previous;
+  if (source?.identityScope === identityScope) {
+    database
+      .prepare(`INSERT INTO saml_account_links (user_id, revision, subject)
+      SELECT user_id, ?, subject FROM saml_account_links WHERE revision = ?`)
+      .run(revision, source.revision);
+  }
+  if (draft) {
+    database.prepare("DELETE FROM saml_account_links WHERE revision = ?").run(draft.revision);
+    database.prepare("DELETE FROM saml_login_transactions WHERE revision = ?").run(draft.revision);
+  }
 }
 
 function convertSamlAccount(database: Database, userId: string) {
@@ -127,6 +195,17 @@ function convertSamlAccount(database: Database, userId: string) {
     WHERE id = ? AND is_recovery = 0`)
     .run(now.toISOString(), userId);
   revokeUserSessions(userId, now, database);
+}
+
+export function samlLink(database: Database, revision: string, userId: string): string | null {
+  return (
+    queryOne(
+      database.prepare("SELECT subject FROM saml_account_links WHERE revision = ? AND user_id = ?"),
+      z.object({ subject: z.string() }),
+      revision,
+      userId,
+    )?.subject ?? null
+  );
 }
 
 function writeLink(
@@ -142,6 +221,10 @@ function writeLink(
         .run(userId, revision).changes === 1
     );
   }
+  const other = database
+    .prepare("SELECT 1 FROM saml_account_links WHERE revision = ? AND subject = ? AND user_id <> ?")
+    .get(revision, subject, userId);
+  if (other) throw new SamlConflict("duplicate_subject");
   database
     .prepare(`INSERT INTO saml_account_links (user_id, revision, subject)
     VALUES (?, ?, ?) ON CONFLICT (user_id, revision) DO UPDATE SET subject = excluded.subject`)
@@ -154,11 +237,15 @@ export function linkSamlAccount(
   userId: string,
   subject: string | null,
   actor: string,
+  expected: { revision: string; subject: string | null },
   database: Database = getDb(),
 ) {
   database
     .transaction(() => {
       const settings = samlConfiguration(slot, database);
+      if (settings?.revision !== expected.revision) throw new SamlConflict("stale_revision");
+      if (samlLink(database, settings.revision, userId) !== expected.subject)
+        throw new SamlConflict("stale_link");
       const account = queryOne(
         database.prepare("SELECT id FROM app_users WHERE id = ? AND is_recovery = 0"),
         z.object({ id: z.string() }),
@@ -166,6 +253,12 @@ export function linkSamlAccount(
       );
       if (!settings || !account) throw new Error("Account is ineligible for SAML linking.");
       if (!writeLink(database, settings.revision, userId, subject)) return;
+      if (slot === "active")
+        database
+          .prepare(
+            "UPDATE saml_configurations SET links_version = links_version + 1 WHERE slot = 'active'",
+          )
+          .run();
       if (slot === "active") {
         if (subject === null) revokeUserSessions(userId, new Date(), database);
         else convertSamlAccount(database, userId);
@@ -178,7 +271,9 @@ export function linkSamlAccount(
         }
       }
       database
-        .prepare("UPDATE saml_configurations SET tested_signer = NULL WHERE slot = 'draft'")
+        .prepare(
+          "UPDATE saml_configurations SET tested_signer = NULL, tested_at = NULL, links_version = links_version + 1 WHERE slot = 'draft'",
+        )
         .run();
       database
         .prepare(`DELETE FROM saml_login_transactions WHERE revision IN
@@ -204,15 +299,18 @@ function revokeSamlSessions(database: Database) {
     .run(new Date().toISOString());
 }
 
-export function activateSaml(revision: string, actor: string, database: Database = getDb()) {
+export function activateSaml(
+  revision: string,
+  linksVersion: number,
+  actor: string,
+  database: Database = getDb(),
+) {
   database
     .transaction(() => {
       const draft = samlConfiguration("draft", database);
-      if (
-        !draft ||
-        draft.revision !== revision ||
-        !draft.certificates.some((pem) => draft.testedSigner === samlDigest(pem))
-      )
+      if (draft?.revision !== revision || draft.linksVersion !== linksVersion)
+        throw new SamlConflict("stale_revision");
+      if (!draft.certificates.some((pem) => draft.testedSigner === samlDigest(pem)))
         throw new Error("Test this draft before activation.");
       const recovery = queryOne(
         database.prepare(
@@ -221,7 +319,9 @@ export function activateSaml(revision: string, actor: string, database: Database
         z.object({ id: z.string() }),
       );
       if (!recovery) throw new Error("An active local recovery administrator is required.");
-      database.prepare("DELETE FROM saml_configurations WHERE slot = 'active'").run();
+      database
+        .prepare("DELETE FROM saml_configurations WHERE slot IN ('active', 'disabled')")
+        .run();
       database.prepare("UPDATE saml_configurations SET slot = 'active' WHERE slot = 'draft'").run();
       database.prepare("DELETE FROM saml_account_links WHERE revision <> ?").run(draft.revision);
       database
@@ -238,14 +338,19 @@ export function activateSaml(revision: string, actor: string, database: Database
     .immediate();
 }
 
-export function disableSaml(actor: string, database: Database = getDb()) {
+export function disableSaml(revision: string, actor: string, database: Database = getDb()) {
   database
     .transaction(() => {
+      const active = samlConfiguration("active", database, true);
+      if (active?.revision !== revision) throw new SamlConflict("stale_revision");
       database
-        .prepare(`DELETE FROM saml_account_links WHERE revision IN
-        (SELECT revision FROM saml_configurations WHERE slot = 'active')`)
+        .prepare("UPDATE saml_configurations SET slot = 'disabled' WHERE slot = 'active'")
         .run();
-      database.prepare("DELETE FROM saml_configurations WHERE slot = 'active'").run();
+      database
+        .prepare(
+          "UPDATE saml_configurations SET tested_signer = NULL, tested_at = NULL, links_version = links_version + 1 WHERE slot = 'draft'",
+        )
+        .run();
       revokeSamlSessions(database);
       recordAuditEvent({ actorUserId: actor, action: "auth.saml.disabled" }, database);
     })

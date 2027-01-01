@@ -72,6 +72,11 @@ export const AUTH_DURABLE_TABLES = [
     purpose: "Bounds anonymous SAML requests",
     notes: "Expiring counters keyed by address digest",
   },
+  {
+    name: "saml_test_attempts",
+    purpose: "Administrator-visible SAML draft test results",
+    notes: "Bounded, actor-scoped outcomes with no assertion data",
+  },
 ] as const satisfies readonly DurableTableContract[];
 
 const AUTH_DDL = `
@@ -103,11 +108,13 @@ const AUTH_DDL = `
   CREATE INDEX IF NOT EXISTS idx_app_sessions_expiry ON app_sessions(expires_at);
 
   CREATE TABLE IF NOT EXISTS saml_configurations (
-    slot TEXT PRIMARY KEY CHECK (slot IN ('draft', 'active')),
+    slot TEXT PRIMARY KEY CHECK (slot IN ('draft', 'active', 'disabled')),
     revision TEXT NOT NULL,
     origin TEXT NOT NULL,
     settings TEXT NOT NULL,
-    tested_signer TEXT
+    tested_signer TEXT,
+    tested_at TEXT,
+    links_version INTEGER NOT NULL DEFAULT 0
   );
   CREATE TABLE IF NOT EXISTS saml_account_links (
     user_id TEXT NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
@@ -123,12 +130,29 @@ const AUTH_DDL = `
     request_id TEXT NOT NULL UNIQUE,
     request_value TEXT NOT NULL,
     revision TEXT NOT NULL,
+    test_id TEXT,
+    links_version INTEGER NOT NULL,
     test_actor_id TEXT REFERENCES app_users(id) ON DELETE CASCADE,
     test_session_hash TEXT,
     test_signer TEXT,
     test_user_id TEXT REFERENCES app_users(id) ON DELETE CASCADE,
     expires_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS saml_test_attempts (
+    id TEXT PRIMARY KEY,
+    state_hash TEXT NOT NULL UNIQUE,
+    browser_hash TEXT NOT NULL,
+    actor_id TEXT NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+    username TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    links_version INTEGER NOT NULL,
+    signer_fingerprint TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'passed', 'failed')),
+    expires_at INTEGER NOT NULL,
+    finished_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_saml_test_expiry ON saml_test_attempts(expires_at);
+
   CREATE TABLE IF NOT EXISTS saml_request_limits (
     bucket TEXT PRIMARY KEY,
     expires_at INTEGER NOT NULL,
@@ -214,7 +238,7 @@ const AUTH_DDL = `
 
 export const authStore: DomainStore = {
   domain: "auth",
-  version: 9,
+  version: 10,
   tables: AUTH_DURABLE_TABLES,
   applySchema(db) {
     db.transaction(() => db.run(AUTH_DDL)).immediate();

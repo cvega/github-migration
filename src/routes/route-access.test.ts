@@ -23,7 +23,7 @@ const routes: Record<string, Record<string, Access>> = {
     "actions.reset": "admin",
     "actions.revoke": "admin",
   },
-  "api/admin/saml/+server.ts": { POST: "admin" },
+  "api/admin/saml/+server.ts": { GET: "admin", POST: "admin" },
   "saml/acs/+server.ts": { POST: "public" },
   "saml/login/+server.ts": { GET: "public" },
   "saml/metadata/+server.ts": { GET: "public" },

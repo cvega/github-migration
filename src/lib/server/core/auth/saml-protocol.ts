@@ -1,11 +1,31 @@
 import { X509Certificate } from "node:crypto";
-import { type CacheProvider, type Profile, SAML, ValidateInResponseTo } from "@node-saml/node-saml";
+import {
+  type CacheProvider,
+  generateServiceProviderMetadata,
+  type Profile,
+  SAML,
+  ValidateInResponseTo,
+} from "@node-saml/node-saml";
 import { DOMParser } from "@xmldom/xmldom";
 import { z } from "zod";
 
 const SAML_CALLBACK_PATH = "/saml/acs";
 const SAML_METADATA_PATH = "/saml/metadata";
 export const SAML_REQUEST_LIFETIME_MS = 5 * 60 * 1000;
+
+export function samlServiceProvider(origin: string) {
+  return { entityId: origin + SAML_METADATA_PATH, acsUrl: origin + SAML_CALLBACK_PATH };
+}
+
+export function samlServiceProviderMetadata(origin: string): string {
+  const { entityId, acsUrl } = samlServiceProvider(origin);
+  return generateServiceProviderMetadata({
+    issuer: entityId,
+    callbackUrl: acsUrl,
+    identifierFormat: null,
+    wantAssertionsSigned: false,
+  });
+}
 
 export type SubjectSelector = { nameIdFormat: string } | { attribute: string };
 

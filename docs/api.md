@@ -14,6 +14,7 @@ cancel and restart also require ownership and current migration permission.
 
 | Method | Path | Purpose |
 |---|---|---|
+| `GET` | `/api/admin/saml` | Read setup, optional account link, or administrator-owned draft test status |
 | `POST` | `/api/admin/saml` | Authenticated HTTPS administrator operations for SAML trust and account links |
 | `GET` | `/api/health` | Public process liveness probe |
 | `GET` | `/api/ready` | Public readiness probe (503 when unavailable) |
@@ -137,25 +138,37 @@ after pruning or a restart. A scrape can miss a short-lived migration state.
 
 ### SAML configuration
 
-Send JSON to `POST /api/admin/saml` as an authenticated administrator on the
-canonical HTTPS origin. The browser endpoints are `/saml/login`,
-`/saml/acs`, and `/saml/metadata`.
+An authenticated administrator can read setup using `GET /api/admin/saml`.
+Add `?username=<toolkit-user>` for that account's links or
+`?attempt=<id>` for a test started by the current administrator. Test
+outcomes are pending, passed, failed, expired, or superseded. Results
+expire after 24 hours. SP metadata is available at the canonical HTTPS
+`/saml/metadata` when dashboard authentication is enabled.
 
-- `save` takes `settings` with `issuer`, `redirectUrl`, `certificates` (PEM
-  signing certificates), and `subject` (either `{ nameIdFormat }` or
-  `{ attribute }`). It returns the draft revision.
-- `link` takes a `slot` of `draft` or `active`, an existing Toolkit
-  `username`, and the exact IdP `subject`. Draft links apply on activation.
-  Active links convert the account to SAML-only immediately. Send
-  `subject: null` to remove the selected link. An active unlink revokes
-  sessions and the account remains SAML-only. The recovery administrator
-  cannot be linked.
-- `test` takes the linked user's Toolkit `username` and returns an IdP
-  `location`. Follow it in the same browser that received the correlation
-  cookie. A successful draft test creates no Toolkit session. The test
-  defaults to a signing certificate already trusted by active SSO when
-  available. Supply `signerFingerprint` as a colon-delimited SHA-256
-  certificate fingerprint to test a particular draft signer. To retire
-  a certificate, test the draft with a certificate that will remain trusted.
-- `activate` takes the successfully tested `revision`. `disable` removes
-  active SAML configuration and revokes its sessions.
+Send JSON to `POST /api/admin/saml` on the canonical HTTPS origin.
+
+- `previewMetadata` takes uploaded XML in `xml` and returns eligible Redirect
+  endpoints and signing certificates for manual selection. It changes no settings.
+- `save` takes `settings` with `issuer`, `redirectUrl`, public PEM
+  `certificates`, and `subject` (either `{ nameIdFormat }` or
+  `{ attribute }`). Include the `setupToken` from the setup read, even when no draft currently
+  exists. A same-identity save preserves draft links. An issuer or selector
+  change that removes links requires `confirmLinkReset: true`.
+- `link` takes `slot`, `revision`, `username`, `expectedSubject`, and the
+  new exact `subject`. Use null for an absent or removed link. Draft links
+  apply on activation. Active links convert the account to SAML-only.
+- `test` takes `revision`, `linksVersion`, `username`, and an optional
+  colon-delimited SHA-256 `signerFingerprint`. It returns `location` and
+  `attemptId`. Follow the IdP URL in the same browser that received the
+  correlation cookie. The callback returns the tab to
+  `/setup?samlTest=<attemptId>` without creating a session.
+- `activate` takes the successfully tested `revision` and `linksVersion`.
+  `disable` takes the active `revision`, pauses SAML sign-in and revokes its
+  sessions. Disabled settings and links remain available for a same-identity
+  restore through a new tested draft. An ordinary failed SAML callback
+  redirects to `/login?saml=failed`.
+
+A `409` conflict supplies a safe code for a stale revision, stale link,
+duplicate subject or required link-reset confirmation. Invalid request
+fields are returned by name with `400`. Provider payloads are never
+included in error responses.

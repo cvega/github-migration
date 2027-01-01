@@ -1,5 +1,6 @@
 import { fail, redirect } from "@sveltejs/kit";
 import { recordAuditEvent } from "$lib/server/core/auth/audit";
+import { publicSamlState } from "$lib/server/core/auth/saml-setup";
 import { SESSION_COOKIE, SESSION_MAX_AGE } from "$lib/server/core/auth/sessions";
 import { LOGIN_WINDOW_SECONDS, verifyLoginAttempt } from "$lib/server/core/auth/throttle";
 import {
@@ -9,12 +10,15 @@ import {
 } from "$lib/server/core/auth/users";
 import type { Actions, PageServerLoad } from "./$types";
 
-export const load: PageServerLoad = async ({ locals }) => {
+export const load: PageServerLoad = async ({ locals, url }) => {
   if (!locals.authEnabled) redirect(302, "/");
   if (locals.user) {
     redirect(302, locals.user.mustChangePassword ? "/account/password" : "/");
   }
-  return {};
+  return {
+    saml: publicSamlState(url.origin),
+    samlFailed: url.searchParams.get("saml") === "failed",
+  };
 };
 
 export const actions = {
