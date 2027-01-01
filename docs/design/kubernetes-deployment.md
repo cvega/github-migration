@@ -21,8 +21,9 @@ The base installation supports profiling, repository analysis, mapping, and
 migration routes that run without a Docker exporter. Before enabling any route
 in the chart, verify the actual executor and admission behavior against the
 [route matrix](../route-matrix.md). An exporter-dependent route must report its
-missing runtime before launch, including during dry run, with an actionable
-message. The Kubernetes release guide will list the verified routes explicitly.
+missing runtime before launch with an actionable message. Use the same
+capability in the UI, dry-run and launch admission, queued dispatch and
+recovery. A hidden option alone does not prevent direct API submission. The Kubernetes release guide will list the verified routes explicitly.
 
 ## Deployment profiles and image families
 
@@ -62,7 +63,9 @@ the same acceptance criteria. Add and qualify those families when requested.
 Run one dashboard and one analyzer as separate containers in the same
 single-replica StatefulSet pod. Both mount the same persistent `/data` claim.
 Use a CSI StorageClass with reliable POSIX file locking for SQLite and its WAL.
-Require `ReadWriteOncePod` and qualify the storage driver in acceptance testing.
+Before the pilot, demonstrate `ReadWriteOncePod` on the actual CSI driver
+and StorageClass, including reattachment after pod replacement. If the driver
+cannot enforce it, select another class before proceeding.
 A regular `ReadWriteOnce` claim can be mounted by more than one pod on the same
 node. Retain the claim across chart uninstall and document the storage class
 reclaim policy. [Kubernetes persistent volumes](https://kubernetes.io/docs/concepts/storage/persistent-volumes/)
@@ -89,15 +92,27 @@ including the cross-site callback and the hostname in SP metadata.
   The base pod runs without a host runtime socket, privileged containers, or a
   Kubernetes API token. Document the required DNS and outbound HTTPS and SSH
   access for the enabled routes.
+- Require stable numeric ownership of persistent data across both image
+  families and restores. Current images start with a root entrypoint to set
+  ownership before switching to the application user. Qualify non-root startup
+  with volumes provisioned for the expected UID and GID before offering a
+  Restricted namespace. Test the actual security context, volume permissions,
+  and namespace admission policy on both image families before the pilot.
 - Use dashboard startup, liveness, and readiness probes. Liveness uses
   `/api/health`; startup and readiness use `/api/ready` with a startup budget
   tested against schema initialization and recovery. Use the analyzer's existing
   loopback progress check as an exec probe. Validate its probe budget against
   long-running analysis.
-- Make image and configuration changes deliberate maintenance operations. Stop
-  admission, drain active work and resolve uncertain writes before replacing
-  the pod. Test `SIGTERM` against the pod grace period. If the pod is killed,
-  existing recovery rules apply and uncertain work remains held for review.
+- Use the StatefulSet's manual replacement strategy so a template edit cannot
+  replace the live pod. Before changing images or configuration, block normal
+  client access through ingress and the internal Service, including established
+  connections. Keep only a restricted admin path for drain observation and
+  reconciliation. Verify from external and in-cluster clients that job admission
+  is closed. Drain active work and resolve uncertain writes, close the admin
+  path, scale to zero, and verify both containers have stopped before taking the
+  snapshot or modifying claims. Start the candidate with client traffic still
+  blocked and reopen it only after checks pass. Test `SIGTERM` against the pod
+  grace period. Existing recovery rules hold uncertain work after a forced stop.
   Never force-delete a pod to bypass storage fencing.
 - Back up the quiesced SQLite and archive volumes together, off the live
   volumes. Restore to fresh claims and verify them before reopening traffic.
@@ -135,7 +150,8 @@ lifecycle design before it is shipped in the chart.
    Interrupt a migration at a remote-write boundary and verify recovery does
    not duplicate the submission.
 4. Verify clean shutdown, backup and restore to fresh claims, and maintenance
-   upgrade with a schema mismatch. Verify the data claim survives uninstall.
+   upgrade with a schema mismatch. Induce an upgrade failure and keep client
+   access blocked until the matching images and restored claims pass checks. Verify the data claim survives uninstall.
 5. Verify SP-initiated SAML login through ingress and local recovery sign-in.
    Run the storage and restart tests on a customer-representative cluster
    before calling the chart production-ready.
