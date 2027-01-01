@@ -11,6 +11,7 @@ import {
 import { targetConnections } from "$lib/server/application/self-service/target-catalog";
 import { recordAuditEvent } from "$lib/server/core/auth/audit";
 import { requireAdmin } from "$lib/server/core/auth/authorization";
+import { readSamlSetup } from "$lib/server/core/auth/saml-setup";
 import { revokeUserSessions } from "$lib/server/core/auth/sessions";
 import {
   findUserById,
@@ -38,8 +39,18 @@ export const load = (({ locals, params, url }) => {
               p.namespace === g.namespace,
           ),
         ) ?? profiles[0]);
+  const saml = readSamlSetup(user.username);
   return {
     currentUser,
+    saml: {
+      available: !!saml.serviceProvider,
+      activeRevision: saml.active?.revision ?? null,
+      activeIssuer: (saml.active ?? saml.disabled)?.issuer ?? null,
+      disabled: !saml.active && !!saml.disabled,
+      draftRevision: saml.draft?.revision ?? null,
+      draftIssuer: saml.draft?.issuer ?? null,
+      account: saml.account,
+    },
     user,
     grants,
     profiles,

@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { X509Certificate } from "node:crypto";
 import { z } from "zod";
+import type { SamlAttempt } from "$lib/saml-ui";
 import { getDb, queryOne, storedNumber } from "$lib/server/core/db";
 import { samlConfiguration } from "./saml-settings";
 
@@ -77,7 +78,11 @@ export function finishSamlAttempt(database: Database, id: string, status: "passe
   );
 }
 
-export function readSamlAttempt(id: string, actorId: string, database: Database = getDb()) {
+export function readSamlAttempt(
+  id: string,
+  actorId: string,
+  database: Database = getDb(),
+): SamlAttempt | null {
   const row = queryOne(
     database.prepare(`SELECT username, revision, links_version, signer_fingerprint,
     status, expires_at, finished_at FROM saml_test_attempts WHERE id = ? AND actor_id = ? AND expires_at > ?`),

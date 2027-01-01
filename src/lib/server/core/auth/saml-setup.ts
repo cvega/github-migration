@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { X509Certificate } from "node:crypto";
 import { z } from "zod";
+import type { SamlConfiguration, SamlSetupData } from "$lib/saml-ui";
 import { config } from "$lib/server/core/config";
 import {
   countRow,
@@ -13,7 +14,9 @@ import {
 import { samlServiceProvider } from "./saml-protocol";
 import { samlConfiguration, samlDigest, samlLink, samlSetupToken } from "./saml-settings";
 
-function displayConfiguration(configuration: ReturnType<typeof samlConfiguration>) {
+function displayConfiguration(
+  configuration: ReturnType<typeof samlConfiguration>,
+): SamlConfiguration | null {
   if (!configuration) return null;
   const { origin, revision, issuer, redirectUrl, subject, linksVersion, testedAt, testedSigner } =
     configuration;
@@ -61,7 +64,10 @@ function setupAccount(
   };
 }
 
-export function readSamlSetup(username: string | null, database: Database = getDb()) {
+export function readSamlSetup(
+  username: string | null,
+  database: Database = getDb(),
+): SamlSetupData {
   return database.transaction(() => readSetupSnapshot(username, database))();
 }
 
