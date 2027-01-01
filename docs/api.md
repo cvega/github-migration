@@ -14,6 +14,7 @@ cancel and restart also require ownership and current migration permission.
 
 | Method | Path | Purpose |
 |---|---|---|
+| `POST` | `/api/admin/saml` | Authenticated HTTPS administrator operations for SAML trust and account links |
 | `GET` | `/api/health` | Public process liveness probe |
 | `GET` | `/api/ready` | Public readiness probe (503 when unavailable) |
 | `GET` | `/api/metrics` | Bearer-token Prometheus migration metrics |
@@ -132,3 +133,22 @@ organization names, URLs, and failure messages are not labels.
 
 Counts and duration sums describe retained rows at scrape time. They can decrease
 after pruning or a restart. A scrape can miss a short-lived migration state.
+
+
+### SAML configuration
+
+Send JSON to `POST /api/admin/saml` as an authenticated administrator on the
+canonical HTTPS origin. The browser endpoints are `/saml/login`,
+`/saml/acs`, and `/saml/metadata`.
+
+- `save` takes `settings` with `issuer`, `redirectUrl`, `certificates` (PEM
+  signing certificates), and `subject` (either `{ nameIdFormat }` or
+  `{ attribute }`). It returns the draft revision.
+- `link` takes an existing Toolkit `username` and the exact IdP `subject`.
+  It converts the account to SAML-only. Send `subject: null` to remove its
+  links and revoke sessions. The recovery administrator cannot be linked.
+- `test` takes the linked user's Toolkit `username` and returns an IdP
+  `location`. Follow it in the same browser that received the correlation
+  cookie. A successful draft test creates no Toolkit session.
+- `activate` takes the successfully tested `revision`. `disable` removes
+  active SAML configuration and revokes its sessions.

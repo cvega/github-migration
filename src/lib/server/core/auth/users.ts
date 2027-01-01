@@ -32,7 +32,7 @@ const userRow = z
     id: z.string(),
     username: z.string(),
     display_name: z.string().nullable(),
-    password_hash: z.string(),
+    password_hash: z.string().nullable(),
     role: z.enum(USER_ROLES),
     is_active: storedNumber,
     must_change_password: storedNumber,
@@ -114,7 +114,7 @@ export async function signInWithPassword(
 ): Promise<{ token: string; mustChangePassword: boolean } | null> {
   const user = findUserByUsername(username, database);
   const valid = await verifyPasswordOrDummy(password, user?.passwordHash ?? null);
-  if (!valid || !user?.isActive) return null;
+  if (!valid || !user?.isActive || !user.passwordHash) return null;
 
   const upgradedHash = passwordHashNeedsUpgrade(user.passwordHash)
     ? await hashPassword(password)
@@ -128,6 +128,7 @@ export async function signInWithPassword(
          SET updated_at = CASE WHEN ?1 IS NULL THEN updated_at ELSE ?2 END,
              password_hash = COALESCE(?1, password_hash), last_login_at = ?2
          WHERE id = ?3 AND password_hash = ?4 AND is_active = 1
+           AND (is_recovery = 1 OR NOT EXISTS (SELECT 1 FROM saml_configurations WHERE slot = 'active'))
          RETURNING must_change_password`,
       ),
       passwordChangeFlagRow,
@@ -153,6 +154,7 @@ export interface CreateUserInput {
   role: UserRole;
   password?: string;
   mustChangePassword?: boolean;
+  recovery?: boolean;
 }
 
 export async function createUser(
@@ -179,10 +181,20 @@ export async function createUser(
     .prepare(
       `INSERT INTO app_users
        (id, username, display_name, password_hash, role, is_active,
-        must_change_password, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+        must_change_password, created_at, updated_at, is_recovery)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
     )
-    .run(id, username, displayName, passwordHash, input.role, mustChangePassword ? 1 : 0, now, now);
+    .run(
+      id,
+      username,
+      displayName,
+      passwordHash,
+      input.role,
+      mustChangePassword ? 1 : 0,
+      now,
+      now,
+      input.recovery ? 1 : 0,
+    );
   const user = findUserById(id, database);
   if (!user) throw new Error("Created user could not be loaded");
   return { user, temporaryPassword };
@@ -196,7 +208,11 @@ export async function changeOwnPassword(
   database: Database = getDb(),
 ): Promise<string | null> {
   const user = findStoredUserById(userId, database);
-  if (!user?.isActive || !(await verifyPasswordOrDummy(currentPassword, user.passwordHash))) {
+  if (
+    !user?.isActive ||
+    !user.passwordHash ||
+    !(await verifyPasswordOrDummy(currentPassword, user.passwordHash))
+  ) {
     return null;
   }
   const passwordError = passwordPolicyError(newPassword);
@@ -210,6 +226,7 @@ export async function changeOwnPassword(
           `UPDATE app_users
          SET password_hash = ?1, must_change_password = 0, updated_at = ?2
          WHERE id = ?3 AND password_hash = ?4 AND is_active = 1
+           AND (is_recovery = 1 OR NOT EXISTS (SELECT 1 FROM saml_configurations WHERE slot = 'active'))
            AND EXISTS (
              SELECT 1 FROM app_sessions
              WHERE token_hash = ?5 AND user_id = ?3
@@ -234,13 +251,14 @@ export async function resetUserPassword(
   const passwordHash = await hashPassword(temporaryPassword);
   const now = new Date();
   database.transaction(() => {
-    database
+    const result = database
       .prepare(
         `UPDATE app_users
          SET password_hash = ?, must_change_password = 1, updated_at = ?
-         WHERE id = ?`,
+         WHERE id = ? AND password_hash IS NOT NULL`,
       )
       .run(passwordHash, now.toISOString(), userId);
+    if (!result.changes) throw new Error("Federated accounts cannot reset local passwords.");
     revokeUserSessions(userId, now, database);
   })();
   return temporaryPassword;
@@ -276,9 +294,13 @@ export function setUserRole(
       throw new Error("At least one active administrator is required.");
     }
     const now = new Date();
-    database
-      .prepare("UPDATE app_users SET role = ?, updated_at = ? WHERE id = ?")
-      .run(role, now.toISOString(), userId);
+    const result = database
+      .prepare(
+        "UPDATE app_users SET role = ?, updated_at = ? WHERE id = ? AND (is_recovery = 0 OR ? = 1)",
+      )
+      .run(role, now.toISOString(), userId, role === "admin" ? 1 : 0);
+    if (!result.changes)
+      throw new Error("The local recovery administrator must remain an administrator.");
     revokeUserSessions(userId, now, database);
   })();
 }
@@ -297,9 +319,12 @@ export function setUserActive(
       throw new Error("At least one active administrator is required.");
     }
     const now = new Date();
-    database
-      .prepare("UPDATE app_users SET is_active = ?, updated_at = ? WHERE id = ?")
-      .run(isActive ? 1 : 0, now.toISOString(), userId);
+    const result = database
+      .prepare(
+        "UPDATE app_users SET is_active = ?, updated_at = ? WHERE id = ? AND (is_recovery = 0 OR ? = 1)",
+      )
+      .run(isActive ? 1 : 0, now.toISOString(), userId, isActive ? 1 : 0);
+    if (!result.changes) throw new Error("The local recovery administrator must remain active.");
     if (!isActive) revokeUserSessions(userId, now, database);
   })();
 }

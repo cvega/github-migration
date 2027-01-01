@@ -12,7 +12,8 @@ export default defineConfig(({ command, isPreview }) => ({
       preprocess: vitePreprocess(),
       adapter: adapter({ out: "build", precompress: true }),
       version: { pollInterval: 0 },
-      // Keep form origin protection enabled; JSON APIs enforce it in the request handler.
+      // The request handler enforces form origin protection and exempts only the SAML ACS.
+      csrf: { trustedOrigins: ["*"] },
       csp: {
         directives: {
           "default-src": ["self"],

@@ -6,8 +6,9 @@ Status: draft for review.
 
 Offer SAML sign-in for fresh Toolkit installations. The Toolkit is the service
 provider (SP) and trusts one configured identity provider (IdP) per deployment.
-Use a single SAML 2.0 Web Browser SSO implementation. Validate interoperability
-with Okta and Microsoft Entra ID using the same settings and application flow.
+Use a single SAML 2.0 Web Browser SSO implementation with generic IdP
+configuration. Okta is the live reference provider for the initial spike.
+Microsoft Entra verification can follow when a test tenant is available.
 The Toolkit continues to manage accounts, roles, repository grants, and
 migration ownership.
 
@@ -129,10 +130,9 @@ revision and SSO state at session issuance.
 
 ## Implementation and acceptance
 
-1. **Interoperability spike.** Prove on Bun that the candidate library can complete
-   login with both sandbox IdPs, handle the configured subject sources and
-   overlapping certificates, and reject invalid or uncorrelated replies.
-   Record the supported signing settings and reverse-proxy setup.
+1. **Interoperability spike.** Use the live evidence below to select the library
+   candidate. Prove the production-build callback and origin protection before
+   wiring the flow to application sessions.
 2. **Authentication and persistence.** Build the config, links, login
    transactions, and existing-session integration. Use isolated SQLite tests
    for concurrent replay, expired requests, duplicate links, revoked sessions,
@@ -140,11 +140,55 @@ revision and SSO state at session issuance.
 3. **Setup and account UI.** Exercise bootstrap, test sign-in, enablement,
    operator onboarding, bad configuration, expiry warnings, recovery, and
    disablement in the browser. Verify keyboard and mobile flows.
-4. **Acceptance.** Run the setup guide from fresh installs against Okta and Entra.
-   Confirm certificate rollover and IdP outage recovery. Verify through normal
+4. **Acceptance.** Run the setup guide from a fresh install against the Okta
+   sandbox. Confirm certificate rollover and IdP outage recovery. Verify through normal
    Toolkit routes that admins and scoped operators retain their intended
    permissions, view-only operators cannot migrate, and other users' jobs stay
-   inaccessible. Record results for each IdP before claiming support.
+   inaccessible. Record results for each IdP before claiming verified
+   interoperability.
+
+### Interoperability evidence
+
+The isolated Bun 1.5.0 harness used `@node-saml/node-saml` 5.3.0. Offline,
+it generated Redirect authentication requests and SP metadata, accepted a
+signed synthetic assertion, and rejected a replay and an unsolicited response.
+
+A disposable Okta SAML app completed a live, SP-initiated browser sign-in.
+The localhost HTTPS callback validated the signed response, matched the
+request and browser correlation state, and checked the expected test account's
+NameID. The harness issued no Toolkit session. An earlier callback rejection
+had no diagnostic detail. A fresh sign-in passed after adding sanitized
+diagnostics, so the earlier rejection's cause remains unknown.
+
+The live run used the app's active SHA-2 signing certificate. A subsequent
+isolated adapter-node production build ran behind a local HTTPS proxy with
+a synthetic IdP on a different site. Chromium sent the correlation cookie
+with the signed callback, which returned 200. A replay returned 400 and a
+cross-site form POST to ordinary login returned 403. The build used temporary
+routes and an origin guard to test the framework integration. That experiment preceded the durable backend described below.
+
+Live certificate rollover and Microsoft Entra interoperability remain
+unverified. The implementation uses generic SAML configuration with Okta
+as the live reference provider.
+
+### Backend acceptance
+
+A fresh auth v8 data directory is required. The backend exposes a protected
+configuration and account-link API and SP sign-in, callback and metadata
+routes. Setup and sign-in affordances are a separate UI slice.
+
+A separate production adapter-node build exercised the durable flow in
+Chromium against a synthetic IdP. The test completed draft verification
+without a session, activated the tested revision, signed into the linked
+operator account, and verified that the operator could read its scoped API
+and could not access an administrator API. A replay was rejected and
+disabling SAML revoked the operator session.
+
+On the integrated production build, the disposable Okta app also completed
+the administrator-started draft test with no new session. After activating
+that revision, normal SP-initiated sign-in returned 303 and recorded one
+active SAML session for the linked local operator. The live test used a
+fresh isolated database and the existing Okta app and test user.
 
 ### Required regression scenarios
 

@@ -11,5 +11,5 @@ export interface AuthPrincipal {
 }
 
 export interface StoredUser extends AuthUser {
-  passwordHash: string;
+  passwordHash: string | null;
 }

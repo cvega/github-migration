@@ -23,7 +23,15 @@ const securityHeaders: Record<string, string> = {
   "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
 };
 
-const PUBLIC_PATHS = new Set(["/login", "/logout", "/api/health", "/api/ready"]);
+const PUBLIC_PATHS = new Set([
+  "/login",
+  "/logout",
+  "/api/health",
+  "/api/ready",
+  "/saml/acs",
+  "/saml/login",
+  "/saml/metadata",
+]);
 const METRICS_PATH = "/api/metrics";
 const PASSWORD_CHANGE_PATH = "/account/password";
 const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -160,14 +168,34 @@ function requirePasswordChange(event: RequestEvent): Response | null {
 // Runs whether or not authentication is enabled: an unauthenticated instance
 // still must not accept API writes driven by another site.
 function rejectCrossOriginWrites(event: RequestEvent): Response | null {
+  if (!UNSAFE_METHODS.has(event.request.method)) return null;
   const requestOrigin = event.request.headers.get("origin");
-  if (
-    event.url.pathname.startsWith("/api/") &&
-    UNSAFE_METHODS.has(event.request.method) &&
-    requestOrigin !== null &&
-    requestOrigin !== event.url.origin
-  ) {
+  if (requestOrigin === event.url.origin) return null;
+  if (event.url.pathname.startsWith("/api/") && requestOrigin !== null) {
     return jsonError(403, "Cross-origin API requests are forbidden");
+  }
+  if (
+    event.route.id === "/saml/acs" &&
+    event.url.pathname === "/saml/acs" &&
+    event.request.method === "POST"
+  )
+    return null;
+  const mediaType = event.request.headers
+    .get("content-type")
+    ?.split(";", 1)[0]
+    ?.trim()
+    .toLowerCase();
+  if (
+    !mediaType ||
+    [
+      "application/x-www-form-urlencoded",
+      "application/x-sveltekit-formdata",
+      "multipart/form-data",
+      "text/plain",
+      "text/ping",
+    ].includes(mediaType)
+  ) {
+    return jsonError(403, "Cross-origin form requests are forbidden");
   }
   return null;
 }
