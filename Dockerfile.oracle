@@ -11,11 +11,10 @@ RUN curl -fsSLo bun.zip https://github.com/oven-sh/bun/releases/download/bun-v1.
  && unzip -q bun.zip \
  && install -m 0755 bun-linux-x64-baseline/bun /usr/local/bin/bun
 
-FROM tools AS analyzer-tools
-RUN curl -fsSLo git-sizer.zip https://github.com/github/git-sizer/releases/download/v1.6.0/git-sizer-1.6.0-linux-amd64.zip \
- && echo '392d01906c0e787c2bdc9e6e8b172a7e2004cb36c0ae592f15f00fc81bc88862  git-sizer.zip' | sha256sum --check \
- && unzip -q git-sizer.zip git-sizer \
- && install -m 0755 git-sizer /usr/local/bin/git-sizer
+FROM base AS analyzer-tools
+# Build the pinned module with Oracle's patched Go toolchain.
+RUN microdnf install -y golang && microdnf clean all \
+ && GOTOOLCHAIN=local CGO_ENABLED=0 GOBIN=/usr/local/bin go install github.com/github/git-sizer@v1.6.0
 
 FROM tools AS build
 WORKDIR /app
