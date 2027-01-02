@@ -1,6 +1,15 @@
 #!/bin/sh
 set -eu
 
+# Alpine ships su-exec. Oracle Linux uses the equivalent exec-based setpriv.
+as_app() {
+	if command -v su-exec >/dev/null 2>&1; then
+		su-exec app "$@"
+	else
+		setpriv --reuid app --regid app --init-groups "$@"
+	fi
+}
+
 # Fix ownership on mounted volumes, then drop to the unprivileged application user.
 ensure_owned() {
 	directory="$1"
@@ -10,7 +19,7 @@ ensure_owned() {
 		echo "Unable to assign $directory to the application user" >&2
 		exit 1
 	fi
-	if ! su-exec app test -w "$directory"; then
+	if ! as_app test -w "$directory"; then
 		echo "$directory is not writable by the application user" >&2
 		exit 1
 	fi
@@ -28,4 +37,7 @@ if [ -S /var/run/docker.sock ]; then
 	fi
 	addgroup app "$socket_group"
 fi
-exec su-exec app "$@"
+if command -v su-exec >/dev/null 2>&1; then
+	exec su-exec app "$@"
+fi
+exec setpriv --reuid app --regid app --init-groups "$@"

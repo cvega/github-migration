@@ -6,6 +6,23 @@ image family is Alpine, matching the repository Dockerfile. Supply both image
 digests explicitly. An alternate image family can use the same values after its
 entrypoint, probes, and storage ownership have been qualified.
 
+## Optional Oracle Linux images
+
+The Oracle Linux 9 pilot builds the same dashboard and analyzer for
+`linux/amd64`. Build both from the same checkout using Dockerfile.oracle.
+
+```sh
+docker build --platform linux/amd64 -f Dockerfile.oracle --target dashboard -t toolkit-oracle:dashboard .
+docker build --platform linux/amd64 -f Dockerfile.oracle --target profile-analyzer -t toolkit-oracle:analyzer .
+sh scripts/packaging/container-smoke.sh toolkit-oracle:dashboard toolkit-oracle:analyzer
+```
+
+Publish the two images to your approved registry and put their digest-pinned
+references in `dashboard.image` and `analyzer.image`. The Alpine images remain
+the default. Both image families use the same Helm chart. The Oracle targets
+cover the socket-free Helm deployment. Customer OKE storage, registry access,
+and cluster admission policy require a separate qualification run.
+
 ## Prepare and render
 
 - Pick a CSI StorageClass that supports `ReadWriteOncePod` and verify that a claim
