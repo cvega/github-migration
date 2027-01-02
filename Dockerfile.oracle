@@ -36,10 +36,11 @@ WORKDIR /app
 RUN microdnf install -y findutils git shadow-utils sqlite util-linux-core \
  && microdnf clean all \
  && groupadd --gid 102 app \
- && useradd --uid 101 --gid app --no-create-home --home-dir /app app
+ && useradd --system --uid 101 --gid app --create-home --home-dir /home/app app
 COPY --from=tools /usr/local/bin/bun /usr/local/bin/bun
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
+ENV HOME=/home/app
 ENV NODE_ENV=production
 ENV DATA_DIR=/data
 ENTRYPOINT ["/entrypoint.sh"]

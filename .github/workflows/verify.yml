@@ -147,21 +147,32 @@ jobs:
 
   quality:
     name: Required checks
-    needs: [gates, e2e]
+    needs: [gates, e2e, containers]
     if: >-
       always() && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - name: Require both gate suites to pass
+      - name: Require gate suites and image checks to pass
         env:
           GATES: ${{ needs.gates.result }}
           E2E: ${{ needs.e2e.result }}
-        run: '[[ "$GATES" == success && "$E2E" == success ]]'
+          CONTAINERS: ${{ needs.containers.result }}
+        run: '[[ "$GATES" == success && "$E2E" == success && "$CONTAINERS" == success ]]'
 
   containers:
-    name: Container images
+    name: ${{ matrix.family == 'alpine' && 'Container images' || 'Oracle Linux images' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - family: alpine
+            dockerfile: Dockerfile
+            dashboard-refresh: dashboard
+          - family: oracle
+            dockerfile: Dockerfile.oracle
+            dashboard-refresh: base
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -174,7 +185,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          if git diff --quiet "$BASE...$HEAD_SHA" -- .github/workflows/verify.yml Dockerfile .dockerignore docker-compose.yml deploy/ scripts/packaging/ entrypoint.sh package.json bun.lock; then
+          if git diff --quiet "$BASE...$HEAD_SHA" -- .github/workflows/verify.yml Dockerfile Dockerfile.oracle .dockerignore docker-compose.yml deploy/ scripts/packaging/ entrypoint.sh package.json bun.lock; then
             echo 'changed=false' >> "$GITHUB_OUTPUT"
           else
             status=$?
@@ -183,7 +194,7 @@ jobs:
           fi
 
       - name: Log in to Docker Hub
-        if: (github.event_name != 'pull_request' || steps.paths.outputs.changed == 'true') && vars.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
+        if: matrix.family == 'alpine' && (github.event_name != 'pull_request' || steps.paths.outputs.changed == 'true') && vars.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         env:
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -200,10 +211,11 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
+          file: ${{ matrix.dockerfile }}
           target: dashboard
-          no-cache-filters: dashboard
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          no-cache-filters: ${{ matrix.dashboard-refresh }}
+          cache-from: type=gha,scope=${{ matrix.family }}-dashboard
+          cache-to: type=gha,mode=max,scope=${{ matrix.family }}-dashboard
           load: true
           tags: gh-migrate:smoke-dashboard
 
@@ -212,10 +224,13 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
+          file: ${{ matrix.dockerfile }}
           target: profile-analyzer
           no-cache-filters: profile-analyzer
-          cache-from: type=gha,scope=profile-analyzer
-          cache-to: type=gha,mode=max,scope=profile-analyzer
+          cache-from: |
+            type=gha,scope=${{ matrix.family }}-dashboard
+            type=gha,scope=${{ matrix.family }}-analyzer
+          cache-to: type=gha,mode=max,scope=${{ matrix.family }}-analyzer
           load: true
           tags: gh-migrate:smoke-analyzer
 
@@ -223,8 +238,19 @@ jobs:
         if: github.event_name != 'pull_request' || steps.paths.outputs.changed == 'true'
         run: sh scripts/packaging/container-smoke.sh gh-migrate:smoke-dashboard gh-migrate:smoke-analyzer
 
+      - name: Check the Oracle app home
+        if: matrix.family == 'oracle' && (github.event_name != 'pull_request' || steps.paths.outputs.changed == 'true')
+        run: |
+          for image in gh-migrate:smoke-dashboard gh-migrate:smoke-analyzer; do
+            docker run --rm --network none --security-opt no-new-privileges "$image" sh -ec '
+              test "$(id -un)" = app
+              test "$HOME" = /home/app
+              test -w "$HOME"
+            '
+          done
+
       - name: Start base Compose without a local Bitbucket or runtime socket
-        if: github.event_name != 'pull_request' || steps.paths.outputs.changed == 'true'
+        if: matrix.family == 'alpine' && (github.event_name != 'pull_request' || steps.paths.outputs.changed == 'true')
         env:
           COMPOSE_PROJECT_NAME: clean-host-smoke
           GH_MIGRATE_IMAGE: gh-migrate:smoke-dashboard
